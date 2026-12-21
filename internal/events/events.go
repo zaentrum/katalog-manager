@@ -396,12 +396,27 @@ func (p *Producer) Close() {
 
 // ---------------------------------------------------------------- Consumer
 
-// Handler processes one message. Returning an error logs it (poison-message
-// safe) but does not stall the partition — offsets auto-commit.
+// Handler processes one message. Its event is committed once Handler has
+// returned, so one in hand when the consumer is stopped, or the process ends,
+// is read again. Returning an error logs it (poison-message safe) but does not
+// stall the partition: the event is committed all the same. ErrHold is the one
+// error that does not commit.
 type Handler func(ctx context.Context, topic string, ev ItemEvent) error
 
-// Consume runs a consumer-group reader over topics until ctx is cancelled,
-// invoking h per message. It starts at the EARLIEST offset (a fresh group works
+// ErrHold is a Handler saying it cannot take the event now: the event is not
+// committed, and the consumer ends, as one that read on would commit past it.
+// The group's next consumer reads it again.
+var ErrHold = errors.New("the event is held on the bus")
+
+// Reader is what a consumer reads through: a *kafka.Reader of a consumer
+// group.
+type Reader interface {
+	FetchMessage(ctx context.Context) (kafka.Message, error)
+	CommitMessages(ctx context.Context, msgs ...kafka.Message) error
+}
+
+// Consume runs a consumer-group reader over topics until ctx is cancelled, or
+// h holds an event (ErrHold), invoking h per message. It starts at the EARLIEST offset (a fresh group works
 // through history — right for pipeline stages, which must not miss items). TLS
 // is optional (see package doc). Defensive: no brokers / unreadable certs =>
 // logged no-op return (service stays healthy).
@@ -442,9 +457,16 @@ func consume(ctx context.Context, brokers []string, certDir, groupID string, top
 	})
 	defer reader.Close()
 	log.Printf("catalog events consumer(%s) active (%s) topics=%s", groupID, scheme, strings.Join(topics, ","))
+	ConsumeOn(ctx, reader, groupID, h)
+}
 
+// ConsumeOn is Consume on a reader set up elsewhere (or one that stands in for
+// the bus). An event is committed after h, never before: one h held, and one
+// in hand when ctx ended, stays on the bus. So an event may be read twice, and
+// none is lost.
+func ConsumeOn(ctx context.Context, r Reader, groupID string, h Handler) {
 	for {
-		msg, err := reader.ReadMessage(ctx)
+		msg, err := r.FetchMessage(ctx)
 		if err != nil {
 			if ctx.Err() != nil {
 				return
@@ -455,19 +477,35 @@ func consume(ctx context.Context, brokers []string, certDir, groupID string, top
 		var ev ItemEvent
 		if err := json.Unmarshal(msg.Value, &ev); err != nil {
 			log.Printf("catalog events consumer(%s): bad event on %s: %v", groupID, msg.Topic, err)
-			continue
+		} else if errors.Is(handle(ctx, groupID, msg.Topic, ev, h), ErrHold) {
+			return
 		}
-		func() {
-			defer func() {
-				if r := recover(); r != nil {
-					log.Printf("catalog events consumer(%s): recovered from panic on %s: %v", groupID, msg.Topic, r)
-				}
-			}()
-			if err := h(ctx, msg.Topic, ev); err != nil {
-				log.Printf("catalog events consumer(%s): handler error on %s (item=%s): %v", groupID, msg.Topic, ev.ItemID, err)
+		// What h did with a context that ended may be half done.
+		if ctx.Err() != nil {
+			return
+		}
+		if err := r.CommitMessages(ctx, msg); err != nil {
+			if ctx.Err() != nil {
+				return
 			}
-		}()
+			log.Printf("catalog events consumer(%s): commit on %s: %v", groupID, msg.Topic, err)
+		}
 	}
+}
+
+// handle runs h on ev, logs what went wrong of it and returns its error; a
+// panic is logged and is no error, so that its event is not read for ever.
+func handle(ctx context.Context, groupID, topic string, ev ItemEvent, h Handler) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("catalog events consumer(%s): recovered from panic on %s: %v", groupID, topic, r)
+		}
+	}()
+	err = h(ctx, topic, ev)
+	if err != nil && !errors.Is(err, ErrHold) {
+		log.Printf("catalog events consumer(%s): handler error on %s (item=%s): %v", groupID, topic, ev.ItemID, err)
+	}
+	return err
 }
 
 // ---------------------------------------------------------------- TLS
