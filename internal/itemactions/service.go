@@ -333,14 +333,8 @@ func (s *Service) activeChainStep(ctx context.Context, itemID string) (string, e
 }
 
 func (s *Service) episodeCount(ctx context.Context, seriesID string) (int32, error) {
-	var n int32
-	err := s.st.Pool().QueryRow(ctx, `
-		SELECT COUNT(*) FROM com_nalet_katalog_items
-		WHERE parent_id = $1 AND type = 'episode'`, seriesID).Scan(&n)
-	if err != nil {
-		return 0, err
-	}
-	return n, nil
+	counts, err := s.st.EpisodeCounts(ctx, []string{seriesID})
+	return counts[seriesID], err
 }
 
 // ---------------------------------------------------------------- validate
