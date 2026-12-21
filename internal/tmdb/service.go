@@ -546,7 +546,7 @@ func (s *Service) enrichSeries(ctx context.Context, id, title string, year *int,
 func (s *Service) enrichEpisodesOf(ctx context.Context, seriesID string, tmdbTvID int64, replace bool) {
 	rows, err := s.pool.Query(ctx,
 		`SELECT id, seasonnumber, episodenumber FROM com_nalet_katalog_items
-		 WHERE parent_id = $1 AND type = 'episode'
+		 WHERE id IN (`+store.EpisodesOfSQL("$1")+`)
 		   AND seasonnumber IS NOT NULL AND episodenumber IS NOT NULL`, seriesID)
 	if err != nil {
 		return
