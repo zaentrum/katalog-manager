@@ -82,12 +82,11 @@ func (s *Store) ItemIsPackaged(ctx context.Context, id, typ string) (bool, error
 	var ok bool
 	switch typ {
 	case "series":
+		episodes := EpisodesOfSQL("$1")
 		err := s.pool.QueryRow(ctx, `SELECT
-			EXISTS (SELECT 1 FROM com_nalet_katalog_items c
-				WHERE c.parent_id = $1 AND c.type = 'episode')
-			AND NOT EXISTS (SELECT 1 FROM com_nalet_katalog_items c
-				WHERE c.parent_id = $1 AND c.type = 'episode'
-				AND NOT EXISTS (SELECT 1 FROM com_nalet_katalog_playbackassets a
+			EXISTS (`+episodes+`)
+			AND NOT EXISTS (SELECT 1 FROM (`+episodes+`) c
+				WHERE NOT EXISTS (SELECT 1 FROM com_nalet_katalog_playbackassets a
 					WHERE a.item_id = c.id AND (a.codec LIKE 'hev1%' OR a.codec LIKE 'hvc1%')))`, id).Scan(&ok)
 		return ok, err
 	case "movie", "episode":
