@@ -42,6 +42,22 @@ func Open(t testing.TB) *store.Store {
 // keeps the server's default.
 func OpenInTimeZone(t testing.TB, tz string) *store.Store {
 	t.Helper()
+	st := openBeforeLibraries(t, tz)
+	if err := st.EnsureLibraries(context.Background()); err != nil {
+		t.Fatalf("apply the libraries migrations: %v", err)
+	}
+	return st
+}
+
+// OpenBeforeLibraries is Open without migrations 061 and 062: a catalog as
+// the service of before them leaves it, whose titles have no library.
+func OpenBeforeLibraries(t testing.TB) *store.Store {
+	t.Helper()
+	return openBeforeLibraries(t, "")
+}
+
+func openBeforeLibraries(t testing.TB, tz string) *store.Store {
+	t.Helper()
 	st := open(t, tz)
 	ctx := context.Background()
 	if err := st.EnsureDeletionLog(ctx); err != nil {

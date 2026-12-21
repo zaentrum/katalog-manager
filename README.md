@@ -489,6 +489,20 @@ the base schema in the order of their numbers, and each is idempotent:
   `unscanned`. Applied at startup after 058 under the same lock when it is
   missing; without it the captions backfill hands out nothing, and the gate
   takes no read.
+- `061_libraries.sql` adds the catalog's libraries
+  (`com_nalet_katalog_libraries`: an id a token can name, never changed and
+  never given again, a name, a kind, `movies` or `shows`, and when it is
+  scanned), their folders (`com_nalet_katalog_libraryfolders`; the default
+  folder, `isdefault`, is the scan root and holds no path) and each title's
+  library, `library_id` of a movie, a series, a season and an episode; see
+  [Libraries](#libraries). A role gets the rights on the two tables that it
+  has on the items, so a read-only role reads them. Applied at startup under
+  the same lock when any of it is missing; without it no title has a library.
+- `062_first_libraries.sql` makes the first libraries of a catalog that holds
+  titles without one, and puts every title into the one of its kind, in one
+  transaction. Nothing else of a title changes. The catalog is read
+  meanwhile; what writes a title waits. Applied at startup after 061 under
+  the same lock when a title has no library.
 
 ## Track languages
 
@@ -2564,6 +2578,28 @@ removed, in the deletion log. With the setting off, a file the scanner
 always took for a trailer is skipped and no extra is taken in. Whatever the
 setting, the scanner writes no trailer asset rows (`kind = 'trailer'`) any
 more, and deletes the one a file it meets has.
+
+## Libraries
+
+A library is a named part of the catalog ([The
+library](https://github.com/zaentrum/zaentrum/blob/main/spec/catalog/library.md)).
+A movie belongs to one of the kind `movies`; a series, its seasons and its
+episodes to one of the kind `shows`; an item of another type to none.
+
+- **The first library** of a kind is the one that has the default folder, the
+  scan root. A catalog that holds titles gets “Movies” (`movies`) and “Shows”
+  (`shows`) at its first start with migration 061, each only if it holds a
+  title of the kind, with the scan mode `manual`. From then on the catalog
+  makes the first library of a kind when a scan meets a file of the kind, or
+  a title of it is made, and there is none: with the scan mode of the other
+  first library, else `watch`. Where the name or the id is taken it adds the
+  next free number (“Movies 2”, `movies-2`).
+- **A title gets its library as it is made**, by a trigger of the catalog
+  (`item_placed`), whoever makes it — the scanner, `POST /api/ingest`,
+  `createItem`, a service from before 061 that runs beside this one: a season
+  or an episode its parent's, any other the first of its kind.
+- Nothing scans by a library's scan mode yet, and no operation changes a
+  library.
 
 ## One file, several episodes
 

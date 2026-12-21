@@ -17,7 +17,8 @@
 // store.EnsurePictureAreas, store.EnsureChapterReads,
 // store.EnsureSupersededSources, store.EnsureSupersededDecisions,
 // store.EnsureSourceCaptions, store.EnsureCaptionsWaiting, which applies
-// 059 after 058, and store.EnsureCaptionsSpan, which applies 060 after 058).
+// 059 after 058, store.EnsureCaptionsSpan, which applies 060 after 058, and
+// store.EnsureLibraries, which applies 061, then 062).
 // It applies 035, which drops what is left of a retired integration, at every
 // start when any of that is there (store.DropRetiredJobTables), and 049, the
 // catalog search, in the background after startup, one statement at a time:
@@ -228,3 +229,15 @@ var CaptionsWaiting string
 //
 //go:embed 060_captions_read_span.sql
 var CaptionsSpan string
+
+// Libraries is 061_libraries.sql: the catalog's libraries and their folders,
+// each title's library, and the trigger that gives a title made its own.
+//
+//go:embed 061_libraries.sql
+var Libraries string
+
+// FirstLibraries is 062_first_libraries.sql: the first libraries of a catalog
+// that holds titles, and every title in the one of its kind.
+//
+//go:embed 062_first_libraries.sql
+var FirstLibraries string
