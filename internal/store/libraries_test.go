@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/zaentrum/katalog-manager/db/migrations"
 	"github.com/zaentrum/katalog-manager/internal/store"
@@ -237,30 +238,47 @@ func TestLC1InstancesThatStartAtOnce(t *testing.T) {
 	}
 }
 
-// The first titles of a kind made at once on a new catalog make one library.
+// The first titles of a kind made at once on a new catalog make one library:
+// the second waits for the transaction that makes it, and its title goes into
+// that one.
 func TestLC1TheFirstTitlesAtOnceMakeOneLibrary(t *testing.T) {
 	st := storetest.Open(t)
-	var wg sync.WaitGroup
-	start := make(chan struct{})
-	movie := "movie"
-	for i := 0; i < 20; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			<-start
-			title := fmt.Sprintf("Film %d", i)
-			if _, err := st.CreateItem(context.Background(), store.ItemWrite{Type: &movie, Title: &title}); err != nil {
-				t.Error(err)
-			}
-		}()
+	ctx := context.Background()
+	movie, title := "movie", "A Film"
+	tx, err := st.Pool().Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
 	}
-	close(start)
-	wg.Wait()
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := store.InsertIngested(ctx, tx, store.ItemWrite{Type: &movie, Title: &title}); err != nil {
+		t.Fatal(err)
+	}
+	var pid int
+	if err := tx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	second := make(chan error, 1)
+	go func() {
+		_, err := st.CreateItem(ctx, store.ItemWrite{Type: &movie, Title: &title})
+		second <- err
+	}()
+	for waits, until := 0, time.Now().Add(30*time.Second); waits == 0; time.Sleep(10 * time.Millisecond) {
+		waits = storetest.Count(t, st, `SELECT count(*) FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))`, pid)
+		if waits == 0 && time.Now().After(until) {
+			t.Fatal("the second title does not wait for the first")
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-second; err != nil {
+		t.Errorf("the second title: %v", err)
+	}
 	if got, want := libraries(t, st), "movies 'Movies' movies watch 60 default"; got != want {
 		t.Errorf("the libraries are\n%s\nwant %s", got, want)
 	}
-	if n := storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_items WHERE library_id = 'movies'`); n != 20 {
-		t.Errorf("%d of 20 movies are in it", n)
+	if n := storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_items WHERE library_id = 'movies'`); n != 2 {
+		t.Errorf("%d of 2 movies are in it", n)
 	}
 }
 
