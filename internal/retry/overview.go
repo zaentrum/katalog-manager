@@ -104,11 +104,19 @@ func (s *Service) Overview(ctx context.Context, step string, limit, offset int32
 	if retries {
 		failures, last, next = `s.failures`, `COALESCE(s.lasterror, s.error)`, `s.nextretryat`
 	}
+	// The year of a season or an episode is its series': an episode's parent
+	// is its series, or its season, whose parent the series is.
 	rows, err = s.st.Pool().Query(ctx, `SELECT s.item_id, i.title, i.type, p.id, p.title, i.seasonnumber, i.episodenumber,
+			CASE
+				WHEN lower(i.type) IN ('movie', 'series') THEN i.year
+				WHEN lower(i.type) IN ('season', 'episode') THEN
+					CASE WHEN lower(p.type) = 'series' THEN p.year WHEN lower(g.type) = 'series' THEN g.year END
+			END,
 			s.step, `+failures+`, `+last+`, COALESCE(s.finishedat, s.modifiedat), `+next+`
 		FROM `+tbl+` s
 		JOIN com_nalet_katalog_items i ON i.id = s.item_id
 		LEFT JOIN com_nalet_katalog_items p ON p.id = i.parent_id
+		LEFT JOIN com_nalet_katalog_items g ON g.id = p.parent_id
 		WHERE s.status = 'failed' AND ($1::text = '' OR s.step = $1::text)
 		ORDER BY COALESCE(s.finishedat, s.modifiedat) DESC NULLS LAST, s.item_id, s.step
 		LIMIT $2 OFFSET $3`, step, limit, offset)
@@ -120,7 +128,7 @@ func (s *Service) Overview(ctx context.Context, step string, limit, offset int32
 	for rows.Next() {
 		var f graph.FailedStep
 		if err := rows.Scan(&f.ItemID, &f.ItemTitle, &f.ItemType, &f.SeriesID, &f.SeriesTitle, &f.SeasonNumber,
-			&f.EpisodeNumber, &f.Step, &f.Failures, &f.LastError, &f.FailedAt, &f.NextRetryAt); err != nil {
+			&f.EpisodeNumber, &f.Year, &f.Step, &f.Failures, &f.LastError, &f.FailedAt, &f.NextRetryAt); err != nil {
 			return o, err
 		}
 		f.NextRetryAt = utc(f.NextRetryAt)

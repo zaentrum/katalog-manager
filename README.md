@@ -28,7 +28,8 @@ The surface is split deliberately:
   job, character, order and episode count), `referenceSync`
   (the change-list refresh's cursors and last runs, read-only),
   `processingOverview` (every step's items by state, the failed steps with
-  their last errors, how the service retries, and the re-encode queue),
+  their last errors and their `year`, a movie's release year or the series'
+  first air year, how the service retries, and the re-encode queue),
   `pipelineRules` and `libraryCompliance` (the rules the workers report, and
   the titles that break them, see [Library compliance](#library-compliance)),
   `retireRun` (the list of originals to retire begun last, see

@@ -683,6 +683,10 @@ type FailedStep {
   seriesTitle: String
   seasonNumber: Int
   episodeNumber: Int
+  # a movie's release year; for a series, a season or an episode the first
+  # air year of the series, never an episode's own; null where none is known,
+  # and on every other type
+  year: Int
   step: String!
   failures: Int!
   # the error of its last failed run, credentials redacted

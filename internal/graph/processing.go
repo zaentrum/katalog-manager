@@ -132,6 +132,7 @@ type FailedStep struct {
 	ItemID, ItemTitle, ItemType string
 	SeriesID, SeriesTitle       *string
 	SeasonNumber, EpisodeNumber *int32
+	Year                        *int32 // a movie's, else the series'
 	Step                        string
 	Failures                    int32
 	LastError                   *string
@@ -324,6 +325,7 @@ func (r *failedStepResolver) SeriesID() *graphql.ID      { return gidptr(r.m.Ser
 func (r *failedStepResolver) SeriesTitle() *string       { return r.m.SeriesTitle }
 func (r *failedStepResolver) SeasonNumber() *int32       { return r.m.SeasonNumber }
 func (r *failedStepResolver) EpisodeNumber() *int32      { return r.m.EpisodeNumber }
+func (r *failedStepResolver) Year() *int32               { return r.m.Year }
 func (r *failedStepResolver) Step() string               { return r.m.Step }
 func (r *failedStepResolver) Failures() int32            { return r.m.Failures }
 func (r *failedStepResolver) LastError() *string         { return r.m.LastError }
