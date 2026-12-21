@@ -16,6 +16,16 @@ func SeriesEpisodesSQL(series string) string {
 		WHERE s.type = 'season' AND s.parent_id ` + series
 }
 
+// SeriesOfSQL is the same the other way round: in SQL, the id of the series of
+// an item whose parent is joined as parent and its parent's parent as
+// grandparent. It is the parent, or the series of a parent that is a season;
+// NULL for a season of no series, and for an item without a parent.
+func SeriesOfSQL(parent, grandparent string) string {
+	return `CASE WHEN ` + parent + `.type = 'season'
+		THEN CASE WHEN ` + grandparent + `.type = 'series' THEN ` + grandparent + `.id END
+		ELSE ` + parent + `.id END`
+}
+
 // EpisodesOfSQL is, in SQL, the ids of the episodes of the series whose id is
 // the parameter param ("$1").
 func EpisodesOfSQL(param string) string {

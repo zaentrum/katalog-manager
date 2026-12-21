@@ -7,6 +7,7 @@ import (
 
 	"github.com/zaentrum/katalog-manager/internal/graph"
 	"github.com/zaentrum/katalog-manager/internal/processing"
+	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
 // Overview says what the pipeline holds: every step, in the order the
@@ -106,7 +107,7 @@ func (s *Service) Overview(ctx context.Context, step string, limit, offset int32
 	}
 	// The year of a season or an episode is its series': an episode's parent
 	// is its series, or its season, whose parent the series is.
-	rows, err = s.st.Pool().Query(ctx, `SELECT s.item_id, i.title, i.type, p.id, p.title, i.seasonnumber, i.episodenumber,
+	rows, err = s.st.Pool().Query(ctx, `SELECT s.item_id, i.title, i.type, sr.id, sr.title, i.seasonnumber, i.episodenumber,
 			CASE
 				WHEN lower(i.type) IN ('movie', 'series') THEN i.year
 				WHEN lower(i.type) IN ('season', 'episode') THEN
@@ -117,6 +118,7 @@ func (s *Service) Overview(ctx context.Context, step string, limit, offset int32
 		JOIN com_nalet_katalog_items i ON i.id = s.item_id
 		LEFT JOIN com_nalet_katalog_items p ON p.id = i.parent_id
 		LEFT JOIN com_nalet_katalog_items g ON g.id = p.parent_id
+		LEFT JOIN com_nalet_katalog_items sr ON sr.id = `+store.SeriesOfSQL("p", "g")+`
 		WHERE s.status = 'failed' AND ($1::text = '' OR s.step = $1::text)
 		ORDER BY COALESCE(s.finishedat, s.modifiedat) DESC NULLS LAST, s.item_id, s.step
 		LIMIT $2 OFFSET $3`, step, limit, offset)
