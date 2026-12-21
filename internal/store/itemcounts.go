@@ -6,17 +6,10 @@ import "context"
 // trackCount), each counted for a page of items at once, as its sizes on disk
 // are read (sizes.go), without the rows being read.
 
-// episodeCountSQL counts the episodes of each of the items $1: those directly
-// under it and those under a season under it. An episode has one parent, so it
-// counts once for its series whichever of the two it is.
-const episodeCountSQL = `SELECT of.id, count(*) FROM (
-		SELECT e.parent_id AS id FROM com_nalet_katalog_items e
-		WHERE e.type = 'episode' AND e.parent_id = ANY($1)
-		UNION ALL
-		SELECT s.parent_id FROM com_nalet_katalog_items s
-		JOIN com_nalet_katalog_items e ON e.parent_id = s.id AND e.type = 'episode'
-		WHERE s.type = 'season' AND s.parent_id = ANY($1)
-	) of GROUP BY of.id`
+// episodeCountSQL counts the episodes of each of the items $1
+// (SeriesEpisodesSQL: a season's are those directly under it).
+var episodeCountSQL = `SELECT of.series_id, count(*) FROM (` + SeriesEpisodesSQL("= ANY($1)") + `) of
+	GROUP BY of.series_id`
 
 // trackCountSQL counts the tracks Tracks lists of each of the items $1: one per
 // kind and ordinal a package reported or an admin set a language for.
