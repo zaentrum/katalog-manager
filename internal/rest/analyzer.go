@@ -20,6 +20,7 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/processing"
 	"github.com/zaentrum/katalog-manager/internal/sourceprobe"
+	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
 // analyzerSteps are the per-file analyzer-owned steps (ANALYZER_STEPS in the
@@ -526,7 +527,7 @@ func (h *Handlers) resetSeries(w http.ResponseWriter, r *http.Request) {
 	pool := h.d.Store.Pool()
 
 	epRows, err := pool.Query(ctx,
-		`SELECT id FROM com_nalet_katalog_items i WHERE parent_id = $1 AND type = 'episode' AND to_jsonb(i)->>'coveredby' IS NULL`, id)
+		`SELECT id FROM com_nalet_katalog_items i WHERE id IN (`+store.EpisodesOfSQL("$1")+`) AND to_jsonb(i)->>'coveredby' IS NULL`, id)
 	if err != nil {
 		http.Error(w, "series reset (episode list) failed", http.StatusInternalServerError)
 		return
