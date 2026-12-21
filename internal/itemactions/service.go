@@ -146,7 +146,7 @@ func (s *Service) packageItem(ctx context.Context, id string) (graph.PackageResu
 		// keeps a re-click idempotent.
 		rows, err := s.st.Pool().Query(ctx, `
 			SELECT e.id FROM com_nalet_katalog_items e
-			WHERE e.parent_id = $1 AND e.type = 'episode'
+			WHERE e.id IN (`+store.EpisodesOfSQL("$1")+`)
 			  AND EXISTS (SELECT 1 FROM com_nalet_katalog_playbackassets p
 			              WHERE p.item_id = e.id AND p.isprimary = true)
 			  AND NOT `+processing.DiscImageOf("e.id")+`
