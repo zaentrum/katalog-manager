@@ -163,7 +163,8 @@ token without the claim is not capped.
 The base schema comes with the platform's chart (`files/sql/schema-postgres.sql` and
 `schema-extra.sql`, in the ConfigMap `katalog-schema`) and is applied before the service
 starts. One `items` table holds every type — `movie`, `series`, `season`, `episode`, and the
-scanner's `track` — and `parent_id` links an episode to its season or series. Beside it are
+scanner's `track` — and `parent_id` links an episode to its season or series. A series'
+episodes are those under it and those under its seasons, and one series may have both. Beside it are
 `itemexternalids`, `genres` and `itemgenres`, `people` and `itempeople` (a role each),
 `itemtags`, `itemartwork` and `itemartworkdata` (the image bytes), `playbackassets` (path,
 codec, resolution, bit rate, size, hash, the primary flag), `subtitleassets`,
