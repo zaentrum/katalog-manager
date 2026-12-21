@@ -69,8 +69,11 @@ func TestPackagingASeriesReachesTheEpisodesUnderItsSeasons(t *testing.T) {
 	svc.events = b
 
 	res, err := svc.PackageItem(ctx, series)
-	if err != nil || *res.EpisodesEnqueued != 2 || *res.EpisodesTotal != 9 {
-		t.Fatalf("package the series: %+v, %v; want 2 enqueued of 9", res, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *res.EpisodesEnqueued != 2 || *res.EpisodesTotal != 9 {
+		t.Errorf("package the series: %d enqueued of %d; want 2 of 9", *res.EpisodesEnqueued, *res.EpisodesTotal)
 	}
 	want := events.TopicAnalyzed + " direct episode transcode package; " + events.TopicAnalyzed + " seasonal episode transcode package"
 	if got := b.take(); got != want {
