@@ -17,7 +17,9 @@ The surface is split deliberately:
   facets + computed fields; an item's `people` are its credits, each a person
   in a role with its job, character, order and episode count, and its
   `originalBytes`, `packageBytes` and `hasOriginal` what it has on disk, see
-  [What a title has on disk](#what-a-title-has-on-disk)), `searchItems`
+  [What a title has on disk](#what-a-title-has-on-disk); its `episodeCount`
+  and `trackCount` how many episodes a series or a season has and how many
+  tracks a title has), `searchItems`
   (a page of matches, and in `total` how many match in all), `catalogStats`
   (how many movies, series, episodes and people the catalog holds, counted
   rather than paged), `scanJobs` (each with its `report`, see

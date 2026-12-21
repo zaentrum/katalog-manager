@@ -69,6 +69,18 @@ type Item {
   # taken in. removed: the removed ones too. None on a catalog older than
   # migration 039.
   extras(removed: Boolean): [Extra!]!
+  # how many episodes it has, counted in the database for a page of items at
+  # once: of a series the episodes of all its seasons, each once, those
+  # directly under it and those under a season of it; of a season the
+  # episodes directly under it. 0 where it has none; null on every other
+  # type, and, with an error, of a page that could not be read.
+  episodeCount: Int
+  # how many tracks it has, the rows tracks lists, counted in the database
+  # for a page of items at once: 0 where it has none yet. null on a series, a
+  # season and an album, which have no file of their own and so no tracks,
+  # on a catalog older than migration 037, and, with an error, of a page that
+  # could not be read.
+  trackCount: Int
   # what the library holds of it (see ItemLibrary); null on a catalog older
   # than migration 040.
   library: ItemLibrary

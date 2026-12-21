@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"runtime/debug"
+	"strings"
 	"sync"
 
 	graphql "github.com/graph-gophers/graphql-go"
@@ -51,18 +52,52 @@ func newItemResolvers(ms []*model.ItemRow, s *store.Store, lib library.Paths) []
 // at once: the first field of them asked reads every item's, in one query,
 // and the others take theirs from its answer, so a list of 200 asks the
 // store once, not 200 times. The items of a list are one page (onePage); an
-// item read on its own is a page of one.
+// item read on its own is a page of one. Its episodes and tracks are counted
+// for the page in the same way, each once its field is asked.
 type itemSizes struct {
 	read func(ctx context.Context, ids []string) (map[string]store.ItemSizes, error)
 	ids  []string
 	once sync.Once
 	got  map[string]store.ItemSizes
 	err  error
+
+	episodes, tracks pageCounts
 }
 
 // pageOf is the page of the items ids, read from s.
 func pageOf(s *store.Store, ids ...string) *itemSizes {
-	return &itemSizes{read: s.SizesOf, ids: ids}
+	return &itemSizes{read: s.SizesOf, ids: ids,
+		episodes: pageCounts{what: "episode counts", read: s.EpisodeCounts},
+		tracks:   pageCounts{what: "track counts", read: s.TrackCounts}}
+}
+
+// pageCounts is one count of every item of a page, read at once.
+type pageCounts struct {
+	what string
+	read func(ctx context.Context, ids []string) (map[string]int32, error)
+	once sync.Once
+	got  map[string]int32
+	err  error
+}
+
+// of is the count of the item id of the page ids, 0 where the read names none
+// for it, and nil where the read knows of no item (a nil map) or failed; a
+// read that panics is the page's error, as itemSizes.of has it.
+func (c *pageCounts) of(ctx context.Context, ids []string, id string) (*int32, error) {
+	c.once.Do(func() {
+		defer func() {
+			if v := recover(); v != nil {
+				log.Printf("graph: reading the %s of a page of %d items panicked: %v\n%s", c.what, len(ids), v, debug.Stack())
+				c.got, c.err = nil, fmt.Errorf("the %s of the page could not be read: %v", c.what, v)
+			}
+		}()
+		c.got, c.err = c.read(ctx, ids)
+	})
+	if c.err != nil || c.got == nil {
+		return nil, c.err
+	}
+	n := c.got[id]
+	return &n, nil
 }
 
 // of is what the item id of the page has on disk; the page is read once,
@@ -199,11 +234,40 @@ func (r *itemResolver) HasOriginal(ctx context.Context) (*bool, error) {
 // onDisk is what the item has on disk, read with its page; an item made
 // without one reads it on its own.
 func (r *itemResolver) onDisk(ctx context.Context) (store.ItemSizes, error) {
-	p := r.sizes
-	if p == nil {
-		p = pageOf(r.s, r.m.ID)
+	return r.page().of(ctx, r.m.ID)
+}
+
+// page is the page the item came in; a page of one for an item made without.
+func (r *itemResolver) page() *itemSizes {
+	if r.sizes == nil {
+		return pageOf(r.s, r.m.ID)
 	}
-	return p.of(ctx, r.m.ID)
+	return r.sizes
+}
+
+// ---- how many it has, counted with its page ----
+
+// EpisodeCount is how many episodes a series or a season has; nil on every
+// other type.
+func (r *itemResolver) EpisodeCount(ctx context.Context) (*int32, error) {
+	switch strings.ToLower(r.m.Type) {
+	case "series", "season":
+		p := r.page()
+		return p.episodes.of(ctx, p.ids, r.m.ID)
+	}
+	return nil, nil
+}
+
+// TrackCount is how many tracks Tracks lists of the title; nil on a series, a
+// season and an album, which have no file of their own, and on a catalog
+// without migration 037.
+func (r *itemResolver) TrackCount(ctx context.Context) (*int32, error) {
+	switch strings.ToLower(r.m.Type) {
+	case "series", "season", "album":
+		return nil, nil
+	}
+	p := r.page()
+	return p.tracks.of(ctx, p.ids, r.m.ID)
 }
 
 // ---- relations ----
