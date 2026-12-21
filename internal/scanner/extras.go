@@ -110,9 +110,13 @@ type walkState struct {
 	// met, linked once it is through.
 	covers, coversSaid bool
 	covering           []covering
+	// libraries are the kinds of library whose first the walk asked for.
+	libraries map[string]bool
 }
 
-func newWalkState(on bool) *walkState { return &walkState{on: on, videos: map[string][]string{}} }
+func newWalkState(on bool) *walkState {
+	return &walkState{on: on, videos: map[string][]string{}, libraries: map[string]bool{}}
+}
 
 // stems are the stems of the video files directly in dir.
 func (w *walkState) stems(dir string) []string {

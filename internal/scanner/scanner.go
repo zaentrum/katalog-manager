@@ -391,6 +391,7 @@ func (s *Scanner) processFile(ctx context.Context, root, path string, d fs.DirEn
 	}
 
 	typ := classify(rel, isVideo, isAudio)
+	s.firstLibrary(ctx, xs, typ)
 	title := extractTitle(name, typ)
 	year := extractYear(name)
 	var seasonNumber, episodeNumber *int32
@@ -495,6 +496,24 @@ func (s *Scanner) processFile(ctx context.Context, root, path string, d fs.DirEn
 	}
 	if isVideo {
 		s.scanSidecars(ctx, pool, path, itemID)
+	}
+}
+
+// firstLibrary has the catalog make the first library of the kind a file of
+// the type typ belongs to when the walk meets the first such file and no
+// library of the kind has the default folder, the scan root
+// (store.FirstLibrary): also of a file that makes no title, as one the
+// catalog knows. A title made is put into it by the catalog itself. It is
+// best-effort, asked once of a kind in a walk: without migration 061 the
+// titles are taken in as before.
+func (s *Scanner) firstLibrary(ctx context.Context, xs *walkState, typ string) {
+	kind := store.LibraryKind(typ)
+	if kind == "" || xs.libraries[kind] {
+		return
+	}
+	xs.libraries[kind] = true
+	if _, err := s.st.FirstLibrary(ctx, kind); err != nil {
+		log.Printf("scanner: the first library of %s could not be found or made: %v", kind, err)
 	}
 }
 
