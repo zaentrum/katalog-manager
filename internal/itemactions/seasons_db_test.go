@@ -95,3 +95,20 @@ func TestPackagingASeriesReachesTheEpisodesUnderItsSeasons(t *testing.T) {
 		t.Errorf("package the series again: %+v, %v", res, err)
 	}
 }
+
+// Validating a series checks every episode of it once, under it or under a
+// season of it.
+func TestValidatingASeriesChecksTheEpisodesUnderItsSeasons(t *testing.T) {
+	st := storetest.Open(t)
+	bothForms(t, st, "seasonal", "nofile")
+	dir := t.TempDir()
+	for _, id := range []string{"direct", "seasonal", "elsewhere"} {
+		file(t, st, id, dir+"/"+id+".mkv") // none of them is there
+	}
+	svc := New(st, config.Config{PackagesRoot: dir}, processing.New(st.Pool()), nil)
+	res, err := svc.ValidateItem(context.Background(), series)
+	if want := "0 ok, 0 not packaged, 0 stale, 2 source missing, 0 codec mismatch, 0 with findings (of 3 episodes)"; err != nil ||
+		res.Message != want {
+		t.Errorf("validate the series: %q, %v; want %q", res.Message, err, want)
+	}
+}

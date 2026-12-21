@@ -375,8 +375,7 @@ func (s *Service) ValidateItem(ctx context.Context, id string) (graph.ValidateRe
 // no numeric counter fields, so the counts are reproduced in the message string
 // (verbatim Java format) and surfaced per-bucket via Findings[].
 func (s *Service) validateSeries(ctx context.Context, seriesID string) (graph.ValidateResult, error) {
-	rows, err := s.st.Pool().Query(ctx,
-		`SELECT id FROM com_nalet_katalog_items WHERE parent_id = $1 AND type = 'episode'`, seriesID)
+	rows, err := s.st.Pool().Query(ctx, store.EpisodesOfSQL("$1"), seriesID)
 	if err != nil {
 		return graph.ValidateResult{}, err
 	}
