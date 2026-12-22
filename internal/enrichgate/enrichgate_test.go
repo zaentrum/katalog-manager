@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -331,4 +332,36 @@ func TestWithoutAnAnswerNothingIsStarted(t *testing.T) {
 	}
 	k.fail(nil)
 	eventually(t, "a enriched once there is an answer", func() bool { c, _, _ := b.state(); return c == 1 })
+}
+
+// A certificate that cannot be read is said once for each reason, however
+// often the consumer is started.
+func TestAnUnreadableCertificateIsSaidOncePerReason(t *testing.T) {
+	out := capture(t)
+	dir := t.TempDir()
+	put := func(name string) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("not a certificate"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("user.crt")
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		Consume(ctx, (&key{there: true}).has, []string{"127.0.0.1:1"}, dir, "g", []string{"t"}, nil)
+	}()
+	defer func() { cancel(); <-stopped }()
+	const unreadable = "certs present but unreadable"
+	eventually(t, "the log says why", func() bool { return out.count(unreadable) > 0 })
+	aWhile()
+	if n := out.count(unreadable); n != 1 {
+		t.Fatalf("said %d times, want once", n)
+	}
+	put("user.key")
+	eventually(t, "the next reason is said", func() bool { return out.count(unreadable) == 2 })
+	aWhile()
+	if n := out.count(unreadable); n != 2 {
+		t.Errorf("said %d times for two reasons", n)
+	}
 }

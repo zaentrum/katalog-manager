@@ -32,7 +32,18 @@ func Consume(ctx context.Context, hasKey Key, brokers []string, certDir, groupID
 		events.Consume(ctx, brokers, certDir, groupID, topics, h) // says so, once
 		return
 	}
+	unreadable := "" // why the certificates could not be read, as said last
 	run(ctx, hasKey, func(ctx context.Context) {
+		// A consumer that cannot read them returns, and is started again at
+		// every look: what keeps it from starting is said once.
+		if _, err := events.MaybeTLS(certDir); err != nil {
+			if why := err.Error(); why != unreadable {
+				log.Printf("catalog events consumer(%s): certs present but unreadable in %s (%v); not started until they can be read", groupID, certDir, err)
+				unreadable = why
+			}
+			return
+		}
+		unreadable = ""
 		events.Consume(ctx, brokers, certDir, groupID, topics, held(hasKey, h))
 	})
 }
