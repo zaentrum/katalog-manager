@@ -410,6 +410,29 @@ func TestLC8AFolderEmptiedByItsDiskMarksNothing(t *testing.T) {
 	}
 }
 
+// A scan of reported paths asks the disk for no other file: with a great library
+// each file that arrives would have all of it looked at.
+func TestLC8AScanOfReportedPathsAsksForNoOther(t *testing.T) {
+	f, dir := watchedFilms(t, sintel, bunny, steel)
+	d := watchOf(t, f.s)
+	begun(t, d)
+	d.drop()
+	for _, n := range []string{sintel, bunny} {
+		if err := os.RemoveAll(filepath.Join(dir, filepath.Dir(n))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	job, _, err := f.st.StartScanOn(context.Background(), f.st.Pool(), "films", store.ScanOfChanges, model.ScanByWatch, f.s.runner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.s.run(job, &scan{library: "films", by: model.ScanByWatch, paths: []string{filepath.Join(dir, filepath.Dir(bunny))}})
+	allEnd(t, f.st)
+	if missing(t, f.st, dir) != bunny {
+		t.Errorf("missing: %q", missing(t, f.st, dir))
+	}
+}
+
 // One of two instances watches. When it is gone the other does, and reads the
 // library in full, as nobody listened between; not at once, when that was only
 // just done.
