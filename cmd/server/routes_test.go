@@ -427,7 +427,8 @@ func fingerprint(t *testing.T, st *store.Store) string {
 	var b strings.Builder
 	for _, table := range []string{"com_nalet_katalog_items", "com_nalet_katalog_itemgenres", "com_nalet_katalog_itemtags",
 		"com_nalet_katalog_genres", "com_nalet_katalog_settings", "com_nalet_katalog_scanjobs",
-		"com_nalet_katalog_itemprocessingsteps", "com_nalet_katalog_itemtracklanguages", "com_nalet_katalog_itemextras"} {
+		"com_nalet_katalog_itemprocessingsteps", "com_nalet_katalog_itemtracklanguages", "com_nalet_katalog_itemextras",
+		"com_nalet_katalog_libraries", "com_nalet_katalog_libraryfolders"} {
 		var rows string
 		if err := st.Pool().QueryRow(context.Background(),
 			`SELECT coalesce(string_agg(x::text, '|' ORDER BY x::text), '') FROM `+table+` x`).Scan(&rows); err != nil {
@@ -536,6 +537,20 @@ var operations = []struct{ doc, calls string }{
 	{`mutation { holdOriginal(id: "m1", hold: true) { hold versions { id } } }`, ""},
 	{`{ supersededOriginals(held: true, first: 10) { itemId title source { id hold holdLosses decision } } }`, ""},
 	{`mutation { decideSupersededOriginal(sourceId: "s-held", decision: KEEP) { itemId source { decision } } }`, ""},
+	{`{ libraries { id name folders { name titles } } }`, ""},
+	{`{ library(id: "movies") { id kind isFirst titles } }`, ""},
+	{`mutation { createLibrary(name: "Kids", kind: SHOWS) { id } }`, ""},
+	{`mutation { updateLibrary(id: "movies", scanMode: MANUAL) { id scanMode } }`, ""},
+	{`mutation { moveTitles(itemIds: ["m1"], library: "movies") }`, ""},
+	{`mutation { deleteLibrary(id: "spare") }`, ""},
+}
+
+// anew makes again, before each caller of an operation, what it makes or
+// deletes only once.
+var anew = map[string]string{
+	"createLibrary": `DELETE FROM com_nalet_katalog_libraries WHERE id = 'kids'`,
+	"deleteLibrary": `INSERT INTO com_nalet_katalog_libraries (id, name, kind) VALUES ('spare', 'Spare', 'shows')
+		ON CONFLICT (id) DO UPDATE SET deletedat = NULL`,
 }
 
 var rootField = regexp.MustCompile(`^(?:mutation )?\{ (\w+)`)
@@ -635,6 +650,9 @@ func TestEveryOperationIsForWhomItIsFor(t *testing.T) {
 			callers = append(callers, struct{ name, token string }{"the service account", service})
 		}
 		for _, c := range callers {
+			if sql := anew[rootField.FindStringSubmatch(op.doc)[1]]; sql != "" {
+				storetest.Exec(t, in.st, sql)
+			}
 			code, a := in.gql(t, "/api/manage/query", c.token, op.doc)
 			if code != http.StatusOK || len(a.Errors) > 0 || len(a.Data) == 0 || string(a.Data) == "null" {
 				t.Errorf("%s: %s: %d %s %v, want it done", c.name, op.doc, code, a.Data, a.Errors)

@@ -62,6 +62,28 @@ type itemSizes struct {
 	err  error
 
 	episodes, tracks pageCounts
+
+	// the libraries of the page's titles, read once (libraryOf)
+	librariesOnce sync.Once
+	libraries     map[string]store.TitleLibrary
+	librariesErr  error
+}
+
+// libraryOf is the library of the item id of the page, and whether it has
+// one; the page's are read once, from s. A read that panics is the page's
+// error.
+func (p *itemSizes) libraryOf(ctx context.Context, s *store.Store, id string) (store.TitleLibrary, bool, error) {
+	p.librariesOnce.Do(func() {
+		defer func() {
+			if v := recover(); v != nil {
+				log.Printf("graph: reading the libraries of a page of %d items panicked: %v\n%s", len(p.ids), v, debug.Stack())
+				p.libraries, p.librariesErr = nil, fmt.Errorf("the libraries of the page could not be read: %v", v)
+			}
+		}()
+		p.libraries, p.librariesErr = s.LibrariesOf(ctx, p.ids)
+	})
+	l, ok := p.libraries[id]
+	return l, ok, p.librariesErr
 }
 
 // pageOf is the page of the items ids, read from s.

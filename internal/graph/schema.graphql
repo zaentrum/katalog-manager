@@ -84,6 +84,10 @@ type Item {
   # what the library holds of it (see ItemLibrary); null on a catalog older
   # than migration 040.
   library: ItemLibrary
+  # the library it belongs to (see Library); null for an item that is no
+  # movie, series, season or episode, and on a catalog older than migration
+  # 061.
+  inLibrary: InLibrary
   # One file of several episodes (a double-length finale, named S05E15-E16)
   # belongs to the first of them, its holder: its source, versions, package,
   # pipeline run and retire are the holder's. coveredBy is the episode whose
@@ -2137,4 +2141,95 @@ extend type Query {
   # How far the closed captions are, and the backfill; an error on a catalog
   # older than migration 058.
   captionReads: CaptionReadProgress!
+}
+
+# ---------------------------------------------------------------------------
+# Libraries (migration 061): the named parts of the catalog, movies or shows,
+# with their folders. A movie belongs to a movies library; a series, its
+# seasons and its episodes to one shows library. No operation on a library
+# deletes a title or a file. A refusal is a GraphQL error whose
+# extensions.code is named at each operation.
+# ---------------------------------------------------------------------------
+
+enum LibraryKind {
+  MOVIES
+  SHOWS
+}
+
+# When a library is scanned: as its files change, on a schedule, or only when
+# someone starts a scan.
+enum ScanMode {
+  WATCH
+  SCHEDULE
+  MANUAL
+}
+
+# A library. Its id is what a token names: it is given when the library is
+# made, never changes, and is never given again. isFirst: it has the default
+# folder, so the default folder's titles of its kind go into it. titles: its
+# movies, or its series.
+type Library {
+  id: ID!
+  name: String!
+  kind: LibraryKind!
+  folders: [LibraryFolder!]!
+  titles: Int!
+  scanMode: ScanMode!
+  # minutes, used with SCHEDULE
+  scanInterval: Int!
+  isFirst: Boolean!
+}
+
+# A folder of a library. name is the folder as the catalog writes it,
+# media:/media. The default folder is the one the service scans of itself,
+# which its configuration names; volume is null for one that lies outside the
+# media volume, and path is then its whole path. titles: the library's movies
+# and series with a file in it. reachable: what the last scan found, null
+# before one said.
+type LibraryFolder {
+  id: ID!
+  name: String!
+  volume: String
+  path: String!
+  isDefault: Boolean!
+  titles: Int!
+  reachable: Boolean
+}
+
+# A title's library.
+type InLibrary {
+  id: ID!
+  name: String!
+}
+
+extend type Query {
+  # every library, by name; none on a catalog older than migration 061
+  libraries: [Library!]!
+  library(id: ID!): Library
+}
+
+extend type Mutation {
+  # Makes a library, without a folder. Without id it is made of the name
+  # ("Kids movies" gives kids-movies, with a number added when that is
+  # taken); without scanMode it is WATCH, without scanInterval 60 minutes.
+  # Refused: LIBRARY_NAME, LIBRARY_NAME_TAKEN, LIBRARY_ID, LIBRARY_ID_TAKEN,
+  # LIBRARY_LIMIT (50), SCAN_INTERVAL (1 minute to 7 days).
+  createLibrary(name: String!, kind: LibraryKind!, id: ID, scanMode: ScanMode, scanInterval: Int): Library!
+  # Changes what it is given of a library's name, scan mode and interval.
+  # Refused: NOT_FOUND, LIBRARY_NAME, LIBRARY_NAME_TAKEN, SCAN_INTERVAL.
+  updateLibrary(id: ID!, name: String, scanMode: ScanMode, scanInterval: Int): Library!
+  # Deletes a library that is empty, or with moveTitlesTo, a library of its
+  # kind that its titles move to, all or nothing. It frees the library's
+  # folders and deletes no title and no file. The catalog never gives its id
+  # again. A first library may be deleted too: the catalog makes another when
+  # it meets a file or a title of its kind that has no library.
+  # Refused: NOT_FOUND, LIBRARY_NOT_EMPTY, LIBRARY_KIND.
+  deleteLibrary(id: ID!, moveTitlesTo: ID): Boolean!
+  # Moves movies and series, 500 at most, into a library of their kind, a
+  # series with its seasons and episodes, all or nothing. No file moves.
+  # Answers how many movies and series moved; one that is there already is
+  # not counted.
+  # Refused: NOT_FOUND, LIBRARY_KIND, TITLE_NOT_MOVABLE (a season or an
+  # episode), TOO_MANY.
+  moveTitles(itemIds: [ID!]!, library: ID!): Int!
 }

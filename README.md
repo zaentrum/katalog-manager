@@ -526,6 +526,13 @@ the base schema in the order of their numbers, and each is idempotent:
   transaction. Nothing else of a title changes. The catalog is read
   meanwhile; what writes a title waits. Applied at startup after 061 under
   the same lock when a title has no library.
+- `063_library_moves.sql` holds the rules of a title moved between libraries,
+  for every writer: a library there is not is refused, and so is a move into
+  one of the other kind; a series or a season that changes its library takes
+  its seasons and episodes with it, and none of them leaves it alone; two
+  libraries of one kind never both have the default folder. It writes nothing
+  of a title. Applied at startup after 062 under the same lock when any of it
+  is missing; without it no operation changes a library.
 
 ## Track languages
 
@@ -2637,8 +2644,15 @@ episodes to one of the kind `shows`; an item of another type to none.
   scan walks no other. A folder that is or holds the default folder says
   nothing. A file the catalog knows keeps its kind, its series and its
   library.
-- Nothing scans by a library's scan mode yet, and no operation changes a
-  library.
+- **The operations** are an admin's: `libraries`, `library`, `createLibrary`,
+  `updateLibrary`, `deleteLibrary`, `moveTitles` and `Item.inLibrary` (the
+  schema says what each refuses). None of them deletes a title or a file. A
+  library is deleted only empty, or with `moveTitlesTo`, a library of its kind
+  that its titles move to, all or nothing; its id is never given again. The
+  last library of a kind may go once it is empty, and the catalog makes
+  another as above when it needs one. A change is logged with who made it.
+- Nothing scans by a library's scan mode yet, and no operation adds a folder
+  to a library.
 
 ## One file, several episodes
 
