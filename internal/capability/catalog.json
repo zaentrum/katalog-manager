@@ -532,6 +532,7 @@
       "method": "POST",
       "path": "/query",
       "role": "admin",
+      "needsOption": true,
       "body": {
         "query": "mutation Identify($id: ID!, $title: String, $tmdbId: Int) { identify(id: $id, title: $title, tmdbId: $tmdbId) { status message } }",
         "variables": {
@@ -614,6 +615,7 @@
       "method": "POST",
       "path": "/query",
       "role": "admin",
+      "needsOption": true,
       "body": {
         "query": "mutation UpdateItem($id: ID!, $input: ItemInput!) { updateItem(id: $id, input: $input) { id } }",
         "variables": {

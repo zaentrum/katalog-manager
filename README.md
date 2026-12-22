@@ -165,6 +165,10 @@ library their plan showed, so a library changed since is not touched
 library or folder it says so and `stop` ends the command; a `zae` that does not
 know `stop` makes the call, and the service refuses it.
 
+`edit` and `match` say `needsOption`: without one `edit` would only lock the
+title's fields, and `match` would drop its match and search again, so a `zae`
+that knows the word refuses the line before it asks or sends anything.
+
 The words `zae` prints are the descriptor's. A test runs every operation
 against the schema as wired, so a change of the schema that a command relies
 on fails it.
