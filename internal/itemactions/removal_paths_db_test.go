@@ -335,13 +335,14 @@ func TestAPathThatLeadsOutOfItsRootDeletesNothing(t *testing.T) {
 	inStore := filepath.Join(r.svc.cfg.PackagesRoot, "old.mkv")
 	librarytest.Write(t, inStore, []byte("x"))
 	link(t, r.svc.cfg.PackagesRoot, filepath.Join(r.root(), "store"))
-	if gone, said := r.svc.dropOldFile(ctx, filepath.Join(r.root(), "store", "old.mkv"), r.original[rmDirect], true, nil); gone || !there(inStore) {
+	if gone, said := r.svc.dropOldFile(ctx, r.st.Pool(), source{path: filepath.Join(r.root(), "store", "old.mkv")},
+		r.original[rmDirect], true, nil); gone || !there(inStore) {
 		t.Errorf("dropOldFile into the package store: %v, %q; the file is there: %v", gone, said, there(inStore))
 	}
 	link(t, disk, filepath.Join(r.root(), "Disk2"))
 	librarytest.Write(t, filepath.Join(disk, "old.mkv"), []byte("x"))
 	old := filepath.Join(r.root(), "Disk2", "old.mkv")
-	if gone, said := r.svc.dropOldFile(ctx, old, r.original[rmDirect], true, nil); gone || !there(old) || !strings.Contains(said, "leads out of") {
+	if gone, said := r.svc.dropOldFile(ctx, r.st.Pool(), source{path: old}, r.original[rmDirect], true, nil); gone || !there(old) || !strings.Contains(said, "leads out of") {
 		t.Errorf("dropOldFile: %v, %q; the file is there: %v", gone, said, there(old))
 	}
 }

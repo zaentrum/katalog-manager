@@ -19,7 +19,6 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/graph"
 	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/scanner"
-	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
 // Reencoder encodes a title again with the pipeline's current settings, as
@@ -519,9 +518,9 @@ func (s *Service) replaceSource(ctx, asked context.Context, in graph.ReplaceSour
 
 	var said string
 	if v2 {
-		said = s.keptOld(ctx, src, old, arrival, res.OldFileSuperseded)
+		said = s.keptOld(ctx, conn, src, old, arrival, res.OldFileSuperseded)
 	} else {
-		res.OldFileDeleted, said = s.dropOldFile(ctx, src.path, arrival, in.DeleteOldFile, added)
+		res.OldFileDeleted, said = s.dropOldFile(ctx, conn, src, arrival, in.DeleteOldFile, added)
 	}
 	// The files are where they go: the name is let go before the re-encode,
 	// which a scan or an ingest of it does not wait for.
@@ -1144,11 +1143,14 @@ func forgetTheOldFile(ctx context.Context, tx pgx.Tx, itemID string) error {
 // when asked, with the legacy layout: as RemoveItem deletes a title's files,
 // only under the media root or in an added folder of a library (added; its root
 // guard), with the links of its folders followed too, and never under the
-// package store, and only one nothing of the catalog is any more (no asset row,
-// no live extra) and the new file does not lead to (a link to it); the folders
-// it leaves empty go, up to the root or a library's folder. It says what became
-// of the file, also when it was not asked to go.
-func (s *Service) dropOldFile(ctx context.Context, old, cur string, asked bool, added []string) (bool, string) {
+// package store, and only one that nothing of the catalog reaches any more by
+// any path (no title's file, no live extra, no original of another title's) and
+// the new file does not lead to (a link to it), as far as it can be told
+// (deleteUnheld); the folders it leaves empty go, up to the root or a library's
+// folder. It says what became of the file, also when it was not asked to go. It
+// asks the catalog on q, the replace's own connection, as keptOld does.
+func (s *Service) dropOldFile(ctx context.Context, q beginner, src source, cur string, asked bool, added []string) (bool, string) {
+	old := src.path
 	if old == "" {
 		return false, "the title had no file"
 	}
@@ -1171,9 +1173,15 @@ func (s *Service) dropOldFile(ctx context.Context, old, cur string, asked bool, 
 	case underRoot(s.cfg.PackagesRoot, old):
 		return false, "the old file is kept: it is under the package store"
 	}
-	if why, err := s.stillHeld(ctx, old); err != nil {
-		return false, "the old file is kept: whether the catalog holds it still could not be read: " + err.Error()
-	} else if why != "" {
+	tables, err := tablesOfFiles(ctx, q)
+	if err != nil {
+		return false, "the old file is kept: " + unreadCatalog(err)
+	}
+	files, err := catalogFiles(ctx, q, tables, src)
+	if err != nil {
+		return false, "the old file is kept: " + unreadCatalog(err)
+	}
+	if why := heldAsWritten(files, old); why != "" {
 		return false, "the old file is kept: " + why
 	}
 	if a, err := filepath.EvalSymlinks(cur); err == nil {
@@ -1201,11 +1209,13 @@ func (s *Service) dropOldFile(ctx context.Context, old, cur string, asked bool, 
 	case fi.IsDir():
 		return false, "the old file is kept: it is a folder"
 	}
-	if err := os.Remove(at.real); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return false, "the old file was gone already"
-		}
+	switch why, err := s.deleteUnheld(ctx, q, src, at.real, fi, cur, files, tables, added); {
+	case errors.Is(err, os.ErrNotExist):
+		return false, "the old file was gone already"
+	case err != nil:
 		return false, "the old file could not be deleted: " + err.Error()
+	case why != "":
+		return false, "the old file is kept: " + why
 	}
 	pruneAbove(at, added)
 	return true, "the old file is deleted"
@@ -1216,8 +1226,10 @@ func (s *Service) dropOldFile(ctx context.Context, old, cur string, asked bool, 
 // records a note of it in the title's folder: superseded, retired by the
 // retire job once a version of the title made without it is complete and
 // verified — unless the title holds its originals —, or a source of the title
-// still, as it was.
-func (s *Service) keptOld(ctx context.Context, src source, old *library.Source, cur string, superseded bool) string {
+// still, as it was. It reads the catalog on q, the replace's own connection:
+// who waits for the lock on the file's name may hold all the pool's others.
+func (s *Service) keptOld(ctx context.Context, q library.Querier, src source, old *library.Source, cur string,
+	superseded bool) string {
 	var said string
 	switch {
 	case src.path == "":
@@ -1231,14 +1243,14 @@ func (s *Service) keptOld(ctx context.Context, src source, old *library.Source, 
 			"and what keeps it is said in the retire job's report, in the title's library sources (supersededHold) and when " +
 			"this replace is asked about again by its key (replaceSourceDone)"
 		var held bool
-		if err := s.st.Pool().QueryRow(ctx, `SELECT retirehold FROM com_nalet_katalog_items WHERE id = $1`, src.itemID).
+		if err := q.QueryRow(ctx, `SELECT retirehold FROM com_nalet_katalog_items WHERE id = $1`, src.itemID).
 			Scan(&held); err == nil && held {
 			said += ", and not while the title holds its originals (holdOriginal)"
 		}
 	default:
 		said = "the old file stays where it lies, a source of the title as it was"
 	}
-	pl, err := library.PlaceOf(ctx, s.st.Pool(), src.itemID)
+	pl, err := library.PlaceOf(ctx, q, src.itemID)
 	if err != nil {
 		return said
 	}
@@ -1316,30 +1328,6 @@ func errNote(err error) string {
 		return ""
 	}
 	return ": " + err.Error()
-}
-
-// stillHeld says what of the catalog the file at path is still, "" when
-// nothing is: an asset row's file, or a live extra's.
-func (s *Service) stillHeld(ctx context.Context, path string) (string, error) {
-	var item string
-	err := s.st.Pool().QueryRow(ctx, `SELECT item_id FROM com_nalet_katalog_playbackassets WHERE path = $1
-		ORDER BY item_id LIMIT 1`, path).Scan(&item)
-	switch {
-	case err == nil:
-		return "it is a file of item " + item + " still", nil
-	case !errors.Is(err, pgx.ErrNoRows):
-		return "", err
-	}
-	x, err := s.st.ExtraAt(ctx, path)
-	switch {
-	case errors.Is(err, store.ErrNoExtras):
-		return "", nil
-	case err != nil:
-		return "", err
-	case x != nil:
-		return "it is extra " + x.ID + " of item " + x.ItemID, nil
-	}
-	return "", nil
 }
 
 // encodeAgain encodes the title again from its new file, as reencodeItem

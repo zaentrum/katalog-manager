@@ -759,9 +759,14 @@ mutation {
 - **`deleteOldFile`** (false when omitted), with the legacy layout, deletes
   the old file once the title has the new one: only under the media root or in
   a folder added to a library, and never under the package store, only when no
-  title's file or extra is it any more and the new file does not lead to it;
-  the folders it leaves empty go. An old file kept there is taken in as a
-  title of its own by the next scan: move it away, or delete it.
+  title's file or extra is it any more, by its own path or by another that
+  leads to it (a linked folder, a link of another name), and the new file does
+  not lead to it; the folders it leaves empty go. A second name of its own (a
+  hard link) that another title has stays. Where it cannot be told of a file
+  of the catalog (links in a circle, a folder that may not be read, a disk
+  that is not mounted), or the catalog does not answer, the old file stays,
+  and the answer names what is in the way. An old file kept there is taken in
+  as a title of its own by the next scan: move it away, or delete it.
 - **With the library's v2 layout a replace deletes no file.** The old
   original asked to go is **superseded** (`oldFileSuperseded`, migration
   056): it stays where it lies — in the arrivals, or in its version's folder

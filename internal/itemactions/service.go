@@ -63,6 +63,9 @@ type Service struct {
 	// pathLockWait is how long ReplaceSource waits for the lock on the name
 	// its file takes (pathLockWait when 0).
 	pathLockWait time.Duration
+	// oldFileWait is how long the deletion of a replaced title's old file
+	// waits for who writes the catalog's files (oldFileWait when 0).
+	oldFileWait time.Duration
 	// removed is what its removals left behind (leftBehind).
 	removed leftBehind
 }

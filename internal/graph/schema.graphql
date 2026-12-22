@@ -1456,8 +1456,9 @@ type Mutation {
   # overwritten where it lies is not read again.
   # deleteOldFile: true deletes the old file once the title has the new one,
   # when it is under the media root or in a library's folder, outside the
-  # package store, and no title's file or extra is it any more; one kept there
-  # is taken in as a title of its own by the next scan, unless it is moved out
+  # package store, and no title's file or extra is it any more, by whatever
+  # path (where that cannot be told it stays, and message says why); one kept
+  # there is taken in as a title of its own by the next scan, unless it is moved out
   # or deleted. With the library's v2 layout a replace deletes no file: the old
   # original asked to go is superseded (oldFileSuperseded), kept where it
   # lies, the title's old original to a scan, until a version of the title
