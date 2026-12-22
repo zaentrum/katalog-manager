@@ -572,8 +572,10 @@ the base schema in the order of their numbers, and each is idempotent:
   folder is taken out of its library, or null, not known, which is not the
   default folder. It adds a column that may be null and has no default, so it
   writes no row and holds its lock for an instant, whatever the catalog holds.
-  Applied at startup under the same lock when it is missing. The originals from
-  before it get their folder from the service, in the background after each
+  Applied at startup under the same lock when it is missing, waiting for the
+  table 3 seconds at a time, six times at most, so that no reader waits longer
+  behind it; still in use then, the next start tries. The originals from before
+  it get their folder from the service, in the background after each
   start, 1000 at a time, where their row still says for certain where they lay;
   one whose record took its place from the row stays not known. Without it an
   episode whose original is in the library is told by its library alone.
@@ -2715,7 +2717,9 @@ link, at the root and at a library's folder. A folder (`NFS_ROOT`,
 or empty while the catalog has files in it that would be deleted counts as not
 mounted: nothing is removed (`FOLDER_NOT_THERE`), unless the removal is asked to
 leave those files alone, or a removal left the folder empty since the service
-started. Another folder a disk is mounted on is not known. A worker's report of
+started. So does a library's added folder on a volume that is not mounted, for a
+file in no other folder whose path holds the folder's own. Another folder a disk
+is mounted on is not known. A worker's report of
 a title that is gone is answered 404.
 
 With the `v2` layout a removal that keeps the files puts an original back where
@@ -2805,9 +2809,15 @@ episodes to one of the kind `shows`; an item of another type to none.
   is, with the legacy layout: a file handed over (`POST /api/ingest`, whose
   title is that library's, and is refused when it is of the other kind), a
   title's new file (`replaceSource`), an extra's file (`addExtra`), and the
-  files a removal deletes. A file in no library's folder stays when its title
-  is removed, and the removal says so. With the v2 layout these stay held to
-  the arrivals.
+  files a removal deletes. A file handed over by a path through a link is of
+  the library whose folder holds it, not of the one the path reads as. A file
+  in no library's folder stays when its title is removed, and the removal says
+  so; while a library has a folder on a volume that is not mounted, a title
+  whose file may lie there is not removed with its files (`FOLDER_NOT_THERE`).
+  With the v2 layout these stay held to the arrivals.
+- **Names in a library's folder**: its own name makes nothing in it an extra
+  (a library may lie in a folder `Interviews`), and a folder in it whose name
+  begins with a dot is passed over, as a volume's trash is.
 - **An original keeps its folder** (migration 065) once it is in the library's
   record, where nothing else says where it came from.
 - **The operations** are an admin's: `libraries`, `library`, `createLibrary`,
