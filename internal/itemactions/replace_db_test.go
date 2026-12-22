@@ -92,6 +92,8 @@ func newReplacing(t *testing.T) *replacing {
 	pkg := filepath.Join(cfg.PackagesRoot, "movies", bunny[:2], bunny)
 	storetest.AddItem(t, st, bunny, "movie", "Big Buck Bunny", "")
 	storetest.AddFacets(t, st, bunny)
+	// a file that is gone from the fixture's folder: /media may be an empty one here
+	storetest.Exec(t, st, `UPDATE com_nalet_katalog_playbackassets SET path = $1::varchar || path WHERE path = '/media/' || $2::varchar`, dir, bunny)
 	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_playbackassets (id, item_id, path, codec, resolution, bitratekbps,
 		sizebytes, hash, isprimary, kind, audiocodec, audiolanguage, audiochannels, audiobitratekbps, audiotrackcount,
 		subtitletrackcount, durationms) VALUES
