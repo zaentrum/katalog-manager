@@ -3691,7 +3691,8 @@ It reads only while there is a TMDB key, `TMDB_API_KEY` or the setting
 `tmdb.api_key`, looked for every 15 seconds, so a key saved or cleared needs
 no restart. Without one the events wait on the bus, as long as the topic keeps
 them; a title whose event expired is not enriched by itself. An event is
-committed once it is handled.
+committed once it is handled. The event of a scan or an ingest leaves a title
+whose `tmdb` step is done as it is, and sends it on.
 `AUTH_DISABLED=true` turns off auth for local dev: every caller may then do
 anything. It is the only way to: without an issuer, and without
 `AUTH_DISABLED=true`, the server refuses to start.

@@ -487,38 +487,7 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store) (*service, er
 		if cfg.CatalogEventsEnabled {
 			go enrichgate.Consume(ctx, enricher.HasKey, events.SplitBrokers(cfg.KafkaBrokers), cfg.KafkaCertDir,
 				cfg.KafkaEnricherGroup, []string{events.TopicDiscovered},
-				func(ctx context.Context, _ string, ev events.ItemEvent) error {
-					status, _, err := enricher.EnrichOne(ctx, ev.ItemID)
-					if err != nil {
-						return err
-					}
-					// done|not_found both mean "enrichment finished, proceed to analyze".
-					// failed|skipped do not advance the pipeline. A series parent is
-					// metadata-only (no primary playback asset) — it enriches but must
-					// NOT enter analyze/transcode/package, so gate on a playable file.
-					// So is an episode another's file covers (that one's run is
-					// its), and a title whose file is a disc image runs nothing of
-					// it: its steps fail, saying why.
-					switch status {
-					case "done", "not_found":
-						// With the library's v2 layout the item's identity is
-						// settled now: its record is written before the
-						// pipeline goes on (a series' too, before its first
-						// episode's).
-						recordItem(ctx, st, cfg, ev.ItemID)
-						if discImage(ctx, st, steps, ev.ItemID) {
-							return nil
-						}
-						if hasPrimaryAsset(ctx, st, ev.ItemID) {
-							out := events.NewItemEvent(ev.ItemID)
-							out.Type = ev.Type
-							out.Step = "analyze"
-							out.Status = status
-							eventProducer.EmitItem(ctx, events.TopicEnriched, out)
-						}
-					}
-					return nil
-				})
+				onDiscovered(st, cfg, steps, enricher, eventProducer))
 		}
 		// The live catalog stream's Kafka tail (broker).
 		if cfg.CatalogEventsEnabled {

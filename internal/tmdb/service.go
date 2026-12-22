@@ -8,6 +8,7 @@ package tmdb
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"regexp"
 	"strconv"
@@ -46,6 +47,11 @@ type Service struct {
 	steps  *processing.Steps
 	ch     *chaptersdb.Client
 	lookup SettingLookup
+	// settings reads a setting and says when it could not be read, which
+	// lookup does not (HasKey); nil: there are none.
+	settings interface {
+		GetSettingByKey(context.Context, string) (*model.Setting, error)
+	}
 	tmdb   *client
 	fanart *fanartClient // artwork-only fallback for poster/backdrop TMDB is missing
 	omdb   *omdbClient   // metadata fallback (description/rating/poster + title-match)
@@ -98,6 +104,11 @@ func New(st storePool, cfg config.Config, steps *processing.Steps, ch *chaptersd
 	}); ok {
 		s.ratingsCheck = rc.ItemRatingsReady
 	}
+	if sr, ok := st.(interface {
+		GetSettingByKey(context.Context, string) (*model.Setting, error)
+	}); ok {
+		s.settings = sr
+	}
 	roles := cfg.CreditRoles
 	if len(roles) == 0 {
 		roles = model.CreditRoles
@@ -134,10 +145,6 @@ func (s *Service) keyFor(settingKey, fallback string) func() string {
 	}
 }
 
-// HasKey reports whether a lookup has a TMDB key now: the setting
-// tmdb.api_key, else the environment's or the bundled one.
-func (s *Service) HasKey() bool { return s.tmdb.enabled() }
-
 // Enrichment is now event-driven: the scanner emits stube.catalog.item.discovered
 // on each new item and the discovered-consumer (wired in main) calls EnrichOne
 // then emits stube.catalog.item.enriched. The old 60s RunPoller ticker is gone —
@@ -159,8 +166,11 @@ var titleYearRE = regexp.MustCompile(`\((19\d{2}|20\d{2})\)`)
 // (still a non-error return); a disabled client maps to 'skipped'. Returns
 // (status, message, nil) — the error channel is only for unexpected DB faults.
 func (s *Service) EnrichOne(ctx context.Context, id string) (string, string, error) {
-	typ, title, year, ok := s.loadItem(ctx, id)
-	if !ok {
+	typ, title, year, found, err := s.loadItem(ctx, id)
+	if err != nil {
+		return "", "", err
+	}
+	if !found {
 		return statusFailed, "item not found", nil
 	}
 	status, msg := s.enrichRow(ctx, id, typ, title, year)
@@ -178,8 +188,11 @@ func (s *Service) EnrichOne(ctx context.Context, id string) (string, string, err
 // rematch), also when the match is the one it had. One that finds no match
 // changes none of them.
 func (s *Service) IdentifyOne(ctx context.Context, id, titleOverride string, tmdbID *int64) (string, string, error) {
-	typ, title, year, ok := s.loadItem(ctx, id)
-	if !ok {
+	typ, title, year, found, err := s.loadItem(ctx, id)
+	if err != nil {
+		return "", "", err
+	}
+	if !found {
 		return statusFailed, "item not found", nil
 	}
 	if strings.TrimSpace(titleOverride) != "" {
@@ -337,14 +350,18 @@ func (s *Service) RetryNotFound(ctx context.Context, typ string) (int32, error) 
 
 // ===================== enrichment core =====================
 
-func (s *Service) loadItem(ctx context.Context, id string) (typ, title string, year *int, ok bool) {
-	err := s.pool.QueryRow(ctx,
+// loadItem reads the item id; found false without an error says there is none.
+func (s *Service) loadItem(ctx context.Context, id string) (typ, title string, year *int, found bool, err error) {
+	err = s.pool.QueryRow(ctx,
 		`SELECT type, title, year FROM com_nalet_katalog_items WHERE id = $1`, id).
 		Scan(&typ, &title, &year)
-	if err != nil {
-		return "", "", nil, false
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return "", "", nil, false, nil
+	case err != nil:
+		return "", "", nil, false, fmt.Errorf("read item %s: %w", id, err)
 	}
-	return typ, title, year, true
+	return typ, title, year, true, nil
 }
 
 // enrichRow dispatches by type. Mirrors EnrichmentService.enrichRow including
@@ -364,7 +381,7 @@ func (s *Service) enrich(ctx context.Context, id, typ, title string, year *int, 
 		}
 	}
 	if !s.tmdb.enabled() {
-		return statusSkipped, "TMDB API key not configured"
+		return statusSkipped, noKey
 	}
 	switch typ {
 	case "movie":

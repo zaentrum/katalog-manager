@@ -2,10 +2,12 @@ package enrichgate
 
 import (
 	"context"
+	"errors"
 	"log"
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -87,14 +89,23 @@ func (b *bus) consume(h events.Handler) func(context.Context) {
 	}
 }
 
-// key is a key that comes and goes.
+// key is a key that comes and goes, and whose lookup can fail.
 type key struct {
-	mu    sync.Mutex
-	there bool
+	mu     sync.Mutex
+	there  bool
+	broken error // what a look answers instead, when set
 }
 
 func (k *key) set(there bool) { k.mu.Lock(); defer k.mu.Unlock(); k.there = there }
-func (k *key) has() bool      { k.mu.Lock(); defer k.mu.Unlock(); return k.there }
+func (k *key) fail(err error) { k.mu.Lock(); defer k.mu.Unlock(); k.broken = err }
+func (k *key) has(context.Context) (bool, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.broken != nil {
+		return false, k.broken
+	}
+	return k.there, nil
+}
 
 // logged collects what the log says.
 type logged struct {
@@ -138,14 +149,14 @@ func aWhile() { <-time.After(30 * time.Millisecond) }
 const why = "new titles wait to be enriched"
 
 // start runs the gate over b and returns what it enriched and how to end it.
-func start(t *testing.T, b *bus, k *key, during func(item string)) (enriched func() string, end func()) {
+func start(t *testing.T, b *bus, k *key, during func(ctx context.Context, item string)) (enriched func() string, end func()) {
 	var mu sync.Mutex
 	var seen []string
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
-	h := held(k.has, func(_ context.Context, _ string, ev events.ItemEvent) error {
+	h := held(k.has, func(ctx context.Context, _ string, ev events.ItemEvent) error {
 		if during != nil {
-			during(ev.ItemID)
+			during(ctx, ev.ItemID)
 		}
 		mu.Lock()
 		defer mu.Unlock()
@@ -222,7 +233,7 @@ func TestTheEventInHandWhenTheKeyGoesIsReadAgain(t *testing.T) {
 	capture(t)
 	b, k := &bus{items: []string{"a", "b"}}, &key{there: true}
 	var once sync.Once
-	enriched, _ := start(t, b, k, func(item string) {
+	enriched, _ := start(t, b, k, func(_ context.Context, item string) {
 		if item == "a" {
 			once.Do(func() { k.set(false) })
 		}
@@ -239,7 +250,8 @@ func TestTheEventInHandWhenTheKeyGoesIsReadAgain(t *testing.T) {
 // An event read just as the key goes is not handed on.
 func TestAnEventReadWithoutAKeyIsHeld(t *testing.T) {
 	ran := 0
-	h := held(func() bool { return false }, func(context.Context, string, events.ItemEvent) error { ran++; return nil })
+	none := func(context.Context) (bool, error) { return false, nil }
+	h := held(none, func(context.Context, string, events.ItemEvent) error { ran++; return nil })
 	if err := h(context.Background(), "t", events.ItemEvent{}); err != events.ErrHold || ran != 0 {
 		t.Errorf("%v, the handler ran %d times, want held and not run", err, ran)
 	}
@@ -251,8 +263,72 @@ func TestWithoutBrokersNothingWaits(t *testing.T) {
 	out := capture(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	Consume(ctx, func() bool { return false }, nil, "", "g", []string{"t"}, nil)
+	Consume(ctx, (&key{}).has, nil, "", "g", []string{"t"}, nil)
 	if ctx.Err() != nil || out.count(why) != 0 {
 		t.Errorf("ctx %v, said why %d times", ctx.Err(), out.count(why))
 	}
+}
+
+const noAnswer = "whether there is a TMDB key could not be read"
+
+// A look for the key that gets no answer changes nothing: the consumer
+// running stays, the lookup in hand is not cancelled, and the log says once
+// what it is, not that there is no key. The event is committed only once there
+// is an answer again.
+func TestALookWithoutAnAnswerChangesNothing(t *testing.T) {
+	out := capture(t)
+	b, k := &bus{items: []string{"a"}}, &key{there: true}
+	inHand, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	var cancelled atomic.Bool
+	open := sync.OnceFunc(func() { close(release) })
+	enriched, _ := start(t, b, k, func(ctx context.Context, item string) {
+		if item != "b" {
+			return
+		}
+		once.Do(func() {
+			close(inHand)
+			<-release
+			cancelled.Store(ctx.Err() != nil)
+		})
+	})
+	defer open() // lets the handler go if the test ends first
+	eventually(t, "a enriched", func() bool { c, _, _ := b.state(); return c == 1 })
+	b.add("b")
+	<-inHand
+	k.fail(errors.New("the database is gone"))
+	eventually(t, "the log says so", func() bool { return out.count(noAnswer) > 0 })
+	aWhile()
+	if _, r, _ := b.state(); r != 1 {
+		t.Errorf("%d consumers while the key cannot be read, want the one running", r)
+	}
+	open()
+	aWhile()
+	if c, _, _ := b.state(); c != 1 || cancelled.Load() {
+		t.Errorf("committed %d, the lookup in hand cancelled %v, want b uncommitted and not cancelled", c, cancelled.Load())
+	}
+	if out.count(noAnswer) != 1 || out.count("stays running") != 1 || out.count(why) != 0 {
+		t.Errorf("the log said no answer %d times and no key %d times, want once and never", out.count(noAnswer), out.count(why))
+	}
+	k.fail(nil)
+	eventually(t, "b committed", func() bool { c, _, _ := b.state(); return c == 2 })
+	if !strings.HasPrefix(enriched(), "a b") {
+		t.Errorf("enriched %q", enriched())
+	}
+}
+
+// A consumer that is not running stays so while the key cannot be read.
+func TestWithoutAnAnswerNothingIsStarted(t *testing.T) {
+	out := capture(t)
+	b, k := &bus{items: []string{"a"}}, &key{there: true}
+	k.fail(errors.New("the database is gone"))
+	enriched, _ := start(t, b, k, nil)
+	eventually(t, "the log says so", func() bool { return out.count(noAnswer) > 0 })
+	aWhile()
+	if _, r, most := b.state(); r != 0 || most != 0 || enriched() != "" || out.count(noAnswer) != 1 ||
+		out.count("stays stopped") != 1 || out.count(why) != 0 {
+		t.Errorf("%d consumers, enriched %q, said no answer %d times and no key %d times", most, enriched(), out.count(noAnswer), out.count(why))
+	}
+	k.fail(nil)
+	eventually(t, "a enriched once there is an answer", func() bool { c, _, _ := b.state(); return c == 1 })
 }
