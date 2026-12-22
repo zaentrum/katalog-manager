@@ -296,10 +296,10 @@ func TestTheCatalogsCommandsForATitle_K_C28(t *testing.T) {
 		}
 		inputs[c.Name] = strings.Join(s, " ")
 		if c.Name == "titles" {
-			// titles answers 200 rows at most, says where the next page
-			// starts and how many there are in all
+			// titles answers 200 rows at most and says where the next page
+			// starts; how many there are in all is a line, no total of the page
 			if p := c.Page; p == nil || p.Size != "first" || p.Offset != "" || p.Cursor != "after" ||
-				p.Next != "nextCursor" || p.Total != "total" || p.Default != 50 || p.Max != 200 {
+				p.Next != "nextCursor" || p.Total != "" || p.Default != 50 || p.Max != 200 {
 				t.Errorf("titles is paged %+v", p)
 			}
 		}
@@ -467,7 +467,12 @@ func TestTheCatalogsCommandsForATitle_K_C28(t *testing.T) {
 		t.Errorf("a page after the other: %v then %v, of %v", a, b, total)
 	}
 	listed := shown("titles", page(map[string]any{"type": "movie", "year": 2010}))
-	has(t, "titles", listed, "id m2", "title Sintel", "type movie", "year 2010", "packaged —", "status unknown", "original —", "package —")
+	has(t, "titles", listed, "titles: 1", "id m2", "title Sintel", "type movie", "year 2010", "packaged —", "status unknown", "original —", "package —")
+	// The line says how many match in all, also of a page that holds one.
+	has(t, "titles", shown("titles", map[string]any{"first": 1}), "titles: 4")
+	if none := shown("titles", page(map[string]any{"year": 1900})); !slices.Equal(none, []string{"titles: 0"}) {
+		t.Errorf("titles that match nothing: %q", none)
+	}
 	has(t, "titles", shown("titles", page(map[string]any{"search": "A Film"})), "status failed", "original 1500000000")
 
 	// titles csv: the filters and the order of titles, by the names the route
@@ -684,5 +689,36 @@ func TestTheCatalogsCommandsForATitle_K_C28(t *testing.T) {
 	hasNot(t, "remove --files", deleted, "files: left on disk")
 	if _, err := os.Stat(dropped); !os.IsNotExist(err) || items("s1")+items("e1") != 0 {
 		t.Errorf("remove --files: the series %d, its file %v", items("s1")+items("e1"), err)
+	}
+}
+
+// zae v0.6.9 reads no cursor where a page also names a total: it would print
+// the first page, end with 0 and call that the list, also with --all. How many
+// there are in all is a line of its own.
+func TestNoPageNamesATotalBesideItsCursor_K_C3(t *testing.T) {
+	in := newInstance(t)
+	code, raw := in.get(t, "/.well-known/zaentrum-capability-v2.json", "")
+	var d struct {
+		Commands []struct {
+			Name string
+			Page *struct{ Cursor, Total string }
+		}
+	}
+	if code != http.StatusOK || json.Unmarshal([]byte(raw), &d) != nil {
+		t.Fatalf("the descriptor: %d %s", code, raw)
+	}
+	cursors := 0
+	for _, c := range d.Commands {
+		if c.Page == nil || c.Page.Cursor == "" {
+			continue
+		}
+		cursors++
+		if c.Page.Total != "" {
+			t.Errorf("%s: its page names the total %q beside its cursor", c.Name, c.Page.Total)
+		}
+	}
+	// titles, rules, scans and scans files at least are read after a cursor.
+	if cursors < 4 {
+		t.Errorf("%d commands are read after a cursor: the test reads the descriptor wrong", cursors)
 	}
 }

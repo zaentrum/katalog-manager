@@ -175,6 +175,21 @@ func TestLC6OldScansGo(t *testing.T) {
 	}
 }
 
+// A file of a scan is its path, after the folder for one of an added folder,
+// with one slash between them also where the folder is a volume's root.
+func TestTheFileOfAScansEntry_K_C32(t *testing.T) {
+	for want, f := range map[string]store.ScanFile{
+		"a.mkv":                {Path: "a.mkv"},
+		"films/a.mkv":          {Path: "films/a.mkv"},
+		"archive:/films/a.mkv": {Folder: "archive:/films", Path: "a.mkv"},
+		"archive:/a.mkv":       {Folder: "archive:/", Path: "a.mkv"},
+	} {
+		if got := f.File(); got != want {
+			t.Errorf("the file of %q in %q: %q, want %q", f.Path, f.Folder, got, want)
+		}
+	}
+}
+
 // Every page of the scans, in each order and both ways, one after the other,
 // holds each scan once, in its order.
 func TestLC6ThePagesOfTheScans(t *testing.T) {

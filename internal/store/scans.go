@@ -381,9 +381,13 @@ func (s *Store) LastScan(ctx context.Context, library string, running bool) (*mo
 		return nil, err
 	}
 	var x model.ScanJob
+	// The scan is picked by its id and read after: scanJobRead makes JSON of
+	// the whole row, the report too, which would be done of every scan of the
+	// library to find the one.
 	err := scanReportedJob(s.pool.QueryRow(ctx, `SELECT `+scanJobRead+` FROM com_nalet_katalog_scanjobs j
-		WHERE library_id = $1 AND scope IS NOT NULL AND (status = 'running') = $2
-		ORDER BY COALESCE(finishedat, startedat) DESC NULLS LAST, id LIMIT 1`, library, running), &x)
+		WHERE j.id = (SELECT id FROM com_nalet_katalog_scanjobs
+			WHERE library_id = $1 AND scope IS NOT NULL AND (status = 'running') = $2
+			ORDER BY COALESCE(finishedat, startedat) DESC NULLS LAST, id LIMIT 1)`, library, running), &x)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -490,8 +494,14 @@ func (s *Store) Scans(ctx context.Context, f ScanFilter) (out []*model.ScanJob, 
 	}
 	size := pageSize(f.First)
 	args = slices.Insert(args, 4, any(size+1))
-	rows, err := s.pool.Query(ctx, `SELECT `+scanJobRead+`, `+value+` FROM com_nalet_katalog_scanjobs j WHERE `+where+
-		` ORDER BY `+value+` `+way+`, j.id `+way+` LIMIT $5`, args...)
+	// The page is picked by id first, and only its rows are read: scanJobRead
+	// makes JSON of the whole row, the report too, which would be done of every
+	// scan that matches before they are sorted.
+	rows, err := s.pool.Query(ctx, `SELECT `+scanJobRead+`, p.value FROM (SELECT j.id, `+value+` AS value
+			FROM com_nalet_katalog_scanjobs j WHERE `+where+`
+			ORDER BY value `+way+`, j.id `+way+` LIMIT $5) p
+		JOIN com_nalet_katalog_scanjobs j ON j.id = p.id
+		ORDER BY p.value `+way+`, p.id `+way, args...)
 	if err != nil {
 		return nil, 0, nil, err
 	}

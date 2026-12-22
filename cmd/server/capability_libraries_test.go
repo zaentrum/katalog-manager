@@ -16,6 +16,7 @@ import (
 // kept as they are written, as their sentences name inputs.
 type libraryCommand struct {
 	Name    string
+	Path    string
 	Params  []declaredParam
 	Body    *declaredBody
 	Output  json.RawMessage

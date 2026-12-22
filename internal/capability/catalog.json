@@ -123,59 +123,75 @@
         "default": 50,
         "max": 200,
         "cursor": "after",
-        "next": "nextCursor",
-        "total": "total"
+        "next": "nextCursor"
       },
       "output": {
-        "items": "rows",
-        "columns": [
+        "sections": [
           {
-            "heading": "id",
-            "path": "id"
+            "fields": [
+              {
+                "label": "titles",
+                "path": "total",
+                "format": "count"
+              }
+            ]
           },
           {
-            "heading": "title",
-            "path": "title"
-          },
-          {
-            "heading": "type",
-            "path": "type"
-          },
-          {
-            "heading": "year",
-            "path": "year"
-          },
-          {
-            "heading": "original",
-            "path": "originalBytes",
-            "format": "bytes"
-          },
-          {
-            "heading": "package",
-            "path": "packageBytes",
-            "format": "bytes"
-          },
-          {
-            "heading": "packaged",
-            "path": "isPackaged",
-            "values": {
-              "true": "ready",
-              "false": "—"
-            }
-          },
-          {
-            "heading": "status",
-            "path": "overallStatus.overallStatus",
-            "values": {
-              "complete": "done",
-              "processing": "running",
-              "queued": "waiting",
-              "pending": "waiting",
-              "failed": "failed",
-              "partial_failure": "partly failed",
-              "not_applicable": "not applicable",
-              "null": "unknown"
-            }
+            "when": {
+              "path": "rows",
+              "set": true
+            },
+            "items": "rows",
+            "columns": [
+              {
+                "heading": "id",
+                "path": "id"
+              },
+              {
+                "heading": "title",
+                "path": "title"
+              },
+              {
+                "heading": "type",
+                "path": "type"
+              },
+              {
+                "heading": "year",
+                "path": "year"
+              },
+              {
+                "heading": "original",
+                "path": "originalBytes",
+                "format": "bytes"
+              },
+              {
+                "heading": "package",
+                "path": "packageBytes",
+                "format": "bytes"
+              },
+              {
+                "heading": "packaged",
+                "path": "isPackaged",
+                "values": {
+                  "true": "ready",
+                  "false": "—"
+                }
+              },
+              {
+                "heading": "status",
+                "path": "overallStatus.overallStatus",
+                "values": {
+                  "complete": "done",
+                  "processing": "running",
+                  "queued": "waiting",
+                  "pending": "waiting",
+                  "failed": "failed",
+                  "partial_failure": "partly failed",
+                  "not_applicable": "not applicable",
+                  "null": "unknown"
+                }
+              }
+            ]
           }
         ]
       }

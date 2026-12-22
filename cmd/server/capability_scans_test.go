@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -97,6 +98,17 @@ func cells(out []string, heading string) []string {
 	return all
 }
 
+// scanInputs are the inputs of each command of the scans as a line types them,
+// in <> the ones given by their place, with ! the ones that have to be, and
+// where each is sent as what.
+var scanInputs = map[string]string{
+	"scan": "<libraries> body list",
+	"scans": "library body string, by body string, state body string, changes body bool, sort body string, " +
+		"descending body bool, first body int, after body string",
+	"scans files": "<scan>! body string, show body string, search body string, first body int, after body string",
+	"scans csv":   "<scan>! path string, show query string, search query string",
+}
+
 // K.C32: katalog-manager declares the four commands of the scans as the
 // chapter names them. None asks, none waits or follows, and none stops a scan,
 // which the service has no operation for.
@@ -107,7 +119,12 @@ func TestTheCatalogDeclaresTheScanCommands_K_C32(t *testing.T) {
 		Commands []struct {
 			Name, Method, Path, Role string
 			Confirm, Wait            json.RawMessage
-			Page                     *struct {
+			Params                   []struct {
+				Name, In, Type       string
+				Positional, Required bool
+			}
+			Body *declaredBody
+			Page *struct {
 				Size, Cursor, Next, Total string
 				Default, Max              int
 			}
@@ -129,6 +146,33 @@ func TestTheCatalogDeclaresTheScanCommands_K_C32(t *testing.T) {
 		found[one.Name] = true
 		if one.Role != "admin" || one.Confirm != nil || one.Wait != nil || one.Output.Follow != nil {
 			t.Errorf("%s: role %q, asks %s, waits %s, follows %s", one.Name, one.Role, one.Confirm, one.Wait, one.Output.Follow)
+		}
+		// Each input is typed and sent as the command says: a library named is
+		// the argument of scan, every one that is named.
+		var inputs []string
+		variables := map[string]any{}
+		for _, p := range one.Params {
+			name := p.Name
+			if p.Positional {
+				name = "<" + name + ">"
+			}
+			if p.Required {
+				name += "!"
+			}
+			inputs = append(inputs, name+" "+p.In+" "+p.Type)
+			if p.In == "body" {
+				variables[p.Name] = "{" + p.Name + "}"
+			}
+		}
+		if got := strings.Join(inputs, ", "); got != scanInputs[one.Name] {
+			t.Errorf("%s takes %q, want %q", one.Name, got, scanInputs[one.Name])
+		}
+		if one.Body != nil && !reflect.DeepEqual(one.Body.Variables, variables) {
+			t.Errorf("%s sends %v, want %v", one.Name, one.Body.Variables, variables)
+		}
+		if next := map[string]string{"scans": "nextCursor", "scans files": "scanFiles.nextCursor"}[one.Name]; next != "" &&
+			(one.Page == nil || one.Page.Next != next) {
+			t.Errorf("%s: the next page is where %+v says, not %s", one.Name, one.Page, next)
 		}
 		switch one.Name {
 		case "scan":
@@ -160,6 +204,11 @@ func TestTheCatalogDeclaresTheScanCommands_K_C32(t *testing.T) {
 	formats := map[string]string{}
 	var walk func(command string, o *shownPart)
 	walk = func(command string, o *shownPart) {
+		// A table without a row is not printed, not even its headings.
+		if strings.HasPrefix(command, "scan") && o.Items != nil &&
+			(o.When == nil || o.When.Path != *o.Items || o.When.Set == nil || !*o.When.Set) {
+			t.Errorf("%s: the table of %q is printed also without a row", command, *o.Items)
+		}
 		for _, col := range o.Columns {
 			formats[command+": "+col.Heading] = col.Format
 		}
@@ -321,6 +370,9 @@ func TestTheScansCommandListsScans_K_C32(t *testing.T) {
 	for range 4 {
 		answer := c.answer(t, "scans", typed)
 		rows, _ := member(answer, "rows")
+		if len(rows.([]any)) > 2 {
+			t.Fatalf("a page of 2 holds %d", len(rows.([]any)))
+		}
 		for _, row := range rows.([]any) {
 			id, _ := member(row, "id")
 			seen = append(seen, id.(string))
@@ -405,6 +457,14 @@ func TestTheScansFilesCommandListsAScansFiles_K_C32(t *testing.T) {
 	bad := files(given{"scan": one})
 	has(t, "a failed scan", bad, "state: failed", "error: interrupted: the service restarted while the scan ran",
 		"This scan found 1 more file than it lists.")
+	hasNot(t, "a failed scan", bad, "This scan found 1 more files than it lists.")
+
+	// The scan that makes the first libraries is of none, and one may be of
+	// nobody: neither line is printed.
+	bare := records(t, st, aScan{by: model.ScanBy{Trigger: "startup"}, at: "13:00:00", took: time.Second})
+	if got, want := files(given{"scan": bare}), []string{"when: 2026-11-12T13:00:00Z", "state: done", "took: 1 s", "files: 0"}; !slices.Equal(got, want) {
+		t.Errorf("a scan of no library, started by nobody: %q, want %q", got, want)
+	}
 
 	// One that runs has taken no time yet; one that lists every file says
 	// nothing of files it left out.
@@ -477,6 +537,106 @@ func TestTheScansCSVCommandWritesAScansFiles_K_C32(t *testing.T) {
 	if code, body := download("nothing", nil); code != http.StatusNotFound || !strings.Contains(body, "unknown scan: nothing") {
 		t.Errorf("scans csv of a scan that isn't there: %d %s", code, body)
 	}
+}
+
+// Every word the commands of the scans take stands for itself: each of --by
+// and --state picks its own scans, each of --sort orders by its own fact, both
+// ways, and each of --show picks its own files, listed and as CSV.
+func TestEveryWordOfTheScanCommandsSendsItsOwnValue_K_C32(t *testing.T) {
+	c := newScansCLI(t)
+	st := c.in.st
+	// Three scans no two facts order alike, so that a word that sends another
+	// word's value shows.
+	a := records(t, st, aScan{library: "movies", by: model.ScanByAdmin("Alex Urban"), at: "10:00:00", took: 3 * time.Second,
+		counts: store.ScanCounts{Added: 1, Changed: 2, Gone: 3, PassedOver: 2}})
+	b := records(t, st, aScan{library: "shows", by: model.ScanBy{Trigger: "schedule", StartedBy: "the schedule"}, at: "11:00:00",
+		took: 2 * time.Second, counts: store.ScanCounts{Added: 3, Changed: 1, Gone: 1, PassedOver: 3}, failed: "no folder"})
+	cc := records(t, st, aScan{library: "movies", by: model.ScanBy{Trigger: "watch", StartedBy: "a file change"}, at: "12:00:00",
+		took: time.Second, counts: store.ScanCounts{Added: 2, Changed: 3, Gone: 2, PassedOver: 1}})
+
+	// words runs one for every word the input of the command takes; want says
+	// what each has to give, a word without it and one not taken being wrong.
+	words := func(command, input string, want map[string][]string, run func(word string) []string) {
+		t.Helper()
+		var taken declaredValues
+		for _, p := range c.commands[command].Params {
+			if p.Name == input {
+				taken = p.Values
+			}
+		}
+		if len(taken) != len(want) {
+			t.Errorf("%s takes %d words as %s, want %d", command, len(taken), input, len(want))
+		}
+		for word, expected := range want {
+			if _, ok := taken[word]; !ok {
+				t.Errorf("%s does not take %q as %s", command, word, input)
+				continue
+			}
+			if got := run(word); !slices.Equal(got, expected) {
+				t.Errorf("%s --%s %s: %q, want %q", command, input, word, got, expected)
+			}
+		}
+	}
+	ids := func(typed given) []string { t.Helper(); return cells(c.does(t, "scans", typed).out, "id") }
+	ascending := map[string][]string{
+		"when": {a, b, cc}, "added": {a, cc, b}, "changed": {b, a, cc}, "gone": {b, cc, a}, "passed": {cc, a, b}, "took": {cc, b, a},
+	}
+	words("scans", "sort", ascending, func(word string) []string { t.Helper(); return ids(given{"sort": word}) })
+	descending := map[string][]string{}
+	for word, order := range ascending {
+		descending[word] = slices.Clone(order)
+		slices.Reverse(descending[word])
+	}
+	words("scans", "sort", descending, func(word string) []string {
+		t.Helper()
+		return ids(given{"sort": word, "descending": true})
+	})
+
+	running := records(t, st, aScan{library: "shows", by: model.ScanByAdmin("Mia"), at: "13:00:00", runs: true})
+	words("scans", "by", map[string][]string{"admin": {running, a}, "schedule": {b}, "watch": {cc}},
+		func(word string) []string { t.Helper(); return ids(given{"by": word}) })
+	words("scans", "state", map[string][]string{"running": {running}, "done": {cc, a}, "failed": {b}},
+		func(word string) []string { t.Helper(); return ids(given{"state": word}) })
+
+	id := scansFixture(t, st, store.ScanCounts{}, "")
+	shown := map[string][]string{
+		"added": {"a-film.mkv"}, "changed": {"new-too.mkv"}, "gone": {"archive:/films/gone.mkv"}, "passed": {"new.mkv"},
+	}
+	words("scans files", "show", shown, func(word string) []string {
+		t.Helper()
+		return cells(c.does(t, "scans files", given{"scan": id, "show": word}).out, "file")
+	})
+	csv := c.commands["scans csv"]
+	words("scans csv", "show", shown, func(word string) []string {
+		t.Helper()
+		var value string
+		for _, p := range csv.Params {
+			if p.Name == "show" {
+				value = p.Values[word]
+			}
+		}
+		code, body := c.in.get(t, c.base+strings.Replace(csv.Path, "{scan}", id, 1)+"?show="+url.QueryEscape(value), c.admin)
+		if code != http.StatusOK {
+			t.Fatalf("scans csv --show %s: %d %s", word, code, body)
+		}
+		var listed []string
+		for _, line := range strings.Split(strings.TrimSpace(body), "\n")[1:] {
+			file, _, _ := strings.Cut(line, ",")
+			listed = append(listed, file)
+		}
+		return listed
+	})
+}
+
+// A scan whose end stands before its start, by a clock set back while it ran,
+// took no time, never less.
+func TestAScanNeverTookLessThanNothing_K_C32(t *testing.T) {
+	c := newScansCLI(t)
+	id := records(t, c.in.st, aScan{library: "movies", by: model.ScanByFolder, at: "10:00:00", took: -90 * time.Second})
+	if got := cells(c.does(t, "scans", nil).out, "took"); !slices.Equal(got, []string{"0 s"}) {
+		t.Errorf("scans: took %q", got)
+	}
+	has(t, "scans files", c.does(t, "scans files", given{"scan": id}).out, "took: 0 s")
 }
 
 // libraries says when the last scan of each library that ended began, and
