@@ -687,23 +687,34 @@ func (p *Projector) deleted(ctx context.Context) error {
 	}
 	sort.Slice(all, func(i, j int) bool { return all[i].at.Before(all[j].at) })
 	paths := PathsOf(p.cfg)
+	// The cursor passes a folder only once it is seen to be gone: one that
+	// cannot be looked at, and those after it, are looked at again.
+	var unread error
 	for _, g := range all {
 		if !ValidID(g.id) {
 			continue
 		}
 		dir := paths.PersonDir(g.id)
-		if _, err := os.Stat(dir); err == nil {
+		switch _, err := os.Stat(dir); {
+		case err == nil:
 			if err := os.RemoveAll(dir); err != nil {
 				return err
 			}
 			log.Printf("library: person %s was deleted by the catalog: their folder %s is gone", g.id, dir)
 			_ = os.Remove(filepath.Dir(dir)) // the shard, once empty
+		case !errors.Is(err, fs.ErrNotExist):
+			unread = err
+			continue
+		default:
+			if err := libraryThere(paths); err != nil {
+				return err
+			}
 		}
-		if g.at.After(p.cursor) {
+		if unread == nil && g.at.After(p.cursor) {
 			p.cursor = g.at
 		}
 	}
-	return nil
+	return unread
 }
 
 // ErrProjectorBusy says another projection held the projector's lock for as
