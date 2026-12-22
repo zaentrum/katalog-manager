@@ -69,10 +69,12 @@ var validStatuses = map[string]bool{
 	StatusFailed: true, StatusSkipped: true, StatusNotApplicable: true,
 }
 
-// ErrBadStep / ErrBadStatus map to HTTP 400 in the REST layer.
+// ErrBadStep / ErrBadStatus map to HTTP 400 in the REST layer, ErrNoItem to
+// 404: the item was removed, or never was, and no step of it is written.
 var (
 	ErrBadStep   = errors.New("unknown step")
 	ErrBadStatus = errors.New("unknown status")
+	ErrNoItem    = errors.New("no such item")
 )
 
 // Steps owns the processing-step audit table.
@@ -129,6 +131,9 @@ func ValidStatus(s string) bool { return validStatuses[s] }
 //     retried;
 //   - any report of a worker answers a trigger the service sent again
 //     (dispatchedat is cleared).
+//
+// A step of an item there is not is refused (ErrNoItem), and a report of one
+// that is being removed waits until that is known.
 func (s *Steps) Upsert(ctx context.Context, itemID, step, status string, errMsg, details *string) error {
 	if !validSteps[step] {
 		return ErrBadStep
@@ -169,25 +174,19 @@ func (s *Steps) UpsertIn(ctx context.Context, q Execer, itemID, step, status str
 	if s.legacy.Load() {
 		sql, args = legacyUpsertSQL, args[:5]
 	}
-	tag, err := q.Exec(ctx, sql, args...)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
-		return errors.New("processing step upsert affected 0 rows")
-	}
-	return nil
+	return written(q.Exec(ctx, sql, args...))
 }
 
 func (s *Steps) exec(ctx context.Context, sql string, args ...any) error {
-	tag, err := s.pool.Exec(ctx, sql, args...)
-	if err != nil {
-		return err
+	return written(s.pool.Exec(ctx, sql, args...))
+}
+
+// written is what an upsert answers: one that wrote no row found no item.
+func written(tag pgconn.CommandTag, err error) error {
+	if err == nil && tag.RowsAffected() == 0 {
+		return ErrNoItem
 	}
-	if tag.RowsAffected() == 0 {
-		return errors.New("processing step upsert affected 0 rows")
-	}
-	return nil
+	return err
 }
 
 // missingRetryColumns reports whether err is Postgres saying a column does
@@ -207,10 +206,11 @@ const tbl = "com_nalet_katalog_itemprocessingsteps"
 // ::text casts pin $3 to a single type. See analyzer step-upsert regression.
 const legacyUpsertSQL = `INSERT INTO ` + tbl + `
 		(id, createdat, modifiedat, item_id, step, status, startedat, finishedat, attempts, error, details)
-		VALUES (gen_random_uuid()::varchar, now(), now(), $1, $2, $3::text,
+		SELECT gen_random_uuid()::varchar, now(), now(), i.id, $2::text, $3::text,
 			CASE WHEN $3::text = 'in_progress' THEN now() ELSE NULL END,
 			CASE WHEN $3::text IN ('done','failed','skipped') THEN now() ELSE NULL END,
-			` + insertAttempts + `, $4, $5)
+			` + insertAttempts + `, $4::text, $5::text
+		FROM ` + ofItem + `
 		ON CONFLICT (item_id, step) DO UPDATE SET
 			modifiedat = now(),
 			status     = EXCLUDED.status,
@@ -221,6 +221,10 @@ const legacyUpsertSQL = `INSERT INTO ` + tbl + `
 			                  ELSE ` + tbl + `.finishedat END,
 			error      = EXCLUDED.error,
 			details    = EXCLUDED.details`
+
+// ofItem is the item a step is of, held until the report is written: a removal
+// that has it is waited for, and once it is gone there is none.
+const ofItem = `(SELECT id FROM com_nalet_katalog_items WHERE id = $1 FOR KEY SHARE) i`
 
 // insertAttempts is a step's attempts when a report inserts it: its worker's
 // first report is its first run, a step enqueued (pending) has run none.
@@ -240,14 +244,15 @@ const runAttempts = `CASE WHEN EXCLUDED.status = 'in_progress' AND ` + tbl + `.s
 const upsertSQL = `INSERT INTO ` + tbl + `
 		(id, createdat, modifiedat, item_id, step, status, startedat, finishedat, attempts, error, details,
 		 failures, lasterror, nextretryat, dispatchedat)
-		VALUES (gen_random_uuid()::varchar, now(), now(), $1, $2, $3::text,
+		SELECT gen_random_uuid()::varchar, now(), now(), i.id, $2::text, $3::text,
 			CASE WHEN $3::text = 'in_progress' THEN now() ELSE NULL END,
 			CASE WHEN $3::text IN ('done','failed','skipped') THEN now() ELSE NULL END,
-			` + insertAttempts + `, $4::text, $5,
+			` + insertAttempts + `, $4::text, $5::text,
 			CASE WHEN $3::text = 'failed' THEN 1 ELSE 0 END,
 			CASE WHEN $3::text = 'failed' THEN $4::text ELSE NULL END,
 			CASE WHEN $3::text = 'failed' THEN now() + make_interval(secs => ($6::float8[])[1]) END,
-			NULL)
+			NULL
+		FROM ` + ofItem + `
 		ON CONFLICT (item_id, step) DO UPDATE SET
 			modifiedat = now(),
 			status     = EXCLUDED.status,

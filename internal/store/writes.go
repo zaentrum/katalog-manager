@@ -275,13 +275,20 @@ func (s *Store) deleteItemsAndUnlink(ctx context.Context, ids []string, d Deleti
 }
 
 // DeleteItemsIn is DeleteItemsAndUnlink in tx, the caller's to commit: a
-// removal deletes the items' files before it does.
+// removal deletes the items' files before it does. The items are locked first:
+// a step reported of one meanwhile (processing.Steps) either is written before,
+// and goes with it, or finds it gone after.
 func DeleteItemsIn(ctx context.Context, tx pgx.Tx, ids []string, d Deletion) (int64, []string, error) {
 	if len(ids) == 0 {
 		return 0, nil, nil
 	}
 	by, reason, err := d.values()
 	if err != nil {
+		return 0, nil, err
+	}
+	// a series before its seasons and episodes, as whoever moves or adds one
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM com_nalet_katalog_items WHERE id = ANY($1)
+		ORDER BY CASE lower(btrim(type)) WHEN 'season' THEN 1 WHEN 'episode' THEN 2 ELSE 0 END, id FOR UPDATE`, ids); err != nil {
 		return 0, nil, err
 	}
 	credited, err := personIDs(ctx, tx, `SELECT DISTINCT person_id FROM com_nalet_katalog_itempeople

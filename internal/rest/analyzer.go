@@ -381,6 +381,10 @@ func (h *Handlers) skipSteps(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if err := h.d.Steps.Upsert(ctx, id, step, processing.StatusNotApplicable, &reason, nil); err != nil {
+			if errors.Is(err, processing.ErrNoItem) {
+				writeError(w, http.StatusNotFound, err.Error()+": "+id)
+				return
+			}
 			// Unknown step (ErrBadStep) is swallowed; a real DB error also just
 			// drops this entry, matching the Java catch-and-continue semantics.
 			continue
@@ -653,6 +657,10 @@ func (h *Handlers) failItem(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		if errors.Is(err, processing.ErrNoItem) {
+			writeError(w, http.StatusNotFound, err.Error()+": "+id)
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "step upsert affected 0 rows")
 		return
 	}
@@ -746,6 +754,11 @@ func (h *Handlers) putStep(w http.ResponseWriter, r *http.Request) {
 	if err := h.d.Steps.Upsert(ctx, id, step, status, body.Error, body.Details); err != nil {
 		if errors.Is(err, processing.ErrBadStep) || errors.Is(err, processing.ErrBadStatus) {
 			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		// A late report of a title removed meanwhile.
+		if errors.Is(err, processing.ErrNoItem) {
+			writeError(w, http.StatusNotFound, err.Error()+": "+id)
 			return
 		}
 		// Surface the real cause (and log it): a masked "0 rows" string once hid a

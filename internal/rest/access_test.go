@@ -272,6 +272,26 @@ func TestRefusalsNameWhoMay(t *testing.T) {
 	}
 }
 
+// A worker's report of a title that was removed meanwhile is answered 404, and
+// leaves no step of it.
+func TestAReportOfATitleRemovedIsNotFound(t *testing.T) {
+	st := storetest.Open(t)
+	h, iss := server(t, st, testConfig(t.TempDir()))
+	for _, rt := range []route{
+		{method: http.MethodPut, path: "/api/analyze/items/gone/steps/transcode", body: `{"status": "done"}`},
+		{method: http.MethodPost, path: "/api/analyze/items/gone/steps/skip", body: `{"steps": ["chapter", "blackframe"]}`},
+		{method: http.MethodPost, path: "/api/analyze/items/gone/fail", body: `{"reason": "no such file"}`},
+	} {
+		w := do(h, rt.method, rt.path, rt.body, iss.Service(t, "zaentrum-manager"))
+		if w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), "no such item") {
+			t.Errorf("%s %s: %d %s, want 404", rt.method, rt.path, w.Code, w.Body.String())
+		}
+	}
+	if n := storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_itemprocessingsteps`); n != 0 {
+		t.Errorf("%d steps of a title that is gone", n)
+	}
+}
+
 // routes names every route Register mounts, so a route added without a place
 // in the table above is caught here.
 func TestRoutesNameEveryRoute(t *testing.T) {
