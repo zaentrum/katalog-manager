@@ -77,10 +77,16 @@ func contains(all []string, s string) bool {
 	return false
 }
 
-// still waits for what is on its way, and answers it.
-func still(w *Watch) []string {
+// still waits for what is on its way, and answers what of it is not but: one
+// writing of a file is several reports.
+func still(w *Watch, dir, but string) (besides []string) {
 	time.Sleep(200 * time.Millisecond)
-	return w.Take(0)
+	for _, p := range w.Take(0) {
+		if p = strings.TrimPrefix(p, dir+"/"); p != but {
+			besides = append(besides, p)
+		}
+	}
+	return besides
 }
 
 func TestLC8WhatArrivesChangesAndGoesIsReported(t *testing.T) {
@@ -122,9 +128,9 @@ func TestLC8ARenamedFolderIsReportedByItsNewName(t *testing.T) {
 	w := open(t, []string{dir}, nil)
 	move(t, dir+"/old", dir+"/new")
 	reported(t, w, dir, "old", "new/Season 1/one.mkv")
-	still(w)
+	still(w, dir, "")
 	write(t, dir+"/new/Season 1/two.mkv")
-	if besides := append(reported(t, w, dir, "new/Season 1/two.mkv"), still(w)...); strings.Contains(strings.Join(besides, " "), "old") {
+	if besides := append(reported(t, w, dir, "new/Season 1/two.mkv"), still(w, dir, "")...); strings.Contains(strings.Join(besides, " "), "old") {
 		t.Errorf("reported by the old name: %v", besides)
 	}
 }
@@ -143,7 +149,7 @@ func TestLC8WhatDoesNotMatterIsNotReported(t *testing.T) {
 	write(t, dir+"/Sintel.mkv.part")
 	write(t, dir+"/Sintel.txt")
 	write(t, dir+"/last.mkv")
-	if besides := append(reported(t, w, dir, "last.mkv"), still(w)...); len(besides) > 0 {
+	if besides := append(reported(t, w, dir, "last.mkv"), still(w, dir, "last.mkv")...); len(besides) > 0 {
 		t.Errorf("reported: %v", besides)
 	}
 }

@@ -23,12 +23,13 @@ type LibraryWatch struct {
 	Since       time.Time
 }
 
-// LibraryWatchesReady reports whether migration 068 is in place.
-func (s *Store) LibraryWatchesReady(ctx context.Context) (bool, error) {
+// LibraryWatchesReady reports, asked through q, whether migration 068 is in
+// place.
+func (s *Store) LibraryWatchesReady(ctx context.Context, q Querier) (bool, error) {
 	if s.watches.Load() {
 		return true, nil
 	}
-	ok, err := libraryWatchesReady(ctx, s.pool)
+	ok, err := libraryWatchesReady(ctx, q)
 	if ok {
 		s.watches.Store(true)
 	}

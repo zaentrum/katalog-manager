@@ -68,12 +68,9 @@ func (s *Store) ScanTimes(ctx context.Context, q Querier) (t ScanTimes, err erro
 		q = s.pool
 	}
 	watches := `SELECT NULL::text AS library_id, NULL::text AS state, NULL::text AS note, NULL::timestamptz AS since WHERE false`
-	ready := s.watches.Load()
-	if !ready {
-		if ready, err = libraryWatchesReady(ctx, q); err != nil {
-			return t, err
-		}
-		s.watches.Store(ready)
+	ready, err := s.LibraryWatchesReady(ctx, q)
+	if err != nil {
+		return t, err
 	}
 	if ready {
 		watches = `SELECT library_id, state, COALESCE(note, ''), since FROM com_nalet_katalog_librarywatches

@@ -69,7 +69,7 @@ func (l *libraryWatch) now(is *store.LibraryWatch, w *folderwatch.Watch) {
 // watchFolders keeps, for each library of times that is watched, one watch, and
 // tells the catalog what each is. It starts the scans of what was reported.
 func (d *schedule) watchFolders(ctx context.Context, q store.Querier, times []store.ScanTime) error {
-	ready, err := d.s.st.LibraryWatchesReady(ctx)
+	ready, err := d.s.st.LibraryWatchesReady(ctx, q)
 	if err != nil || !ready {
 		return err
 	}
