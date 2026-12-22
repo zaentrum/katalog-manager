@@ -185,7 +185,8 @@ func printed(t *testing.T, name string, o *shownPart, v any) []string {
 	}
 	for i := range o.Sections {
 		sec := &o.Sections[i]
-		if sec.When != nil && v != nil {
+		// left is selected only without --files
+		if sec.When != nil && v != nil && sec.When.Path != "left" {
 			at(v, sec.When.Path)
 		}
 		if holds(sec.When, v) {
@@ -412,12 +413,12 @@ func TestTheCatalogsCommandsForATitle_K_C28(t *testing.T) {
 	listed := shown("titles", page(map[string]any{"type": "movie", "year": 2010}))
 	has(t, "titles", listed, "id m2", "title Sintel", "type movie", "year 2010", "packaged —", "status unknown", "original —", "package —")
 	has(t, "titles", shown("titles", page(map[string]any{"search": "A Film"})), "status failed", "original 1500000000")
-	has(t, "title", shown("title", map[string]any{"id": "m1"}), "status: failed", "steps done: 0", "steps: 1")
+	has(t, "title", shown("title", map[string]any{"id": "m1"}), "status: failed", "steps done: 0 of 1")
 
 	// title
 	has(t, "title", shown("title", map[string]any{"id": "m2"}), "title: Sintel", "year: 2010", "rating: 7.5",
 		"packaged: no", "locked: no", "tagline: A girl and a dragon", "description: She looks for it.", "tags: open",
-		"runtime (min): 14", "genres Animation", "source tmdb", "id 45745")
+		"runtime: 14 min", "genres Animation", "source tmdb", "id 45745")
 	bare := shown("title", map[string]any{"id": "s1"})
 	has(t, "title of a bare series", bare, "title: Pioneer One", "tags: —", "description: —", "rating: —")
 	hasNot(t, "title of a bare series", bare, "not in catalog")
@@ -480,6 +481,10 @@ func TestTheCatalogsCommandsForATitle_K_C28(t *testing.T) {
 	if got := title(texts); got != "Sintel, restored|2011||Again.|t" {
 		t.Errorf("edit of the texts: %s", got)
 	}
+	run("edit", map[string]any{"id": "m2", "title": "  "})
+	if got := title(texts); got != "Sintel, restored|2011||Again.|t" {
+		t.Errorf("edit of a blank title: %s", got)
+	}
 	has(t, "unlock", shown("unlock", map[string]any{"id": "m2"}), "unlocked")
 	if got := title(texts); got != "Sintel, restored|2011||Again.|f" {
 		t.Errorf("unlock: %s", got)
@@ -533,6 +538,17 @@ func TestTheCatalogsCommandsForATitle_K_C28(t *testing.T) {
 	has(t, "reencode", shown("reencode", map[string]any{"id": "m1"}), "re-encoding", "started: 1", "busy: 0")
 	has(t, "reencode of a series with no file", shown("reencode", map[string]any{"id": "s1"}),
 		"couldn’t re-encode the title", "started: 0")
+	// a series of which one episode waits for its transcode: the other is
+	// encoded again
+	storetest.AddItem(t, in.st, "e2", "episode", "The Man From Mars", "s1")
+	storetest.Exec(t, in.st, `INSERT INTO com_nalet_katalog_playbackassets (id, item_id, path, isprimary)
+		VALUES ('r-e1', 'e1', '/media/e1.mkv', true), ('r-e2', 'e2', '/media/e2.mkv', true)`)
+	partly := shown("reencode", map[string]any{"id": "s1"})
+	has(t, "reencode in part", partly, "re-encode partly started", "started: 1", "busy: 1")
+	hasNot(t, "reencode in part", partly, "re-encoding", "couldn’t re-encode the title")
+	storetest.Exec(t, in.st, `DELETE FROM com_nalet_katalog_playbackassets WHERE item_id IN ('e1', 'e2')`)
+	storetest.Exec(t, in.st, `DELETE FROM com_nalet_katalog_itemprocessingsteps WHERE item_id = 'e2'`)
+	storetest.Exec(t, in.st, `DELETE FROM com_nalet_katalog_items WHERE id = 'e2'`)
 
 	// remove: the plan reads what goes; the files stay unless asked
 	file := func(id, name string) string {
@@ -561,12 +577,16 @@ func TestTheCatalogsCommandsForATitle_K_C28(t *testing.T) {
 	}
 	removed := shown("remove", map[string]any{"id": "m2"})
 	has(t, "remove", removed, "deleted", "items removed: 1")
+	if len(removed) == 0 || removed[len(removed)-1] != "files: left on disk" {
+		t.Errorf("remove without --files does not end with the files left on disk: %q", removed)
+	}
 	hasNot(t, "remove", removed, "media files removed: 0")
 	if _, err := os.Stat(kept); err != nil || items("m2") != 0 {
 		t.Errorf("remove without --files: the title %d, its file %v", items("m2"), err)
 	}
-	has(t, "remove --files", shown("remove", map[string]any{"id": "s1", "files": true}), "deleted",
-		"items removed: 2", "media files removed: 1")
+	deleted := shown("remove", map[string]any{"id": "s1", "files": true})
+	has(t, "remove --files", deleted, "deleted", "items removed: 2", "media files removed: 1")
+	hasNot(t, "remove --files", deleted, "files: left on disk")
 	if _, err := os.Stat(dropped); !os.IsNotExist(err) || items("s1")+items("e1") != 0 {
 		t.Errorf("remove --files: the series %d, its file %v", items("s1")+items("e1"), err)
 	}

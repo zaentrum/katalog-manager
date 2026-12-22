@@ -242,29 +242,24 @@
                 "values": {
                   "[]": "—"
                 }
-              },
+              }
+            ]
+          },
+          {
+            "when": {
+              "path": "id",
+              "set": true
+            },
+            "lines": [
               {
-                "label": "runtime (min)",
-                "path": "runtimeMin",
-                "format": "count",
+                "text": "runtime: {runtimeMin|count} min",
                 "when": {
                   "path": "runtimeMin",
                   "set": true
                 }
               },
               {
-                "label": "steps done",
-                "path": "overallStatus.doneCount",
-                "format": "count",
-                "when": {
-                  "path": "overallStatus.overallStatus",
-                  "set": true
-                }
-              },
-              {
-                "label": "steps",
-                "path": "overallStatus.totalSteps",
-                "format": "count",
+                "text": "steps done: {overallStatus.doneCount|count} of {overallStatus.totalSteps|count}",
                 "when": {
                   "path": "overallStatus.overallStatus",
                   "set": true
@@ -646,7 +641,7 @@
           "name": "title",
           "in": "body",
           "type": "string",
-          "summary": "the title"
+          "summary": "the title; a blank one keeps it"
         },
         {
           "name": "year",
@@ -718,7 +713,7 @@
       "path": "/query",
       "role": "admin",
       "body": {
-        "query": "mutation Delete($id: ID!, $files: Boolean, $packages: Boolean) { deleteItem(id: $id, deleteFiles: $files, deletePackages: $packages) { deleted itemsRemoved filesRemoved packagesRemoved errors } }",
+        "query": "mutation Delete($id: ID!, $files: Boolean!, $packages: Boolean!) { deleteItem(id: $id, deleteFiles: $files, deletePackages: $packages) { deleted left: deleted @skip(if: $files) itemsRemoved filesRemoved packagesRemoved errors } }",
         "variables": {
           "id": "{id}",
           "files": "{files}",
@@ -739,7 +734,8 @@
           "name": "files",
           "in": "body",
           "type": "bool",
-          "summary": "delete its media files and packages from disk too, which is irreversible"
+          "summary": "delete its media files and packages from disk too, which is irreversible",
+          "default": false
         }
       ],
       "confirm": {
@@ -880,6 +876,19 @@
             },
             "title": "errors",
             "items": "errors"
+          },
+          {
+            "when": {
+              "path": "left",
+              "is": [
+                true
+              ]
+            },
+            "lines": [
+              {
+                "text": "files: left on disk"
+              }
+            ]
           }
         ]
       }
@@ -1189,7 +1198,7 @@
       "path": "/query",
       "role": "admin",
       "body": {
-        "query": "mutation Reencode($id: ID!) { reencodeItem(id: $id) { itemId titles reencoded busy notSent message } }",
+        "query": "mutation Reencode($id: ID!) { reencodeItem(id: $id) { itemId titles reencoded busy notSent outcome message } }",
         "variables": {
           "id": "{id}"
         },
@@ -1283,18 +1292,27 @@
           {
             "text": "re-encoding",
             "when": {
-              "path": "reencoded",
-              "not": [
-                0
+              "path": "outcome",
+              "is": [
+                "started"
+              ]
+            }
+          },
+          {
+            "text": "re-encode partly started",
+            "when": {
+              "path": "outcome",
+              "is": [
+                "partly"
               ]
             }
           },
           {
             "text": "couldn’t re-encode the title",
             "when": {
-              "path": "reencoded",
+              "path": "outcome",
               "is": [
-                0
+                "none"
               ]
             }
           },

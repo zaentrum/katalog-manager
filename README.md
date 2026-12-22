@@ -1000,6 +1000,9 @@ movie or an episode with a file (a primary asset), or a series, whose
 episodes with a file (under it or under a season of it) it encodes again
 each as a title of its own.
 
+- **What it answers.** How many titles it looked at, encoded again, left
+  alone and could not send, the server's sentence, and `outcome`: `started`,
+  `partly` (some encoded again, others left alone or not sent) or `none`.
 - **What it does.** The title's `transcode` and `package` wait for their
   workers afresh, as a reset leaves a step (failures in a row and retries
   cleared; attempts and the last error kept), and the transcoder is sent

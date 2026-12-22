@@ -1030,6 +1030,10 @@ type ReencodeResult {
   # of the titles, those encoded again: their transcode and package wait for
   # their workers, and the transcoder's event went
   reencoded: Int!
+  # what became of it, as the console says it: started (titles are encoded
+  # again, none left alone), partly (some are, others are busy or their event
+  # could not be sent) or none (nothing started)
+  outcome: String!
   # those left alone: a transcode or package of them is running, or waiting
   # for its worker, within the step's timeout
   busy: Int!
@@ -1481,6 +1485,8 @@ type Mutation {
 
   # item + facet CRUD (operator edits)
   createItem(input: ItemInput!): Item!
+  # updateItem keeps the title where input.title is blank, as where it is not
+  # given: no item is left without a name.
   # updateItem and deleteItem are refused with CATALOG_BUSY, nothing changed,
   # when other writers held the same titles three times in a row.
   updateItem(id: ID!, input: ItemInput!): Item!
