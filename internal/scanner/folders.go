@@ -2,9 +2,14 @@ package scanner
 
 import (
 	"context"
+	"errors"
+	"log"
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/store"
@@ -40,14 +45,12 @@ func (f libraryFolder) fileType(isAudio bool) string {
 
 // addedFolders are the added folders whose files a walk of root tells by
 // their library's kind, the longest path first: those of the media volume,
-// which lies at the share, inside root or beside it. One that is root or
+// which lies at the share, inside root. One that is root or
 // holds it says nothing: the files of the default folder are what their names
-// say.
+// say. One line of the log names those whose files the walk does not take into
+// their library: these, those of another volume, and those outside root.
 func (s *Scanner) addedFolders(ctx context.Context, root string) ([]libraryFolder, error) {
 	share := s.cfg.Share
-	if share == "" {
-		return nil, nil
-	}
 	added, err := s.st.AddedFolders(ctx)
 	if err != nil {
 		return nil, err
@@ -57,15 +60,18 @@ func (s *Scanner) addedFolders(ctx context.Context, root string) ([]libraryFolde
 		return nil, err
 	}
 	var out []libraryFolder
+	var ignored []string
 	for _, f := range added {
-		if f.Volume != store.MediaVolume {
-			continue
-		}
 		dir := filepath.Join(share, f.Path)
-		if dir == root || library.Within(dir, root) || strings.HasPrefix(root, strings.TrimSuffix(dir, "/")+"/") {
+		if share == "" || f.Volume != store.MediaVolume || !library.Within(root, dir) {
+			ignored = append(ignored, f.Volume+":"+f.Path+" ("+f.LibraryID+")")
 			continue
 		}
 		out = append(out, libraryFolder{dir: dir, library: f.LibraryID, kind: f.Kind})
+	}
+	if len(ignored) > 0 {
+		log.Printf("scanner: %d folders of libraries are not read as theirs, the scan reads those inside %s alone: %s",
+			len(ignored), root, strings.Join(ignored, ", "))
 	}
 	sort.SliceStable(out, func(i, j int) bool { return len(out[i].dir) > len(out[j].dir) })
 	return out, nil
@@ -84,6 +90,54 @@ func (w *walkState) folderOf(path string) (folder libraryFolder, rel string, ok 
 		}
 	}
 	return libraryFolder{}, "", false
+}
+
+// movedSeries is the series of the default folder found by the name sort (its
+// scan name, with migration 046, or its sort title) in a shows library other
+// than first, the first one: an admin moved it there, and its next episode
+// follows it. "" when there is none. Another library may hold a series of the
+// same name that is not the default folder's; so an episode of it has to be:
+// one with a file, by the places the catalog knows of it, in the default folder
+// and in no added folder. An original the v2 layout took into the library has
+// no such place left; it counts where nothing says otherwise: it is known in no
+// added folder, and its library has none.
+//
+// Of several the one made under the name comes before one that only has it as
+// its sort title, then the one made first, then the lowest id. No move, scan or
+// enrichment changes these of a series, so every scan takes the same one.
+func (s *Scanner) movedSeries(ctx context.Context, pool *pgxpool.Pool, xs *walkState, sort, first string, byScanTitle bool) (string, error) {
+	added := []string{}
+	for _, f := range xs.folders {
+		added = append(added, strings.TrimSuffix(f.dir, "/")+"/")
+	}
+	name, order := "i.sorttitle = $1", ""
+	if byScanTitle {
+		name, order = "(i.scantitle = $1 OR i.sorttitle = $1)", "(i.scantitle = $1) DESC NULLS LAST, "
+	}
+	places := `SELECT a.path FROM com_nalet_katalog_playbackassets a WHERE a.item_id = e.id`
+	if xs.v2 {
+		places += ` UNION ALL SELECT o.arrivalpath FROM com_nalet_katalog_itemsources o
+				WHERE o.item_id = e.id AND o.arrivalpath IS NOT NULL
+			UNION ALL SELECT $3 || o.librarypath FROM com_nalet_katalog_itemsources o
+				WHERE o.item_id = e.id AND o.librarypath IS NOT NULL`
+	}
+	var id string
+	err := pool.QueryRow(ctx, `SELECT i.id FROM com_nalet_katalog_items i
+		JOIN com_nalet_katalog_libraries l ON l.id = i.library_id AND l.kind = 'shows' AND l.deletedat IS NULL
+		WHERE i.type = 'series' AND `+name+` AND i.library_id <> $2 AND EXISTS (
+			SELECT 1 FROM (SELECT i.id UNION ALL
+					SELECT s.id FROM com_nalet_katalog_items s WHERE s.parent_id = i.id AND s.type = 'season') of(id)
+				JOIN com_nalet_katalog_items e ON e.parent_id = of.id AND e.type = 'episode'
+				CROSS JOIN LATERAL (SELECT bool_or(starts_with(p.path, $3) AND NOT p.added) AS here, bool_or(p.added) AS added
+					FROM (SELECT f.path, EXISTS (SELECT 1 FROM unnest($4::text[]) d(dir) WHERE starts_with(f.path, d.dir)) AS added
+						FROM (`+places+`) f(path)) p) w
+			WHERE w.here OR (NOT w.added AND NOT EXISTS (SELECT 1 FROM com_nalet_katalog_libraryfolders o
+				WHERE o.library_id = i.library_id AND NOT o.isdefault)))
+		ORDER BY `+order+`i.createdat, i.id LIMIT 1`, sort, first, strings.TrimSuffix(xs.root, "/")+"/", added).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
 }
 
 // showInFolder is what names the show of an episode's file in a shows

@@ -134,8 +134,17 @@ type scanResult struct {
 	filesSeen     int32
 	itemsInserted int32
 	itemsUpdated  int32
-	report        []model.ScanNote
-	unreported    int
+	// failed are the files the catalog did not take in for an error.
+	failed     int
+	report     []model.ScanNote
+	unreported int
+}
+
+// fail counts the file at path, which err kept out of the catalog, and says it
+// in the log.
+func (r *scanResult) fail(path string, err error) {
+	r.failed++
+	log.Printf("scanner: %s could not be taken in, the next scan tries it again: %v", path, err)
 }
 
 // maxReport is the most a scan's report holds; the log says every one.
@@ -174,8 +183,18 @@ func (s *Scanner) runScan(ctx context.Context, jobID string) {
 		log.Printf("scanner: the report of scan %s holds %d entries; %d more are in the log above", jobID, len(res.report),
 			res.unreported)
 	}
+	var failed *string
+	if res.failed > 0 {
+		files := "files"
+		if res.failed == 1 {
+			files = "file"
+		}
+		msg := fmt.Sprintf("%d %s could not be taken in; the log names each", res.failed, files)
+		failed = &msg
+	}
 	_ = s.st.FinishScanJob(ctx, jobID, store.ScanJobResult{
 		Status:        "done",
+		ErrorMessage:  failed,
 		FilesSeen:     res.filesSeen,
 		ItemsInserted: res.itemsInserted,
 		ItemsUpdated:  res.itemsUpdated,
@@ -229,7 +248,10 @@ func (s *Scanner) walk(ctx context.Context, beat func()) (scanResult, error) {
 		return res, fmt.Errorf("whether the catalog links the episodes a file covers could not be read: %w", err)
 	}
 	xs := newWalkState(s.extrasOn(ctx))
-	xs.covers = covers
+	xs.covers, xs.v2 = covers, lib != nil
+	if xs.root, err = filepath.Abs(root); err != nil {
+		return res, err
+	}
 	if xs.folders, err = s.addedFolders(ctx, root); err != nil {
 		return res, fmt.Errorf("the libraries' folders could not be read: %w", err)
 	}
@@ -428,6 +450,7 @@ func (s *Scanner) processFile(ctx context.Context, root, path string, d fs.DirEn
 	if err := pool.QueryRow(ctx,
 		`SELECT item_id FROM com_nalet_katalog_playbackassets WHERE path = $1 LIMIT 1`,
 		absPath).Scan(&existingItemID); err != nil && err != pgx.ErrNoRows {
+		res.fail(absPath, err)
 		return
 	}
 
@@ -457,7 +480,7 @@ func (s *Scanner) processFile(ctx context.Context, root, path string, d fs.DirEn
 				return
 			}
 			seasonNumber, episodeNumber = episodeCoords(name)
-			if sid, created := s.resolveSeriesParent(ctx, pool, show, libraryID); sid != "" {
+			if sid, created := s.resolveSeriesParent(ctx, pool, xs, show, libraryID); sid != "" {
 				parentID = &sid
 				if created {
 					newSeriesID = sid
@@ -469,7 +492,11 @@ func (s *Scanner) processFile(ctx context.Context, root, path string, d fs.DirEn
 		// is no new title: the next scan finds it that title's.
 		id, err := s.newItem(ctx, absPath, typ, title, year, parentID, seasonNumber, episodeNumber, size, lib != nil,
 			libraryID)
-		if err != nil || id == "" {
+		if err != nil {
+			res.fail(absPath, err)
+			return
+		}
+		if id == "" {
 			return
 		}
 		itemID = id
@@ -566,7 +593,8 @@ func (s *Scanner) discovered(ctx context.Context, id, typ string) {
 // file's folder or name spells it, and libraryID the library of the added folder
 // that holds the file ("": the default folder, whose episodes are the first
 // shows library's). A series is found by its name within that library: on the
-// normalised show title (sorttitle). The series row is metadata-only — it has NO playback asset,
+// normalised show title (sorttitle); one of the default folder also where an
+// admin moved it (movedSeries). The series row is metadata-only — it has NO playback asset,
 // so it never enters analyze/transcode/package (gated in the enrich consumer);
 // TMDB fills its title/year/artwork via enrichSeries. Best-effort: any DB error
 // yields ("", false) and the episode is ingested without a parent.
@@ -577,7 +605,7 @@ func (s *Scanner) discovered(ctx context.Context, id, typ string) {
 // SELECT-miss and INSERT, duplicating the series. Hardening follow-up: a partial
 // unique index on (sorttitle) WHERE type='series' + ON CONFLICT upsert, or
 // serialize Trigger against an existing 'running' scanjob.
-func (s *Scanner) resolveSeriesParent(ctx context.Context, pool *pgxpool.Pool, show, libraryID string) (string, bool) {
+func (s *Scanner) resolveSeriesParent(ctx context.Context, pool *pgxpool.Pool, xs *walkState, show, libraryID string) (string, bool) {
 	title := showTitle(show)
 	if strings.TrimSpace(title) == "" {
 		return "", false
@@ -615,6 +643,15 @@ func (s *Scanner) resolveSeriesParent(ctx context.Context, pool *pgxpool.Pool, s
 	}
 	if err != pgx.ErrNoRows {
 		return "", false
+	}
+	if libraryID == "" && within != "" {
+		switch id, err := s.movedSeries(ctx, pool, xs, sort, within, byScanTitle); {
+		case err != nil:
+			log.Printf("scanner: whether the series %q was moved to another library could not be read: %v", title, err)
+			return "", false
+		case id != "":
+			return id, false
+		}
 	}
 
 	// The year its folder names goes with the series, so enrichment asks the

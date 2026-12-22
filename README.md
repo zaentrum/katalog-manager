@@ -2648,9 +2648,20 @@ episodes to one of the kind `shows`; an item of another type to none.
   `updateLibrary`, `deleteLibrary`, `moveTitles` and `Item.inLibrary` (the
   schema says what each refuses). None of them deletes a title or a file. A
   library is deleted only empty, or with `moveTitlesTo`, a library of its kind
-  that its titles move to, all or nothing; its id is never given again. The
-  last library of a kind may go once it is empty, and the catalog makes
-  another as above when it needs one. A change is logged with who made it.
+  that its titles move to, all or nothing; its id is never given again. A
+  first library's default folder goes to that library too, which keeps its own
+  scan mode. The last library of a kind may go once it is empty, and the
+  catalog makes another as above when it needs one. A change is logged with
+  who made it.
+- **The next episode of a moved series** in the default folder goes to that
+  series: where the first shows library has none of the name, the scan takes
+  the one in another shows library that has an episode from the default folder,
+  of several the one made first. An episode whose original the v2 layout took
+  into the library counts as one, unless its library has an added folder.
+- **What a scan could not take in** for an error is named in the log with the
+  error, and counted in the scan job's `errorMessage`; its status is `done`
+  all the same, and the next scan tries again. One line of the log a scan
+  names the added folders it does not read.
 - Nothing scans by a library's scan mode yet, and no operation adds a folder
   to a library.
 
