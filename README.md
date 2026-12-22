@@ -157,8 +157,8 @@ account, whose token carries the addon role. Everyone else signed in is a
 | GraphQL `replaceSource` | admin, service account, an addon `library.replace.clients` names (`deleteOldFile: true` an admin's or such an addon's) |
 | `GET /api/manage/stream` (the console's live stream) | admin |
 | `GET /.well-known/zaentrum-capability-v2.json` (what the service declares to the CLI) | anyone, without a sign-in |
-| `GET /api/artwork/...`, `/api/manage/artwork/...` (also a person's portrait) | any signed-in caller, or a stream token; a capped viewer is answered for a title above its cap as for a title there is not |
-| `GET /api/play/...`, `GET /api/subtitles/...` | any signed-in caller; a capped viewer as for the artwork |
+| `GET /api/artwork/...`, `/api/manage/artwork/...` (also a person's portrait) | any signed-in caller, or a stream token; a capped viewer, or one limited to some libraries, is answered for a title it may not be served as for a title there is not |
+| `GET /api/play/...`, `GET /api/subtitles/...` | any signed-in caller; a capped or limited viewer as for the artwork |
 | `GET /api/library/subtitles/languages` (the languages every title is to have a subtitle in) | any signed-in caller |
 | `PUT /api/artwork/...`, `/api/analyze/*` (an extra's record and steps too, the workers' rules), segments, chapters, `packaging-complete` (an item's and an extra's), `GET /api/settings` | admin, service account |
 | `POST /api/library/migrations/{run}/adopt`, `…/revert` (the library's migration), `POST /api/library/projections`, `POST /api/library/styled` | admin, service account |
@@ -181,6 +181,22 @@ served a title rated at most its cap; one above it, and an unrated one unless
 [Ratings](#ratings)). A claim that is no whole number of years holds its
 caller to the strictest cap, 0, and the service says so once in its log. A
 token without the claim is not capped.
+
+A person may be **limited to some libraries** (see [Libraries](#libraries)):
+their access token carries `libraries`, a list of library ids, or their
+stream token the ones chino-api minted it with. The same routes serve them
+the titles of these alone and answer every other one as a title there is not;
+with a cap too, a title has to be allowed by both. An episode needs its own
+library and its series'; an item of no library (an album, a track) is served
+to nobody who is limited. An empty list, or a claim that is no list of
+library ids, names no library, and the service says the latter once in its
+log. A token without the claim is limited to none, and a catalog without
+migration 061 serves a limited person nothing. A title moved to another
+library is the other's from the next request.
+
+A person's portrait is held to neither, and so may be kept by any cache. The
+answers about a title depend on who asks: they carry `Vary: Authorization`,
+and a title's artwork may be kept seven days by the caller alone (`private`).
 
 ## Data
 
