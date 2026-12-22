@@ -1,0 +1,161 @@
+package rest
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"log"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/zaentrum/katalog-manager/internal/library"
+	"github.com/zaentrum/katalog-manager/internal/library/librarytest"
+	"github.com/zaentrum/katalog-manager/internal/store/storetest"
+)
+
+// An ingest that read its file, and waits with its row while a deletion takes
+// the file, by the same path or another, makes no title of it, nor of another
+// file that lies there by then. One whose file stays is taken in.
+func TestAnIngestThatWaitedForADeletionMakesNoTitleOfAFileGone(t *testing.T) {
+	for name, c := range map[string]struct {
+		linked        bool
+		goes, another bool
+	}{
+		"another path":         {linked: true, goes: true},
+		"the same path":        {goes: true},
+		"another file by then": {linked: true, goes: true, another: true},
+		"it stays":             {linked: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newV2Film(t)
+			arrivals := f.cfg.Roots(true).Arrivals
+			dir := filepath.Join(arrivals, "A Film (2024)")
+			file := filepath.Join(dir, "Late.mkv")
+			librarytest.Write(t, file, bytes.Repeat([]byte("late film "), 100))
+			librarytest.Write(t, filepath.Join(dir, "beside.txt"), []byte("x"))
+			if err := os.Symlink(dir, filepath.Join(arrivals, "linked")); err != nil {
+				t.Fatal(err)
+			}
+			path := file
+			if c.linked {
+				path = filepath.Join(arrivals, "linked", "Late.mkv")
+			}
+			look, err := library.LookOf(t.Context(), f.st.Pool(), f.cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			g, err := library.GoingAt(file, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ingested := make(chan *httptest.ResponseRecorder, 1)
+			hold, err := look.Delete(t.Context(), f.st.Pool(), g, func() error {
+				go func() {
+					ingested <- do(f.h, http.MethodPost, "/api/ingest", `{"path": "`+path+`", "type": "movie", "title": "Late"}`, f.svc)
+				}()
+				if c.linked { // one of the same path waits for the name first
+					storetest.Waiting(t, f.st)
+				}
+				if !c.goes {
+					return nil
+				}
+				if c.another {
+					librarytest.Write(t, file+".new", []byte("another film"))
+					return os.Rename(file+".new", file)
+				}
+				return os.Remove(file)
+			})
+			if err != nil || hold.Why != "" {
+				t.Fatalf("the deletion: %+v, %v", hold, err)
+			}
+			w := <-ingested
+			want, titles := http.StatusOK, 1
+			if c.goes {
+				want, titles = http.StatusConflict, 0
+				if !c.linked { // it may not have read the file yet
+					want = w.Code
+				}
+			}
+			if w.Code != want {
+				t.Errorf("the ingest: %d %s; want %d", w.Code, w.Body, want)
+			}
+			if n := storetest.Count(t, f.st, `SELECT count(*) FROM com_nalet_katalog_items WHERE title = 'Late'`); n != titles {
+				t.Errorf("%d titles are made; want %d (%s)", n, titles, w.Body)
+			}
+		})
+	}
+}
+
+// Attached subtitles of as many titles removed at once lose their files, all of
+// them: none is kept for another's removal.
+func TestSubtitlesOfSeveralTitlesRemovedAtOnceGo(t *testing.T) {
+	f := packagedFilm(t)
+	addon := f.iss.Addon(t)
+	type attached struct{ id, item, path string }
+	var subs []attached
+	for i, lang := range []string{"de", "en", "fr", "it", "es", "pt"} {
+		w := do(f.h, http.MethodPost, "/api/library/items/"+filmItem+"/subtitles",
+			attachBody(t, map[string]any{"language": lang, "origin": "provider", "content": germanSRT}), addon)
+		var a struct {
+			Sub library.Subtitle `json:"subtitle"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &a); err != nil || w.Code != http.StatusCreated {
+			t.Fatalf("attach: %d %s", w.Code, w.Body)
+		}
+		s := attached{id: a.Sub.ID, item: fmt.Sprintf("0f0f0f0f-0000-4000-8000-00000000000%d", i+1)}
+		storetest.AddItem(t, f.st, s.item, "movie", "Film", "")
+		if err := f.st.Pool().QueryRow(t.Context(), `UPDATE com_nalet_katalog_subtitleassets SET item_id = $2 WHERE id = $1 RETURNING path`,
+			s.id, s.item).Scan(&s.path); err != nil {
+			t.Fatal(err)
+		}
+		subs = append(subs, s)
+	}
+	var said bytes.Buffer
+	log.SetOutput(&said)
+	defer log.SetOutput(os.Stderr)
+	var all sync.WaitGroup
+	for _, s := range subs {
+		all.Add(1)
+		go func() {
+			defer all.Done()
+			if err := library.Detach(t.Context(), f.st.Pool(), f.cfg, s.item, s.id, "", true); err != nil {
+				t.Errorf("%s: %v", s.item, err)
+			}
+		}()
+	}
+	all.Wait()
+	for _, s := range subs {
+		if _, err := os.Stat(s.path); err == nil {
+			t.Errorf("%s stays", s.path)
+		}
+	}
+	if strings.Contains(said.String(), "stays") {
+		t.Error(said.String())
+	}
+}
+
+// A subtitle whose file is gone already is removed without a word.
+func TestASubtitleWhoseFileIsGoneIsRemoved(t *testing.T) {
+	f := packagedFilm(t)
+	w := do(f.h, http.MethodPost, "/api/library/items/"+filmItem+"/subtitles",
+		attachBody(t, map[string]any{"language": "de", "origin": "provider", "content": germanSRT}), f.iss.Admin(t))
+	var id, path string
+	if err := f.st.Pool().QueryRow(t.Context(), `SELECT id, path FROM com_nalet_katalog_subtitleassets WHERE origin = 'provider'`).
+		Scan(&id, &path); err != nil {
+		t.Fatalf("attach: %d %s; %v", w.Code, w.Body, err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	var said bytes.Buffer
+	log.SetOutput(&said)
+	defer log.SetOutput(os.Stderr)
+	if err := library.Detach(t.Context(), f.st.Pool(), f.cfg, filmItem, id, "", true); err != nil || strings.Contains(said.String(), "stays") {
+		t.Errorf("%v; %s", err, said.String())
+	}
+}
