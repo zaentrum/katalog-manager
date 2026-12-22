@@ -82,6 +82,9 @@ type removal struct {
 	// back are the folders it put back in their place, which an earlier removal
 	// had left aside (findAsides).
 	back map[string]bool
+	// keeps are the items' own files a removal without the files keeps, by where
+	// each is, with the path the catalog has (keepOwn).
+	keeps map[string]string
 }
 
 // leftBehind is what the service's removals left that a later one has to know,
@@ -393,7 +396,7 @@ func (s *Service) newRemoval(ctx context.Context, id string, deleteFiles, delete
 	}
 	r := &removal{s: s, conn: conn, v2: set.V2(), deleteFiles: deleteFiles, deletePackages: deletePackages,
 		alone: alone, identities: map[string]store.Identity{}, same: map[string][]string{}, added: added, back: map[string]bool{},
-		folders: s.mountsOf(set.V2(), added)}
+		keeps: map[string]string{}, folders: s.mountsOf(set.V2(), added)}
 	if err = r.aloneIn(ctx, id); err == nil {
 		r.fileTables, err = fileTablesOf(ctx, conn)
 	}

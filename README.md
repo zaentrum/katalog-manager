@@ -2698,7 +2698,12 @@ where a run had just moved it (by the packager's note). A folder with a file in
 it that may be an original stays, said in `errors`. The original is put back by
 a hard link, which fails on a name there already, then loses its name in the
 folder: it takes no file's place, and where the file system makes no such link
-it stays in its folder, named in `errors`. Before such a folder is
+it stays in its folder, named in `errors`. So does one whose place, where it
+arrived, leads through a linked folder into what the library, the packager or
+the package store keeps, and a package's folder in which a kept file lies so
+stays too, with either layout. An original a service that ended left under
+`<name>.removing` in its folder is counted and removed, or put back, as the
+original it is. Before such a folder is
 deleted it is renamed `.<name>.removing` beside its place and looked at once
 more. One left so by a service that ended is counted by `removalPreview` as the
 package it is, an original in it as a file; the next removal deletes it, and one

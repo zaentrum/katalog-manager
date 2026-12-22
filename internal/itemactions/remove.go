@@ -126,7 +126,21 @@ func (r *removal) footprint(ctx context.Context, tx pgx.Tx, it removedItem, back
 		if err := r.findAsides(f, packages, back); err != nil {
 			return nil, err
 		}
-		if f.recorded, err = r.s.recordedOriginals(ctx, tx, it.id); err != nil {
+		if f.recorded, err = r.s.recordedOriginals(ctx, tx, it.id, back); err != nil {
+			return nil, err
+		}
+		kept := r.s.keptFolders()
+		for i, o := range f.recorded {
+			// asked before anything moves: a link may lead to what goes
+			f.recorded[i].into = leadsInto(o.arrival, kept)
+			if o.left && !r.deleteFiles && !r.deletePackages {
+				f.notes = append(f.notes, note{o.path, fmt.Sprintf("media: the original %s, which a removal that was cut off had begun to "+
+					"put back where it arrived, stays", o.path)})
+			}
+		}
+	}
+	if r.deletePackages && !r.deleteFiles {
+		if err := r.keepOwn(ctx, tx, f, extras); err != nil {
 			return nil, err
 		}
 	}
@@ -146,6 +160,93 @@ func (r *removal) footprint(ctx context.Context, tx pgx.Tx, it removedItem, back
 		}
 	}
 	return f, nil
+}
+
+// keptFolders are the folders in which the library, the packager and the
+// package store keep what is theirs: what lies in one may go with a title.
+func (s *Service) keptFolders() []os.FileInfo {
+	p := library.PathsOf(s.cfg)
+	var out []os.FileInfo
+	add := func(root string, names ...string) {
+		for _, name := range names {
+			if fi, err := os.Stat(filepath.Join(root, name)); err == nil && root != "" {
+				out = append(out, fi)
+			}
+		}
+	}
+	add(p.Root, library.MoviesDir, library.SeriesDir, library.PeopleDir)
+	add(p.Work, library.WorkInbox, library.WorkStaging)
+	add(s.cfg.PackagesRoot, "movies", "shows", "music", "items", "extras", "_inbox")
+	return out
+}
+
+// leadsInto is where the folder of path leads with its links followed, or the
+// nearest above it that is there, when that is one of kept or lies in one; ""
+// when it leads elsewhere.
+func leadsInto(path string, kept []os.FileInfo) string {
+	if path == "" {
+		return ""
+	}
+	dir := filepath.Dir(path)
+	real, err := filepath.EvalSymlinks(dir)
+	for notThere(err) && dir != filepath.Dir(dir) {
+		dir = filepath.Dir(dir)
+		real, err = filepath.EvalSymlinks(dir)
+	}
+	if err != nil {
+		return "" // nor can a file be put there
+	}
+	for at := real; ; at = filepath.Dir(at) {
+		if fi, err := os.Stat(at); err == nil && slices.ContainsFunc(kept, func(k os.FileInfo) bool { return os.SameFile(k, fi) }) {
+			return real
+		}
+		if at == filepath.Dir(at) {
+			return ""
+		}
+	}
+}
+
+// keepOwn notes in r.keeps the files of the item of f, which the removal keeps,
+// where they are with their links followed: one that arrived through a linked
+// folder may lie in a package that goes, of this item or of another. The
+// originals that are put back first are not among them.
+func (r *removal) keepOwn(ctx context.Context, tx pgx.Tx, f *footprint, extras []*model.Extra) error {
+	var paths []string
+	if r.v2 {
+		var err error
+		if paths, err = r.s.presentArrivals(ctx, tx, f.id, extras, map[string]string{}); err != nil {
+			return err
+		}
+		for _, o := range f.recorded {
+			if o.back {
+				paths = append(paths, o.arrival)
+			}
+		}
+	} else {
+		rows, err := tx.Query(ctx, `SELECT DISTINCT path FROM com_nalet_katalog_playbackassets WHERE item_id = $1
+			AND COALESCE(kind, 'primary') NOT IN ('packaged', 'trailer') AND path IS NOT NULL`, f.id)
+		if err != nil {
+			return err
+		}
+		if paths, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+			return err
+		}
+		for _, x := range extras {
+			if x.SourcePath != nil {
+				paths = append(paths, *x.SourcePath)
+			}
+		}
+		// its files are those in the roots a removal with the files deletes in
+		paths = slices.DeleteFunc(paths, func(path string) bool {
+			return !underRoot(r.s.cfg.NFSRoot, path) && !underRoot(r.s.cfg.Roots(false).Extras, path)
+		})
+	}
+	for _, path := range paths {
+		if real, err := filepath.EvalSymlinks(path); err == nil && isFile(real) {
+			r.keeps[real] = path
+		}
+	}
+	return nil
 }
 
 // findAsides finds those of the package folders of, the item's, that a removal
@@ -851,8 +952,17 @@ func (r *removal) clear(at spot) (why string, err error) {
 }
 
 // staysFor says why the folder dir stays, "" when it may go: it holds a file
-// of an item that keeps its row (keptIn).
+// the removal keeps (keepOwn), or one of an item that keeps its row (keptIn).
 func (r *removal) staysFor(ctx context.Context, tx pgx.Tx, dir spot, names []string) (string, error) {
+	own := ""
+	for real, path := range r.keeps {
+		if underRoot(dir.real, real) && exists(real) && (own == "" || path < own) {
+			own = path
+		}
+	}
+	if own != "" {
+		return fmt.Sprintf("the file %s, which is kept, lies in it: %s stays", own, dir.path), nil
+	}
 	kept, err := r.keptIn(ctx, tx, dir, names)
 	if err != nil || kept == "" {
 		return "", err
@@ -977,7 +1087,18 @@ type recordedOriginal struct {
 	// removal that kept the files put it back there, and stopped before the
 	// catalog took it.
 	back, same bool
+	// left says that a removal that was cut off had changed its name in the
+	// folder (takenOut).
+	left bool
+	// into is where the folder it arrived in leads, when that is into what the
+	// library or the packager keeps (leadsInto): put back there it would go with
+	// a title.
+	into string
 }
+
+// takenOut is what an original's name ends in while it is taken out of its
+// folder (putBackRecorded).
+const takenOut = ".removing"
 
 // recordedOriginals are the originals the item id still has in its versions'
 // folders (present sources and superseded ones; a removal refuses an item
@@ -985,8 +1106,10 @@ type recordedOriginal struct {
 // does not say): those the catalog has there, and those a run of the packager
 // renamed into a version's folder whose handover was not taken
 // (library.UnrecordedOriginal), or into the folder it builds one in
-// (library.StagedOriginal), which go back where the catalog has them.
-func (s *Service) recordedOriginals(ctx context.Context, tx pgx.Tx, id string) ([]recordedOriginal, error) {
+// (library.StagedOriginal), which go back where the catalog has them. One a
+// removal that was cut off left under the name it has while it is taken out
+// (takenOut) is found by that one, and with back gets its own again.
+func (s *Service) recordedOriginals(ctx context.Context, tx pgx.Tx, id string, back bool) ([]recordedOriginal, error) {
 	p := library.PathsOf(s.cfg)
 	var out []recordedOriginal
 	sources, err := library.SourcesOf(ctx, tx, id)
@@ -1000,6 +1123,15 @@ func (s *Service) recordedOriginals(ctx context.Context, tx pgx.Tx, id string) (
 		if inRecord(p, *src.ArrivalPath) {
 			if library.IsOriginalName(filepath.Base(*src.ArrivalPath)) {
 				o := recordedOriginal{path: filepath.Clean(*src.ArrivalPath), arrival: p.ArrivalOf(src)}
+				if by := o.path + takenOut; !exists(o.path) && isFile(by) {
+					o.left = true
+					if !back {
+						o.path = by
+					} else if err := os.Rename(by, o.path); err != nil {
+						log.Printf("remove: %s: the original %s, which a removal that was cut off left, keeps that name: %v", id, by, err)
+						o.path = by
+					}
+				}
 				if exists(o.path) {
 					o.same = oneFile(o.path, o.arrival)
 				} else if o.arrival != "" && exists(o.arrival) {
@@ -1141,22 +1273,30 @@ func noLinks(err error) bool {
 	return false
 }
 
-// oneFile reports whether a and b are two names of one file.
+// oneFile reports whether a and b are two names of one file: the file system
+// says that they are the same, of one size, and that the file has two names at
+// least. One that has a single name is reached by two paths.
 func oneFile(a, b string) bool {
 	at, err := os.Lstat(a)
 	if err != nil {
 		return false
 	}
 	to, err := os.Lstat(b)
-	return err == nil && os.SameFile(at, to)
+	if err != nil || !os.SameFile(at, to) || at.Size() != to.Size() {
+		return false
+	}
+	st, ok := to.Sys().(*syscall.Stat_t)
+	return ok && st.Nlink >= 2
 }
 
 // putBackRecorded puts each original of recorded under root back where it
 // arrived (see putBack): it gets its name there first, which fails on a file
 // that lies there, also one that landed at that moment, then loses the one in
 // root. A rename would take that file's place, and is never made: where no link
-// can be, the original stays in root. One a removal that was cut off left under
-// both names loses the one in root.
+// can be, the original stays in root, and so does one whose place leads into
+// what may go with a title (into). One a removal that was cut off left under
+// both names loses the one in root. No name is taken away before the other is
+// seen to be there (oneFile).
 func putBackRecorded(root string, recorded []recordedOriginal) (string, error) {
 	for _, o := range recorded {
 		if !underRoot(root, o.path) {
@@ -1168,10 +1308,13 @@ func putBackRecorded(root string, recorded []recordedOriginal) (string, error) {
 		if o.arrival == "" {
 			return fmt.Sprintf("the original %s is kept, the catalog naming no place it arrived at: %s stays", o.path, root), nil
 		}
+		if o.into != "" {
+			return fmt.Sprintf("the original %s is kept, the place it arrived at (%s) leading into %s: %s stays", o.path, o.arrival, o.into, root), nil
+		}
 		if oneFile(o.path, o.arrival) {
-			// Two names of it, or its one name by two paths, a linked folder in
+			// Two names of it, or one of them by two paths, a linked folder in
 			// one: that tells once the name is changed.
-			by := o.path + ".removing"
+			by := o.path + takenOut
 			if exists(by) {
 				return fmt.Sprintf("the original %s is kept, %s being in the way: %s stays", o.path, by, root), nil
 			}
@@ -1199,6 +1342,8 @@ func putBackRecorded(root string, recorded []recordedOriginal) (string, error) {
 				return fmt.Sprintf("the original %s is kept, as it cannot be linked to where it arrived (%v): %s stays", o.path, err, root), nil
 			case err != nil:
 				return "", fmt.Errorf("the original %s could not be put back where it arrived: %w", o.path, err)
+			case !oneFile(o.path, o.arrival):
+				return fmt.Sprintf("the original %s is kept, not being seen where it was linked to (%s): %s stays", o.path, o.arrival, root), nil
 			}
 		}
 		if err := os.Remove(o.path); err != nil {
