@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
@@ -27,12 +28,21 @@ import (
 // last projection reflects, a person likewise; only a recorded item (its
 // item.json written) and a person a recorded item credits are projected. It
 // never reads the tree, but to leave an image written already as it is (an
-// image is named by its bytes) and to see that an item's folder holds its
-// record. A person the catalog deleted loses their folder. It runs with the
-// setting library.layout=v2, every 15 seconds, in one instance at a time.
+// image is named by its bytes) and to see that the library's folder is there
+// and an item's folder holds its record. A person the catalog deleted loses
+// their folder. It runs with the setting library.layout=v2, every 15 seconds,
+// in one instance at a time.
+//
+// While the library's folder cannot be read, a pass does nothing. A title it
+// cannot project (no item.json, no place in the tree, a failure) does not end
+// it: the title is held back for projectorRetry and then tried again.
 
 // ProjectorInterval is how often the projector looks for what changed.
 const ProjectorInterval = 15 * time.Second
+
+// projectorRetry is how long a title a pass could not project is held back
+// before a pass tries it again.
+const projectorRetry = time.Minute
 
 // projectorBatch is how many items or people a pass reads at once.
 const projectorBatch = 200
@@ -53,16 +63,62 @@ type Projector struct {
 	cfg  config.Config
 	now  func() time.Time
 
-	mu      sync.Mutex
-	cursor  time.Time       // the deletion log is read from here
-	missing map[string]bool // items whose folder holds no record, said once
-	said    string
+	mu     sync.Mutex
+	cursor time.Time           // the deletion log is read from here
+	held   map[string]heldBack // titles a pass could not project
+	said   string
 }
+
+// heldBack is a title the projector could not project: left alone until
+// until, and why, as said once; empty when nothing was said.
+type heldBack struct {
+	until time.Time
+	why   string
+}
+
+// Why a title is held back, as the projector says it once.
+const (
+	heldNoRecord = "no record"
+	heldFailed   = "failed"
+)
 
 // NewProjector is the projector of the catalog pool, its library where cfg
 // puts it.
 func NewProjector(pool *pgxpool.Pool, cfg config.Config) *Projector {
-	return &Projector{pool: pool, cfg: cfg, now: time.Now, missing: map[string]bool{}}
+	return &Projector{pool: pool, cfg: cfg, now: time.Now, held: map[string]heldBack{}}
+}
+
+// hold leaves the title id alone for projectorRetry. msg, if any, is logged
+// when why is new for the title.
+func (p *Projector) hold(id, why, msg string) {
+	if msg != "" && p.held[id].why != why {
+		log.Print(msg)
+	}
+	p.held[id] = heldBack{until: p.now().Add(projectorRetry), why: why}
+}
+
+// heldAt are the titles held back at the moment at.
+func (p *Projector) heldAt(at time.Time) []string {
+	out := []string{}
+	for id, h := range p.held {
+		if at.Before(h.until) {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// libraryThere is nil while the library's folder is there to be read. A
+// disk that is away says nothing about what it holds.
+func libraryThere(paths Paths) error {
+	fi, err := os.Stat(paths.Root)
+	if err == nil && !fi.IsDir() {
+		err = fmt.Errorf("%s is no folder", paths.Root)
+	}
+	if err != nil {
+		return fmt.Errorf("the library's folder cannot be read: %w", err)
+	}
+	return nil
 }
 
 // Run projects every interval until ctx ends, while the layout is v2.
@@ -96,10 +152,14 @@ func (p *Projector) say(msg string) {
 
 // Pass projects what changed, once, under the projector's lock: another
 // instance projecting, this one does nothing. It answers how many items and
-// people it projected; with the legacy layout, none.
+// people it projected; with the legacy layout, none. A library whose folder
+// cannot be read fails the pass before anything is looked at or written.
 func (p *Projector) Pass(ctx context.Context) (items, people int, err error) {
 	set, err := ReadSettings(ctx, p.pool)
 	if err != nil || !set.V2() {
+		return 0, 0, err
+	}
+	if err := libraryThere(PathsOf(p.cfg)); err != nil {
 		return 0, 0, err
 	}
 	conn, err := p.pool.Acquire(ctx)
@@ -125,14 +185,18 @@ func (p *Projector) Pass(ctx context.Context) (items, people int, err error) {
 	return items, people, p.deleted(ctx)
 }
 
-// items projects the items whose projection is behind, a batch at a time.
+// items projects the items whose projection is behind, a batch at a time,
+// each tried once: one it cannot project is held back, and the next batch
+// leaves it out. It ends early when the library's folder goes.
 func (p *Projector) items(ctx context.Context) (int, error) {
 	done := 0
+	// What is held back now, or from here on, stays out of this pass.
+	start := p.now()
 	for {
 		rows, err := p.pool.Query(ctx, `SELECT id FROM com_nalet_katalog_items
 			WHERE recordedat IS NOT NULL AND (libraryprojectedat IS NULL OR modifiedat > libraryprojectedat)
 			  AND NOT (id = ANY($2::text[]))
-			ORDER BY modifiedat NULLS FIRST, id LIMIT $1`, projectorBatch, p.skipped())
+			ORDER BY modifiedat NULLS FIRST, id LIMIT $1`, projectorBatch, p.heldAt(start))
 		if err != nil {
 			return done, err
 		}
@@ -151,27 +215,26 @@ func (p *Projector) items(ctx context.Context) (int, error) {
 		}
 		for _, id := range ids {
 			ok, err := p.ProjectItem(ctx, id)
-			if err != nil {
-				return done, fmt.Errorf("the projection of item %s: %w", id, err)
-			}
-			if ok {
+			switch {
+			case ctx.Err() != nil:
+				return done, ctx.Err()
+			case err != nil:
+				if gone := libraryThere(PathsOf(p.cfg)); gone != nil {
+					return done, gone
+				}
+				p.hold(id, heldFailed, fmt.Sprintf("library: the projector: the projection of item %s: %v; tried again every %s",
+					id, err, projectorRetry))
+			case ok:
 				done++
+			case !start.Before(p.held[id].until):
+				// No place in the tree: nothing to say, and not again at once.
+				p.hold(id, "", "")
 			}
 		}
 		if len(ids) < projectorBatch || ctx.Err() != nil {
 			return done, ctx.Err()
 		}
 	}
-}
-
-// skipped are the items whose folder holds no record, which the pass leaves
-// alone.
-func (p *Projector) skipped() []string {
-	out := []string{}
-	for id := range p.missing {
-		out = append(out, id)
-	}
-	return out
 }
 
 // ProjectItem writes the item id's projection: the images it lists that its
@@ -185,7 +248,11 @@ func (p *Projector) ProjectItem(ctx context.Context, id string) (bool, error) {
 	}
 	_, err = p.pool.Exec(ctx, `UPDATE com_nalet_katalog_items SET libraryprojectedat = COALESCE($2::timestamp, '-infinity')
 		WHERE id = $1`, id, pr.modified)
-	return err == nil, err
+	if err != nil {
+		return false, err
+	}
+	delete(p.held, id)
+	return true, nil
 }
 
 // projected is what writing an item's projection did: its folder, the
@@ -228,7 +295,8 @@ type rendered struct {
 
 // render makes the item id's projection as q reads the catalog, its asOf
 // and projectedBy as given: nil for an item whose folder holds no record,
-// said once. It writes nothing.
+// said once. An item.json that cannot be looked at, or a library whose folder
+// is not there, is an error, not a missing record. It writes nothing.
 func (p *Projector) render(ctx context.Context, q Querier, id, asOf, by string) (*rendered, error) {
 	paths := PathsOf(p.cfg)
 	pl, err := PlaceOf(ctx, q, id)
@@ -241,10 +309,14 @@ func (p *Projector) render(ctx context.Context, q Querier, id, asOf, by string) 
 	}
 	dir := paths.ItemDir(pl)
 	if _, err := os.Stat(filepath.Join(dir, ItemFile)); err != nil {
-		if !p.missing[id] {
-			log.Printf("library: item %s is recorded, and its folder %s holds no item.json: no projection of it is written", id, dir)
-			p.missing[id] = true
+		if !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
 		}
+		if err := libraryThere(paths); err != nil {
+			return nil, err
+		}
+		p.hold(id, heldNoRecord, fmt.Sprintf("library: item %s is recorded, and its folder %s holds no item.json: no projection of it is written until it does",
+			id, dir))
 		return nil, nil
 	}
 	var rowJSON []byte
