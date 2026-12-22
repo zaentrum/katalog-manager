@@ -160,7 +160,7 @@ func (s *Service) RemoveItem(ctx context.Context, id string, deleteFiles, delete
 			err = s.removeFiles(ctx, rows, f, deleteFiles, &res)
 		}
 		if err != nil {
-			return res, s.unfinished(ctx, tx, rows, ids[:i], ids, f.id, deletion, err)
+			return res, s.unfinished(ctx, tx, rows, ids[:i], ids, f.id, deletion, err, res.Errors)
 		}
 	}
 
@@ -370,13 +370,17 @@ func (s *Service) addedMeanwhile(ctx context.Context, rows pgx.Tx, f *footprint,
 // deleted, or before a parent something was added under: of the items ids,
 // those of done, whose files went, are deleted from the catalog and announced,
 // and the others keep their rows. It answers the error that says so, naming
-// at and why.
-func (s *Service) unfinished(ctx context.Context, tx, rows pgx.Tx, done, ids []string, at string, d store.Deletion, why error) error {
+// at and why, and what was kept of the items before it (kept).
+func (s *Service) unfinished(ctx context.Context, tx, rows pgx.Tx, done, ids []string, at string, d store.Deletion, why error,
+	kept []string) error {
 	stopped := func(n int, title string, more error) error {
 		msg := fmt.Sprintf("%d of %d items were removed; stopped at %s (%s): %v; what is left keeps its rows: remove it again",
 			n, len(ids), title, at, why)
 		if more != nil {
 			msg += fmt.Sprintf(" (the rows of the items whose files went could not be deleted: %v)", more)
+		}
+		if len(kept) > 0 {
+			msg += "; " + strings.Join(kept, "; ")
 		}
 		log.Printf("remove: %s", msg)
 		return graph.Refused(http.StatusInternalServerError, codeRemovalUnfinished, "%s", msg)

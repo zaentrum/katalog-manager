@@ -272,6 +272,23 @@ func TestRemovingASeriesKeepsTheOriginalsOfTheEpisodesUnderItsSeasons(t *testing
 	if !there(moved) {
 		t.Error("the original whose place is taken is gone")
 	}
+
+	// A removal stopped after it says so too: the episode's row is gone.
+	r = newRemoving(t, "v2")
+	moved = r.inVersion(t, rmSeasonal, r.original[rmSeasonal], r.pkg[rmSeasonal])
+	librarytest.Write(t, r.original[rmSeasonal], []byte("another file"))
+	r.re.before = func(id string) {
+		if id == series {
+			storetest.AddItem(t, r.st, "added", "episode", "Added", series)
+		}
+	}
+	_, err = r.svc.RemoveItem(context.Background(), series, false, true, "")
+	if err == nil || !strings.Contains(err.Error(), "added meanwhile") || !strings.Contains(err.Error(), "the original "+moved+" is kept") {
+		t.Errorf("RemoveItem stopped after an original was kept: %v", err)
+	}
+	if r.has(t, rmSeasonal) || !there(moved) {
+		t.Errorf("the row is there: %v; the original is there: %v", r.has(t, rmSeasonal), there(moved))
+	}
 }
 
 // An episode whose transcode, package or take-in runs, or whose original is
