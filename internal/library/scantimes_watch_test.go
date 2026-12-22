@@ -41,7 +41,7 @@ func TestLC8AWatchedLibraryIsScannedForWhatNothingReported(t *testing.T) {
 		"unavailable, it took 3 hours":         {at(10, 3, 0), at(10, 6, 0), false, false, off, at(11, 3, 0), model.ScanByNightly},
 		"unavailable, long after the last":     {at(10, 3, 0), at(10, 3, 20), false, false, off, at(10, 11, 0), model.ScanBySchedule},
 		"unavailable, before the night":        {at(10, 11, 0), at(10, 11, 58), false, false, off, at(10, 21, 38), model.ScanBySchedule},
-		"unavailable, the last failed":         {at(9, 3, 0), at(10, 9, 30), true, false, off, at(11, 3, 0), model.ScanByNightly},
+		"unavailable, the last failed":         {at(10, 9, 0), at(10, 9, 30), true, false, off, at(11, 3, 0), model.ScanByNightly},
 		"unavailable, never scanned":           {nil, nil, false, false, off, at(10, 3, 0), model.ScanByNightly},
 		"unavailable, none finished":           {nil, at(10, 9, 30), true, false, off, at(11, 3, 0), model.ScanByNightly},
 	} {
