@@ -132,10 +132,14 @@ func (l *ScansLock) Take(ctx context.Context) (bool, error) {
 // Q asks through the connection.
 func (l *ScansLock) Q() Querier { return l.conn }
 
-// Close gives the lock back with its connection.
+// Close gives the lock back, so that another instance can have it at once, and
+// ends the connection: the database takes a moment to see that one has ended.
 func (l *ScansLock) Close() {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
+	if l.held {
+		_, _ = l.conn.Exec(ctx, `SELECT pg_advisory_unlock_all()`)
+	}
 	_ = l.conn.Close(ctx)
 }
 
