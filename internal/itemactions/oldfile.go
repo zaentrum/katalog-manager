@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
@@ -230,11 +231,18 @@ func heldAsWritten(files []catalogFile, path string) string {
 	return ""
 }
 
+// outOfReach are the folders the catalog's files lie in that are not there, and
+// those of the libraries on a volume that is not mounted.
+type outOfReach struct {
+	dirs    []string
+	volumes []library.Folder
+}
+
 // heldByPath says which of files reaches the name n by its path, or of which
 // it cannot be told, "" when none does. cur is the title's new file, and away
 // the folders the catalog's files lie in that are not there: what is not found
 // in one is not gone.
-func (n name) heldByPath(files []catalogFile, cur string, away []string) string {
+func (n name) heldByPath(files []catalogFile, cur string, away outOfReach) string {
 	held, unsure := make([]bool, len(files)), make([]error, len(files))
 	var all sync.WaitGroup
 	next := make(chan int)
@@ -247,9 +255,14 @@ func (n name) heldByPath(files []catalogFile, cur string, away []string) string 
 				if held[i], gone, unsure[i] = n.reachedBy(files[i].path); gone == "" {
 					continue
 				}
-				for _, dir := range away {
+				for _, dir := range away.dirs {
 					if underRoot(dir, files[i].path) || underRoot(dir, gone) {
 						unsure[i] = fmt.Errorf("%s is missing or empty, its disk not mounted, it seems", dir)
+					}
+				}
+				for _, path := range []string{files[i].path, gone} {
+					if folder := unmountedOf(away.volumes, path); folder != "" {
+						unsure[i] = fmt.Errorf("the volume of the library's folder %s is not mounted", folder)
 					}
 				}
 			}
@@ -295,10 +308,13 @@ func (s *Service) deleteUnheld(ctx context.Context, q beginner, src source, real
 		return "it leads to a folder", nil // whose files are reached by it
 	}
 	n := name{real, key}
-	var away []string
+	var away outOfReach
+	if away.volumes, err = s.librariesFolders(ctx, q); err != nil {
+		return err.Error(), nil
+	}
 	for _, m := range s.mountsOf(false, added) {
 		if m.path != s.cfg.PackagesRoot && !m.there() {
-			away = append(away, m.path)
+			away.dirs = append(away.dirs, m.path)
 		}
 	}
 	if why := n.heldByPath(files, cur, away); why != "" {

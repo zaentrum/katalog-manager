@@ -154,6 +154,10 @@ func TestAnOldFileReachedByAnotherPathStays(t *testing.T) {
 			}
 			mkdir(t, filepath.Join(f.dir, "extras"))
 		}, "is missing or empty"},
+		"a library's folder on a volume that is not mounted": {func(t *testing.T, f *replacing) {
+			folderOn(t, f.st, "archive", "/shows")
+			f.alsoAt(t, filepath.Join(f.dir, "archive", "shows", "Other.mkv"))
+		}, "the volume of the library's folder archive:/shows is not mounted"},
 		"a link into a volume that is not mounted": {func(t *testing.T, f *replacing) {
 			storetest.Exec(t, f.st, `DELETE FROM com_nalet_katalog_itemextras`)
 			if err := os.RemoveAll(filepath.Join(f.dir, "extras")); err != nil {
