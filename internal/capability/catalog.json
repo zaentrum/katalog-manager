@@ -4956,13 +4956,29 @@
                     "path": "type"
                   }
                 ]
+              },
+              {
+                "when": {
+                  "path": "type",
+                  "is": [
+                    "season"
+                  ]
+                },
+                "lines": [
+                  {
+                    "text": "A season cannot be held: it has no original of its own. Hold its series, or its episodes one by one."
+                  }
+                ]
               }
             ]
           }
         },
         "stop": {
-          "path": "id",
-          "set": false
+          "path": "type",
+          "is": [
+            null,
+            "season"
+          ]
         }
       },
       "output": {

@@ -1399,6 +1399,7 @@ type Mutation {
   # the library: hold the title's originals (hold: true), which the retire
   # job then leaves whatever library.originals says, or let them go; a
   # series' hold is its episodes' too. Answers what the library holds of it.
+  # A season is refused (SEASON_HAS_NO_ORIGINAL): it has no original of its own.
   holdOriginal(id: ID!, hold: Boolean!): ItemLibrary!
   # the library: decide a superseded original (see SupersededDecision), one
   # that waits for an admin or any other; NOT_FOUND for a source that is no
