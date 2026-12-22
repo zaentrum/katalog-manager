@@ -4734,6 +4734,644 @@
           }
         ]
       }
+    },
+    {
+      "name": "files",
+      "summary": "what the library holds of a title: whether it is held, its originals and its versions",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "query Files($id: ID!) { item(id: $id) { id library { hold note sources { filename sizeBytes stateName stateLine } versions { id createdAt stateName stateLine } } } }",
+        "variables": {
+          "id": "{id}"
+        },
+        "result": "item"
+      },
+      "params": [
+        {
+          "name": "id",
+          "type": "string",
+          "required": true,
+          "positional": true,
+          "summary": "the title"
+        }
+      ],
+      "output": {
+        "sections": [
+          {
+            "when": {
+              "path": "id",
+              "set": false
+            },
+            "lines": [
+              {
+                "text": "not in catalog"
+              }
+            ]
+          },
+          {
+            "when": {
+              "path": "library",
+              "set": true
+            },
+            "fields": [
+              {
+                "label": "Hold the original",
+                "path": "library.hold",
+                "values": {
+                  "true": "on",
+                  "false": "off"
+                }
+              }
+            ]
+          },
+          {
+            "when": {
+              "path": "library.note",
+              "set": true
+            },
+            "lines": [
+              {
+                "text": "{library.note}"
+              }
+            ]
+          },
+          {
+            "title": "originals",
+            "when": {
+              "path": "library.sources",
+              "set": true
+            },
+            "items": "library.sources",
+            "columns": [
+              {
+                "heading": "file",
+                "path": "filename"
+              },
+              {
+                "heading": "size",
+                "path": "sizeBytes",
+                "format": "bytes"
+              },
+              {
+                "heading": "state",
+                "path": "stateName"
+              },
+              {
+                "heading": "",
+                "path": "stateLine",
+                "values": {
+                  "null": ""
+                }
+              }
+            ]
+          },
+          {
+            "title": "versions",
+            "when": {
+              "path": "library.versions",
+              "set": true
+            },
+            "items": "library.versions",
+            "columns": [
+              {
+                "heading": "made",
+                "path": "createdAt",
+                "format": "date"
+              },
+              {
+                "heading": "state",
+                "path": "stateName"
+              },
+              {
+                "heading": "id",
+                "path": "id"
+              },
+              {
+                "heading": "",
+                "path": "stateLine",
+                "values": {
+                  "null": ""
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "hold",
+      "summary": "holds a title's originals, so that the catalog never deletes them by itself",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "mutation Hold($id: ID!) { holdOriginal(id: $id, hold: true) { hold } }",
+        "variables": {
+          "id": "{id}"
+        },
+        "result": "holdOriginal"
+      },
+      "params": [
+        {
+          "name": "id",
+          "type": "string",
+          "required": true,
+          "positional": true,
+          "summary": "the title"
+        }
+      ],
+      "output": {
+        "refusal": "full",
+        "lines": [
+          {
+            "text": "Original held",
+            "when": {
+              "path": "hold",
+              "is": [
+                true
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "unhold",
+      "summary": "lets a title's originals go as the settings say",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "mutation Unhold($id: ID!) { holdOriginal(id: $id, hold: false) { hold } }",
+        "variables": {
+          "id": "{id}"
+        },
+        "result": "holdOriginal"
+      },
+      "params": [
+        {
+          "name": "id",
+          "type": "string",
+          "required": true,
+          "positional": true,
+          "summary": "the title"
+        }
+      ],
+      "confirm": {
+        "plan": {
+          "body": {
+            "query": "query Title($id: ID!) { item(id: $id) { id type title } }",
+            "variables": {
+              "id": "{id}"
+            },
+            "result": "item"
+          },
+          "output": {
+            "sections": [
+              {
+                "when": {
+                  "path": "id",
+                  "set": false
+                },
+                "lines": [
+                  {
+                    "text": "not in catalog"
+                  }
+                ]
+              },
+              {
+                "when": {
+                  "path": "id",
+                  "set": true
+                },
+                "fields": [
+                  {
+                    "label": "title",
+                    "path": "title"
+                  },
+                  {
+                    "label": "type",
+                    "path": "type"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "stop": {
+          "path": "id",
+          "set": false
+        }
+      },
+      "output": {
+        "refusal": "full",
+        "lines": [
+          {
+            "text": "Original not held",
+            "when": {
+              "path": "hold",
+              "is": [
+                false
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "extras",
+      "summary": "a title's extras that are not removed",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "query Extras($id: ID!) { item(id: $id) { id extras { id title kind language seasonNumber state error } } }",
+        "variables": {
+          "id": "{id}"
+        },
+        "result": "item"
+      },
+      "params": [
+        {
+          "name": "id",
+          "type": "string",
+          "required": true,
+          "positional": true,
+          "summary": "the title"
+        }
+      ],
+      "output": {
+        "sections": [
+          {
+            "when": {
+              "path": "id",
+              "set": false
+            },
+            "lines": [
+              {
+                "text": "not in catalog"
+              }
+            ]
+          },
+          {
+            "when": {
+              "path": "extras",
+              "is": [
+                []
+              ]
+            },
+            "lines": [
+              {
+                "text": "no extras yet"
+              }
+            ]
+          },
+          {
+            "when": {
+              "path": "extras",
+              "set": true
+            },
+            "items": "extras",
+            "columns": [
+              {
+                "heading": "id",
+                "path": "id"
+              },
+              {
+                "heading": "title",
+                "path": "title"
+              },
+              {
+                "heading": "kind",
+                "path": "kind",
+                "values": {
+                  "behind-the-scenes": "behind the scenes",
+                  "making-of": "making of",
+                  "deleted-scene": "deleted scene",
+                  "gag-reel": "gag reel"
+                }
+              },
+              {
+                "heading": "language",
+                "path": "language"
+              },
+              {
+                "heading": "season",
+                "path": "seasonNumber",
+                "values": {
+                  "0": "specials"
+                }
+              },
+              {
+                "heading": "state",
+                "path": "state",
+                "values": {
+                  "pending": "waiting",
+                  "queued": "waiting",
+                  "transcoding": "being packaged",
+                  "transcoded": "being packaged",
+                  "packaging": "being packaged",
+                  "ready": "ready",
+                  "failed": "failed",
+                  "missing": "file missing"
+                }
+              },
+              {
+                "heading": "last error",
+                "path": "error"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "extras add",
+      "summary": "takes a file on the storage the platform mounts in as an extra of a title",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "mutation AddExtra($id: ID!, $path: String!, $kind: String!, $title: String, $language: String, $season: Int) { addExtra(itemId: $id, path: $path, kind: $kind, title: $title, language: $language, seasonNumber: $season) { created extra { id } } }",
+        "variables": {
+          "id": "{id}",
+          "path": "{path}",
+          "kind": "{kind}",
+          "title": "{title}",
+          "language": "{language}",
+          "season": "{season}"
+        },
+        "result": "addExtra"
+      },
+      "params": [
+        {
+          "name": "id",
+          "type": "string",
+          "required": true,
+          "positional": true,
+          "summary": "the title"
+        },
+        {
+          "name": "path",
+          "type": "string",
+          "required": true,
+          "positional": true,
+          "summary": "the file's path on that storage"
+        },
+        {
+          "name": "kind",
+          "type": "string",
+          "required": true,
+          "values": [
+            "trailer",
+            "teaser",
+            "featurette",
+            "behind-the-scenes",
+            "making-of",
+            "deleted-scene",
+            "interview",
+            "gag-reel",
+            "short",
+            "other"
+          ],
+          "summary": "what it is"
+        },
+        {
+          "name": "title",
+          "type": "string",
+          "summary": "left out, it is named after its kind"
+        },
+        {
+          "name": "language",
+          "type": "string",
+          "summary": "the language spoken in it, as en, de or zh-Hans"
+        },
+        {
+          "name": "season",
+          "type": "int",
+          "summary": "of a series' extra, its season, 0 for the specials; left out, the whole series"
+        }
+      ],
+      "output": {
+        "refusal": "full",
+        "lines": [
+          {
+            "text": "Extra added",
+            "when": {
+              "path": "created",
+              "is": [
+                true
+              ]
+            }
+          },
+          {
+            "text": "This file is an extra of this title already.",
+            "when": {
+              "path": "created",
+              "is": [
+                false
+              ]
+            }
+          }
+        ],
+        "fields": [
+          {
+            "label": "id",
+            "path": "extra.id"
+          }
+        ]
+      }
+    },
+    {
+      "name": "extras remove",
+      "summary": "removes an extra",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "mutation RemoveExtra($extra: ID!) { removeExtra(id: $extra) { removedAt } }",
+        "variables": {
+          "extra": "{extra}"
+        },
+        "result": "removeExtra"
+      },
+      "params": [
+        {
+          "name": "extra",
+          "type": "string",
+          "required": true,
+          "positional": true,
+          "summary": "the extra, by the id zae catalog extras lists"
+        }
+      ],
+      "confirm": {
+        "plan": {
+          "body": {
+            "query": "query Extra($extra: ID!) { extra(id: $extra) { title kind } }",
+            "variables": {
+              "extra": "{extra}"
+            }
+          },
+          "output": {
+            "sections": [
+              {
+                "when": {
+                  "path": "extra",
+                  "set": false
+                },
+                "lines": [
+                  {
+                    "text": "no such extra: {input.extra}"
+                  }
+                ]
+              },
+              {
+                "when": {
+                  "path": "extra",
+                  "set": true
+                },
+                "fields": [
+                  {
+                    "label": "title",
+                    "path": "extra.title"
+                  },
+                  {
+                    "label": "kind",
+                    "path": "extra.kind",
+                    "values": {
+                      "behind-the-scenes": "behind the scenes",
+                      "making-of": "making of",
+                      "deleted-scene": "deleted scene",
+                      "gag-reel": "gag reel"
+                    }
+                  }
+                ],
+                "lines": [
+                  {
+                    "text": "It stops playing at once. Its file stays where it is, and its package is deleted a day later."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "stop": {
+          "path": "extra",
+          "set": false
+        }
+      },
+      "output": {
+        "refusal": "full",
+        "lines": [
+          {
+            "text": "Extra removed",
+            "when": {
+              "path": "removedAt",
+              "set": true
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "extras package",
+      "summary": "packages an extra again",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "mutation PackageExtra($extra: ID!) { packageExtra(id: $extra) { queued message } }",
+        "variables": {
+          "extra": "{extra}"
+        },
+        "result": "packageExtra"
+      },
+      "params": [
+        {
+          "name": "extra",
+          "type": "string",
+          "required": true,
+          "positional": true,
+          "summary": "the extra, by the id zae catalog extras lists"
+        }
+      ],
+      "output": {
+        "refusal": "full",
+        "lines": [
+          {
+            "text": "Extra queued to be packaged again",
+            "when": {
+              "path": "queued",
+              "is": [
+                1
+              ]
+            }
+          },
+          {
+            "text": "{message}",
+            "when": {
+              "path": "message",
+              "set": true
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "extras package-all",
+      "summary": "packages every extra of a title again",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "mutation PackageExtras($id: ID!) { packageExtras(itemId: $id) { queued message } }",
+        "variables": {
+          "id": "{id}"
+        },
+        "result": "packageExtras"
+      },
+      "params": [
+        {
+          "name": "id",
+          "type": "string",
+          "required": true,
+          "positional": true,
+          "summary": "the title"
+        }
+      ],
+      "output": {
+        "refusal": "full",
+        "lines": [
+          {
+            "text": "Extra queued to be packaged again",
+            "when": {
+              "path": "queued",
+              "is": [
+                1
+              ]
+            }
+          },
+          {
+            "text": "{queued|count} extras queued to be packaged again",
+            "when": {
+              "path": "queued",
+              "not": [
+                0,
+                1
+              ]
+            }
+          },
+          {
+            "text": "{message}",
+            "when": {
+              "path": "message",
+              "set": true
+            }
+          }
+        ]
+      }
     }
   ]
 }

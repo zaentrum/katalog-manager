@@ -52,8 +52,8 @@ func libraryOf(ctx context.Context, s *store.Store, lib library.Paths, id string
 		return nil, err
 	}
 	out := &itemLibraryResolver{}
-	err := s.Pool().QueryRow(ctx, `SELECT recordedat, retirehold FROM com_nalet_katalog_items WHERE id = $1`, id).
-		Scan(&out.recorded, &out.hold)
+	err := s.Pool().QueryRow(ctx, `SELECT recordedat, retirehold, type FROM com_nalet_katalog_items WHERE id = $1`, id).
+		Scan(&out.recorded, &out.hold, &out.itemType)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -91,6 +91,7 @@ func libraryOf(ctx context.Context, s *store.Store, lib library.Paths, id string
 type itemLibraryResolver struct {
 	recorded   *time.Time
 	hold       bool
+	itemType   string
 	dir        *string
 	versions   []*library.Version
 	sources    []*library.Source
@@ -113,7 +114,7 @@ func (r *itemLibraryResolver) Versions() []*libraryVersionResolver {
 func (r *itemLibraryResolver) Sources() []*librarySourceResolver {
 	out := make([]*librarySourceResolver, 0, len(r.sources))
 	for _, s := range r.sources {
-		out = append(out, &librarySourceResolver{m: s, x: r.superseded[s.ID]})
+		out = append(out, &librarySourceResolver{m: s, x: r.superseded[s.ID], held: r.hold})
 	}
 	return out
 }
@@ -154,6 +155,8 @@ func (r *libraryVersionResolver) SourceIds() []graphql.ID {
 type librarySourceResolver struct {
 	m *library.Source
 	x *library.Superseded
+	// held is whether its title's originals are held.
+	held bool
 }
 
 func (r *librarySourceResolver) SupersededBy() *graphql.ID {
