@@ -238,6 +238,45 @@ func TestLC1InstancesThatStartAtOnce(t *testing.T) {
 	}
 }
 
+// A writer that locks a title's row (SELECT ... FOR UPDATE) and updates it
+// later, under way when the first libraries are made: 062 waits for it before
+// it holds anything, so the update goes through and both commit.
+func TestLC1TheFirstLibrariesWaitForARowAWriterHasLocked(t *testing.T) {
+	st := storetest.OpenBeforeLibraries(t)
+	ctx := context.Background()
+	addOldCatalog(t, st)
+	storetest.Exec(t, st, migrations.Libraries)
+	tx, err := st.Pool().Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var pid int
+	if err := tx.QueryRow(ctx, `SELECT pg_backend_pid() FROM com_nalet_katalog_items WHERE id = 'm1' FOR UPDATE`).Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan error, 1)
+	go func() { started <- st.EnsureLibraries(ctx) }()
+	for waits, until := 0, time.Now().Add(30*time.Second); waits == 0; time.Sleep(10 * time.Millisecond) {
+		waits = storetest.Count(t, st, `SELECT count(*) FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))`, pid)
+		if waits == 0 && time.Now().After(until) {
+			t.Fatal("062 does not wait for the writer")
+		}
+	}
+	if _, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_items SET title = 'Renamed' WHERE id = 'm1'`); err != nil {
+		t.Errorf("the writer's update: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Errorf("the writer's commit: %v", err)
+	}
+	if err := <-started; err != nil {
+		t.Fatalf("062: %v", err)
+	}
+	if got := placed(t, st); got != oldCatalogPlaced {
+		t.Errorf("the titles are in\n%s\nwant\n%s", got, oldCatalogPlaced)
+	}
+}
+
 // The first titles of a kind made at once on a new catalog make one library:
 // the second waits for the transaction that makes it, and its title goes into
 // that one.

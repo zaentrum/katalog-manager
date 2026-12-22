@@ -9,15 +9,16 @@
 -- neither.
 --
 -- It puts a title into a library only when it has none, so applied again it
--- changes nothing. The items' writers wait until it commits, and it waits for
--- those under way before it holds anything, so that none waits for a row it
--- changed while it waits for one of theirs; the items' readers do not wait.
+-- changes nothing. The items' writers, one that only locks a row (SELECT ...
+-- FOR UPDATE or FOR SHARE) too, wait until it commits, and it waits for those
+-- under way before it holds anything: so none that has locked or changed a row
+-- waits for it while it waits for that row. The items' readers do not wait.
 DO $$
 DECLARE
   wanted text;
   place varchar;
 BEGIN
-  LOCK TABLE com_nalet_katalog_items IN SHARE ROW EXCLUSIVE MODE;
+  LOCK TABLE com_nalet_katalog_items IN EXCLUSIVE MODE;
   FOREACH wanted IN ARRAY ARRAY['movies', 'shows'] LOOP
     IF EXISTS (SELECT 1 FROM com_nalet_katalog_items
         WHERE library_id IS NULL AND com_nalet_katalog_library_kind(type) = wanted) THEN
