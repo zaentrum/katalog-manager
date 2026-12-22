@@ -31,7 +31,8 @@
 -- The columns may be null and have no default, so no row is written. What takes time is the index alone: the
 -- assets are read once, with their readers and writers waiting: 0.2 seconds for the 200,000 of 100,000 titles
 -- where it was measured, longer on a slow disk. A scan of 30,000 files that lists each takes 13 MB of
--- com_nalet_katalog_scanfiles, its index included; one that finds nothing new takes none. Set a lock_timeout when applying it by hand (the service gives way after 3 seconds and tries again,
+-- com_nalet_katalog_scanfiles, its index included; one that finds nothing new takes none. Set a
+-- lock_timeout when applying it by hand (the service gives way after 3 seconds and tries again,
 -- store.EnsureLibraryScans). Nothing of a title is marked changed.
 -- Lowercase identifiers, like every com_nalet_katalog_* table.
 
