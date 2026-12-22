@@ -338,6 +338,24 @@ func TestAFolderLeftAsideInASeriesIsSaid(t *testing.T) {
 	}
 }
 
+// The lock of a removal is its catalog's: another catalog of the same database
+// removes an item of the same id meanwhile, and this one does not.
+func TestARemovalsLockIsTheCatalogs(t *testing.T) {
+	ctx := context.Background()
+	r, other := newRemoving(t, "legacy"), newRemoving(t, "legacy")
+	_, release, err := r.svc.newRemoval(ctx, series, true, true, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if res, err := other.svc.RemoveItem(ctx, series, true, true, ""); err != nil || res.ItemsRemoved != 6 {
+		t.Errorf("RemoveItem in another catalog meanwhile: %+v, %v", res, err)
+	}
+	_, err = r.svc.RemoveItem(ctx, rmSeasonal, true, true, "")
+	refusal(t, err, codeItemBusy, "removed already")
+	r.untouched(t, "removed already", rmAll()...)
+}
+
 // watchedLog is a log that notes the lines written while there answers true.
 type watchedLog struct {
 	there func() bool

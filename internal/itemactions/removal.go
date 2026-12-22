@@ -425,7 +425,7 @@ func (r *removal) aloneIn(ctx context.Context, id string) error {
 	if !r.alone {
 		return nil
 	}
-	const key = `hashtext('com_nalet_katalog_removal:' || $1)`
+	const key = `hashtext('com_nalet_katalog_removal/' || current_schema() || ':' || $1)` // the catalog's
 	var ok bool
 	err = r.conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(`+key+`)`, id).Scan(&ok)
 	for _, above := range []*string{parent, grandparent} {
