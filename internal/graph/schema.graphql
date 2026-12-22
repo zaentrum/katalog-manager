@@ -1268,7 +1268,11 @@ type Query {
   # newest first (drives the Activity monitor, technical + friendly views).
   activity(limit: Int): [ActivityEvent!]!
 
-  settings: [Setting!]!
+  # The settings, by key: all of them; with key, those of that key; with
+  # isSet, those that hold a value that is not blank (true), or none (false).
+  settings(key: String, isSet: Boolean): [Setting!]!
+  # The setting of that id; null where there is none.
+  setting(id: ID!): Setting
   genres: [Genre!]!
   people: [Person!]!
   person(id: ID!): Person

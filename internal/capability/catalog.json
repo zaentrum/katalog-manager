@@ -4192,6 +4192,548 @@
           ]
         }
       }
+    },
+    {
+      "name": "settings",
+      "summary": "the four keys of the reference data services, each set or not set, and every stored setting",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "query Settings { tmdb: settings(key: \"tmdb.api_key\", isSet: true) { id } omdb: settings(key: \"omdb.api_key\", isSet: true) { id } fanart: settings(key: \"fanart.api_key\", isSet: true) { id } fanartClient: settings(key: \"fanart.client_key\", isSet: true) { id } stored: settings { id key valueText valueType description } }"
+      },
+      "output": {
+        "sections": [
+          {
+            "title": "keys",
+            "lines": [
+              {
+                "text": "tmdb.api_key: set",
+                "when": {
+                  "path": "tmdb",
+                  "set": true
+                }
+              },
+              {
+                "text": "tmdb.api_key: not set",
+                "when": {
+                  "path": "tmdb",
+                  "set": false
+                }
+              },
+              {
+                "text": "omdb.api_key: set",
+                "when": {
+                  "path": "omdb",
+                  "set": true
+                }
+              },
+              {
+                "text": "omdb.api_key: not set",
+                "when": {
+                  "path": "omdb",
+                  "set": false
+                }
+              },
+              {
+                "text": "fanart.api_key: set",
+                "when": {
+                  "path": "fanart",
+                  "set": true
+                }
+              },
+              {
+                "text": "fanart.api_key: not set",
+                "when": {
+                  "path": "fanart",
+                  "set": false
+                }
+              },
+              {
+                "text": "fanart.client_key: set",
+                "when": {
+                  "path": "fanartClient",
+                  "set": true
+                }
+              },
+              {
+                "text": "fanart.client_key: not set",
+                "when": {
+                  "path": "fanartClient",
+                  "set": false
+                }
+              }
+            ]
+          },
+          {
+            "title": "settings",
+            "when": {
+              "path": "stored",
+              "set": true
+            },
+            "items": "stored",
+            "columns": [
+              {
+                "heading": "id",
+                "path": "id"
+              },
+              {
+                "heading": "key",
+                "path": "key"
+              },
+              {
+                "heading": "value",
+                "path": "valueText"
+              },
+              {
+                "heading": "type",
+                "path": "valueType"
+              },
+              {
+                "heading": "description",
+                "path": "description"
+              }
+            ]
+          },
+          {
+            "title": "settings",
+            "when": {
+              "path": "stored",
+              "set": false
+            },
+            "lines": [
+              {
+                "text": "no settings."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "settings add",
+      "summary": "stores a new setting",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "mutation AddSetting($key: String!, $value: String!, $type: String, $description: String) { createSetting(key: $key, valueText: $value, valueType: $type, description: $description) { id } }",
+        "variables": {
+          "key": "{key}",
+          "value": "{value}",
+          "type": "{type}",
+          "description": "{description}"
+        },
+        "result": "createSetting"
+      },
+      "params": [
+        {
+          "name": "key",
+          "type": "string",
+          "required": true,
+          "positional": true,
+          "summary": "its key"
+        },
+        {
+          "name": "value",
+          "type": "string",
+          "required": true,
+          "positional": true,
+          "summary": "its value"
+        },
+        {
+          "name": "type",
+          "type": "string",
+          "values": [
+            "string",
+            "list_csv",
+            "bool",
+            "int",
+            "float"
+          ],
+          "summary": "its type"
+        },
+        {
+          "name": "description",
+          "type": "string",
+          "summary": "what it is for"
+        }
+      ],
+      "confirm": {},
+      "output": {
+        "refusal": "full",
+        "lines": [
+          {
+            "text": "created"
+          }
+        ],
+        "fields": [
+          {
+            "label": "id",
+            "path": "id"
+          }
+        ]
+      }
+    },
+    {
+      "name": "settings set",
+      "summary": "changes a stored setting, named by its id",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "mutation SetSetting($id: ID!, $value: String!, $type: String, $description: String) { updateSetting(id: $id, valueText: $value, valueType: $type, description: $description) { id } }",
+        "variables": {
+          "id": "{id}",
+          "value": "{value}",
+          "type": "{type}",
+          "description": "{description}"
+        },
+        "result": "updateSetting"
+      },
+      "params": [
+        {
+          "name": "id",
+          "type": "string",
+          "required": true,
+          "positional": true,
+          "summary": "the setting, by the id zae catalog settings lists"
+        },
+        {
+          "name": "value",
+          "type": "string",
+          "required": true,
+          "positional": true,
+          "summary": "its new value"
+        },
+        {
+          "name": "type",
+          "type": "string",
+          "values": [
+            "string",
+            "list_csv",
+            "bool",
+            "int",
+            "float"
+          ],
+          "summary": "its type"
+        },
+        {
+          "name": "description",
+          "type": "string",
+          "summary": "what it is for"
+        }
+      ],
+      "confirm": {
+        "plan": {
+          "body": {
+            "query": "query Setting($id: ID!) { setting(id: $id) { id key valueText valueType description } }",
+            "variables": {
+              "id": "{id}"
+            }
+          },
+          "output": {
+            "sections": [
+              {
+                "when": {
+                  "path": "setting",
+                  "set": false
+                },
+                "lines": [
+                  {
+                    "text": "no such setting: {input.id}"
+                  }
+                ]
+              },
+              {
+                "when": {
+                  "path": "setting",
+                  "set": true
+                },
+                "fields": [
+                  {
+                    "label": "key",
+                    "path": "setting.key"
+                  },
+                  {
+                    "label": "value",
+                    "path": "setting.valueText"
+                  },
+                  {
+                    "label": "type",
+                    "path": "setting.valueType"
+                  },
+                  {
+                    "label": "description",
+                    "path": "setting.description"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "stop": {
+          "path": "setting",
+          "set": false
+        }
+      },
+      "output": {
+        "refusal": "full",
+        "lines": [
+          {
+            "text": "saved"
+          }
+        ]
+      }
+    },
+    {
+      "name": "settings remove",
+      "summary": "removes a stored setting, named by its id",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "mutation RemoveSetting($id: ID!) { deleteSetting(id: $id) }",
+        "variables": {
+          "id": "{id}"
+        },
+        "result": "deleteSetting"
+      },
+      "params": [
+        {
+          "name": "id",
+          "type": "string",
+          "required": true,
+          "positional": true,
+          "summary": "the setting, by the id zae catalog settings lists"
+        }
+      ],
+      "confirm": {
+        "plan": {
+          "body": {
+            "query": "query Setting($id: ID!) { setting(id: $id) { id key valueText valueType description } }",
+            "variables": {
+              "id": "{id}"
+            }
+          },
+          "output": {
+            "sections": [
+              {
+                "when": {
+                  "path": "setting",
+                  "set": false
+                },
+                "lines": [
+                  {
+                    "text": "no such setting: {input.id}"
+                  }
+                ]
+              },
+              {
+                "when": {
+                  "path": "setting",
+                  "set": true
+                },
+                "lines": [
+                  {
+                    "text": "delete {setting.key}"
+                  }
+                ],
+                "fields": [
+                  {
+                    "label": "key",
+                    "path": "setting.key"
+                  },
+                  {
+                    "label": "value",
+                    "path": "setting.valueText"
+                  },
+                  {
+                    "label": "type",
+                    "path": "setting.valueType"
+                  },
+                  {
+                    "label": "description",
+                    "path": "setting.description"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "stop": {
+          "path": "setting",
+          "set": false
+        }
+      },
+      "output": {
+        "refusal": "full",
+        "lines": [
+          {
+            "text": "deleted",
+            "when": {
+              "path": "",
+              "is": [
+                true
+              ]
+            }
+          },
+          {
+            "text": "no such setting: {input.id}",
+            "when": {
+              "path": "",
+              "is": [
+                false
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "keys set",
+      "summary": "sets a key of a reference data service, which is never shown again",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "mutation SetKey($key: String!, $value: String!) { setSecretSetting(key: $key, value: $value) { check { status message } } }",
+        "variables": {
+          "key": "{key}",
+          "value": "{value}"
+        },
+        "result": "setSecretSetting"
+      },
+      "params": [
+        {
+          "name": "key",
+          "type": "string",
+          "required": true,
+          "positional": true,
+          "summary": "the key",
+          "values": [
+            "tmdb.api_key",
+            "omdb.api_key",
+            "fanart.api_key",
+            "fanart.client_key"
+          ]
+        },
+        {
+          "name": "value",
+          "type": "string",
+          "required": true,
+          "secret": true,
+          "summary": "its value"
+        }
+      ],
+      "confirm": {},
+      "output": {
+        "refusal": "full",
+        "lines": [
+          {
+            "text": "set"
+          },
+          {
+            "text": "{check.message}",
+            "when": {
+              "path": "check",
+              "set": true
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "keys clear",
+      "summary": "clears a key of a reference data service",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "mutation ClearKey($key: String!) { clearSecretSetting(key: $key) }",
+        "variables": {
+          "key": "{key}"
+        },
+        "result": "clearSecretSetting"
+      },
+      "params": [
+        {
+          "name": "key",
+          "type": "string",
+          "required": true,
+          "positional": true,
+          "summary": "the key",
+          "values": [
+            "tmdb.api_key",
+            "omdb.api_key",
+            "fanart.api_key",
+            "fanart.client_key"
+          ]
+        }
+      ],
+      "confirm": {
+        "plan": {
+          "body": {
+            "query": "query Key($key: String!) { stored: settings(key: $key, isSet: true) { id } }",
+            "variables": {
+              "key": "{key}"
+            }
+          },
+          "output": {
+            "sections": [
+              {
+                "when": {
+                  "path": "stored",
+                  "set": true
+                },
+                "lines": [
+                  {
+                    "text": "clear {input.key}"
+                  }
+                ]
+              },
+              {
+                "when": {
+                  "path": "stored",
+                  "set": false
+                },
+                "lines": [
+                  {
+                    "text": "{input.key}: not set"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "stop": {
+          "path": "stored",
+          "set": false
+        }
+      },
+      "output": {
+        "refusal": "full",
+        "lines": [
+          {
+            "text": "cleared",
+            "when": {
+              "path": "",
+              "is": [
+                true
+              ]
+            }
+          },
+          {
+            "text": "not set",
+            "when": {
+              "path": "",
+              "is": [
+                false
+              ]
+            }
+          }
+        ]
+      }
     }
   ]
 }

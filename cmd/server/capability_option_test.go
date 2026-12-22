@@ -36,6 +36,8 @@ func TestACommandThatNeedsAnOptionSaysSo_K_C32(t *testing.T) {
 		"libraries remove",     // a library that is empty
 		"libraries add-folder", // the folder is given
 		"scan",                 // every library
+		"settings add",         // the key and value are given
+		"settings set",         // the value is given
 	}
 	var need, mean []string
 	for _, c := range d.Commands {

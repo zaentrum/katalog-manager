@@ -154,6 +154,10 @@ the admin's sign-in, each one a GraphQL operation or a route of this service:
 | `zae catalog processing`, `failed` | `processingOverview` |
 | `zae catalog retry <id> <step>`, `retry all` | `retryStep`, `retryFailed` |
 | `zae catalog activity` (`--follow`) | `activity`, `GET /api/manage/stream` |
+| `zae catalog settings` | `settings`, by `key` for each of the four keys |
+| `zae catalog settings add <key> <value>` | `createSetting` |
+| `zae catalog settings set <id> <value>`, `remove <id>` | `updateSetting`, `deleteSetting`; their plan `setting` |
+| `zae catalog keys set <key>`, `keys clear <key>` | `setSecretSetting`, `clearSecretSetting`; `keys clear`'s plan `settings` |
 | `zae catalog libraries`, `folders` | `libraries`, `libraryCount` and `defaultFolder`; `folderChoices` |
 | `zae catalog libraries add` | `createLibrary` |
 | `zae catalog libraries set <id>`, `remove <id>` | `updateLibrary`, `deleteLibrary`; their plan `library` |
@@ -183,6 +187,12 @@ library can't be deleted so (`Library.deletion`), it says so and `stop` ends
 the command; a `zae` that does not know `stop` makes the call, and the service
 refuses it. The plans read a fingerprint as `seen`, as `zae … --json` prints
 their answer.
+
+A key's value is a secret input: `zae` asks for it, or reads it from a file or
+stdin, never from the command line, and no command prints it. `settings remove`
+asks by the stored setting's key, and `keys clear` ends where the key is not
+set. The settings by name and `settings reset` come with `knownSettings`, which
+is not built.
 
 `edit` and `match` say `needsOption`: without one `edit` would only lock the
 title's fields, and `match` would drop its match and search again, so a `zae`
