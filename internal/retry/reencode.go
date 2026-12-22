@@ -403,6 +403,27 @@ func (s *Service) BusyIn(ctx context.Context, tx pgx.Tx, itemID string) (string,
 	return "", nil
 }
 
+// movingSteps are the steps whose workers write a title's folders or move its
+// original.
+var movingSteps = []string{"takein", "transcode", "package"}
+
+// RunningIn says, in tx, which of the title's transcode, package and take-in
+// runs now, its worker heard within the step's timeout; "" when none does. One
+// that waits for its worker does not run. Those steps stay locked until tx
+// ends.
+func (s *Service) RunningIn(ctx context.Context, tx pgx.Tx, itemID string) (string, error) {
+	cur, err := s.stepsOf(ctx, tx, itemID, movingSteps)
+	if err != nil {
+		return "", err
+	}
+	for _, step := range movingSteps {
+		if c, ok := cur[step]; ok && c.within && c.status == processing.StatusInProgress {
+			return fmt.Sprintf("its %s is running", step), nil
+		}
+	}
+	return "", nil
+}
+
 // busy says why a title's transcode and package are left alone, "" when they
 // are not: one of them is running (in progress, its worker heard within the
 // step's timeout), or waiting for its worker within it (pending since its

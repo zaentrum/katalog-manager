@@ -630,3 +630,43 @@ func TestATitleIsIdleOnlyWhileNoStepReadsItsOriginal(t *testing.T) {
 		t.Error("a step of a title asked idle changed before the transaction ended")
 	}
 }
+
+// A title's transcode, package or take-in runs (RunningIn, which a removal
+// asks) while its worker was heard within the step's timeout: one waiting,
+// done, failed or gone silent does not, nor an analysis. The steps stay
+// locked until the transaction ends.
+func TestATitleIsMovedOnlyWhileItsWorkerIsHeard(t *testing.T) {
+	ctx := context.Background()
+	for _, c := range []struct{ step, status, set, says string }{
+		{"transcode", processing.StatusInProgress, "", "its transcode is running"},
+		{"package", processing.StatusInProgress, "", "its package is running"},
+		{"takein", processing.StatusInProgress, "", "its takein is running"},
+		{"chapter", processing.StatusInProgress, "", ""},
+		{"package", processing.StatusInProgress, "modifiedat = localtimestamp - interval '3 hours'", ""},
+		{"package", processing.StatusPending, "", ""},
+		{"package", processing.StatusDone, "", ""},
+		{"package", processing.StatusFailed, "", ""},
+	} {
+		st := catalog(t)
+		put(t, st, "m1", c.step, c.status, c.set)
+		tx, err := st.Pool().Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := newService(t, st, &bus{}).RunningIn(ctx, tx, "m1")
+		if err != nil || got != c.says {
+			t.Errorf("%s %s (%s): %q, %v; want %q", c.step, c.status, c.set, got, err, c.says)
+		}
+		if c.step != "chapter" {
+			quick, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+			if _, err := st.Pool().Exec(quick, `UPDATE com_nalet_katalog_itemprocessingsteps SET status = 'in_progress'
+				WHERE item_id = 'm1' AND step = $1`, c.step); err == nil {
+				t.Errorf("%s changed before the transaction ended", c.step)
+			}
+			cancel()
+		}
+		if err := tx.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
