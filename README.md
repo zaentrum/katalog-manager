@@ -3694,7 +3694,12 @@ from `offset`.
   (`com_nalet_katalog_filelinks`, migration
   `064_file_links.sql`, applied at startup), and a later scan that finds the
   name another file or size writes that. A name no scan has met counts on its
-  own.
+  own. With the v2 layout the scan walks the arrivals alone, so a name in a
+  version's folder has no row, and neither has an extra's file outside the
+  scan root. A device number can change at a new mount, which splits a pair
+  until a full scan has met both names again.
+- **Renamed or moved.** A plain file that is renamed or moved is a new title to
+  the scan, and counts twice until its old title is removed.
 - **Without a size.** A file or a package the catalog holds without its size
   (none recorded, or 0, which the scan writes for a file it could not read)
   is left out of the figures and counted in `unsized`, of the library and of

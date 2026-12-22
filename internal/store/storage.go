@@ -167,15 +167,21 @@ func (s *Store) storageTables(ctx context.Context) (t storageTables, err error) 
 }
 
 // storageWorkMem is what each sort and hash of the two queries may use. Both
-// read every recorded size, and with the server's usual few MB a large library
-// has each of them spill to disk.
+// read every recorded size: with the server's usual 4MB nearly every sort and
+// hash of a large library spills to disk. With this, at 50,000 titles, the
+// grouping by file still does.
 const storageWorkMem = "32MB"
 
-// readStorage runs read in a read-only transaction with storageWorkMem, which
-// ends with it.
+// readStorage runs read in a read-only transaction with storageWorkMem and
+// without JIT, both of which end with it. The planner costs the two queries
+// above jit_above_cost from a catalog of some size on, and compiling one can
+// then take longer than it saves (see hasOriginalOf).
 func (s *Store) readStorage(ctx context.Context, read func(pgx.Tx) error) error {
 	return pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `SET LOCAL work_mem = '`+storageWorkMem+`'`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `SET LOCAL jit = off`); err != nil {
 			return err
 		}
 		return read(tx)
