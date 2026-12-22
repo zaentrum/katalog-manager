@@ -509,6 +509,8 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store) (*service, er
 		go retries.Run(ctx)
 		// The scans of more than 90 days ago go, in small steps.
 		go scan.DropOldScans(ctx)
+		// The scans the catalog starts by itself, in one instance at a time.
+		go scan.RunSchedule(ctx)
 		go check.Run(ctx)
 		// A list of originals to retire runs here, one a restart
 		// interrupted too, in one instance at a time.

@@ -137,13 +137,19 @@ func (s *Scanner) start(ctx context.Context, library string, by model.ScanBy) (s
 		return "", err
 	}
 	if started {
-		s.running.Add(1)
-		go func() {
-			defer s.running.Done()
-			s.runLibrary(job.ID, library, by)
-		}()
+		s.run(job.ID, library, by)
 	}
 	return job.ID, nil
+}
+
+// run sets the scan of the job, which has started, to work.
+func (s *Scanner) run(jobID, library string, by model.ScanBy) {
+	s.running.Add(1)
+	go func() {
+		defer s.running.Done()
+		defer s.wake()
+		s.runLibrary(jobID, library, by)
+	}()
 }
 
 // runLibrary is the scan of the job, from its start to its end.

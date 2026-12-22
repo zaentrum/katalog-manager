@@ -100,6 +100,13 @@ type Scanner struct {
 	listEvery, settleMost time.Duration
 	// looking is what a test does as a scan looks for the files that are gone.
 	looking func()
+	// scheduleEvery is how often it is asked which scan is due (schedule.go), and
+	// woken asks at once. zone is the server's own time zone, in which a night's
+	// hour is read, and clock the time it is when the database says now (tests).
+	scheduleEvery time.Duration
+	woken         chan struct{}
+	zone          *time.Location
+	clock         func(now time.Time) time.Time
 }
 
 // settleMost is how long a scan waits at most for new files to settle.
@@ -109,7 +116,9 @@ const settleMost = 2 * time.Minute
 // prod may be nil (events disabled) — the producer is nil-safe.
 func New(st *store.Store, cfg config.Config, steps *processing.Steps, prod *events.Producer) *Scanner {
 	s := &Scanner{st: st, cfg: cfg, steps: steps, prod: prod, runner: Runner(),
-		beat: beatInterval(cfg.RetryPolicy().Timeout("scan")), listEvery: listEvery, settleMost: settleMost}
+		beat: beatInterval(cfg.RetryPolicy().Timeout("scan")), listEvery: listEvery, settleMost: settleMost,
+		scheduleEvery: scheduleEvery, woken: make(chan struct{}, 1), zone: time.Local,
+		clock: func(now time.Time) time.Time { return now }}
 	s.life, s.stop = context.WithCancel(context.Background())
 	return s
 }
