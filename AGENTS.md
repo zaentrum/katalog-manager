@@ -90,9 +90,9 @@ Configuration names. The reference demo serves the GraphQL API at
 
 - Kafka: events go to a fake writer, and no test talks to a broker.
 - `zae`: the commands of `internal/capability/catalog.json` are run against
-  the service (`cmd/server/capability_test.go`, `capability_title_test.go`
-  and `capability_libraries_test.go`), not through `zae`, and
-  portal-api's rules for a descriptor are not held to it here.
+  the service (`cmd/server/capability_test.go`, `capability_title_test.go`,
+  `capability_libraries_test.go` and `capability_scans_test.go`), not through
+  `zae`, and portal-api's rules for a descriptor are not held to it here.
 - TMDB, fanart.tv and OMDB answer from fake servers. `internal/chaptersdb`
   and `internal/stream` have no test file of their own, but tests run both:
   `internal/tmdb/chaptersdb_test.go` runs the ChaptersDB client against a

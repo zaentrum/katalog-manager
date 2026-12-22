@@ -167,7 +167,12 @@ func printed(t *testing.T, name string, o *shownPart, v any) []string {
 	}
 	for _, f := range o.Fields {
 		if holds(f.When, v) {
-			out = append(out, f.Label+": "+cell(at(v, f.Path), f.Values))
+			value := at(v, f.Path)
+			// A count of a list is how many it holds.
+			if list, ok := value.([]any); ok && f.Format == "count" {
+				value = len(list)
+			}
+			out = append(out, f.Label+": "+cell(value, f.Values))
 		}
 	}
 	if len(o.Columns) > 0 || o.Items != nil {

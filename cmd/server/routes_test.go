@@ -67,8 +67,16 @@ func (f *fakes) Trigger(ctx context.Context, source string, _ model.ScanBy) (str
 	}
 	return j.ID, nil
 }
+
+// TriggerLibrary records the library's scan as the scanner does, one at a time,
+// and runs none.
 func (f *fakes) TriggerLibrary(ctx context.Context, library string, by model.ScanBy) (string, error) {
-	return f.Trigger(ctx, "library "+library, by)
+	f.called("scan library " + library)
+	j, _, err := f.st.StartLibraryScan(ctx, library, by, "test-host/fake")
+	if err != nil {
+		return "", err
+	}
+	return j.ID, nil
 }
 func (f *fakes) EnrichOne(_ context.Context, id string) (string, string, error) {
 	f.called("enrich " + id)

@@ -160,6 +160,18 @@ the admin's sign-in, each one a GraphQL operation or a route of this service:
 | `zae catalog libraries add-folder <library> …`, `remove-folder <library> <folder>` | `addLibraryFolder`, `removeLibraryFolder`; their plan `library` |
 | `zae catalog move <title>… --library <id>` | `moveTitles`; its plan `library`, `titlesFingerprint` and `items` |
 | `zae catalog find <words>` | `items` |
+| `zae catalog scan [<library>…]` | `scanLibraries` |
+| `zae catalog scans` | `scans` |
+| `zae catalog scans files <scan>` | `scanJob`, `scanFiles` |
+| `zae catalog scans csv <scan>` | `GET /api/manage/scans/{id}/files.csv` |
+
+`scan` starts a full scan and asks nothing; a library being scanned answers
+with its running scan. `scans` and `scans files` are read 50 at a time after a
+cursor and say how many there are in all, in a line of their own and not as the
+page's total, beside which an older `zae` would read no cursor. `ScanJob.took`
+(`42 s`, `3 min`) and `ScanFile.file`, the path after its folder for an added
+one, are there for these commands, as `zae` works out neither. No command
+stops a scan, which no operation does.
 
 The commands that change a library or move titles send the `fingerprint` of the
 library their plan showed, so a library changed since is not touched

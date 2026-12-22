@@ -2735,6 +2735,443 @@
       }
     },
     {
+      "name": "scan",
+      "summary": "a full scan of the libraries named, or of every library; a library being scanned answers with its running scan",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "mutation Scan($libraries: [ID!]) { scans: scanLibraries(ids: $libraries) { id startedAt library { name } startedBy status } }",
+        "variables": {
+          "libraries": "{libraries}"
+        }
+      },
+      "params": [
+        {
+          "name": "libraries",
+          "in": "body",
+          "type": "list",
+          "summary": "the ids of the libraries; every library without",
+          "positional": true
+        }
+      ],
+      "output": {
+        "sections": [
+          {
+            "fields": [
+              {
+                "label": "scans",
+                "path": "scans",
+                "format": "count"
+              }
+            ]
+          },
+          {
+            "when": {
+              "path": "scans",
+              "set": true
+            },
+            "items": "scans",
+            "columns": [
+              {
+                "heading": "id",
+                "path": "id"
+              },
+              {
+                "heading": "when",
+                "path": "startedAt",
+                "format": "date"
+              },
+              {
+                "heading": "library",
+                "path": "library.name"
+              },
+              {
+                "heading": "started by",
+                "path": "startedBy"
+              },
+              {
+                "heading": "state",
+                "path": "status"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "scans",
+      "summary": "the scans, the newest first",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "query Scans($library: ID, $by: ScanStarter, $state: ScanState, $changes: Boolean, $sort: ScanSort, $descending: Boolean, $first: Int, $after: String) { scans(library: $library, by: $by, state: $state, changes: $changes, sort: $sort, descending: $descending, first: $first, after: $after) { rows { id startedAt library { name } startedBy status added changed gone passedOver took } total nextCursor } }",
+        "variables": {
+          "library": "{library}",
+          "by": "{by}",
+          "state": "{state}",
+          "changes": "{changes}",
+          "sort": "{sort}",
+          "descending": "{descending}",
+          "first": "{first}",
+          "after": "{after}"
+        },
+        "result": "scans"
+      },
+      "params": [
+        {
+          "name": "library",
+          "in": "body",
+          "type": "string",
+          "summary": "the scans of the library with this id"
+        },
+        {
+          "name": "by",
+          "in": "body",
+          "type": "string",
+          "summary": "the scans an admin, the schedule or a file change started",
+          "values": {
+            "admin": "ADMIN",
+            "schedule": "SCHEDULE",
+            "watch": "WATCH"
+          }
+        },
+        {
+          "name": "state",
+          "in": "body",
+          "type": "string",
+          "summary": "the scans in this state",
+          "values": {
+            "running": "RUNNING",
+            "done": "DONE",
+            "failed": "FAILED"
+          }
+        },
+        {
+          "name": "changes",
+          "in": "body",
+          "type": "bool",
+          "summary": "only the scans that added, changed, lost or passed over a file"
+        },
+        {
+          "name": "sort",
+          "in": "body",
+          "type": "string",
+          "summary": "what orders them; the newest first without",
+          "values": {
+            "when": "WHEN",
+            "added": "ADDED",
+            "changed": "CHANGED",
+            "gone": "GONE",
+            "passed": "PASSED",
+            "took": "TOOK"
+          }
+        },
+        {
+          "name": "descending",
+          "in": "body",
+          "type": "bool",
+          "summary": "with --sort, the newest or the most first"
+        },
+        {
+          "name": "first",
+          "in": "body",
+          "type": "int"
+        },
+        {
+          "name": "after",
+          "in": "body",
+          "type": "string"
+        }
+      ],
+      "page": {
+        "size": "first",
+        "default": 50,
+        "max": 200,
+        "cursor": "after",
+        "next": "nextCursor"
+      },
+      "output": {
+        "sections": [
+          {
+            "fields": [
+              {
+                "label": "scans",
+                "path": "total",
+                "format": "count"
+              }
+            ]
+          },
+          {
+            "when": {
+              "path": "rows",
+              "set": true
+            },
+            "items": "rows",
+            "columns": [
+              {
+                "heading": "id",
+                "path": "id"
+              },
+              {
+                "heading": "when",
+                "path": "startedAt",
+                "format": "date"
+              },
+              {
+                "heading": "library",
+                "path": "library.name"
+              },
+              {
+                "heading": "started by",
+                "path": "startedBy"
+              },
+              {
+                "heading": "state",
+                "path": "status"
+              },
+              {
+                "heading": "added",
+                "path": "added",
+                "format": "count"
+              },
+              {
+                "heading": "changed",
+                "path": "changed",
+                "format": "count"
+              },
+              {
+                "heading": "gone",
+                "path": "gone",
+                "format": "count"
+              },
+              {
+                "heading": "passed over",
+                "path": "passedOver",
+                "format": "count"
+              },
+              {
+                "heading": "took",
+                "path": "took"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "scans files",
+      "summary": "a scan and its files, by path, with what happened to each",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "query ScanFiles($scan: ID!, $show: ScanOutcome, $search: String, $first: Int, $after: String) { scanJob(id: $scan) { library { name } startedAt startedBy status took errorMessage unlisted } scanFiles(scan: $scan, show: $show, search: $search, first: $first, after: $after) { rows { folder file what reason title } total nextCursor } }",
+        "variables": {
+          "scan": "{scan}",
+          "show": "{show}",
+          "search": "{search}",
+          "first": "{first}",
+          "after": "{after}"
+        }
+      },
+      "params": [
+        {
+          "name": "scan",
+          "in": "body",
+          "type": "string",
+          "summary": "the scan's id, as scans lists it",
+          "required": true,
+          "positional": true
+        },
+        {
+          "name": "show",
+          "in": "body",
+          "type": "string",
+          "summary": "the files this happened to",
+          "values": {
+            "added": "ADDED",
+            "changed": "CHANGED",
+            "gone": "GONE",
+            "passed": "PASSED"
+          }
+        },
+        {
+          "name": "search",
+          "in": "body",
+          "type": "string",
+          "summary": "the files whose path holds these words"
+        },
+        {
+          "name": "first",
+          "in": "body",
+          "type": "int"
+        },
+        {
+          "name": "after",
+          "in": "body",
+          "type": "string"
+        }
+      ],
+      "page": {
+        "size": "first",
+        "default": 50,
+        "max": 200,
+        "cursor": "after",
+        "next": "scanFiles.nextCursor"
+      },
+      "output": {
+        "sections": [
+          {
+            "fields": [
+              {
+                "label": "library",
+                "path": "scanJob.library.name",
+                "when": {
+                  "path": "scanJob.library",
+                  "set": true
+                }
+              },
+              {
+                "label": "when",
+                "path": "scanJob.startedAt",
+                "format": "date"
+              },
+              {
+                "label": "started by",
+                "path": "scanJob.startedBy",
+                "when": {
+                  "path": "scanJob.startedBy",
+                  "set": true
+                }
+              },
+              {
+                "label": "state",
+                "path": "scanJob.status"
+              },
+              {
+                "label": "took",
+                "path": "scanJob.took",
+                "when": {
+                  "path": "scanJob.took",
+                  "set": true
+                }
+              },
+              {
+                "label": "error",
+                "path": "scanJob.errorMessage",
+                "when": {
+                  "path": "scanJob.errorMessage",
+                  "set": true
+                }
+              },
+              {
+                "label": "files",
+                "path": "scanFiles.total",
+                "format": "count"
+              }
+            ]
+          },
+          {
+            "when": {
+              "path": "scanJob.unlisted",
+              "set": true
+            },
+            "lines": [
+              {
+                "text": "This scan found 1 more file than it lists.",
+                "when": {
+                  "path": "scanJob.unlisted",
+                  "is": [
+                    1
+                  ]
+                }
+              },
+              {
+                "text": "This scan found {scanJob.unlisted|count} more files than it lists.",
+                "when": {
+                  "path": "scanJob.unlisted",
+                  "not": [
+                    1
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "when": {
+              "path": "scanFiles.rows",
+              "set": true
+            },
+            "items": "scanFiles.rows",
+            "columns": [
+              {
+                "heading": "file",
+                "path": "file"
+              },
+              {
+                "heading": "what happened",
+                "path": "what",
+                "values": {
+                  "ADDED": "added",
+                  "CHANGED": "changed",
+                  "GONE": "gone",
+                  "PASSED": "passed over"
+                }
+              },
+              {
+                "heading": "reason",
+                "path": "reason"
+              },
+              {
+                "heading": "title",
+                "path": "title"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "scans csv",
+      "summary": "write a scan's files as CSV",
+      "method": "GET",
+      "path": "/scans/{scan}/files.csv",
+      "role": "admin",
+      "params": [
+        {
+          "name": "scan",
+          "in": "path",
+          "type": "string",
+          "summary": "the scan's id, as scans lists it",
+          "required": true,
+          "positional": true
+        },
+        {
+          "name": "show",
+          "in": "query",
+          "type": "string",
+          "summary": "the files this happened to",
+          "values": {
+            "added": "ADDED",
+            "changed": "CHANGED",
+            "gone": "GONE",
+            "passed": "PASSED"
+          }
+        },
+        {
+          "name": "search",
+          "in": "query",
+          "type": "string",
+          "summary": "the files whose path holds these words"
+        }
+      ],
+      "output": {
+        "file": true
+      }
+    },
+    {
       "name": "rules",
       "summary": "the titles that break a rule of the transcoder or the packager: the last check, the count by rule and the titles",
       "method": "POST",
