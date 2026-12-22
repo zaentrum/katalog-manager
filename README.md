@@ -655,19 +655,33 @@ mutation {
   keeps is refused, naming it. A path that is the title's file already
   changes nothing (`replaced: false`).
 - **What stays**: the title's id and everything that hangs off it, its
-  metadata, external ids, artwork, credits, genres, tags, extras, segments,
-  chapters and steps (the chapters until the version made of the new file is
-  taken, see [Chapters](#chapters)); its package and its subtitles, which
-  play until the new package is in place; the languages an admin set for
-  its tracks, which name a track by its kind and its place among the
-  source's streams, and so apply to the new file's track at that place (one
-  the new file does not have is passed over); and everything kept elsewhere
-  by the title's id, as everyone's progress and ratings. The title is
-  modified (`modifiedAt`, `modifiedBy`).
+  metadata, external ids, artwork, credits, genres, tags, extras and its
+  other steps; its package and its subtitles, which play until the new
+  package is in place; the languages an admin set for its tracks, which name
+  a track by its kind and its place among the source's streams, and so apply
+  to the new file's track at that place (one the new file does not have is
+  passed over); every mark an admin set by hand (a segment of source
+  `manual`), whether or not it fits the new file; and everything kept
+  elsewhere by the title's id, as everyone's progress and ratings. The title
+  is modified (`modifiedAt`, `modifiedBy`).
 - **What goes** is what described the old file: the source asset's hash,
   probe (codec, resolution, bit rate, duration), audio and track counts (its
   size is the new file's), the tracks a package reported of the old file and
   the title's diagnostics. The workers report them again of the new file.
+- **What was read of the old file** goes too, unless the new file holds what
+  the old one held: the title's marks (intro, recap, credits, preview) that no
+  admin set, and its chapters. Its analysis steps (`tidb`, `chapter`,
+  `chromaprint`, `blackframe`, `silence`, `subtitle`) wait, and the analyzer is
+  told to read the new file (`catalog.item.enriched`, not as a retry),
+  whether or not the title is encoded again. Until the analyzer reports, the
+  title shows nothing that was read of the old file. A `PUT` of segments keeps
+  the marks set by hand: a set that holds no `manual` entry replaces the
+  others only, and what it sends of a kind set by hand is dropped.
+- **The same file at another place** is told by its size and quick hash (a
+  hash of its first and last 64 KiB and its size), read once, at the replace:
+  its marks, chapters and analysis steps stay. Only a replace looks: a scan
+  starts no analysis of a title again, whether its file was touched,
+  restored, remounted or followed to another path.
 - **The subtitle files** beside the old file and named after it stay the
   title's as they are, and the answer counts them (`oldSidecars`). Beside a
   new file of the same name they pair with it as they did; otherwise the next
@@ -706,11 +720,15 @@ mutation {
 - **`reencode`** (true when omitted) encodes the title again from the new
   file, as `reencodeItem` does (see
   [Encoding a title again](#encoding-a-title-again)), and `reencode` is its
-  answer. A title whose transcode or package is running is left alone
-  (`busy`): that run is the old file's, and what it reports (the probe, the
-  tracks) describes the old file until the title is encoded again, which an
-  admin asks once it is done. Without an event bus or migration 033 nothing
-  is encoded again, and `reencode.message` says why.
+  answer. Where the new file is to be analysed, its transcode and package
+  follow the analysis: the analyzer tells the transcoder. A title whose
+  transcode or package is running is left alone (`busy`): that run is the old
+  file's, and what it reports (the probe, the tracks) describes the old file
+  until the title is encoded again, which an admin asks once it is done. An
+  analysis running at the replace may likewise still report what it read of
+  the old file; `ifIdle` keeps a replace from meeting one. Without an event
+  bus or migration 033 nothing is encoded again, and `reencode.message` says
+  why.
 - **`ifIdle`** (false when omitted) gives the title no file while one of its
   steps that read an original — `chapter`, `chromaprint`, `blackframe`,
   `silence`, `subtitle`, `transcode`, `package`, `takein` — runs or waits
