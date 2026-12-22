@@ -84,8 +84,10 @@ func TestReplaceSourceThroughTheService(t *testing.T) {
 	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_itemprocessingsteps (id, createdat, modifiedat, item_id, step, status, attempts, failures) VALUES
 		('st-bbb-t', now(), now(), 'bbb', 'transcode', 'done', 1, 0), ('st-bbb-p', now(), now(), 'bbb', 'package', 'done', 1, 0),
 		('st-f2-t', now(), now(), 'f2', 'transcode', 'in_progress', 1, 0)`)
-	// The trailer lies where the catalog has it: with its folder not there, the
+	// The instance's own film is gone from the media root, and the trailer lies
+	// where the catalog has it: with a folder of theirs empty or not there, the
 	// small copy would be kept.
+	storetest.Exec(t, st, `UPDATE com_nalet_katalog_playbackassets SET path = $1 WHERE id = 'src-m1'`, filepath.Join(in.cfg.NFSRoot, "a-film.mkv"))
 	trailer := filepath.Join(in.cfg.ExtrasRoot, "big-buck-bunny", "trailer.mov")
 	if err := os.MkdirAll(filepath.Dir(trailer), 0o755); err != nil {
 		t.Fatal(err)
