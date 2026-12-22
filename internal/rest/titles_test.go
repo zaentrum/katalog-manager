@@ -106,7 +106,17 @@ func TestTheTitlesCSV(t *testing.T) {
 		}
 	}
 
+	// One title's file is gone: missing picks it, or all but it.
+	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_playbackassets (id, item_id, path, isprimary, missingsince)
+		VALUES ('o', 'c', '/o/c', true, now())`)
+	for query, want := range map[string]string{"missing=true": "c", "missing=false": "e d a b", "missing=": "e d c a b"} {
+		if got := ids(query); got != want {
+			t.Errorf("?%s: %q, want %q", query, got, want)
+		}
+	}
+
 	for query, says := range map[string]string{
+		"missing=maybe":     `missing is \"maybe\": true or false`,
 		"sort=LENGTH":       `sort is \"LENGTH\": ADDED, TITLE, YEAR, ORIGINAL_SIZE or PACKAGE_SIZE`,
 		"match=some":        `match is \"SOME\": MATCHED, NOT_MATCHED or BY_HAND`,
 		"year=old":          `year is \"old\": a whole number`,
@@ -114,7 +124,7 @@ func TestTheTitlesCSV(t *testing.T) {
 		"descending=most":   `descending is \"most\": true or false`,
 		"search=a%00b":      `search holds a character that no title can hold`,
 		// A filter named wrongly is refused, not read as no filter.
-		"original=true":       `\"original\" is no parameter of titles.csv, which takes search, type, genre, year, hasOriginal, library, match, sort, descending`,
+		"original=true":       `\"original\" is no parameter of titles.csv, which takes search, type, genre, year, hasOriginal, missing, library, match, sort, descending`,
 		"type=movie&Search=x": `\"Search\" is no parameter of titles.csv`,
 		"q=":                  `\"q\" is no parameter of titles.csv`,
 		"type=movie;year=1":   `the query could not be read`,

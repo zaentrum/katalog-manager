@@ -104,18 +104,17 @@ func (s *Store) ListItems(ctx context.Context, f ItemFilter) ([]*model.ItemRow, 
 		}
 		where = append(where, hasOriginalFilter(*f.HasOriginal, sources, covers))
 	}
+	if f.Missing != nil {
+		cond, err := s.missingWhere(ctx, "katalogservice_items.id", *f.Missing)
+		if err != nil {
+			return nil, err
+		}
+		if cond != "" {
+			where = append(where, cond)
+		}
+	}
 	if f.IDs != nil {
 		add("id = ANY($%d)", f.IDs)
-	}
-	if f.Missing != nil {
-		switch ok, err := s.LibraryScansReady(ctx); {
-		case err != nil:
-			return nil, err
-		case ok:
-			where = append(where, missingFilter(*f.Missing))
-		case *f.Missing: // no scan marked one
-			return nil, nil
-		}
 	}
 
 	q := `SELECT ` + itemViewCols + ` FROM katalogservice_items`

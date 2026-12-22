@@ -56,10 +56,6 @@ const TitleCollation = `pg_catalog."und-x-icu"`
 // TitleFilter picks titles of the list. A field left empty picks all. The
 // cursor holds the filter it was made for (its JSON): a field added here has
 // to be omitted when empty, or every cursor made before is refused.
-//
-// Not built: the titles whose file is gone (`missing`), which waits for the
-// mark a scan sets (missingSince, L.C6). It becomes a field here and one
-// condition in titleQuery.
 type TitleFilter struct {
 	// Search is held by the title or the sort title, whatever the case.
 	Search string `json:"q,omitempty"`
@@ -70,6 +66,9 @@ type TitleFilter struct {
 	HasOriginal *bool  `json:"o,omitempty"`
 	Library     string `json:"l,omitempty"` // a library's id
 	Match       string `json:"m,omitempty"` // MatchMatched, …
+	// Missing as ItemFilter's: the titles whose own file is gone
+	// (missingFilter), or all but those.
+	Missing *bool `json:"f,omitempty"`
 }
 
 // TitleOrder is the list's order. Sort "" is TitlesByAdded. Without
@@ -303,6 +302,15 @@ func (s *Store) titleQueryOf(ctx context.Context, f TitleFilter, o TitleOrder) (
 			has = "NOT " + has
 		}
 		q.where = append(q.where, mayHaveFile("i"), has)
+	}
+	if f.Missing != nil {
+		cond, err := s.missingWhere(ctx, "i.id", *f.Missing)
+		if err != nil {
+			return nil, err
+		}
+		if cond != "" {
+			q.where = append(q.where, cond)
+		}
 	}
 	if f.Library != "" {
 		if !q.libraries {

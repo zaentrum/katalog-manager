@@ -26,17 +26,17 @@ var titleColumns = []string{"title", "type", "year", "library", "match", "has_or
 const titlesFlushEvery = 500
 
 // titleParameters are the query parameters of the titles' CSV.
-var titleParameters = []string{"search", "type", "genre", "year", "hasOriginal", "library", "match", "sort",
-	"descending"}
+var titleParameters = []string{"search", "type", "genre", "year", "hasOriginal", "missing", "library", "match",
+	"sort", "descending"}
 
 // getTitlesCSV serves GET /api/manage/titles.csv, for admins, as GraphQL's
 // titles is: every title the filters match, not a page, in the order asked, as
 // CSV (RFC 4180, UTF-8, a header row of titleColumns), written as it is read,
 // all of one view of the catalog. The query is that of titles, by the names of
-// its arguments: search, type, genre, year, hasOriginal, library, match
-// (MATCHED, NOT_MATCHED or BY_HAND), sort (ADDED, TITLE, YEAR, ORIGINAL_SIZE
-// or PACKAGE_SIZE; ADDED without) and descending; one that is empty is as one
-// left out. The file is named by when it was made, in UTC
+// its arguments: search, type, genre, year, hasOriginal, missing, library,
+// match (MATCHED, NOT_MATCHED or BY_HAND), sort (ADDED, TITLE, YEAR,
+// ORIGINAL_SIZE or PACKAGE_SIZE; ADDED without) and descending; one that is
+// empty is as one left out. The file is named by when it was made, in UTC
 // (Content-Disposition, "titles-2026-11-15T1343Z.csv"). A fact a title does
 // not have is empty; numbers are whole, a time is RFC 3339 in UTC. 400 for a
 // parameter it does not know, and for a filter or an order it doesn't take. A
@@ -68,7 +68,8 @@ func (h *Handlers) getTitlesCSV(w http.ResponseWriter, r *http.Request) {
 		year := int32(n)
 		f.Year = &year
 	}
-	for name, into := range map[string]**bool{"hasOriginal": &f.HasOriginal, "descending": &o.Descending} {
+	for name, into := range map[string]**bool{"hasOriginal": &f.HasOriginal, "missing": &f.Missing,
+		"descending": &o.Descending} {
 		if v := strings.TrimSpace(q.Get(name)); v != "" {
 			b, err := strconv.ParseBool(v)
 			if err != nil {

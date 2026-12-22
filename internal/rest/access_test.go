@@ -116,8 +116,8 @@ var routes = []route{
 // does anything: a viewer reads artwork, playback and subtitles, and the
 // instance's subtitle languages; the worker protocol and the library's
 // migration are the service account's and the admins'; an addon only
-// ingests; the packaging action, a take-in, the compliance report's CSV and a
-// scan's files as CSV are an admin's alone. A stream token reads
+// ingests; the packaging action, a take-in, the compliance report's CSV, the
+// titles' and a scan's files as CSV are an admin's alone. A stream token reads
 // artwork and nothing else, and no token gets nowhere.
 func TestEveryRouteIsForWhomItIsFor(t *testing.T) {
 	st := storetest.Open(t)

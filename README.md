@@ -1579,11 +1579,11 @@ columns are `item_id`, `kind`, `title`, `year`, `series`, `season`,
 queue; empty when it is in none of them) and `checked_at` (RFC 3339):
 numbers as they are, bytes, bit/s and pixels whole, an empty field for
 none, and the no-break hyphens and spaces of the console's texts as plain
-ones ("E-AC-3"). A text that begins as a spreadsheet's formula does (`=`,
-`+`, `-`, `@`, a tab, a carriage return) has a `'` before it, so that a
-spreadsheet shows it as text; a number never has. A filter or an order it
-doesn't know is 400, and a CSV that can't be read to its end is cut off,
-never ended as if it were whole.
+ones ("E-AC-3"). A text that begins as a spreadsheet's formula does (`=`, its
+full-width form, `+`, `-`, `@`, a tab, a carriage return, a line feed) has a
+`'` before it, so that a spreadsheet shows it as text; a number never has. A
+filter or an order it doesn't know is 400, and a CSV that can't be read to its
+end is cut off, never ended as if it were whole.
 
 The check never queues a title: only these mutations do.
 
@@ -2872,12 +2872,13 @@ sets out; `items`, the newest first from an offset, stays beside it.
 
 - **Filters**: `search`, held by the title or the sort title whatever its case
   (the two lowercase sigmas of Greek are one), every character taken as it is;
-  `type`, `genre`, `year` and `hasOriginal` as
-  `items` takes them; `library`, a library's id; `match`, `MATCHED` (the title
-  has TMDB's id), `NOT_MATCHED` or `BY_HAND` (nothing records that yet, so no
-  title has it). An episode's match is its series'. The titles whose file is
-  gone can't be picked yet, and no search reads an original title, which the
-  catalog doesn't keep.
+  `type`, `genre`, `year`, `hasOriginal` and `missing` as `items` takes them;
+  `library`, a library's id; `match`, `MATCHED` (the title has TMDB's id),
+  `NOT_MATCHED` or `BY_HAND` (nothing records that yet, so no title has it). An
+  episode's match is its series'. `missing` reads a title's own file: a series
+  and a season have none, so an episode whose file is gone is picked and its
+  series is not. No search reads an original title, which the catalog doesn't
+  keep.
 - **Orders**: `ADDED` (the default), `TITLE` (the sort title, else the title,
   in ICU's root collation, whatever the database's), `YEAR`, `ORIGINAL_SIZE`,
   `PACKAGE_SIZE`; `descending` left out puts the newest, the largest and A

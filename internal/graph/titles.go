@@ -18,6 +18,7 @@ type titlesArgs struct {
 	Genre       *string
 	Year        *int32
 	HasOriginal *bool
+	Missing     *bool
 	Library     *graphql.ID
 	Match       *string
 	Sort        *string
@@ -41,7 +42,8 @@ func (r *Resolver) Titles(ctx context.Context, args titlesArgs) (*titlePageResol
 	}
 	page, err := r.store.Titles(ctx, store.TitleFilter{
 		Search: strDeref(args.Search), Type: strDeref(args.Type), Genre: strDeref(args.Genre), Year: args.Year,
-		HasOriginal: args.HasOriginal, Library: strDeref(idStr(args.Library)), Match: strDeref(args.Match),
+		HasOriginal: args.HasOriginal, Missing: args.Missing, Library: strDeref(idStr(args.Library)),
+		Match: strDeref(args.Match),
 	}, store.TitleOrder{Sort: strDeref(args.Sort), Descending: args.Descending},
 		deref32(args.First), strDeref(args.After))
 	if err != nil {

@@ -2,19 +2,18 @@ package rest
 
 import (
 	"context"
-	"encoding/csv"
 	"errors"
 	"fmt"
 	"io"
 	"log"
 	"mime"
 	"net/http"
-	"slices"
 	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/zaentrum/katalog-manager/internal/csvtext"
 	"github.com/zaentrum/katalog-manager/internal/model"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
@@ -85,8 +84,7 @@ func (h *Handlers) getScanFilesCSV(w http.ResponseWriter, r *http.Request) {
 // after each.
 func writeScanFiles(ctx context.Context, w io.Writer, f store.ScanFileFilter,
 	read func(context.Context, store.ScanFileFilter) ([]store.ScanFile, *string, error), flush func()) error {
-	cw := csv.NewWriter(w)
-	cw.UseCRLF = true
+	cw := csvtext.NewWriter(w)
 	if err := cw.Write(scanFileColumns); err != nil {
 		return err
 	}
@@ -102,14 +100,13 @@ func writeScanFiles(ctx context.Context, w io.Writer, f store.ScanFileFilter,
 			}
 			row := []string{file, scanFileWords[x.Outcome], x.Kind, textOf(x.Reason), textOf(x.Title), textOf(x.ItemID)}
 			for i := range row {
-				row[i] = csvText(row[i])
+				row[i] = csvtext.Cell(row[i])
 			}
 			if err := cw.Write(row); err != nil {
 				return err
 			}
 		}
-		cw.Flush()
-		if err := cw.Error(); err != nil {
+		if err := cw.Flush(); err != nil {
 			return err
 		}
 		flush()
@@ -125,13 +122,4 @@ func textOf(s *string) string {
 		return ""
 	}
 	return *s
-}
-
-// csvText is s with a ' before it when it begins as a spreadsheet's formula
-// does, so that a spreadsheet takes it for the text it is.
-func csvText(s string) string {
-	if s != "" && slices.Contains([]byte("=+-@\t\r"), s[0]) {
-		return "'" + s
-	}
-	return s
 }

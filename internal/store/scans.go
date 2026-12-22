@@ -310,16 +310,32 @@ func (s *Store) MissingSince(ctx context.Context, ids []string) (map[string]time
 	return out, rows.Err()
 }
 
-// missingFilter is the SQL condition of the list's filter on the row of
-// katalogservice_items: the titles whose file is gone (missing), or the
-// others.
-func missingFilter(missing bool) string {
+// missingFilter is the SQL condition of a list's filter on the title whose id
+// is the column id: the titles whose file is gone (missing), or the others.
+// The file is the title's own, the asset whose PlaybackAsset.missingSince the
+// scans set: a series or a season has none, also when an episode's is gone.
+func missingFilter(id string, missing bool) string {
 	not := "NOT "
 	if missing {
 		not = ""
 	}
 	return not + `EXISTS (SELECT 1 FROM com_nalet_katalog_playbackassets gone
-		WHERE gone.item_id = katalogservice_items.id AND gone.isprimary AND gone.missingsince IS NOT NULL)`
+		WHERE gone.item_id = ` + id + ` AND gone.isprimary AND gone.missingsince IS NOT NULL)`
+}
+
+// missingWhere is the condition items and titles filter by missing with, ""
+// for none. A catalog without migration 066 marked no file: every title is
+// among the others, and none is gone.
+func (s *Store) missingWhere(ctx context.Context, id string, missing bool) (string, error) {
+	switch ready, err := s.LibraryScansReady(ctx); {
+	case err != nil:
+		return "", err
+	case ready:
+		return missingFilter(id, missing), nil
+	case missing:
+		return "false", nil
+	}
+	return "", nil
 }
 
 // LibraryName is the name of the library id, also of one that is deleted; ""

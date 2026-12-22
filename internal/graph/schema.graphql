@@ -1237,16 +1237,17 @@ type Query {
   # A page of the catalog's items, for the list of titles: filtered, sorted and
   # read after a cursor, with how many the filters match in all. search is held
   # by the title or the sort title, whatever its case, every character taken as
-  # it is; type, genre, year and hasOriginal as items takes them; library, a
-  # library's id; match as Item.match (none is BY_HAND yet). A filter left out,
-  # or empty, picks all. sort: ADDED, when it was first listed, the default;
-  # TITLE, its sort title, else its title; YEAR; ORIGINAL_SIZE; PACKAGE_SIZE.
+  # it is; type, genre, year, hasOriginal and missing as items takes them;
+  # library, a library's id; match as Item.match (none is BY_HAND yet). A
+  # filter left out, or empty, picks all. sort: ADDED, when it was first
+  # listed, the default; TITLE, its sort title, else its title; YEAR;
+  # ORIGINAL_SIZE; PACKAGE_SIZE.
   # descending, left out, puts the newest, the largest and A first. An item
   # without the value comes last either way, and items that tie keep the order
   # they were added in. first: 1 to 200 rows, else 50. after: the nextCursor
   # of a page of the same filters and order; any other is refused.
-  titles(search: String, type: String, genre: String, year: Int, hasOriginal: Boolean, library: ID, match: TitleMatch,
-    sort: TitleSort, descending: Boolean, first: Int, after: String): TitlePage!
+  titles(search: String, type: String, genre: String, year: Int, hasOriginal: Boolean, missing: Boolean, library: ID,
+    match: TitleMatch, sort: TitleSort, descending: Boolean, first: Int, after: String): TitlePage!
   movies(genre: String, year: Int, search: String, limit: Int, offset: Int): [Item!]!
   series(genre: String, year: Int, search: String, limit: Int, offset: Int): [Item!]!
   episodes(seriesId: ID, seasonId: ID, limit: Int, offset: Int): [Item!]!

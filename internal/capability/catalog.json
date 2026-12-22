@@ -11,13 +11,14 @@
       "path": "/query",
       "role": "admin",
       "body": {
-        "query": "query Catalog($search: String, $type: String, $genre: String, $year: Int, $hasOriginal: Boolean, $library: ID, $match: TitleMatch, $sort: TitleSort, $descending: Boolean, $first: Int, $after: String) { titles(search: $search, type: $type, genre: $genre, year: $year, hasOriginal: $hasOriginal, library: $library, match: $match, sort: $sort, descending: $descending, first: $first, after: $after) { rows { id type title year isPackaged overallStatus { overallStatus } originalBytes packageBytes } total nextCursor } }",
+        "query": "query Catalog($search: String, $type: String, $genre: String, $year: Int, $hasOriginal: Boolean, $missing: Boolean, $library: ID, $match: TitleMatch, $sort: TitleSort, $descending: Boolean, $first: Int, $after: String) { titles(search: $search, type: $type, genre: $genre, year: $year, hasOriginal: $hasOriginal, missing: $missing, library: $library, match: $match, sort: $sort, descending: $descending, first: $first, after: $after) { rows { id type title year isPackaged overallStatus { overallStatus } originalBytes packageBytes } total nextCursor } }",
         "variables": {
           "search": "{search}",
           "type": "{type}",
           "genre": "{genre}",
           "year": "{year}",
           "hasOriginal": "{hasOriginal}",
+          "missing": "{missing}",
           "library": "{library}",
           "match": "{match}",
           "sort": "{sort}",
@@ -63,6 +64,12 @@
           "in": "body",
           "type": "bool",
           "summary": "titles with an original on disk; --has-original=false for those with none"
+        },
+        {
+          "name": "missing",
+          "in": "body",
+          "type": "bool",
+          "summary": "titles whose file is gone; --missing=false for the others"
         },
         {
           "name": "library",
@@ -215,6 +222,12 @@
           "in": "query",
           "type": "bool",
           "summary": "titles with an original on disk; --has-original=false for those with none"
+        },
+        {
+          "name": "missing",
+          "in": "query",
+          "type": "bool",
+          "summary": "titles whose file is gone; --missing=false for the others"
         },
         {
           "name": "library",

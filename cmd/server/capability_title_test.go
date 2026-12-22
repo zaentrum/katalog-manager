@@ -310,8 +310,8 @@ func TestTheCatalogsCommandsForATitle_K_C28(t *testing.T) {
 		}
 	}
 	for n, want := range map[string]string{
-		"titles":     "search type genre year hasOriginal library match sort descending first after",
-		"titles csv": "search type genre year hasOriginal library match sort descending", "title": "<id>", "person": "<id>",
+		"titles":     "search type genre year hasOriginal missing library match sort descending first after",
+		"titles csv": "search type genre year hasOriginal missing library match sort descending", "title": "<id>", "person": "<id>",
 		"match": "<id> title tmdbId", "edit": "<id> title year tagline description", "unlock": "<id>",
 		"remove": "<id> files", "track-language": "<id> <kind> <ordinal> <language>", "enrich": "<id>",
 		"check": "<id>", "package": "<id>", "reencode": "<id>",
@@ -433,6 +433,16 @@ func TestTheCatalogsCommandsForATitle_K_C28(t *testing.T) {
 			t.Errorf("titles %s: %v of %v, want %v", what, got, total, want)
 		}
 	}
+	// --missing, of a catalog where one file is gone for the moment.
+	storetest.Exec(t, in.st, `UPDATE com_nalet_katalog_playbackassets SET missingsince = now() WHERE id = 'src-m1'`)
+	for missing, want := range map[bool][]string{true: {"m1"}, false: {"e1", "m2", "s1"}} {
+		got, total, _ := listOf(page(map[string]any{"missing": missing}))
+		slices.Sort(got)
+		if !slices.Equal(got, want) || int(total) != len(want) {
+			t.Errorf("titles --missing=%t: %v of %v, want %v", missing, got, total, want)
+		}
+	}
+	storetest.Exec(t, in.st, `UPDATE com_nalet_katalog_playbackassets SET missingsince = NULL WHERE id = 'src-m1'`)
 	for _, sort := range []string{"added", "title", "year", "original-size", "package-size"} {
 		if got, _, _ := listOf(page(map[string]any{"sort": word("titles", "sort", sort)})); len(got) != 4 {
 			t.Errorf("titles --sort %s: %v", sort, got)
