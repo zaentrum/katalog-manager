@@ -3697,6 +3697,10 @@ A bearer's issuer is `SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_ISSUER_URI` (or
 the issuer is accepted, and its roles decide what it may do ([who may do what](#who-may-do-what)).
 `NFS_ROOT` is an older name of `SCANNER_NFS_ROOT`.
 
+Every connection to PostgreSQL works in UTC, whatever the database's, the
+role's or the URL's time zone says: many columns keep a time without a zone,
+read as UTC.
+
 Env vars mirror the previous service so existing manifests keep working — see
 `internal/config/config.go`. Key ones: `SPRING_DATASOURCE_URL/USERNAME/PASSWORD`,
 `SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_ISSUER_URI`, `STREAM_SIGNING_KEY`,
@@ -3773,7 +3777,9 @@ go run ./cmd/server           # needs a reachable Postgres + the env above
 
 Tests that touch the database need a PostgreSQL and are skipped without one.
 Point them at a database where they may create and drop schemas; each test works
-in a schema of its own and drops it afterwards:
+in a schema of its own and drops it afterwards. The test of the connections'
+time zone makes a database of its own, so the URL's role has to be allowed to
+create databases:
 
 ```bash
 KATALOG_TEST_DATABASE_URL='postgres://postgres@127.0.0.1:5432/postgres?sslmode=disable' go test ./...

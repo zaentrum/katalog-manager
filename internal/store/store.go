@@ -6,6 +6,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync/atomic"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -35,6 +36,7 @@ func New(ctx context.Context, dsn, user, password string) (*Store, error) {
 	if password != "" {
 		cfg.ConnConfig.Password = password
 	}
+	inUTC(cfg.ConnConfig.RuntimeParams)
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("open pool: %w", err)
@@ -44,6 +46,21 @@ func New(ctx context.Context, dsn, user, password string) (*Store, error) {
 		return nil, fmt.Errorf("ping: %w", err)
 	}
 	return &Store{pool: pool}, nil
+}
+
+// inUTC puts every connection's session in UTC. Columns of a TIMESTAMP
+// without a zone are read as UTC, and now() and a ::timestamptz are written
+// into them in the session's zone. A parameter of the startup packet wins
+// over the database's and the role's default and over one in the URL's
+// options. Parameter names have no case in PostgreSQL, so any other spelling
+// from the URL is dropped: which of two would win is left to chance.
+func inUTC(params map[string]string) {
+	for name := range params {
+		if strings.EqualFold(name, "TimeZone") {
+			delete(params, name)
+		}
+	}
+	params["TimeZone"] = "UTC"
 }
 
 // Pool exposes the underlying pool for packages that need raw access

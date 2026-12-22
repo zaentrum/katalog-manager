@@ -38,8 +38,10 @@ The workflow `.github/workflows/build.yml` runs `go build ./...`, `go vet
 write a catalog, most of them, need `KATALOG_TEST_DATABASE_URL`: a PostgreSQL
 in which they may create and drop schemas. Each makes a schema of its own
 (`internal/store/storetest`) and drops it; without the variable they are
-skipped. The test that runs `db/export/library-export.sql` through `psql`
-skips without `psql` on the `PATH`. `internal/graph/schema_test.go` checks
+skipped. The test of the connections' time zone makes a database of its own,
+so the URL's role has to be allowed to create databases. The test that runs
+`db/export/library-export.sql` through `psql` skips without `psql` on the
+`PATH`. `internal/graph/schema_test.go` checks
 that the GraphQL schema binds to its resolvers, as the service does at start.
 The differential of the deletion gate against the schemas' record logic
 (`internal/captions/differential_test.go`) needs `python3`; the test that

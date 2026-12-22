@@ -37,9 +37,9 @@ func Open(t testing.TB) *store.Store {
 	return OpenInTimeZone(t, "")
 }
 
-// OpenInTimeZone is Open with every session's TimeZone set to tz, e.g. a zone
-// far from UTC to prove that a timestamp does not depend on it. An empty tz
-// keeps the server's default.
+// OpenInTimeZone is Open asked for a session TimeZone of tz, e.g. a zone far
+// from UTC to prove that a timestamp does not depend on it: the store works
+// in UTC whatever it is asked. An empty tz asks for none.
 func OpenInTimeZone(t testing.TB, tz string) *store.Store {
 	t.Helper()
 	st := openBeforeLibraries(t, tz)
