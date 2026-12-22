@@ -2909,7 +2909,8 @@ episodes to one of the kind `shows`; an item of another type to none.
 - **Whether a library can be deleted** is `Library.deletion(moveTitlesTo)`, with
   the sentence of the refusal where it can't. A library is never the one its
   own titles move to (`LIBRARY_ITSELF`, or `LIBRARY_NOT_EMPTY` while it holds
-  any).
+  any). An episode without its series is no title, and keeps a library from
+  being deleted all the same; the sentence says so then.
 - **The next episode of a moved series** in the default folder goes to that
   series: where the first shows library has none of the name, the scan takes
   the one in another shows library that has an episode from the default folder,

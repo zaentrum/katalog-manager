@@ -49,6 +49,9 @@ const (
 type LibraryRefused struct {
 	Code, What string
 	Unread     bool
+	// Loose is a library that holds no title, but seasons or episodes without
+	// their series.
+	Loose bool
 }
 
 func (e *LibraryRefused) Error() string {
@@ -68,11 +71,12 @@ func refused(code string) error { return &LibraryRefused{Code: code} }
 var ErrNoLibraries = errors.New("libraries can't be changed: migrations 061 and 063 are not both applied")
 
 // Library is a library that is not deleted: First when it has the default
-// folder, Titles its movies or its series.
+// folder, Titles its movies or its series, Holds when any item is in it, also
+// an episode without its series.
 type Library struct {
 	ID, Name, Kind, ScanMode string
 	ScanInterval             int32
-	First                    bool
+	First, Holds             bool
 	Titles                   int32
 	Folders                  []LibraryFolder
 	// Added is the id of the folder AddLibraryFolder gave it, in its answer
@@ -105,6 +109,7 @@ func (s *Store) Libraries(ctx context.Context, id string) ([]*Library, error) {
 func librariesIn(ctx context.Context, q querier, id string) ([]*Library, error) {
 	rows, err := q.Query(ctx, `SELECT l.id, l.name, l.kind, l.scanmode, l.scaninterval,
 			EXISTS (SELECT 1 FROM com_nalet_katalog_libraryfolders f WHERE f.library_id = l.id AND f.isdefault),
+			EXISTS (SELECT 1 FROM com_nalet_katalog_items i WHERE i.library_id = l.id),
 			(SELECT count(*) FROM com_nalet_katalog_items i WHERE i.library_id = l.id
 				AND lower(btrim(i.type)) = CASE l.kind WHEN 'movies' THEN 'movie' ELSE 'series' END)::int
 		FROM com_nalet_katalog_libraries l WHERE l.deletedat IS NULL AND ($1 = '' OR l.id = $1)
@@ -117,7 +122,7 @@ func librariesIn(ctx context.Context, q querier, id string) ([]*Library, error) 
 	byID := map[string]*Library{}
 	for rows.Next() {
 		l := &Library{}
-		if err := rows.Scan(&l.ID, &l.Name, &l.Kind, &l.ScanMode, &l.ScanInterval, &l.First, &l.Titles); err != nil {
+		if err := rows.Scan(&l.ID, &l.Name, &l.Kind, &l.ScanMode, &l.ScanInterval, &l.First, &l.Holds, &l.Titles); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -480,13 +485,12 @@ func (s *Store) DeleteLibrary(ctx context.Context, id string, moveTo *string, by
 				return err
 			}
 		}
-		var holds bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM com_nalet_katalog_items WHERE library_id = $1)`, id).
-			Scan(&holds); err != nil {
+		l, err := theLibrary(ctx, tx, id)
+		if err != nil {
 			return err
 		}
-		if holds {
-			return refused(RefusedLibraryNotEmpty)
+		if l.Holds {
+			return l.notEmpty()
 		}
 		if moveTo != nil && *moveTo == id {
 			return refused(RefusedLibraryItself)

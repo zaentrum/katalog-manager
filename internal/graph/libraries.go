@@ -64,6 +64,11 @@ var libraryRefusals = map[string]struct {
 const folderUnread = "A folder of the library “{}” can't be read, so this folder can't be compared with it. " +
 	"Try again once that folder can be read."
 
+// libraryLoose is the sentence of LIBRARY_NOT_EMPTY where the library counts no
+// title: a series alone is one, and moveTitles moves no episode by itself.
+const libraryLoose = "This library still holds seasons or episodes without their series. " +
+	"Name another library of its kind that they move to."
+
 // libraryError is err as the API answers it: a refusal with its code and
 // sentence.
 func libraryError(err error) error {
@@ -75,6 +80,9 @@ func libraryError(err error) error {
 		r := libraryRefusals[no.Code]
 		if no.Unread {
 			r.sentence = folderUnread
+		}
+		if no.Loose {
+			r.sentence = libraryLoose
 		}
 		return Refused(r.status, no.Code, "%s", strings.ReplaceAll(r.sentence, "{}", no.What))
 	case errors.Is(err, store.ErrNoLibraries):

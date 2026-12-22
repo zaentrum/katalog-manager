@@ -2470,8 +2470,9 @@ extend type Mutation {
   # series with its seasons and episodes, all or nothing. No file moves.
   # Answers how many movies and series moved; one that is there already is
   # not counted. titlesFingerprint is what Query.titlesFingerprint said of
-  # these items: when one of them is in another library by now, that is refused
-  # with TITLES_CHANGED, nothing changed.
+  # these items: when one of them is in another library by now, or gone, that is
+  # refused with TITLES_CHANGED, nothing changed. An empty one never fits, and
+  # is refused so; leave it out, or give null, to compare nothing.
   # Refused: NOT_FOUND, LIBRARY_KIND, TITLE_NOT_MOVABLE (a season or an
   # episode), TOO_MANY.
   moveTitles(itemIds: [ID!]!, library: ID!, fingerprint: String, titlesFingerprint: String): Int!

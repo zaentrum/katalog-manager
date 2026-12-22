@@ -418,7 +418,8 @@ func TestTheLibrariesCommandsRefuse_K_C32_L_C18(t *testing.T) {
 			t.Errorf("%s %v is not ended by its plan", w.name, w.typed)
 		}
 		has(t, "the plan of "+w.name, r.plan, w.says)
-		hasNot(t, "the plan of "+w.name, r.plan, "The library goes. Its folders are free again, and no file is deleted.", whoSees)
+		hasNot(t, "the plan of "+w.name, r.plan, "The library goes. Its folders are free again, and no file is deleted.", whoSees,
+			"With --move-titles, titles already taken in from this folder leave their library for this one.")
 		w.says = strings.TrimPrefix(w.says, "refused: ")
 		c.older = true
 		if r = c.run(t, w.name, w.typed); r.refused == "" {

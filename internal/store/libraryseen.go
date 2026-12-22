@@ -110,12 +110,17 @@ func whatWasSeen(seen []Seen) Seen {
 	return seen[0]
 }
 
+// notEmpty refuses to delete l for what it holds.
+func (l *Library) notEmpty() error {
+	return &LibraryRefused{Code: RefusedLibraryNotEmpty, Loose: l.Titles == 0}
+}
+
 // WhyNotDeleted is what DeleteLibrary would refuse l with, given moveTo; to is
 // the library of that id, nil when there is none.
 func (l *Library) WhyNotDeleted(moveTo *string, to *Library) error {
 	switch {
-	case (moveTo == nil || *moveTo == l.ID) && l.Titles > 0:
-		return refused(RefusedLibraryNotEmpty)
+	case (moveTo == nil || *moveTo == l.ID) && l.Holds:
+		return l.notEmpty()
 	case moveTo == nil:
 		return nil
 	case *moveTo == l.ID:

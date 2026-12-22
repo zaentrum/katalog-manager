@@ -1,10 +1,12 @@
 package graph
 
 import (
+	"context"
 	"encoding/json"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zaentrum/katalog-manager/internal/store/storetest"
 )
@@ -219,6 +221,81 @@ func TestAMoveIsHeldToWhereTheTitlesWere(t *testing.T) {
 	in("kids", 0)
 	f.want(t, `mutation { moveTitles(itemIds: ["m1", "m3"], library: "kids", titlesFingerprint: "`+places(`"m3", "m1"`)+`") }`, `{"moveTitles":2}`)
 	in("kids", 2)
+	// One that is empty is not one left out: it fits no titles.
+	f.want(t, `mutation { moveTitles(itemIds: ["m1"], library: "old", titlesFingerprint: "") }`, moved)
+	in("old", 0)
+	f.want(t, `mutation { moveTitles(itemIds: ["m1"], library: "old", titlesFingerprint: null) }`, `{"moveTitles":1}`)
+	// All of them gone.
+	was = places(`"m1", "m3"`)
+	storetest.Exec(t, f.st, `DELETE FROM com_nalet_katalog_items`)
+	f.want(t, `mutation { moveTitles(itemIds: ["m1", "m3"], library: "kids", titlesFingerprint: "`+was+`") }`, moved)
+}
+
+// A move waits for a writer of its titles that has not committed yet, and is
+// refused for what that one did.
+func TestAMoveWaitsForAWriterOfItsTitles(t *testing.T) {
+	for _, what := range []string{
+		`UPDATE com_nalet_katalog_items SET library_id = 'old' WHERE id = 'm1'`,
+		`DELETE FROM com_nalet_katalog_items WHERE id = 'm1'`,
+	} {
+		f := newFoldersAPI(t)
+		withItemView(t, f.st)
+		storetest.AddItem(t, f.st, "m1", "movie", "A Film", "")
+		for _, name := range []string{"Kids", "Old"} {
+			if got := f.ask(`mutation { createLibrary(name: "` + name + `", kind: MOVIES) { id } }`); !strings.HasPrefix(got, "{") {
+				t.Fatal(got)
+			}
+		}
+		var a struct{ TitlesFingerprint string }
+		if err := json.Unmarshal([]byte(f.ask(`{ titlesFingerprint(itemIds: ["m1"]) }`)), &a); err != nil {
+			t.Fatal(err)
+		}
+		tx, err := f.st.Pool().Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(context.Background()) }()
+		if _, err := tx.Exec(t.Context(), what); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan string, 1)
+		go func() {
+			done <- f.ask(`mutation { moveTitles(itemIds: ["m1"], library: "kids", titlesFingerprint: "` + a.TitlesFingerprint + `") }`)
+		}()
+		select {
+		case got := <-done:
+			t.Fatalf("%s: the move did not wait: %s", what, got)
+		case <-time.After(700 * time.Millisecond):
+		}
+		if err := tx.Commit(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if got := <-done; !strings.HasPrefix(got, "TITLES_CHANGED ") {
+			t.Errorf("%s: the move after it: %s", what, got)
+		}
+	}
+}
+
+// An episode without its series is not counted as a title, and keeps its
+// library from being deleted: both say so, and it moves with the deletion.
+func TestALibraryOfAnEpisodeAloneIsNotEmpty(t *testing.T) {
+	f := newFoldersAPI(t)
+	withItemView(t, f.st)
+	storetest.AddItem(t, f.st, "e1", "episode", "One", "")
+	if got := f.ask(`mutation { createLibrary(name: "Kids", kind: SHOWS) { id } }`); !strings.HasPrefix(got, "{") {
+		t.Fatal(got)
+	}
+	const loose = "This library still holds seasons or episodes without their series. Name another library of its kind that they move to."
+	for _, to := range []string{`null`, `"shows"`} {
+		f.want(t, `{ library(id: "shows") { titles deletion(moveTitlesTo: `+to+`) { canDelete reason } } }`,
+			`{"library":{"titles":0,"deletion":{"canDelete":false,"reason":"`+loose+`"}}}`)
+		f.want(t, `mutation { deleteLibrary(id: "shows", moveTitlesTo: `+to+`) }`, "LIBRARY_NOT_EMPTY "+loose)
+	}
+	f.want(t, `{ library(id: "shows") { deletion(moveTitlesTo: "kids") { canDelete } } }`, `{"library":{"deletion":{"canDelete":true}}}`)
+	f.want(t, `mutation { deleteLibrary(id: "shows", moveTitlesTo: "kids") }`, `{"deleteLibrary":true}`)
+	if n := storetest.Count(t, f.st, `SELECT count(*) FROM com_nalet_katalog_items WHERE id = 'e1' AND library_id = 'kids'`); n != 1 {
+		t.Error("the episode did not move")
+	}
 }
 
 // What a library says of its deletion is what deleteLibrary does.
