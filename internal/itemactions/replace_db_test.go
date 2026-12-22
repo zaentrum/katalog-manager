@@ -562,11 +562,14 @@ func TestATitleGivenAFileIsEncodedAgainAsReencodeItemAnswers(t *testing.T) {
 }
 
 // Titles given one file at once: one takes it, the others are refused,
-// naming it, and the file is one title's.
+// naming it, and the file is one title's. They are more than the pool has
+// connections: the one that holds the file's name needs no second while the
+// others wait for it, each on its own.
 func TestTitlesGivenOneFileAtOnce(t *testing.T) {
 	f := newReplacing(t)
 	var ids []string
-	for i := range 6 {
+	n := int(f.st.Pool().Config().MaxConns) + 2
+	for i := range n {
 		id := fmt.Sprintf("%02d1e1e1e-0000-4000-8000-0000000000%02d", i, i)
 		f.film(t, id, fmt.Sprintf("a-copy-%02d", i), fmt.Sprintf("media/Copy %d.mp4", i))
 		ids = append(ids, id)
@@ -593,8 +596,8 @@ func TestTitlesGivenOneFileAtOnce(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	if len(won) != 1 || len(refused) != 5 {
-		t.Fatalf("%d took the file and %d were refused, want one and five", len(won), len(refused))
+	if len(won) != 1 || len(refused) != n-1 {
+		t.Fatalf("%d took the file and %d were refused, want one and %d", len(won), len(refused), n-1)
 	}
 	for id, in := range refused {
 		if !won[in] {

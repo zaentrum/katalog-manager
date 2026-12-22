@@ -375,7 +375,7 @@ func (s *Service) newRemoval(ctx context.Context, id string, deleteFiles, delete
 	if err != nil {
 		return nil, nil, fmt.Errorf("the library's settings could not be read, and nothing is removed: %w", err)
 	}
-	added, err := s.addedFolders(ctx)
+	added, err := s.addedFolders(ctx, s.st.Pool())
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w; nothing is removed", err)
 	}

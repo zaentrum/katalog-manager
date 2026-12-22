@@ -1452,9 +1452,10 @@ func underRoot(root, path string) bool {
 }
 
 // addedFolders are the folders the libraries have besides the default folder,
-// on the volumes that are mounted.
-func (s *Service) addedFolders(ctx context.Context) ([]string, error) {
-	added, err := library.AddedFolders(ctx, s.st.Pool(), s.cfg)
+// on the volumes that are mounted, read by q: who holds a connection asks on
+// it, as others may hold the pool's rest, waiting for a lock of the asker's.
+func (s *Service) addedFolders(ctx context.Context, q store.Querier) ([]string, error) {
+	added, err := library.AddedFolders(ctx, q, s.cfg)
 	if err != nil {
 		return nil, fmt.Errorf("the libraries' folders could not be read: %w", err)
 	}

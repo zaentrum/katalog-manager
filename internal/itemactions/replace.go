@@ -384,7 +384,7 @@ func (s *Service) replaceSource(ctx, asked context.Context, in graph.ReplaceSour
 			return res, graph.RefuseSource(codeSourceBusy, "%s", why)
 		}
 	}
-	added, err := s.addedFolders(ctx)
+	added, err := s.addedFolders(ctx, tx)
 	if err != nil {
 		return res, graph.RefuseSource(codeSourceBusy, "%v", err)
 	}
@@ -521,7 +521,7 @@ func (s *Service) replaceSource(ctx, asked context.Context, in graph.ReplaceSour
 	if v2 {
 		said = s.keptOld(ctx, src, old, arrival, res.OldFileSuperseded)
 	} else {
-		res.OldFileDeleted, said = s.dropOldFile(ctx, src.path, arrival, in.DeleteOldFile)
+		res.OldFileDeleted, said = s.dropOldFile(ctx, src.path, arrival, in.DeleteOldFile, added)
 	}
 	// The files are where they go: the name is let go before the re-encode,
 	// which a scan or an ingest of it does not wait for.
@@ -1142,18 +1142,16 @@ func forgetTheOldFile(ctx context.Context, tx pgx.Tx, itemID string) error {
 
 // dropOldFile deletes the title's old file once the title has its new one,
 // when asked, with the legacy layout: as RemoveItem deletes a title's files,
-// only under the media root or in a folder of a library (its root guard), with
-// the links of its folders
-// followed too, and never under the package store, and only one nothing of the
-// catalog is any more (no asset row, no live extra) and the new file does not
-// lead to (a link to it); the folders it leaves empty go, up to the root or a
-// library's folder. It says what became of the file, also when it was not
-// asked to go.
-func (s *Service) dropOldFile(ctx context.Context, old, cur string, asked bool) (bool, string) {
+// only under the media root or in an added folder of a library (added; its root
+// guard), with the links of its folders followed too, and never under the
+// package store, and only one nothing of the catalog is any more (no asset row,
+// no live extra) and the new file does not lead to (a link to it); the folders
+// it leaves empty go, up to the root or a library's folder. It says what became
+// of the file, also when it was not asked to go.
+func (s *Service) dropOldFile(ctx context.Context, old, cur string, asked bool, added []string) (bool, string) {
 	if old == "" {
 		return false, "the title had no file"
 	}
-	added, foldersErr := s.addedFolders(ctx)
 	root, in, named := s.cfg.NFSRoot, "under ", "the media root"
 	media := underRoot(root, old)
 	for _, dir := range added {
@@ -1162,8 +1160,6 @@ func (s *Service) dropOldFile(ctx context.Context, old, cur string, asked bool) 
 		}
 	}
 	switch {
-	case !media && foldersErr != nil:
-		return false, "the old file stays: " + foldersErr.Error()
 	case !asked && media:
 		return false, "the old file stays, " + in + named + ": the next scan takes it in as a title of its own unless it is moved out of it or deleted"
 	case !asked:
@@ -1211,11 +1207,7 @@ func (s *Service) dropOldFile(ctx context.Context, old, cur string, asked bool) 
 		}
 		return false, "the old file could not be deleted: " + err.Error()
 	}
-	if foldersErr != nil {
-		log.Printf("replaceSource: the folders %s left empty stay: %v", old, foldersErr)
-	} else {
-		pruneAbove(at, added)
-	}
+	pruneAbove(at, added)
 	return true, "the old file is deleted"
 }
 
