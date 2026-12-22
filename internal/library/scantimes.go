@@ -50,19 +50,23 @@ func (d TimeOfDay) on(at time.Time, days int) time.Time {
 }
 
 // Last is the last time it was d at now, now itself included, in now's zone.
+// Where the clocks leave out the midnight, the time beside it that on answers
+// for a day may lie on the day before.
 func (d TimeOfDay) Last(now time.Time) time.Time {
-	if t := d.on(now, 0); !t.After(now) {
-		return t
+	for days := 1; ; days-- {
+		if t := d.on(now, days); !t.After(now) {
+			return t
+		}
 	}
-	return d.on(now, -1)
 }
 
 // Next is the first time it is d after now, in now's zone.
 func (d TimeOfDay) Next(now time.Time) time.Time {
-	if t := d.on(now, 0); t.After(now) {
-		return t
+	for days := 0; ; days++ {
+		if t := d.on(now, days); t.After(now) {
+			return t
+		}
 	}
-	return d.on(now, 1)
 }
 
 // Nightly is the setting scan.nightly as it is read: the time of day, and since

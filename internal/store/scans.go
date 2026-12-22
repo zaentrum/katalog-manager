@@ -611,7 +611,8 @@ func (s *Store) ScanFiles(ctx context.Context, f ScanFileFilter) (out []ScanFile
 }
 
 // How long the scans are kept: ScansKept days, and the last ScansKeptOfEach of
-// each library that is there, and of those of no library.
+// each library that is there, of those of no library, and of those from before
+// migration 066, which tell an install that was there before (ScanTimes).
 const (
 	ScansKept       = 90 * 24 * time.Hour
 	ScansKeptOfEach = 20
@@ -628,7 +629,7 @@ func (s *Store) DropOldScans(ctx context.Context, batch int, pause time.Duration
 	for {
 		rows, err := s.pool.Query(ctx, `SELECT o.id FROM (
 				SELECT j.id, j.library_id, j.status, COALESCE(j.finishedat, j.startedat) AS at,
-					row_number() OVER (PARTITION BY j.library_id ORDER BY j.startedat DESC NULLS LAST, j.id) AS place
+					row_number() OVER (PARTITION BY j.library_id, j.scope IS NULL ORDER BY j.startedat DESC NULLS LAST, j.id) AS place
 				FROM com_nalet_katalog_scanjobs j) o
 			WHERE o.status IN ('done', 'failed') AND o.at < localtimestamp - make_interval(secs => $1::float8)
 				AND (o.place > $2 OR o.library_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM com_nalet_katalog_libraries l

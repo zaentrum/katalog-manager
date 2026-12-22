@@ -114,6 +114,35 @@ func TestLC7OneScanANightWhateverTheClocksDo(t *testing.T) {
 	}
 }
 
+// Where the clocks go forward at midnight that hour is left out: each night has
+// one scan still, and the next is always after now.
+func TestLC7OneScanANightWhereMidnightIsLeftOut(t *testing.T) {
+	for name, from := range map[string]time.Time{
+		"America/Santiago": time.Date(2026, 9, 3, 12, 0, 0, 0, time.UTC),
+		"America/Havana":   time.Date(2026, 3, 5, 12, 0, 0, 0, time.UTC),
+		"Atlantic/Azores":  time.Date(2026, 3, 26, 12, 0, 0, 0, time.UTC),
+	} {
+		for _, night := range []TimeOfDay{0, 30} {
+			ended := from
+			x := store.ScanTime{Mode: "watch", Changed: from.AddDate(0, 0, -9), Folders: true, Ended: &ended}
+			scans := 0
+			for now, end := from.In(zone(t, name)), from.AddDate(0, 0, 6); now.Before(end); now = now.Add(time.Minute) {
+				if next, last := night.Next(now), night.Last(now); !next.After(now) || last.After(now) {
+					t.Fatalf("%s, %s: at %s the next is %s and the last %s", name, night, now, next, last)
+				}
+				if due, _, _ := NextScan(x, now, Nightly{At: night}); due.After(now) {
+					continue
+				}
+				e := now.Add(10 * time.Second)
+				x.Ended, scans = &e, scans+1
+			}
+			if scans != 6 {
+				t.Errorf("%s, %s: %d scans in six nights", name, night, scans)
+			}
+		}
+	}
+}
+
 func TestLC7TheSettingScanNightly(t *testing.T) {
 	for v, want := range map[string]string{"03:00": "03:00", " 3:05 ": "03:05", "23:59": "23:59", "00:00": "00:00"} {
 		if got, err := ParseTimeOfDay(v); err != nil || got.String() != want {

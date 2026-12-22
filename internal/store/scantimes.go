@@ -37,8 +37,12 @@ type ScanTimes struct {
 	// Now is the database's time, which every scan's times are of.
 	Now time.Time
 	// Of are the libraries' times. An install without a library has one, of no
-	// library (""), with the mode watch: the default folder, which the catalog
-	// looks after itself until a file there makes the first library.
+	// library (""), of the default folder. A new install's has the mode watch: the
+	// catalog looks after it until a file there makes the first library. New is
+	// one without a title of any kind and without a scan from before migration
+	// 066, or that was scanned as such before; any other was there before the
+	// libraries, and is scanned when asked alone (manual). Once every library is
+	// deleted the mode is manual when each of them had that, else watch.
 	Of []ScanTime
 	// Busy says that a full scan the catalog started by itself runs, whichever
 	// instance runs it.
@@ -62,7 +66,11 @@ func (s *Store) ScanTimes(ctx context.Context, q Querier) (t ScanTimes, err erro
 				EXISTS (SELECT 1 FROM com_nalet_katalog_libraryfolders f WHERE f.library_id = l.id) AS folders
 			FROM com_nalet_katalog_libraries l WHERE deletedat IS NULL
 			UNION ALL
-			SELECT '', 'watch', 0, LEAST(COALESCE(max(deletedat), '-infinity'), now()), true
+			SELECT '', CASE WHEN count(*) > 0 THEN CASE WHEN bool_and(scanmode = 'manual') THEN 'manual' ELSE 'watch' END
+				WHEN EXISTS (SELECT 1 FROM com_nalet_katalog_scanjobs WHERE library_id IS NULL AND scope IS NOT NULL AND trigger = ANY($1))
+					OR NOT EXISTS (SELECT 1 FROM com_nalet_katalog_items)
+						AND NOT EXISTS (SELECT 1 FROM com_nalet_katalog_scanjobs WHERE scope IS NULL)
+				THEN 'watch' ELSE 'manual' END, 0, LEAST(COALESCE(max(deletedat), '-infinity'), now()), true
 			FROM com_nalet_katalog_libraries HAVING count(*) FILTER (WHERE deletedat IS NULL) = 0)
 		SELECT now(), (SELECT COALESCE(bool_or(busy), false) FROM scans), k.id, k.scanmode, k.scaninterval,
 			NULLIF(k.changed, '-infinity'), k.folders, COALESCE(s.runs, false), s.ended
@@ -106,24 +114,40 @@ type ScansLock struct {
 // nothing, as one whose host is gone or that hangs: then another has the lock.
 const lockIdle = "2min"
 
+// setIfKnown sets the session's setting $1, if this version of PostgreSQL has it:
+// idle_session_timeout came with 14.
+const setIfKnown = `SELECT set_config(name, $2, false) FROM pg_settings WHERE name = $1`
+
 // OpenScansLock opens the connection. It holds nothing yet.
 func (s *Store) OpenScansLock(ctx context.Context) (*ScansLock, error) {
 	conn, err := pgx.ConnectConfig(ctx, s.pool.Config().ConnConfig)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := conn.Exec(ctx, `SET idle_session_timeout = '`+lockIdle+`'`); err != nil {
+	if _, err := conn.Exec(ctx, setIfKnown, "idle_session_timeout", lockIdle); err != nil {
 		_ = conn.Close(ctx)
 		return nil, err
 	}
 	return &ScansLock{conn: conn}, nil
 }
 
+// lockHeld are the sessions that hold the lock: a condition on pg_locks.
+const lockHeld = `locktype = 'advisory' AND granted AND objsubid = 1
+	AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+	AND ((classid::bigint << 32) | objid::bigint) = ` + scansLock + `::bigint`
+
+// errLockGone: the connection lives, and its session holds the lock no more.
+var errLockGone = errors.New("the session holds the lock no more")
+
 // Take takes the lock unless another instance has it, and says whether this one
-// has it now.
+// has it now. One that took it asks the database whether it has it still.
 func (l *ScansLock) Take(ctx context.Context) (bool, error) {
 	if l.held {
-		return true, nil
+		err := l.conn.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = pg_backend_pid() AND `+lockHeld+`)`).Scan(&l.held)
+		if err == nil && !l.held {
+			err = errLockGone
+		}
+		return l.held, err
 	}
 	err := l.conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(`+scansLock+`)`).Scan(&l.held)
 	return l.held, err

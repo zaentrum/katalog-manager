@@ -35,6 +35,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -107,6 +108,9 @@ type Scanner struct {
 	woken         chan struct{}
 	zone          *time.Location
 	clock         func(now time.Time) time.Time
+
+	// saidSettle is the last value of scan.settle that the log said is none.
+	saidSettle atomic.Value
 }
 
 // settleMost is how long a scan waits at most for new files to settle.

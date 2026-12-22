@@ -608,7 +608,8 @@ func TestLC6ANewFileThatIsStillChanging(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := "added added media:/films/" + bunny + "\npassed still-changing media:/films/" + sintel
-	for _, set := range []string{"", "soon", "2h"} {
+	said := logged(t)
+	for _, set := range []string{"", "soon", "soon", "2h", "2h"} {
 		storetest.Exec(t, f.st, `DELETE FROM com_nalet_katalog_settings WHERE key = 'scan.settle'`)
 		if set != "" {
 			storetest.Exec(t, f.st, `INSERT INTO com_nalet_katalog_settings (id, key, valuetext) VALUES ('s', 'scan.settle', $1)`, set)
@@ -618,6 +619,9 @@ func TestLC6ANewFileThatIsStillChanging(t *testing.T) {
 			t.Errorf("with scan.settle %q the scan lists\n%s\nwant\n%s", set, files, want)
 		}
 		want = "passed still-changing media:/films/" + sintel
+	}
+	if lines := linesOf(said, "scan.settle is"); len(lines) != 2 { // each value once
+		t.Errorf("the log says\n%s", strings.Join(lines, "\n"))
 	}
 	storetest.Exec(t, f.st, `UPDATE com_nalet_katalog_settings SET valuetext = '0'`)
 	if _, files := f.scanned(t, "films"); files != "added added media:/films/"+sintel {

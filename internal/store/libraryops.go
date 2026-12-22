@@ -411,9 +411,12 @@ func (s *Store) UpdateLibrary(ctx context.Context, id string, c LibraryChange, b
 			return err
 		}
 		if c.Name != nil || c.ScanMode != nil || c.ScanInterval != nil {
+			// modifiedat is since when its scans are as they are: another name leaves
+			// it, so that a night's scan that waits is not lost (ScanTime.Changed).
 			if _, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_libraries SET name = COALESCE($2, name),
 					scanmode = COALESCE($3, scanmode), scaninterval = COALESCE($4, scaninterval),
-					modifiedat = now(), modifiedby = $5 WHERE id = $1`, id, c.Name, c.ScanMode, c.ScanInterval, by); err != nil {
+					modifiedat = CASE WHEN COALESCE($3, scanmode) = scanmode AND COALESCE($4, scaninterval) = scaninterval THEN modifiedat ELSE now() END,
+					modifiedby = $5 WHERE id = $1`, id, c.Name, c.ScanMode, c.ScanInterval, by); err != nil {
 				return err
 			}
 		}

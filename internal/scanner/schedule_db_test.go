@@ -176,6 +176,91 @@ func TestLC7AnUpdateOfAnExistingCatalogStartsNoScan(t *testing.T) {
 	never("before the first libraries are made")
 }
 
+// The databases of the release before the libraries that have no library after
+// the update: one of songs alone, and one that was scanned and holds no title.
+// Neither is a new install, and no scan starts.
+func TestLC7AnUpdateOfACatalogThatGetsNoLibraryStartsNoScan(t *testing.T) {
+	ctx := context.Background()
+	for what, holds := range map[string]func(*testing.T, *legacy){
+		"songs alone, never scanned": func(t *testing.T, f *legacy) {
+			storetest.AddItem(t, f.st, "song", "track", "A Song", "")
+		},
+		"no title, scanned before": func(t *testing.T, f *legacy) {
+			storetest.Exec(t, f.st, `INSERT INTO com_nalet_katalog_scanjobs (id, source, status, startedat, finishedat)
+				VALUES ('old', 'nfs', 'done', now() - interval '200 days', now() - interval '200 days')`)
+		},
+	} {
+		t.Run(what, func(t *testing.T) {
+			f := newShare(t, storetest.OpenBeforeLibraries(t))
+			f.write(t, sintel)
+			holds(t, f)
+			before := storetest.Count(t, f.st, `SELECT count(*) FROM com_nalet_katalog_scanjobs`)
+			for _, step := range []func(context.Context) error{f.st.EnsureLibraries, f.st.EnsureLibraryScans} {
+				if err := step(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			d := scheduleOf(t, f.s, 0)
+			for _, ahead := range []time.Duration{0, 25 * time.Hour, 200 * time.Hour} {
+				d.s.clock = func(now time.Time) time.Time { return now.Add(ahead) }
+				d.look(ctx)
+			}
+			if !d.leads {
+				t.Fatal("the instance looks at nothing")
+			}
+			if allEnd(t, f.st); storetest.Count(t, f.st, `SELECT count(*) FROM com_nalet_katalog_scanjobs`) != before {
+				t.Errorf("the catalog scans by itself:\n%s", scansOf(t, f.st))
+			}
+		})
+	}
+}
+
+// A new install whose first files are songs is looked after still: a film that
+// comes later is found by the next night's scan.
+func TestLC7ANewInstallWithSongsIsStillLookedAfter(t *testing.T) {
+	f := newShare(t, storetest.Open(t))
+	f.write(t, "music/A Song.flac")
+	d := scheduleOf(t, f.s, 0)
+	ctx := context.Background()
+	d.look(ctx)
+	if got := quiet(t, f.st); got != "- nightly (the nightly scan) done" || storetest.Count(t, f.st, `SELECT count(*) FROM com_nalet_katalog_items`) != 1 {
+		t.Fatalf("the scans are\n%s\nthe titles\n%s", got, f.titles(t))
+	}
+	f.write(t, sintel)
+	d.s.clock = func(now time.Time) time.Time { return now.Add(25 * time.Hour) }
+	if d.look(ctx); strings.Count(quiet(t, f.st), "- nightly") != 2 || f.titlesOf(t, "movies") != 1 {
+		t.Errorf("a night later the scans are\n%s", scansOf(t, f.st))
+	}
+}
+
+// A night's scan that waits is not lost as the library is renamed, and is as its
+// scan mode is changed.
+func TestLC7ARenamedLibraryKeepsTheNightThatWaits(t *testing.T) {
+	f, _ := films(t, sintel)
+	setMode(t, f.st, "films", "watch", 60)
+	scannedBefore(t, f.st, "films", 23*time.Hour, "done")
+	setNight(t, f.st, -10*time.Minute)
+	ctx := context.Background()
+	set := func(c store.LibraryChange) {
+		t.Helper()
+		if _, err := f.st.UpdateLibrary(ctx, "films", c, "anna"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	name, same, manual, watch := "Movies", "watch", "manual", "watch"
+	set(store.LibraryChange{Name: &name, ScanMode: &same})
+	d := scheduleOf(t, f.s, 0)
+	if d.look(ctx); strings.Count(quiet(t, f.st), "films nightly (the nightly scan) done") != 1 {
+		t.Errorf("renamed, the scans are\n%s", scansOf(t, f.st))
+	}
+	storetest.Exec(t, f.st, `DELETE FROM com_nalet_katalog_scanjobs WHERE trigger = 'nightly'`)
+	set(store.LibraryChange{ScanMode: &manual})
+	set(store.LibraryChange{ScanMode: &watch})
+	if d.look(ctx); strings.Contains(quiet(t, f.st), "nightly") {
+		t.Errorf("with a scan mode set just now the scans are\n%s", scansOf(t, f.st))
+	}
+}
+
 // On an install without a library the catalog scans the default folder itself,
 // makes the first library of each kind it finds, watched, and scans it.
 func TestLC7AnInstallWithoutALibraryMakesTheFirstOnes(t *testing.T) {
@@ -353,6 +438,62 @@ func TestLC7ALostLockIsNoticedAndAnotherInstanceGoesOn(t *testing.T) {
 	}
 }
 
+// The session holds the lock no more and its connection lives, as behind a pooler
+// that hands sessions about: the instance notices before it starts anything, and
+// one of the two goes on alone.
+func TestLC7ALockLostWithoutItsConnectionIsNoticed(t *testing.T) {
+	f, _ := films(t, sintel)
+	setMode(t, f.st, "films", "manual", 60)
+	ctx := context.Background()
+	first, second := scheduleOf(t, f.s, 0), scheduleOf(t, f.another(), 0)
+	first.look(ctx)
+	if first.look(ctx); !first.leads {
+		t.Fatal("the first starts no scans")
+	}
+	if _, err := first.lock.Q().Exec(ctx, `SELECT pg_advisory_unlock_all()`); err != nil {
+		t.Fatal(err)
+	}
+	if second.look(ctx); !second.leads {
+		t.Fatal("the lock is not free")
+	}
+	said := logged(t)
+	setMode(t, f.st, "films", "schedule", 60)
+	for range 2 {
+		first.look(ctx)
+	}
+	if got := quiet(t, f.st); first.leads || got != "" {
+		t.Errorf("the one that lost the lock starts scans still: %v; the scans are\n%s", first.leads, got)
+	}
+	if len(linesOf(said, "the lock of the scans the catalog starts by itself is lost")) != 1 {
+		t.Errorf("the log says\n%s", said)
+	}
+	if second.look(ctx); quiet(t, f.st) != "films schedule (the schedule) done" {
+		t.Errorf("the scans are\n%s", scansOf(t, f.st))
+	}
+}
+
+// The database ends the lock's session when nothing is said over it for a while,
+// as when the instance hangs, and those of the pool never.
+func TestLC7TheLocksSessionEndsWhenItSaysNothing(t *testing.T) {
+	st := storetest.Open(t)
+	ctx := context.Background()
+	lock, err := st.OpenScansLock(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	var after, pool string
+	if err := lock.Q().QueryRow(ctx, `SHOW idle_session_timeout`).Scan(&after); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Pool().QueryRow(ctx, `SHOW idle_session_timeout`).Scan(&pool); err != nil {
+		t.Fatal(err)
+	}
+	if after != "2min" || pool != "0" {
+		t.Errorf("the lock's session ends after %s, one of the pool after %s", after, pool)
+	}
+}
+
 // The host of the instance that scans is gone: its job says running. Nothing is
 // scanned beside it until it is taken for lost, and then it is not begun again at
 // once.
@@ -424,12 +565,19 @@ func TestLC7TheLockHoldsNoConnectionOfThePool(t *testing.T) {
 	t.Cleanup(one.Close)
 	s := New(one, f.s.cfg, processing.New(one.Pool()), nil)
 	d := scheduleOf(t, s, 0)
-	d.look(context.Background())
-	if d.lock == nil || !d.leads {
-		t.Fatal("the lock is not taken")
-	}
 	if n := one.Pool().Stat().MaxConns(); n != 1 {
 		t.Fatalf("the pool has %d connections", n)
+	}
+	// All of the pool is in use: the scan is started over the lock's connection.
+	busy, err := one.Pool().Acquire(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.look(context.Background())
+	started := scansOf(t, f.st)
+	busy.Release()
+	if d.lock == nil || !d.leads || started != "- nightly (the nightly scan) running" {
+		t.Fatalf("the lock is taken: %v; the scans are %q", d.leads, started)
 	}
 	if got := quiet(t, f.st); strings.Count(got, "done") != 3 {
 		t.Errorf("the scans are\n%s", got)

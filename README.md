@@ -2412,21 +2412,27 @@ The catalog starts a full scan of a library by itself as the library's `scanMode
   Every time a scan is counted from is the database's clock, and one ahead of it, from
   before a clock was set back, counts for nothing.
 - **A missed night is caught up once**, when the service is up again, however many went by.
-  None is caught up from before the library or the setting was changed, nor when a full scan
-  ended after the hour.
+  None is caught up from before the library's scan mode, interval or folders or the setting
+  were changed, nor when a full scan ended after the hour.
 - **A scan that failed counts as one that ended**: the next is at its time, not at once.
 - **An existing catalog is not scanned**: its first libraries have the mode `manual`, and
-  nothing starts before they are made. A library without a folder is not scanned either.
-- **An install without a library** scans the default folder itself, at its first start and
+  nothing starts before they are made. One that has none, as it holds songs alone or was
+  scanned and holds nothing, is not scanned either, nor is a library without a folder.
+- **A new install**, one without a library, without a title of any kind and never scanned by
+  a version before the libraries, scans the default folder itself, at its first start and
   every night, until a file there makes the first library, which is watched.
 - **They run one after the other**, over every library and every instance, the one due longest
   first, so that a night's scans do not read the disks at once. A scan someone asks for waits
   for none of them.
 - **One instance starts them**, the one that holds an advisory lock of the database. It holds
   it on a connection of its own, one more than the pool's (`idle_session_timeout` ends one that
-  says nothing for 2 minutes), and starts scans over that connection alone: with it the lock is
-  lost, nothing more is started, and another instance goes on within 15 seconds. A scan whose
-  instance is gone is waited for until it is taken for lost, 15 minutes after its last word.
+  says nothing for 2 minutes; PostgreSQL before 14 has no such setting, and there the system's
+  own timeout for a dead connection does), and starts scans over that connection alone: with it
+  the lock is lost, nothing more is started, and another instance goes on within 15 seconds. The
+  lock belongs to the database's session: the service reaches the database directly or through a
+  pooler in **session** mode only. A lock that is lost all the same is noticed at the next look,
+  every 15 seconds. A scan whose instance is gone is waited for until it is taken for lost, 15
+  minutes after its last word.
 
 ## Ingest
 

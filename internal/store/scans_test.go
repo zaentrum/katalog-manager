@@ -190,6 +190,21 @@ func TestTheFileOfAScansEntry_K_C32(t *testing.T) {
 	}
 }
 
+// Of the scans from before migration 066 the last 20 are kept too, however many
+// of no library came since: they tell an install that was there before.
+func TestLC7TheScansFromBeforeAreKept(t *testing.T) {
+	st := storetest.Open(t)
+	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_scanjobs (id, source, status, startedat, finishedat, scope)
+		SELECT scope || d || '-' || n, 'nfs', 'done', localtimestamp - make_interval(days => d, mins => n), localtimestamp - make_interval(days => d), NULLIF(scope, 'before')
+		FROM (VALUES ('before', 200), ('full', 100)) v(scope, d), generate_series(1, 22) n`)
+	if n, err := st.DropOldScans(context.Background(), 70, 0); err != nil || n != 4 {
+		t.Errorf("%d scans went, %v; want 2 of each", n, err)
+	}
+	if n := storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_scanjobs WHERE scope IS NULL`); n != 20 {
+		t.Errorf("%d scans from before are kept, want 20", n)
+	}
+}
+
 // Every page of the scans, in each order and both ways, one after the other,
 // holds each scan once, in its order.
 func TestLC6ThePagesOfTheScans(t *testing.T) {

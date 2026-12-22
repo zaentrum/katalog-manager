@@ -40,19 +40,21 @@ const (
 const clockApart = time.Minute
 
 // settleOf reads scan.settle: a duration from 0 to 1 hour, 60 seconds without
-// one or when it is none.
+// one or when it is none. The log says a value that is none once.
 func (s *Scanner) settleOf(ctx context.Context) time.Duration {
 	set, err := s.st.GetSettingByKey(ctx, library.SettingScanSettle)
 	if err != nil || set == nil || strings.TrimSpace(set.ValueText) == "" {
 		return library.DefaultScanSettle
 	}
 	d, err := library.ParseDuration(set.ValueText)
-	if err != nil || d > library.MaxScanSettle {
+	if err == nil && d <= library.MaxScanSettle {
+		return d
+	}
+	if said, _ := s.saidSettle.Swap(set.ValueText).(string); said != set.ValueText {
 		logf("scanner: %s is %q, which is no duration from 0 to 1 hour: %s is used", library.SettingScanSettle, set.ValueText,
 			library.DefaultScanSettle)
-		return library.DefaultScanSettle
 	}
-	return d
+	return library.DefaultScanSettle
 }
 
 // youngFile is a new file that changed less than scan.settle ago, as the walk
