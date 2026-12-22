@@ -223,8 +223,11 @@ func (c catalogFile) String() string {
 }
 
 // tablesOfFiles are the tables catalogFiles reads that the catalog has, in the
-// order they are locked: an original's source before its asset, as who writes
-// both writes them.
+// order they are locked: an original's source before its asset, as adopting and
+// retiring write them. With the library's v2 layout a replace and an ingest
+// write the asset first. They meet a replace that deletes, which only the
+// legacy layout has, around a switch of the layout alone; the database gives up
+// one of the two then.
 func tablesOfFiles(ctx context.Context, q store.Querier) ([]string, error) {
 	rows, err := q.Query(ctx, `SELECT name FROM unnest($1::text[]) WITH ORDINALITY AS t(name, n)
 		WHERE to_regclass(name) IS NOT NULL ORDER BY n`,
@@ -287,29 +290,38 @@ type outOfReach struct {
 // it cannot be told, "" when none does. cur is the title's new file, and look
 // tells the folders the catalog's files lie in that are not there: what is not
 // found in one is not gone. It is asked after the files, so that a disk that
-// went away while they were looked at is away.
+// went away while they were looked at is away, and those not found are looked at
+// once more after it, so that one that was back by then is seen.
 func (n name) heldByPath(files []catalogFile, cur string, look func() (outOfReach, error)) string {
 	held, unsure, gones := make([]bool, len(files)), make([]error, len(files)), make([]string, len(files))
-	var all sync.WaitGroup
-	next := make(chan int)
-	for range min(looksAtOnce, len(files)) {
-		all.Add(1)
-		go func() {
-			defer all.Done()
-			for i := range next {
-				held[i], gones[i], unsure[i] = n.reachedBy(files[i].path)
-			}
-		}()
+	follow := func(which []int) {
+		var all sync.WaitGroup
+		next := make(chan int)
+		for range min(looksAtOnce, len(which)) {
+			all.Add(1)
+			go func() {
+				defer all.Done()
+				for i := range next {
+					held[i], gones[i], unsure[i] = n.reachedBy(files[i].path)
+				}
+			}()
+		}
+		for _, i := range which {
+			next <- i
+		}
+		close(next)
+		all.Wait()
 	}
-	for i := range files {
-		next <- i
+	every := make([]int, len(files))
+	for i := range every {
+		every[i] = i
 	}
-	close(next)
-	all.Wait()
+	follow(every)
 	away, err := look()
 	if err != nil {
 		return err.Error()
 	}
+	follow(slices.DeleteFunc(every, func(i int) bool { return gones[i] == "" || unsure[i] != nil }))
 	for i, gone := range gones {
 		if gone == "" {
 			continue
@@ -349,7 +361,8 @@ func (n name) heldByPath(files []catalogFile, cur string, look func() (outOfReac
 // be told. files are what the catalog had when it was asked first. All of them
 // are looked at; then, with the old file's name taken as an ingest or a scan
 // takes it, and with no one writing the catalog's files, those it has got
-// since, right before the file goes.
+// since, right before the file goes, and whether cur, the title's new file, is
+// there still.
 func (s *Service) deleteUnheld(ctx context.Context, q beginner, src source, real string, fi os.FileInfo, cur string,
 	files []catalogFile, tables, added []string) (why string, err error) {
 	key, err := keyOf(real, fi)
@@ -361,17 +374,26 @@ func (s *Service) deleteUnheld(ctx context.Context, q beginner, src source, real
 	}
 	n := name{real, key}
 	mounts := slices.DeleteFunc(s.mountsOf(false, added), func(m *mount) bool { return m.path == s.cfg.PackagesRoot })
+	// There is noted what folder each is now, which has to be there still; one
+	// that is away once stays away, as what was looked at in it was not there.
+	lost := map[string]bool{}
 	for _, m := range mounts {
-		m.there() // it notes the folder there is now, which has to be there still
+		lost[m.path] = !m.there()
 	}
 	away := func() (away outOfReach, err error) {
+		if s.looking != nil {
+			s.looking("looked")
+		}
 		for _, m := range mounts {
-			if !m.there() {
+			if lost[m.path] = lost[m.path] || !m.there(); lost[m.path] {
 				away.dirs = append(away.dirs, m.path)
 			}
 		}
 		away.volumes, err = s.librariesFolders(ctx, q)
 		return away, err
+	}
+	if s.looking != nil {
+		s.looking("to look")
 	}
 	if why := n.heldByPath(files, cur, away); why != "" {
 		return why, nil
@@ -421,6 +443,9 @@ func (s *Service) deleteUnheld(ctx context.Context, q beginner, src source, real
 		return "", err
 	case !os.SameFile(fi, is) || is.Size() != fi.Size() || !is.ModTime().Equal(fi.ModTime()):
 		return "it changed meanwhile", nil
+	}
+	if _, err := os.Stat(cur); err != nil {
+		return "the title's new file is not there: " + err.Error(), nil
 	}
 	return "", os.Remove(real)
 }

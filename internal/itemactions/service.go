@@ -66,6 +66,9 @@ type Service struct {
 	// oldFileWait is how long the deletion of a replaced title's old file
 	// waits for who writes the catalog's files (oldFileWait when 0).
 	oldFileWait time.Duration
+	// looking is called around the look at the catalog's files before an old
+	// file is deleted, "to look" and "looked"; nil outside the tests.
+	looking func(stage string)
 	// removed is what its removals left behind (leftBehind).
 	removed leftBehind
 }

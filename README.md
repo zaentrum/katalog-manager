@@ -764,12 +764,14 @@ mutation {
   not lead to it; the folders it leaves empty go. A second name of its own (a
   hard link) that another title has stays. Where it cannot be told of a file
   of the catalog (links in a circle, a folder that may not be read, a disk
-  that is not mounted), or the catalog does not answer, the old file stays,
-  and the answer names the place in the way. A folder that is empty, or a link
-  that leads to no folder, counts as a disk that is not mounted: one such
-  place a title's file is recorded in keeps every old file until it is put
-  right, or the title removed. An old file kept there is taken in
-  as a title of its own by the next scan: move it away, or delete it.
+  that is not mounted, or was not while it was asked), or the catalog does not
+  answer, the old file stays, and the answer names the place in the way. It
+  stays too when the new file is not there any more as the old one is to go. A
+  folder that is empty, or a link that leads to no folder, counts as a disk
+  that is not mounted: one such place a title's file is recorded in keeps every
+  old file until it is put right, or the title removed. An old file kept there
+  is taken in as a title of its own by the next scan: move it away, or delete
+  it.
 - **With the library's v2 layout a replace deletes no file.** The old
   original asked to go is **superseded** (`oldFileSuperseded`, migration
   056): it stays where it lies — in the arrivals, or in its version's folder

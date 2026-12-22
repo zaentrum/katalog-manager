@@ -160,6 +160,79 @@ func TestADiskLostWhileTheReplaceWaitsKeepsTheOldFile(t *testing.T) {
 	}
 }
 
+// A disk that is away for any part of the first look keeps the old file another
+// title reaches on it: one that goes and leaves a folder with something in it,
+// one that was away at the start and is back, or has another folder in its
+// place, and one that is away only while the files are looked at.
+func TestADiskAwayDuringTheFirstLookKeepsTheOldFile(t *testing.T) {
+	rename := func(t *testing.T, from, to string) {
+		if err := os.Rename(from, to); err != nil {
+			t.Error(err)
+		}
+	}
+	for name, c := range map[string]struct {
+		before, toLook, looked func(t *testing.T, f *replacing, disk string)
+		says                   string
+	}{
+		"it goes, and leaves a folder with something in it": {
+			toLook: func(t *testing.T, f *replacing, disk string) {
+				rename(t, disk, disk+"-away")
+				f.write(t, "extras/left.txt", 1)
+			}, says: "extras is missing or empty"},
+		"it was missing, and is back": {
+			before: func(t *testing.T, _ *replacing, disk string) { rename(t, disk, disk+"-away") },
+			looked: func(t *testing.T, _ *replacing, disk string) { rename(t, disk+"-away", disk) },
+			says:   "it is a file of item " + theOther + " too"},
+		"it was missing, and another folder is in its place": {
+			before: func(t *testing.T, _ *replacing, disk string) { rename(t, disk, disk+"-away") },
+			looked: func(t *testing.T, f *replacing, _ string) { f.write(t, "extras/other disk.txt", 1) },
+			says:   "extras is missing or empty"},
+		"it was there, away for the look, and is back": {
+			toLook: func(t *testing.T, _ *replacing, disk string) { rename(t, disk, disk+"-away") },
+			looked: func(t *testing.T, _ *replacing, disk string) { rename(t, disk+"-away", disk) },
+			says:   "it is a file of item " + theOther + " too"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newReplacing(t)
+			disk := filepath.Join(f.dir, "extras")
+			storetest.Exec(t, f.st, `DELETE FROM com_nalet_katalog_itemextras`)
+			link(t, f.old, filepath.Join(disk, "Other.mkv"))
+			f.alsoAt(t, filepath.Join(disk, "Other.mkv"))
+			if c.before != nil {
+				c.before(t, f, disk)
+			}
+			first := true
+			f.svc.looking = func(stage string) {
+				do := c.toLook
+				if stage == "looked" {
+					do = c.looked
+				}
+				if first && do != nil {
+					do(t, f, disk)
+				}
+				first = first && stage != "looked"
+			}
+			if res := f.drop(t); res.OldFileDeleted || !there(f.old) || !strings.Contains(res.Message, c.says) {
+				t.Errorf("%+v; the old file is there: %v; want it kept, saying %q", res, there(f.old), c.says)
+			}
+		})
+	}
+}
+
+// The new file going after the title was given it, while the replace waits to
+// delete the old one, keeps the old: the title is not left without both.
+func TestAnOldFileStaysWhereTheNewOneWent(t *testing.T) {
+	f := newReplacing(t)
+	end, done := f.writing(t, filepath.Join(f.dir, "media", "None.mkv"))
+	if err := os.Remove(f.cur); err != nil {
+		t.Fatal(err)
+	}
+	end(false)
+	if res := <-done; res.OldFileDeleted || !there(f.old) || !strings.Contains(res.Message, "the old file is kept: the title's new file is not there: ") {
+		t.Errorf("%+v; the old file is there: %v", res, there(f.old))
+	}
+}
+
 // What is away is asked after the files were looked at.
 func TestWhatIsAwayIsAskedAfterTheFiles(t *testing.T) {
 	dir := t.TempDir()
