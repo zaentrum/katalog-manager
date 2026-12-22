@@ -79,7 +79,14 @@ func (s *Service) holdsTheSame(ctx context.Context, tx pgx.Tx, src source, old *
 // the old file until the new one is read. A mark an admin set by hand (source
 // manual) stays as it is, whether or not it fits the new file, whose length is
 // not known yet. Chapters carry no such source: all of them go.
-func forgetTheAnalysis(ctx context.Context, tx pgx.Tx, itemID string) error {
+//
+// The steps every title runs are added where it has none, and each says it is
+// of a new file (processing.NewFileNote). Where steps keep when they were sent
+// (retries: migration 033), the analysis is noted as sent here, in the
+// replace's own transaction, as a claim notes it before its event goes: one
+// whose event never went, the service stopping in between, is taken for failed
+// after its step's timeout and sent again.
+func forgetTheAnalysis(ctx context.Context, tx pgx.Tx, itemID string, retries bool) error {
 	if _, err := tx.Exec(ctx, `DELETE FROM com_nalet_katalog_mediasegments WHERE item_id = $1 AND source IS DISTINCT FROM 'manual'`,
 		itemID); err != nil {
 		return err
@@ -90,7 +97,17 @@ func forgetTheAnalysis(ctx context.Context, tx pgx.Tx, itemID string) error {
 	if err := store.ChaptersOfNoRead(ctx, tx, itemID); err != nil {
 		return err
 	}
-	_, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_itemprocessingsteps SET status = 'pending', startedat = NULL,
-		finishedat = NULL, error = NULL, modifiedat = now() WHERE item_id = $1 AND step = ANY($2)`, itemID, processing.AnalyzerSteps)
+	if _, err := tx.Exec(ctx, `INSERT INTO com_nalet_katalog_itemprocessingsteps
+		(id, createdat, modifiedat, item_id, step, status, attempts)
+		SELECT gen_random_uuid()::varchar, now(), now(), $1, st, 'pending', 0 FROM unnest($2::text[]) AS st
+		ON CONFLICT (item_id, step) DO NOTHING`, itemID, processing.EveryAnalysisSteps); err != nil {
+		return err
+	}
+	set := `status = 'pending', startedat = NULL, finishedat = NULL, error = NULL, modifiedat = now(), details = $3`
+	if retries {
+		set += `, failures = 0, nextretryat = NULL, dispatchedat = now()`
+	}
+	_, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_itemprocessingsteps SET `+set+` WHERE item_id = $1 AND step = ANY($2)`,
+		itemID, processing.AnalyzerSteps, processing.NewFileNote)
 	return err
 }

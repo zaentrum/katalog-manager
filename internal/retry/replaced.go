@@ -19,6 +19,66 @@ import (
 const replacedSet = `status = 'pending', startedat = NULL, finishedat = NULL, error = NULL, modifiedat = now(),
 	failures = 0, nextretryat = NULL, dispatchedat = NULL`
 
+// The transcode a replace leaves waiting unsent does not wait for the analysis
+// to succeed: it is sent when the analyzer gives up on the title
+// (SendWaitingTranscode), and by the sweep once the analysis is over for good
+// (sendPassedOver). Either claims it in one statement, noting it as sent, so
+// it is sent once.
+
+// claimedColumns are what a claim of a step s returns (claimed).
+const claimedColumns = `s.id, s.item_id, s.step, s.status,
+	COALESCE((SELECT i.type FROM com_nalet_katalog_items i WHERE i.id = s.item_id), '')`
+
+// SendWaitingTranscode sends the transcoder the title's transcode where it
+// waits unsent, as a replace leaves it for the analyzer to send, and says
+// whether there was one. Without an event bus or migration 033 nothing is
+// sent.
+func (s *Service) SendWaitingTranscode(ctx context.Context, itemID string) (bool, error) {
+	if s.unavailable(ctx) != "" {
+		return false, nil
+	}
+	// A caller that stops waiting leaves no transcode claimed and unsent.
+	ctx = context.WithoutCancel(ctx)
+	rows, err := s.claim(ctx, `UPDATE `+tbl+` s SET dispatchedat = now(), modifiedat = now()
+		WHERE s.item_id = $1 AND s.step = 'transcode' AND s.status = 'pending' AND s.dispatchedat IS NULL`+
+		s.withOriginal(ctx)+notDiscImage+`
+		RETURNING `+claimedColumns, itemID)
+	if err != nil || len(rows) == 0 {
+		return false, err
+	}
+	_, _, _, err = s.dispatch(ctx, rows, s.automatic(), asReencode)
+	return true, err
+}
+
+// sendPassedOver sends the transcodes a replace left for the analyzer whose
+// analysis is over without the analyzer having said so, its runs taken for
+// dead: a transcode and a package both waiting unsent, no analysis step of the
+// title waiting, running or to be retried, and one failed. It returns how many
+// it sent.
+func (s *Service) sendPassedOver(ctx context.Context) (int, error) {
+	rows, err := s.claim(ctx, `WITH passed AS (
+			SELECT s.id FROM `+tbl+` s
+			WHERE s.step = 'transcode' AND s.status = 'pending' AND s.dispatchedat IS NULL
+			  AND EXISTS (SELECT 1 FROM `+tbl+` p WHERE p.item_id = s.item_id AND p.step = 'package'
+				AND p.status = 'pending' AND p.dispatchedat IS NULL)
+			  AND EXISTS (SELECT 1 FROM `+tbl+` a WHERE a.item_id = s.item_id AND a.step = ANY($2::text[])
+				AND a.status = 'failed')
+			  AND NOT EXISTS (SELECT 1 FROM `+tbl+` a WHERE a.item_id = s.item_id AND a.step = ANY($2::text[])
+				AND (a.status IN ('pending', 'in_progress') OR a.nextretryat IS NOT NULL))
+			  AND EXISTS (SELECT 1 FROM com_nalet_katalog_items i WHERE i.id = s.item_id)`+s.withOriginal(ctx)+notDiscImage+`
+			ORDER BY s.item_id
+			LIMIT $1
+			FOR UPDATE OF s SKIP LOCKED)
+		UPDATE `+tbl+` s SET dispatchedat = now(), modifiedat = now()
+		FROM passed WHERE s.id = passed.id
+		RETURNING `+claimedColumns, batch, processing.AnalyzerSteps)
+	if err != nil {
+		return 0, err
+	}
+	sent, _, _, _ := s.dispatch(ctx, rows, true, asReencode)
+	return sent, nil
+}
+
 // asReplaced is how the analysis of a title's new file is sent: not marked as
 // a retry, so that the analyzer runs every step that waits.
 var asReplaced = send{mark: "reencode", what: "the analysis of the new file"}
@@ -93,15 +153,9 @@ func (s *Service) AnalyzeReplaced(ctx context.Context, id string, encode bool) (
 }
 
 // claimAnalysis has every analysis step of the title wait for the analyzer
-// afresh, its trigger noted as sent, and returns them: those every title runs
-// are added where it has none, so that an event that comes to nothing is one
-// the reaper sees.
+// afresh, its trigger noted as sent, and returns them. The replace has added
+// those every title runs and noted them as sent already.
 func (s *Service) claimAnalysis(ctx context.Context, itemID, typ string) ([]claimed, error) {
-	if _, err := s.st.Pool().Exec(ctx, `INSERT INTO `+tbl+` (id, createdat, modifiedat, item_id, step, status, attempts)
-		SELECT gen_random_uuid()::varchar, now(), now(), $1, st, 'pending', 0 FROM unnest($2::text[]) AS st
-		ON CONFLICT (item_id, step) DO NOTHING`, itemID, processing.EveryAnalysisSteps); err != nil {
-		return nil, fmt.Errorf("add the analysis steps: %w", err)
-	}
 	return s.claim(ctx, `UPDATE `+tbl+` s SET status = 'pending', startedat = NULL, finishedat = NULL, error = NULL,
 			modifiedat = now(), failures = 0, nextretryat = NULL, dispatchedat = now()
 		WHERE s.item_id = $1 AND s.step = ANY($2::text[])

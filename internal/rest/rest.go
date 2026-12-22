@@ -31,10 +31,12 @@ type Deps struct {
 	Captions   ClosedCaptions   // nil: /api/captions/* answers 503
 }
 
-// Analyses sends the analyzer the steps a series' reset left waiting
+// Analyses sends the analyzer the steps a series' reset left waiting, and the
+// transcoder the transcode that waits for an analyzer that gave up
 // (retry.Service).
 type Analyses interface {
 	SendReset(ctx context.Context, ids []string) (int, error)
+	SendWaitingTranscode(ctx context.Context, itemID string) (bool, error)
 }
 
 // Handlers groups the REST handlers.

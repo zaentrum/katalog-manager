@@ -624,9 +624,17 @@ func (h *Handlers) resetSeries(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, body)
 }
 
+// failItem serves POST /api/analyze/items/{id}/fail: the analyzer gives up on
+// a title, and sends the transcoder nothing. The title's scan step fails, and
+// its analysis steps that wait or run are skipped. Where the analysis was of a
+// new file (replaceSource), or the title's transcode waits unsent for the
+// analyzer, those steps fail instead, to be retried, and that transcode is
+// sent now: encoding the title does not depend on the analysis succeeding.
 func (h *Handlers) failItem(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	ctx := reqCtx(r)
+	// The analyzer says it once: what it starts is done, whether or not it
+	// waits for the answer.
+	ctx := context.WithoutCancel(reqCtx(r))
 
 	var body struct {
 		Reason *string `json:"reason"`
@@ -646,18 +654,68 @@ func (h *Handlers) failItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tag, err := h.d.Store.Pool().Exec(ctx, `
-		UPDATE com_nalet_katalog_itemprocessingsteps
-		SET status = 'skipped', finishedat = COALESCE(finishedat, now()), modifiedat = now()
-		WHERE item_id = $1 AND status IN ('pending','in_progress') AND step = ANY($2)`,
-		id, processing.AnalyzerSteps)
-	if err != nil {
-		http.Error(w, "fail (skip steps) failed", http.StatusInternalServerError)
+	// to_jsonb reads dispatchedat where migration 033 added it.
+	var newFile, waits bool
+	if err := h.d.Store.Pool().QueryRow(ctx, `SELECT
+		EXISTS (SELECT 1 FROM com_nalet_katalog_itemprocessingsteps
+			WHERE item_id = $1 AND step = ANY($2) AND details = $3),
+		EXISTS (SELECT 1 FROM com_nalet_katalog_itemprocessingsteps s
+			WHERE s.item_id = $1 AND s.step = 'transcode' AND s.status = 'pending' AND to_jsonb(s)->>'dispatchedat' IS NULL)`,
+		id, processing.AnalyzerSteps, processing.NewFileNote).Scan(&newFile, &waits); err != nil {
+		http.Error(w, "fail (read steps) failed", http.StatusInternalServerError)
 		return
 	}
+
+	var skipped int64
+	if newFile || waits {
+		if err := h.failAnalysis(ctx, id, reason); err != nil {
+			log.Printf("failItem: the analysis steps of %s: %v", id, err)
+			http.Error(w, "fail (analysis steps) failed", http.StatusInternalServerError)
+			return
+		}
+	} else {
+		tag, err := h.d.Store.Pool().Exec(ctx, `
+			UPDATE com_nalet_katalog_itemprocessingsteps
+			SET status = 'skipped', finishedat = COALESCE(finishedat, now()), modifiedat = now()
+			WHERE item_id = $1 AND status IN ('pending','in_progress') AND step = ANY($2)`,
+			id, processing.AnalyzerSteps)
+		if err != nil {
+			http.Error(w, "fail (skip steps) failed", http.StatusInternalServerError)
+			return
+		}
+		skipped = tag.RowsAffected()
+	}
+	// A transcode that could not be sent is failed, and retried.
+	if waits && h.d.Analyses != nil {
+		if _, err := h.d.Analyses.SendWaitingTranscode(ctx, id); err != nil {
+			log.Printf("failItem: the transcode of %s: %v", id, err)
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"itemId": id, "status": "failed", "stepsSkipped": tag.RowsAffected(),
+		"itemId": id, "status": "failed", "stepsSkipped": skipped,
 	})
+}
+
+// failAnalysis fails the title's analysis steps that wait or run, for reason,
+// as a worker's report of a failure does, so that each is retried; they keep
+// saying that they are of a new file.
+func (h *Handlers) failAnalysis(ctx context.Context, itemID, reason string) error {
+	rows, err := h.d.Store.Pool().Query(ctx, `SELECT step FROM com_nalet_katalog_itemprocessingsteps
+		WHERE item_id = $1 AND status IN ('pending','in_progress') AND step = ANY($2)`, itemID, processing.AnalyzerSteps)
+	if err != nil {
+		return err
+	}
+	steps, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
+	note := processing.NewFileNote
+	for _, step := range steps {
+		if err := h.d.Steps.Upsert(ctx, itemID, step, processing.StatusFailed, &reason, &note); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // putStep ports AnalyzerController#upsertStep: the PRIMARY worker step-status

@@ -374,6 +374,14 @@ func TestAnOldOriginalAskedToGoIsSuperseded(t *testing.T) {
 	}
 }
 
+// analyzerHasRead ends the analysis a replace has waiting: no original is
+// retired while a step that reads one waits.
+func analyzerHasRead(t *testing.T, st *store.Store) {
+	t.Helper()
+	storetest.Exec(t, st, `UPDATE com_nalet_katalog_itemprocessingsteps SET status = 'done', dispatchedat = NULL
+		WHERE item_id = $1 AND step = ANY($2)`, bunny, processing.AnalyzerSteps)
+}
+
 // The lifecycle of a replaced title's old original: superseded by the
 // replace, kept in its version's folder while the title's master is the old
 // version — a retire pass leaves it —, and once the version made of the new
@@ -401,6 +409,7 @@ func TestAReplacedTitlesOldOriginalIsRetiredOnceItsNewVersionIsVerified(t *testi
 	if err != nil || newSource == "" {
 		t.Fatalf("superseded by: %q %v", newSource, err)
 	}
+	analyzerHasRead(t, st)
 	const newVersion = "9d0b0b0b-0000-4000-8000-00000000000d"
 	vdir := library.VersionDir(iv.itemDir, newVersion)
 	librarytest.WriteVersion(t, vdir, librarytest.Version{VersionID: newVersion, PackageID: "4d0b0b0b-0000-4000-8000-00000000000d",
@@ -468,6 +477,7 @@ func TestAReplaceIsToldWhyItsOldFileIsKept(t *testing.T) {
 	if err != nil || newSource == "" {
 		t.Fatalf("superseded by: %q %v", newSource, err)
 	}
+	analyzerHasRead(t, st)
 	// the new file's version: one German track and the English one
 	const newVersion = "9d0b0b0b-0000-4000-8000-00000000000d"
 	vdir := library.VersionDir(iv.itemDir, newVersion)

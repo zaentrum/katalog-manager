@@ -346,6 +346,9 @@ func newInstanceWired(t *testing.T, w wiring) *instance {
 	services := graph.Services{Scanner: f, Enricher: f, People: f, Ratings: f, Packager: f, Validator: f, Remover: f,
 		Pipeline: pipe, Secrets: f, Extras: x, Sources: sources, Compliance: f, Rework: f, Retirement: f}
 	deps := rest.Deps{Store: st, Cfg: cfg, Steps: processing.New(st.Pool()), Events: w.events, Extras: taker, Reencode: reencode}
+	if r, ok := pipe.(*retry.Service); ok {
+		deps.Analyses = r
+	}
 	var check *compliance.Service
 	var list *library.RetireList
 	if w.compliance {

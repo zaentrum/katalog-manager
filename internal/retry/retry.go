@@ -281,6 +281,12 @@ func (s *Service) Sweep(ctx context.Context) (reaped, sent int, err error) {
 	if sent, err = s.sendLost(ctx); err != nil {
 		log.Printf("retry: the steps never sent: %v", err)
 	}
+	// And the transcodes that waited for an analysis that is over (replaced.go).
+	passed, err := s.sendPassedOver(ctx)
+	if err != nil {
+		log.Printf("retry: the transcodes whose analysis is over: %v", err)
+	}
+	sent += passed
 	for {
 		rows, err := s.claimDue(ctx)
 		if err != nil {

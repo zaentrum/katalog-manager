@@ -226,6 +226,97 @@ func TestTheServiceAccountGivesATitleAnotherFileAndDeletesNone(t *testing.T) {
 	}
 }
 
+// An analyzer that gives up on a title sends the transcoder nothing. For a
+// replaced file that holds nothing back: the transcode that waits for the
+// analyzer is sent, once, and the analysis steps fail, to be retried, rather
+// than be skipped — also of a title that was not asked to be encoded again.
+// A title that was not replaced is as it was: its waiting steps are skipped.
+func TestAnAnalysisGivenUpDoesNotHoldBackAReplacedFile(t *testing.T) {
+	b := &markingBus{}
+	in := newInstanceWired(t, replacing(b))
+	st := in.st
+	admin, service := in.iss.Admin(t), in.iss.Service(t, "zaentrum-manager")
+	for _, id := range []string{"encoded", "kept", "other"} {
+		old := in.file(t, id+".old.mkv", 100)
+		storetest.AddItem(t, st, id, "movie", id, "")
+		storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_playbackassets (id, item_id, path, isprimary, kind)
+			VALUES ('a-' || $1::varchar, $1::varchar, $2, true, 'primary')`, id, old)
+		storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_itemprocessingsteps (id, createdat, modifiedat, item_id, step, status,
+			attempts, failures) SELECT gen_random_uuid()::varchar, now(), now(), $1, s, 'done', 1, 0
+			FROM unnest(ARRAY['tidb', 'chapter', 'blackframe', 'silence', 'subtitle', 'transcode', 'package']) s`, id)
+	}
+	for id, encode := range map[string]bool{"encoded": true, "kept": false} {
+		_, a := in.gql(t, "/api/manage/query", admin, fmt.Sprintf(`mutation { replaceSource(itemId: %q, path: %s, reencode: %v) {
+			replaced } }`, id, jsonString(in.file(t, id+".new.mkv", 200)), encode))
+		if len(a.Errors) > 0 {
+			t.Fatalf("replace %s: %v", id, a.Errors)
+		}
+	}
+	// a title that was not replaced, one of whose passes a retry claimed
+	storetest.Exec(t, st, `UPDATE com_nalet_katalog_itemprocessingsteps SET status = 'pending', dispatchedat = now()
+		WHERE item_id = 'other' AND step = 'silence'`)
+	b.take()
+
+	gaveUp := func(id string) {
+		t.Helper()
+		// one pass is under way when the analyzer gives up
+		req := func(method, path, body string) {
+			t.Helper()
+			r, err := http.NewRequest(method, in.url+path, strings.NewReader(body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.Header.Set("Authorization", "Bearer "+service)
+			resp, err := http.DefaultClient.Do(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("%s %s: %d", method, path, resp.StatusCode)
+			}
+		}
+		if id != "other" {
+			req(http.MethodPut, "/api/analyze/items/"+id+"/steps/chapter", `{"status": "in_progress"}`)
+		}
+		req(http.MethodPost, "/api/analyze/items/"+id+"/fail", `{"reason": "the file could not be read"}`)
+	}
+	steps := func(id string) (skipped, retried int) {
+		t.Helper()
+		const of = `SELECT count(*) FROM com_nalet_katalog_itemprocessingsteps WHERE item_id = $1 AND step <> 'scan' AND `
+		return storetest.Count(t, st, of+`status = 'skipped'`, id),
+			storetest.Count(t, st, of+`status = 'failed' AND nextretryat IS NOT NULL`, id)
+	}
+
+	gaveUp("encoded")
+	if skipped, retried := steps("encoded"); skipped != 0 || retried != 5 {
+		t.Errorf("encoded: %d steps skipped, %d failed with a retry, want 0 and 5", skipped, retried)
+	}
+	if got, want := b.take(), events.TopicAnalyzed+" encoded transcode reencode reencode movie"; got != want {
+		t.Errorf("encoded: sent %q, want %q", got, want)
+	}
+	gaveUp("encoded")
+	if got := b.take(); got != "" {
+		t.Errorf("encoded, given up again: sent %q, want the transcode sent once", got)
+	}
+
+	gaveUp("kept")
+	if skipped, retried := steps("kept"); skipped != 0 || retried != 5 {
+		t.Errorf("kept: %d steps skipped, %d failed with a retry, want 0 and 5", skipped, retried)
+	}
+	if got := b.take(); got != "" {
+		t.Errorf("kept: sent %q, want nothing: its transcode is done", got)
+	}
+
+	gaveUp("other")
+	if skipped, retried := steps("other"); skipped != 1 || retried != 0 {
+		t.Errorf("a title not replaced: %d steps skipped, %d failed with a retry, want 1 and 0", skipped, retried)
+	}
+	if got := b.take(); got != "" {
+		t.Errorf("a title not replaced: sent %q, want nothing", got)
+	}
+}
+
 // An addon that grabbed a better file of a title the library holds, for an
 // admin who asked it, hands it over as acquire does with the library's v2
 // layout: from .work/replace, with its own service account, the old file

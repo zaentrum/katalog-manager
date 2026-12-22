@@ -303,6 +303,13 @@ func (s *Service) replaceSource(ctx, asked context.Context, in graph.ReplaceSour
 		arrival = filepath.Join(library.PathsOf(s.cfg).Arrivals, filepath.Base(path))
 	}
 
+	// Whether a step keeps when it was sent (migration 033), read before the
+	// transaction: a statement that names a column the table lacks would end it.
+	retries, err := s.st.StepRetriesReady(ctx)
+	if err != nil {
+		return res, err
+	}
+
 	// The path's lock, on a connection of its own that the transaction runs
 	// on, held until the files are where they go, not through the re-encode.
 	conn, unlock, err := s.lockPath(asked, arrival)
@@ -477,7 +484,7 @@ func (s *Service) replaceSource(ctx, asked context.Context, in graph.ReplaceSour
 		return res, err
 	}
 	if !same {
-		if err := forgetTheAnalysis(ctx, tx, src.itemID); err != nil {
+		if err := forgetTheAnalysis(ctx, tx, src.itemID, retries); err != nil {
 			return res, err
 		}
 	}
