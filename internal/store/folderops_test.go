@@ -235,6 +235,10 @@ func TestLC5FoldersAddedAtOnceSeeOneAnother(t *testing.T) {
 					if err != nil || len(added) > 0 {
 						return nil, &store.LibraryRefused{Code: store.RefusedFolderTaken}
 					}
+					// Time for the others to ask too, were they let.
+					if _, err := q.Exec(ctx, `SELECT pg_sleep(0.3)`); err != nil {
+						return nil, err
+					}
 					return &store.FolderPlace{Volume: "media", Path: "/kids", Dir: "/share/kids"}, nil
 				}}, "a")
 			seen <- fmt.Sprint(err)
