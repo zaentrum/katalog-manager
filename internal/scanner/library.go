@@ -6,6 +6,7 @@ import (
 	"os"
 
 	"github.com/zaentrum/katalog-manager/internal/library"
+	"github.com/zaentrum/katalog-manager/internal/model"
 )
 
 // With the setting library.layout=v2 a title's original is a source the
@@ -54,6 +55,7 @@ func (s *Scanner) knownArrival(ctx context.Context, lib library.Paths, path stri
 	case k != nil && (k.State == library.SourcePresent || k.State == library.SourceRetiring || k.State == library.SourceSuperseded):
 		log.Printf("scanner: %s is an original of item %s (%s) that is no title's file now: another file took its place, "+
 			"and it is no title of its own", path, k.ItemID, k.State)
+		res.passes(ctx, path, model.ScanSuperseded, &k.ItemID)
 		return f, true
 	}
 	known, err := library.SourcesByFixity(ctx, pool, size, qh1)
@@ -67,6 +69,7 @@ func (s *Scanner) knownArrival(ctx context.Context, lib library.Paths, path stri
 			if k.ArrivalPath != nil && fileThere(*k.ArrivalPath) {
 				log.Printf("scanner: %s is a copy of the original of item %s at %s, and is no title of its own", path,
 					k.ItemID, *k.ArrivalPath)
+				res.passes(ctx, path, model.ScanCopy, &k.ItemID)
 				return f, true
 			}
 			s.moved(ctx, lib, k, path, res)
@@ -80,10 +83,12 @@ func (s *Scanner) knownArrival(ctx context.Context, lib library.Paths, path stri
 			}
 			log.Printf("scanner: %s is already in the library as item %s (retired %s); use replaceSource to make it a new version",
 				path, k.ItemID, when)
+			res.passes(ctx, path, model.ScanAlreadyHeld, &k.ItemID)
 			return f, true
 		case library.SourceSuperseded:
 			log.Printf("scanner: %s is the old original of item %s, another file took its place, and is no title of its own: "+
 				"the retire job retires it once the title's version made without it is complete and verified", path, k.ItemID)
+			res.passes(ctx, path, model.ScanSuperseded, &k.ItemID)
 			return f, true
 		}
 	}
@@ -99,6 +104,8 @@ func (s *Scanner) moved(ctx context.Context, lib library.Paths, k *library.Sourc
 	if k.ArrivalPath != nil {
 		old = *k.ArrivalPath
 	}
+	// The asset loses what it kept of the old place, when it was last modified
+	// and that it was gone (migration 066, file_replaced).
 	if _, err := pool.Exec(ctx, `UPDATE com_nalet_katalog_playbackassets SET path = $3, sourceid = $2
 		WHERE item_id = $1 AND COALESCE(kind, 'primary') = 'primary' AND (sourceid = $2 OR (sourceid IS NULL AND path = $4))`,
 		k.ItemID, k.ID, path, old); err != nil {
@@ -111,6 +118,8 @@ func (s *Scanner) moved(ctx context.Context, lib library.Paths, k *library.Sourc
 	}
 	log.Printf("scanner: the original of item %s moved from %s to %s", k.ItemID, old, path)
 	res.itemsUpdated++
+	why := "The file moved here from “" + old + "”."
+	res.lists(ctx, path, model.ScanChanged, model.ScanMoved, &k.ItemID, &why)
 	s.scanSidecars(ctx, pool, path, k.ItemID)
 }
 

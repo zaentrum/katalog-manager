@@ -15,6 +15,7 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/events"
 	"github.com/zaentrum/katalog-manager/internal/graph"
 	"github.com/zaentrum/katalog-manager/internal/itemactions"
+	"github.com/zaentrum/katalog-manager/internal/model"
 	"github.com/zaentrum/katalog-manager/internal/processing"
 	"github.com/zaentrum/katalog-manager/internal/retry"
 	"github.com/zaentrum/katalog-manager/internal/scanner"
@@ -171,7 +172,7 @@ func TestReplaceSourceThroughTheService(t *testing.T) {
 		t.Errorf("a film being encoded was sent %q, want the analyzer's trigger alone", sent)
 	}
 
-	job, err := scanner.New(st, in.cfg, processing.New(st.Pool()), nil).Trigger(context.Background(), "nfs")
+	job, err := scanner.New(st, in.cfg, processing.New(st.Pool()), nil).Trigger(context.Background(), "nfs", model.ScanByService)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -438,7 +439,7 @@ func TestAnAddonReplacesAHeldTitlesFileWhileItIsIdle(t *testing.T) {
 		t.Error("the title's asset is not the new file, a source of its own")
 	}
 
-	job, err := scanner.New(st, in.cfg, processing.New(st.Pool()), nil).Trigger(context.Background(), "nfs")
+	job, err := scanner.New(st, in.cfg, processing.New(st.Pool()), nil).Trigger(context.Background(), "nfs", model.ScanByService)
 	if err != nil {
 		t.Fatal(err)
 	}

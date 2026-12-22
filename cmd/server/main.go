@@ -243,6 +243,11 @@ func run() error {
 	if err := st.EnsureSourceFolders(bgCtx); err != nil {
 		log.Printf("catalog: migration db/migrations/065_source_folders.sql is missing and could not be applied: %v; no original names the folder it came from until it is", err)
 	}
+	// A scan of a library lists its files, one of a library runs at a time, and
+	// a title whose file is gone is marked (migration 066).
+	if err := st.EnsureLibraryScans(bgCtx); err != nil {
+		log.Printf("catalog: migration db/migrations/066_library_scans.sql is missing and could not be applied: %v; a scan lists no files and marks none that is gone until it is", err)
+	}
 	go func() {
 		if n, err := library.PathsOf(cfg).KnownFolders(bgCtx, st.Pool()); err != nil {
 			log.Printf("catalog: the folders the originals came from could not all be kept, the next start goes on: %v", err)
@@ -304,6 +309,9 @@ func run() error {
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
 	<-stop
 	log.Println("shutting down…")
+	// The scans this process runs end now, each saying that the service stopped,
+	// while the database is there to say it to.
+	svc.stopScans()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	err = srv.Shutdown(shutdownCtx)
@@ -320,7 +328,9 @@ type service struct {
 	// start fails the scans a previous process left running, then sets the
 	// background workers going, for as long as ctx lasts.
 	start func(ctx context.Context)
-	close func()
+	// stopScans ends the scans this process runs, before the service stops.
+	stopScans func()
+	close     func()
 }
 
 // wire builds the service of cfg over st as run serves it: its auth, its
@@ -486,6 +496,8 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store) (*service, er
 		// idle while there is no TMDB key.
 		go enricher.RunChangeSync(ctx, cfg.TMDBRefreshInterval)
 		go retries.Run(ctx)
+		// The scans of more than 90 days ago go, in small steps.
+		go scan.DropOldScans(ctx)
 		go check.Run(ctx)
 		// A list of originals to retire runs here, one a restart
 		// interrupted too, in one instance at a time.
@@ -533,7 +545,7 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store) (*service, er
 			eventProducer.Close()
 		}
 	}
-	return &service{handler: r, start: start, close: stop}, nil
+	return &service{handler: r, start: start, stopScans: func() { scan.Stop(5 * time.Second) }, close: stop}, nil
 }
 
 // dropRetiredJobTables applies migration 035 at startup: the job tables of an

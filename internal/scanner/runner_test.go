@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/zaentrum/katalog-manager/internal/config"
+	"github.com/zaentrum/katalog-manager/internal/model"
 	"github.com/zaentrum/katalog-manager/internal/processing"
 	"github.com/zaentrum/katalog-manager/internal/store/storetest"
 )
@@ -105,20 +106,19 @@ func TestAScanSaysItIsAliveWhileItWalks(t *testing.T) {
 func TestTriggerStartsAJobThisProcessRuns(t *testing.T) {
 	st := storetest.Open(t)
 	s := New(st, config.Config{NFSRoot: mediaRoot(t)}, processing.New(st.Pool()), nil)
-	id, err := s.Trigger(context.Background(), "nfs")
+	id, err := s.Trigger(context.Background(), "nfs", model.ScanByService)
 	if err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(10 * time.Second)
-	for storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_scanjobs WHERE id = $1 AND status = 'running'`, id) == 1 {
-		if time.Now().After(deadline) {
-			t.Fatal("the scan did not end")
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	ended(t, st, id)
+	s.running.Wait()
 	if n := storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_scanjobs WHERE id = $1
-		AND status = 'done' AND runner = $2 AND heartbeatat IS NOT NULL AND filesseen = 2`, id, Runner()); n != 1 {
-		t.Error("the scan job is not this process's, done, with the two films seen")
+		AND status = 'done' AND runner = $2 AND heartbeatat IS NOT NULL`, id, Runner()); n != 1 {
+		t.Error("the scan job is not this process's, done")
+	}
+	if n := storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_scanjobs WHERE library_id = 'movies'
+		AND status = 'done' AND runner = $1 AND filesseen = 2`, Runner()); n != 1 {
+		t.Error("the scan of the library it made is not this process's, done, with the two films seen")
 	}
 }
 

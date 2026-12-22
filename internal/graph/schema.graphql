@@ -416,6 +416,10 @@ type PlaybackAsset {
   subtitleTrackCount: Int
   durationMs: Float
   sizeMB: Float
+  # since when the title's file is gone: a full scan of its library did not find
+  # it in its folder, which was there. Null while it is there. The title stays,
+  # and so does its package; the scan that finds the file again takes it away.
+  missingSince: Time
 }
 
 type SubtitleAsset {
@@ -734,9 +738,9 @@ type RetryPolicy {
 
 # A scan of the library. status is running, done or failed. A scan the
 # service lost is failed, and errorMessage says how: one a restart cut short
-# ("interrupted: ..."), failed when the service starts again, and one whose
-# scanner has said nothing for longer than the scan's timeout ("timed out:
-# ..."), failed by the reaper. A scan that ends after all says so itself.
+# ("interrupted: ..."), failed as the service stops or when it starts again,
+# and one whose scanner has said nothing for longer than the scan's timeout
+# ("timed out: ..."), failed by the reaper. What a failed scan did stays.
 type ScanJob {
   id: ID!
   source: String!
@@ -753,6 +757,23 @@ type ScanJob {
   # (the log says every one); none while it runs, and on a catalog older than
   # migration 045
   report: [ScanNote!]!
+  # The rest is null of a scan from before migration 066.
+  #
+  # the library scanned; null for the scan that makes the first libraries
+  library: InLibrary
+  scope: ScanScope
+  trigger: ScanTrigger
+  # who or what started it, as a page shows it: an admin's name, as their
+  # sign-in gives it, "the platform", "a new folder"
+  startedBy: String
+  # How many files it added, found changed, found gone and passed over, and how
+  # many of them scanFiles does not hold: it lists 100000. They are kept while
+  # it runs, at least every 10 seconds, as filesSeen is.
+  added: Int
+  changed: Int
+  gone: Int
+  passedOver: Int
+  unlisted: Int
 }
 
 # One entry of a scan's report. kind is unsupported, a file the scan takes in
@@ -1197,10 +1218,12 @@ type Query {
   item(id: ID!): Item
   # The items, newest first, of type, genre and year, whose title holds
   # search, and with hasOriginal those whose Item.hasOriginal is that (never
-  # a series, a season or an album, whose hasOriginal is null): at most limit
-  # (1 to 200, else 50), from offset. With ids the items of these ids alone,
-  # 500 at most whatever limit says; an id that is no item's is left out.
-  items(type: String, genre: String, year: Int, search: String, hasOriginal: Boolean, ids: [ID!], limit: Int, offset: Int): [Item!]!
+  # a series, a season or an album, whose hasOriginal is null), and with
+  # missing those whose file is gone (PlaybackAsset.missingSince; false: the
+  # others): at most limit (1 to 200, else 50), from offset. With ids the items
+  # of these ids alone, 500 at most whatever limit says; an id that is no
+  # item's is left out.
+  items(type: String, genre: String, year: Int, search: String, hasOriginal: Boolean, missing: Boolean, ids: [ID!], limit: Int, offset: Int): [Item!]!
   movies(genre: String, year: Int, search: String, limit: Int, offset: Int): [Item!]!
   series(genre: String, year: Int, search: String, limit: Int, offset: Int): [Item!]!
   episodes(seriesId: ID, seasonId: ID, limit: Int, offset: Int): [Item!]!
@@ -1336,6 +1359,12 @@ type Mutation {
   # superseded original. Answers it as it is then.
   decideSupersededOriginal(sourceId: ID!, decision: SupersededDecision!): SupersededOriginal!
   # operator actions
+  #
+  # Starts a scan of every library, and answers that of the first by the
+  # libraries' names; of a library whose scan runs it starts none. While no
+  # library has the default folder it starts the scan that makes the first
+  # libraries too, one for each kind of title it finds there, each scanned then;
+  # without a library it answers that one. scanLibraries answers every scan.
   triggerScan(source: String): ScanJob!
   enrichOne(id: ID!): EnrichResult!
   # Manual match for items the automatic search can't resolve: re-search with a
@@ -2326,6 +2355,11 @@ type Library {
   # minutes, used with SCHEDULE
   scanInterval: Int!
   isFirst: Boolean!
+  # how many of its titles have a file that is gone, a series once
+  missing: Int!
+  # the scan of it that runs, and the one that ended last
+  runningScan: ScanJob
+  lastScan: ScanJob
   # the names of its folders
   folderNames: [String!]!
   # its folder of this id, else of this name; null for none
@@ -2392,10 +2426,123 @@ type FolderChoices {
   above: [FolderChoice!]!
 }
 
-# A title's library.
+# A title's library, or a scan's, also one that is deleted since.
 type InLibrary {
   id: ID!
   name: String!
+}
+
+# ---------------------------------------------------------------------------
+# Scans (migration 066). One scan of a library runs at a time. Scans are kept
+# for 90 days, and the last 20 of each library as long as it is there.
+# ---------------------------------------------------------------------------
+
+# FULL: the library's folders were walked. CHANGES: the paths the file system
+# reported.
+enum ScanScope {
+  FULL
+  CHANGES
+}
+
+# What started a scan: an admin, the library's schedule, a file that changed, the
+# nightly scan, the platform's service account, the service's start, or a folder
+# the library was given.
+enum ScanTrigger {
+  ADMIN
+  SCHEDULE
+  WATCH
+  NIGHTLY
+  SERVICE
+  STARTUP
+  FOLDER
+}
+
+# What scans are filtered by. ADMIN holds FOLDER too, SCHEDULE NIGHTLY and WATCH
+# STARTUP; a scan the platform's service account started is in none.
+enum ScanStarter {
+  ADMIN
+  SCHEDULE
+  WATCH
+}
+
+enum ScanState {
+  RUNNING
+  DONE
+  FAILED
+}
+
+# What scans are ordered by: when they started, how many files they added, found
+# changed, found gone or passed over, and how long they took.
+enum ScanSort {
+  WHEN
+  ADDED
+  CHANGED
+  GONE
+  PASSED
+  TOOK
+}
+
+# A page of scans: total, how many match in all, and nextCursor, which passed as
+# after reads the next page; null on the last.
+type ScanPage {
+  rows: [ScanJob!]!
+  total: Int!
+  nextCursor: String
+}
+
+# What happened to a file of a scan. PASSED: it was passed over.
+enum ScanOutcome {
+  ADDED
+  CHANGED
+  GONE
+  PASSED
+}
+
+# A file of a scan. folder is the folder of the library it lies in, as the
+# catalog writes it (archive:/films), null for the default folder, and path its
+# path inside it; of a folder that could not be reached (folder-unavailable)
+# path is that folder. kind is added; changed, back (its file was gone) or moved;
+# gone; or, of one passed over, still-changing, unsupported, not-linked,
+# no-episode-number, unreadable, copy, already-held, superseded, extra-unplaced
+# or folder-unavailable. reason says it in a sentence. itemId is its title, also
+# one that is deleted since, and title that title's name now.
+type ScanFile {
+  folder: String
+  path: String!
+  what: ScanOutcome!
+  kind: String!
+  reason: String
+  itemId: ID
+  title: String
+}
+
+type ScanFilePage {
+  rows: [ScanFile!]!
+  total: Int!
+  nextCursor: String
+}
+
+extend type Query {
+  # The scans of the library, or of every one and of none, the newest first
+  # without a sort; changes: those that added, changed, lost or passed over a
+  # file. At most first (1 to 200, else 50).
+  # Refused: BAD_CURSOR (after is of another order), UNAVAILABLE (a catalog
+  # older than migration 066).
+  scans(library: ID, by: ScanStarter, state: ScanState, changes: Boolean, sort: ScanSort, descending: Boolean, first: Int, after: String): ScanPage!
+  # The files of a scan by path, also while it runs; search: words the folder and
+  # the path hold. At most first (1 to 200, else 50). Every one as CSV:
+  # GET /api/manage/scans/{id}/files.csv.
+  # Refused: NOT_FOUND, BAD_CURSOR.
+  scanFiles(scan: ID!, show: ScanOutcome, search: String, first: Int, after: String): ScanFilePage!
+}
+
+extend type Mutation {
+  # Starts a full scan of the library, or answers the one of it that runs.
+  # Refused: NOT_FOUND.
+  scanLibrary(id: ID!): ScanJob!
+  # scanLibrary of each library of ids, or of every one, in their order (by name
+  # without ids). Refused: NOT_FOUND, and none is started.
+  scanLibraries(ids: [ID!]): [ScanJob!]!
 }
 
 extend type Query {

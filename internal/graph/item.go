@@ -351,7 +351,7 @@ func (r *itemResolver) Assets(ctx context.Context) ([]*playbackAssetResolver, er
 	}
 	out := make([]*playbackAssetResolver, 0, len(rows))
 	for _, x := range rows {
-		out = append(out, &playbackAssetResolver{m: x})
+		out = append(out, &playbackAssetResolver{m: x, s: r.s})
 	}
 	return out, nil
 }

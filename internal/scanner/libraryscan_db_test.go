@@ -8,7 +8,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/store"
@@ -61,81 +60,24 @@ func TestLC5AScanOfOneLibraryTakesItsFilesAlone(t *testing.T) {
 		library string
 		made    int32
 	}{{"kids", 2}, {"films", 2}, {"movies", 1}, {"shows", 1}, {"none", 0}} {
+		// The first movies library's scan takes the song, too, which is no
+		// library's.
+		songs := int32(0)
+		if c.library == "movies" {
+			songs = 1
+		}
 		res := f.scanOf(t, c.library)
-		if all += res.itemsInserted; res.itemsInserted != c.made || res.filesSeen != c.made || f.titlesOf(t, c.library) != int(c.made) {
+		if all += res.itemsInserted; res.itemsInserted != c.made+songs || res.filesSeen != c.made+songs || f.titlesOf(t, c.library) != int(c.made) {
 			t.Errorf("the scan of %s met %d files and made %d titles, want %d:\n%s", c.library, res.filesSeen, res.itemsInserted, c.made, f.titles(t))
 		}
 	}
 	if n := storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_items WHERE type = 'series' AND library_id = 'kids'`); n != 1 {
 		t.Errorf("the show in both folders of the library is %d series", n)
 	}
-	// A scan of every folder finds nothing more but the song.
-	if res := f.scan(t); res.itemsInserted != 1 || res.filesSeen != 7 {
-		t.Errorf("the scan of every folder met %d and made %d, want 7 and 1:\n%s", res.filesSeen, res.itemsInserted, f.titles(t))
+	// A scan of every folder finds nothing more.
+	if res := f.scan(t); res.itemsInserted != 0 || res.filesSeen != 7 {
+		t.Errorf("the scan of every folder met %d and made %d, want 7 and 0:\n%s", res.filesSeen, res.itemsInserted, f.titles(t))
 	}
-}
-
-// Its job is one like any other: running from the start, done at the end.
-func TestLC5TheScanOfALibraryIsAJob(t *testing.T) {
-	st := storetest.Open(t)
-	f := newShare(t, st)
-	addFolder(t, st, "kids", "shows", "/kids")
-	writeTo(t, filepath.Dir(f.root), "kids/A Show/A.Show.S01E01.mkv")
-	f.s.oneLibrary <- struct{}{} // another walks
-	var ids []string
-	for range 2 {
-		id, err := f.s.TriggerLibrary(context.Background(), "kids")
-		if err != nil {
-			t.Fatal(err)
-		}
-		ids = append(ids, id)
-	}
-	if n := storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_scanjobs WHERE id = ANY($1) AND status = 'running'`, ids); n != 2 || f.titlesOf(t, "kids") != 0 {
-		t.Errorf("%d jobs run while another walks, and %d titles are made", n, f.titlesOf(t, "kids"))
-	}
-	<-f.s.oneLibrary
-	// Both are through once the place can be had again after the second.
-	done := func() bool {
-		return storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_scanjobs WHERE id = ANY($1) AND status = 'done'`, ids) == 2
-	}
-	for i := 0; i < 100000 && !done(); i++ {
-		f.s.oneLibrary <- struct{}{}
-		<-f.s.oneLibrary
-	}
-	if !done() || f.titlesOf(t, "kids") != 1 {
-		t.Errorf("the scans are done %v, %d titles", done(), f.titlesOf(t, "kids"))
-	}
-}
-
-// A library's scan that waits for one that hangs fails with a reason once that
-// one has met no file for as long as it may; while it meets some, it waits.
-func TestLC5AScanBehindOneThatHangsFails(t *testing.T) {
-	st := storetest.Open(t)
-	f := newShare(t, st)
-	addFolder(t, st, "kids", "movies", "/kids")
-	f.s.silent = 300 * time.Millisecond
-	f.s.oneLibrary <- struct{}{} // the one that hangs
-	id, err := f.s.TriggerLibrary(context.Background(), "kids")
-	if err != nil {
-		t.Fatal(err)
-	}
-	is := func(status string) bool {
-		return storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_scanjobs WHERE id = $1 AND status = $2`, id, status) == 1
-	}
-	for start := time.Now(); time.Since(start) < time.Second; f.s.walked.Store(time.Now().UnixNano()) {
-		if !is("running") {
-			t.Fatal("it waits no more for one that walks")
-		}
-	}
-	for start := time.Now(); !is("failed"); {
-		if time.Since(start) > 30*time.Second {
-			t.Fatal("it waits for ever")
-		}
-	}
-	if n := storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_scanjobs WHERE id = $1 AND errormessage LIKE 'another library''s scan has met no file for%'`, id); n != 1 {
-		t.Error("the job does not say why")
-	}
-	<-f.s.oneLibrary
 }
 
 // scansAtOnce scans the folders of each of the libraries ("": every folder) at

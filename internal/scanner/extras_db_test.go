@@ -310,10 +310,9 @@ func TestAnExtrasFileMovedOrGone(t *testing.T) {
 	}
 }
 
-// A trailer once scanned as an item of its own becomes an extra of its film;
-// the item it leaves without files is removed, and the deletion log says the
-// scanner removed it, and why.
-func TestATrailerOnceAnItemOfItsOwnBecomesAnExtra(t *testing.T) {
+// A trailer once scanned as an item of its own stays that title's file: a scan
+// removes no title, and gives none's file to another.
+func TestLC6ATrailerThatIsATitlesFileStaysIt(t *testing.T) {
 	st := storetest.Open(t)
 	const movie, orphan = "f1f1f1f1-0000-4000-8000-000000000001", "f2f2f2f2-0000-4000-8000-000000000002"
 	root := media(t, "Example (2024)/Example (2024).mkv", "Example (2024)/trailers/Example (2024)-trailer.mkv")
@@ -327,20 +326,18 @@ func TestATrailerOnceAnItemOfItsOwnBecomesAnExtra(t *testing.T) {
 		VALUES ('step-orphan', $1, 'scan', 'done')`, orphan)
 	s, _ := walker(t, st, root, true)
 	walk(t, s)
-	if got, want := extrasOf(t, st, root), "Example (2024)/Example (2024).mkv | trailer | Trailer | "+
-		"Example (2024)/trailers/Example (2024)-trailer.mkv | pending | -"; got != want {
-		t.Errorf("extras:\n%s\nwant:\n%s", got, want)
+	if got := extrasOf(t, st, root); got != "" {
+		t.Errorf("the file of a title is an extra too:\n%s", got)
 	}
-	if countOf(t, st, `SELECT count(*) FROM com_nalet_katalog_items WHERE id = $1`, orphan) != 0 ||
-		countOf(t, st, `SELECT count(*) FROM com_nalet_katalog_itemprocessingsteps WHERE item_id = $1`, orphan) != 0 {
-		t.Fatal("the item left without files was not removed with its rows")
+	if countOf(t, st, `SELECT count(*) FROM com_nalet_katalog_items`) != 2 ||
+		countOf(t, st, `SELECT count(*) FROM com_nalet_katalog_playbackassets`) != 2 ||
+		countOf(t, st, `SELECT count(*) FROM com_nalet_katalog_itemprocessingsteps WHERE item_id = $1`, orphan) != 1 {
+		t.Error("the scan removed a title, or a row of one")
 	}
-	d, ok := storetest.Deleted(t, st, orphan)
-	if !ok || d.DeletedBy != deletedByScanner || d.Reason == nil || *d.Reason != "its file is an extra of item "+movie {
-		t.Fatalf("log row = %+v, %v; want the scanner, naming the film", d, ok)
-	}
-	if _, ok := storetest.Deleted(t, st, movie); ok {
-		t.Fatal("the film is in the deletion log")
+	for _, id := range []string{movie, orphan} {
+		if _, ok := storetest.Deleted(t, st, id); ok {
+			t.Errorf("%s is in the deletion log", id)
+		}
 	}
 }
 

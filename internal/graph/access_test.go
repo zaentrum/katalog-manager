@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/zaentrum/katalog-manager/internal/auth"
+	"github.com/zaentrum/katalog-manager/internal/model"
 )
 
 // typeRef is a type as introspection gives it, wrapped in NON_NULL and LIST.
@@ -227,15 +228,18 @@ func TestARefusedReplaceSourceIsLogged(t *testing.T) {
 }
 
 // fakeScanner records the scans it is asked for.
-type fakeScanner struct{ sources []string }
+type fakeScanner struct {
+	sources []string
+	by      []model.ScanBy
+}
 
-func (f *fakeScanner) Trigger(_ context.Context, source string) (string, error) {
-	f.sources = append(f.sources, source)
+func (f *fakeScanner) Trigger(_ context.Context, source string, by model.ScanBy) (string, error) {
+	f.sources, f.by = append(f.sources, source), append(f.by, by)
 	return "", fmt.Errorf("no store to record the scan in")
 }
 
-func (f *fakeScanner) TriggerLibrary(ctx context.Context, library string) (string, error) {
-	return f.Trigger(ctx, "library "+library)
+func (f *fakeScanner) TriggerLibrary(ctx context.Context, library string, by model.ScanBy) (string, error) {
+	return f.Trigger(ctx, "library "+library, by)
 }
 
 // The scan Job runs triggerScan with the platform's service account, and an

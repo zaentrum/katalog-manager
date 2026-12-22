@@ -106,14 +106,16 @@ var routes = []route{
 	{http.MethodPost, "/api/items/m1/takein", "", "admin"},
 	{http.MethodGet, "/api/manage/compliance.csv", "", "admin"},
 	{http.MethodGet, "/compliance.csv", "", "admin"},
+	{http.MethodGet, "/api/manage/scans/scan1/files.csv", "", "admin"},
+	{http.MethodGet, "/scans/scan1/files.csv", "", "admin"},
 }
 
 // Every route answers whom it is for, and refuses everyone else before it
 // does anything: a viewer reads artwork, playback and subtitles, and the
 // instance's subtitle languages; the worker protocol and the library's
 // migration are the service account's and the admins'; an addon only
-// ingests; the packaging action, a take-in and the compliance report's CSV
-// are an admin's alone. A stream token reads
+// ingests; the packaging action, a take-in, the compliance report's CSV and a
+// scan's files as CSV are an admin's alone. A stream token reads
 // artwork and nothing else, and no token gets nowhere.
 func TestEveryRouteIsForWhomItIsFor(t *testing.T) {
 	st := storetest.Open(t)
@@ -147,6 +149,7 @@ func TestEveryRouteIsForWhomItIsFor(t *testing.T) {
 		VALUES ('pa1', 'p1', 'profile', 'image/jpeg', '\xffd8', repeat('a', 64), true)`)
 	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_itemextras (id, item_id, kind, title, registeredby, sourcepath, state)
 		VALUES ($1, 'm1', 'teaser', 'Teaser', 'api', '/extras/m1/teaser.mov', 'queued')`, extraX1)
+	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_scanjobs (id, source, status) VALUES ('scan1', 'nfs', 'done')`)
 	h, iss := server(t, st, cfg)
 
 	stream := streamToken("viewer-1", time.Now().Add(time.Hour))

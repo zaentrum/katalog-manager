@@ -16,6 +16,7 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/auth"
 	"github.com/zaentrum/katalog-manager/internal/config"
 	"github.com/zaentrum/katalog-manager/internal/graph"
+	"github.com/zaentrum/katalog-manager/internal/model"
 	"github.com/zaentrum/katalog-manager/internal/processing"
 	"github.com/zaentrum/katalog-manager/internal/scanner"
 	"github.com/zaentrum/katalog-manager/internal/store"
@@ -626,7 +627,7 @@ func TestAScanFindsTheNewFileItsTitles(t *testing.T) {
 		t.Fatal(err)
 	}
 	sc := scanner.New(f.st, f.cfg, processing.New(f.st.Pool()), nil)
-	job, err := sc.Trigger(context.Background(), "nfs")
+	job, err := sc.Trigger(context.Background(), "nfs", model.ScanByService)
 	if err != nil {
 		t.Fatal(err)
 	}

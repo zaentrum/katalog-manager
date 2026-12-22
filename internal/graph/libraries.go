@@ -12,6 +12,7 @@ import (
 
 	"github.com/zaentrum/katalog-manager/internal/auth"
 	"github.com/zaentrum/katalog-manager/internal/library"
+	"github.com/zaentrum/katalog-manager/internal/model"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
@@ -478,7 +479,7 @@ func (r *Resolver) scanLibrary(ctx context.Context, l *store.Library) {
 	if r.svc.Scanner == nil {
 		return
 	}
-	if job, err := r.svc.Scanner.TriggerLibrary(ctx, l.ID); err != nil {
+	if job, err := r.svc.Scanner.TriggerLibrary(ctx, l.ID, model.ScanByFolder); err != nil {
 		log.Printf("libraries: %s was given a folder, and no scan of it could be started: %v", l.ID, err)
 	} else {
 		log.Printf("libraries: %s was given a folder: scan %s of it started", l.ID, job)

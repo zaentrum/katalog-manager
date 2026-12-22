@@ -204,6 +204,8 @@ func (s *Scanner) coverEpisode(ctx context.Context, res *scanResult, holder, pat
 		id := e.ID
 		res.note(model.ScanNote{Kind: model.ScanNoteNotLinked, Path: path, ItemID: &id,
 			Reason: fmt.Sprintf("%s has a file of its own, which wins: the file of episode %s does not cover it", code, holder)})
+		why := fmt.Sprintf("Episode %d has a file of its own, so this file was not linked to it.", n)
+		res.lists(ctx, path, model.ScanPassed, model.ScanNoteNotLinked, &id, &why)
 		return
 	}
 	e := eps[0]
@@ -211,6 +213,8 @@ func (s *Scanner) coverEpisode(ctx context.Context, res *scanResult, holder, pat
 		id := e.ID
 		res.note(model.ScanNote{Kind: model.ScanNoteNotLinked, Path: path, ItemID: &id,
 			Reason: fmt.Sprintf("%s is covered by the file of episode %s already", code, *e.By)})
+		why := fmt.Sprintf("Another file covers episode %d already.", n)
+		res.lists(ctx, path, model.ScanPassed, model.ScanNoteNotLinked, &id, &why)
 		return
 	}
 	if linked, err := library.Link(ctx, pool, holder, e.ID); err != nil {
@@ -242,5 +246,6 @@ func (s *Scanner) passOverDiscImage(ctx context.Context, path string, res *scanR
 	case !errors.Is(err, pgx.ErrNoRows):
 		log.Printf("scanner: the title of %s could not be read: %v", path, err)
 	}
+	res.passes(ctx, path, model.ScanNoteUnsupported, n.ItemID)
 	res.note(n)
 }

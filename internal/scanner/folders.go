@@ -55,6 +55,13 @@ const (
 	folderEmpty      = "The folder is empty, but the catalog knows files in it."
 )
 
+// ignoredFolder is an added folder of a library a scan does not read as its
+// library's, and why; unmounted: its volume is not there.
+type ignoredFolder struct {
+	name, library, why string
+	unmounted          bool
+}
+
 // addedFolders are the added folders a scan reads as their libraries', the
 // longest path first: those inside root, the default folder, and those outside
 // it, on whichever volume, which the scan walks after it. ignored are those it
@@ -63,7 +70,7 @@ const (
 // one that the disk says is another of them, by a link or another spelling, or
 // lies around or inside one, as each file would be met by two paths; and with the
 // v2 layout (v2) one outside the arrivals, where nothing arrives.
-func (s *Scanner) addedFolders(ctx context.Context, root string, v2 bool) (out []libraryFolder, ignored []string, err error) {
+func (s *Scanner) addedFolders(ctx context.Context, root string, v2 bool) (out []libraryFolder, ignored []ignoredFolder, err error) {
 	added, err := library.AddedFolders(ctx, s.st.Pool(), s.cfg)
 	if err != nil || len(added) == 0 {
 		return nil, nil, err
@@ -100,7 +107,7 @@ func (s *Scanner) addedFolders(ctx context.Context, root string, v2 bool) (out [
 			}
 		}
 		if why != "" {
-			ignored = append(ignored, f.Name()+" ("+f.LibraryID+"): "+why)
+			ignored = append(ignored, ignoredFolder{f.Name(), f.LibraryID, why, dir == ""})
 			continue
 		}
 		trails = append(trails, trail)
@@ -170,27 +177,14 @@ func (s *Scanner) movedAway(ctx context.Context, xs *walkState, path string) (bo
 // is what its library's kind says. A folder that is not there, or cannot be
 // read, is passed over with a line in the log, and what the catalog knows of
 // its files stays: so it does of one without a file, as the folder of a volume
-// that is not mounted there is empty.
-func (s *Scanner) walkFolder(ctx context.Context, f libraryFolder, xs *walkState, res *scanResult, visit fs.WalkDirFunc) {
+// that is not mounted there is empty. went says that it was walked to its end.
+func (s *Scanner) walkFolder(ctx context.Context, f libraryFolder, xs *walkState, res *scanResult, visit fs.WalkDirFunc) (went bool, err error) {
 	if _, err := os.ReadDir(f.dir); err != nil {
 		log.Printf("scanner: the folder %s of the library %s is passed over, it can't be read: %v", f.name, f.library, err)
-		return
+		res.passesFolder(ctx, f.name)
+		return false, nil
 	}
-	seen, found := res.filesSeen, len(xs.found)
-	if err := filepath.WalkDir(f.dir, visit); err != nil {
-		log.Printf("scanner: the folder %s of the library %s could not be read to its end: %v", f.name, f.library, err)
-		return
-	}
-	if !xs.on {
-		return
-	}
-	// A show's extras are told by the folder named series above the show's,
-	// which the library's folder itself may be.
-	s.takeExtras(ctx, filepath.Dir(f.dir), xs.found[found:])
-	xs.found = xs.found[:found]
-	if res.filesSeen > seen {
-		s.reconcileExtras(ctx, f.dir)
-	}
+	return s.walkRoot(ctx, f.dir, f.name, xs, res, visit)
 }
 
 // folderOf is the added folder the file at path lies in, and the file's path

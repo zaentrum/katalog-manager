@@ -59,7 +59,7 @@ func (f *fakes) take() []string {
 	return c
 }
 
-func (f *fakes) Trigger(ctx context.Context, source string) (string, error) {
+func (f *fakes) Trigger(ctx context.Context, source string, _ model.ScanBy) (string, error) {
 	f.called("scan " + source)
 	j, err := f.st.StartScanJob(ctx, source, "test-host/fake")
 	if err != nil {
@@ -67,8 +67,8 @@ func (f *fakes) Trigger(ctx context.Context, source string) (string, error) {
 	}
 	return j.ID, nil
 }
-func (f *fakes) TriggerLibrary(ctx context.Context, library string) (string, error) {
-	return f.Trigger(ctx, "library "+library)
+func (f *fakes) TriggerLibrary(ctx context.Context, library string, by model.ScanBy) (string, error) {
+	return f.Trigger(ctx, "library "+library, by)
 }
 func (f *fakes) EnrichOne(_ context.Context, id string) (string, string, error) {
 	f.called("enrich " + id)
@@ -329,6 +329,7 @@ func newInstanceWired(t *testing.T, w wiring) *instance {
 	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_settings (id, key, valuetext) VALUES
 		('set-tmdb', 'tmdb.api_key', $1), ('set-fanart', 'fanart.api_key', $2),
 		('set-langs', 'packager.languages', 'en,de'), ('set-gone', 'scanner.old', 'x')`, tmdbSecret, fanartSecret)
+	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_scanjobs (id, source, status) VALUES ('scan-1', 'nfs', 'done')`)
 
 	iss := authtest.NewIssuer(t)
 	dir := t.TempDir()
@@ -583,6 +584,10 @@ var operations = []struct{ doc, calls string }{
 	{`{ folderChoices(volume: "archive", forLibrary: "movies") { folders { name path canAdd code reason } more above { name } } }`, ""},
 	{`mutation { addLibraryFolder(library: "movies", volume: "archive", path: "/films") { id folders { name } } }`, "scan library movies"},
 	{`mutation { removeLibraryFolder(library: "movies", folder: "added") { id folders { name } } }`, ""},
+	{`mutation { scanLibrary(id: "movies") { id status } }`, "scan library movies"},
+	{`mutation { scanLibraries(ids: ["movies"]) { id status } }`, "scan library movies"},
+	{`{ scans(library: "movies") { total rows { id } } }`, ""},
+	{`{ scanFiles(scan: "scan-1", show: ADDED) { total rows { path } } }`, ""},
 }
 
 // anew makes again, before each caller of an operation, what it makes or

@@ -20,7 +20,10 @@ func i32fromI64(v *int64) *int32 {
 
 // ---- PlaybackAsset ----
 
-type playbackAssetResolver struct{ m *model.PlaybackAsset }
+type playbackAssetResolver struct {
+	m *model.PlaybackAsset
+	s *store.Store
+}
 
 func (r *playbackAssetResolver) ID() graphql.ID             { return gid(r.m.ID) }
 func (r *playbackAssetResolver) ItemID() graphql.ID         { return gid(r.m.ItemID) }
@@ -300,7 +303,10 @@ func (r *diagnosticsResolver) Notes() *string             { return r.m.Notes }
 
 // ---- ScanJob ----
 
-type scanJobResolver struct{ m *model.ScanJob }
+type scanJobResolver struct {
+	m *model.ScanJob
+	s *store.Store
+}
 
 func (r *scanJobResolver) ID() graphql.ID            { return gid(r.m.ID) }
 func (r *scanJobResolver) Source() string            { return r.m.Source }

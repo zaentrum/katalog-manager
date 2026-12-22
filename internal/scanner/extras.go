@@ -8,15 +8,19 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/zaentrum/katalog-manager/internal/extras"
+	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/model"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
 // The scanner's extras convention, behind the setting extras.scan (off by
 // default, so a library does not start packaging its bonus material by
-// itself). A file the convention takes for an extra never becomes an item.
+// itself). A file the convention takes for an extra never becomes an item; one
+// that is a title's file already, from before the convention was on, stays that
+// title's, as a scan removes none.
 // It is an extra of a title when:
 //   - its name is the name of the file of a title beside it, then a kind and
 //     a label maybe (extranames.go): "Sintel-trailer.mkv", "Sintel - Behind
@@ -123,10 +127,31 @@ type walkState struct {
 	v2, folderIDs bool
 	// of is the library whose files alone the walk takes, nil for every one's.
 	of *store.Library
+	// scan is the scan that walks. others says that it takes the files of the
+	// default folder that belong to no library, songs.
+	scan   *scan
+	others bool
+	// marks says that the catalog keeps when a file was last modified and since
+	// when it is gone (migration 066), and first are the files whose time the
+	// scan is the first to see, not written yet (met.go).
+	marks bool
+	first []store.FileMark
+	// settle is how long a new file has to stay as it is before it is taken in,
+	// and young are those that did not yet; looked: they had their second look.
+	settle time.Duration
+	young  []youngFile
+	looked bool
+	// met are the files the walk met, and files how many of them are not hidden;
+	// walked are the folders it walked to their end, and unread those inside
+	// them it could not read.
+	met    map[uint64]struct{}
+	files  int
+	walked []walked
+	unread []string
 }
 
 func newWalkState(on bool) *walkState {
-	return &walkState{on: on, videos: map[string][]string{}, libraries: map[string]bool{}}
+	return &walkState{on: on, videos: map[string][]string{}, libraries: map[string]bool{}, met: map[uint64]struct{}{}, scan: &scan{}}
 }
 
 // stems are the stems of the video files directly in dir.
@@ -255,6 +280,10 @@ func showOf(root, anchor string) (show string, season *int32, ok bool) {
 	return "", nil, false
 }
 
+// severalTitles begins the reason of an extra whose folder holds more than one
+// title, which the scan lists.
+const severalTitles = "more than one title: "
+
 // titleOf finds the title the extra file x is of: the movie whose file it
 // names, the one title whose file its anchor folder holds, or the series of
 // a show's folder. why says why there is none.
@@ -282,7 +311,7 @@ func (s *Scanner) titleOf(ctx context.Context, root string, x extraFile) (itemID
 		return "", nil, "no title's file is " + map[bool]string{true: "named " + x.mainStem + " in its folder",
 			false: "in " + x.anchor}[x.by == byName], nil
 	case len(files) > 1:
-		return "", nil, "it could be an extra of any of the titles whose files are in " + x.anchor, nil
+		return "", nil, severalTitles + "it could be an extra of any of the titles whose files are in " + x.anchor, nil
 	}
 	switch strings.ToLower(files[0].typ) {
 	case "movie":
@@ -322,7 +351,7 @@ func (s *Scanner) seriesOf(ctx context.Context, show string, season *int32) (str
 	case len(ids) == 0:
 		return "", nil, "no series has episodes under " + show, nil
 	case len(ids) > 1:
-		return "", nil, "the episodes under " + show + " belong to " + strings.Join(ids, " and "), nil
+		return "", nil, severalTitles + "the episodes under " + show + " belong to " + strings.Join(ids, " and "), nil
 	}
 	if season != nil {
 		var has bool
@@ -339,10 +368,53 @@ func (s *Scanner) seriesOf(ctx context.Context, show string, season *int32) (str
 	return ids[0], season, "", nil
 }
 
+// takeFound takes in the extra files the walk met, those of the default folder
+// root and those of each added folder outside it, and looks for the extras whose
+// file is gone in the folders it walked to their end (rootWent, went).
+func (s *Scanner) takeFound(ctx context.Context, xs *walkState, res *scanResult, root string, rootWent bool, went map[string]bool) {
+	inside := map[string][]extraFile{}
+	for _, x := range xs.found {
+		at := ""
+		if f, _, ok := xs.folderOf(x.path); ok && f.outside {
+			at = f.dir
+		} else if of := xs.of; ok && of != nil && !of.First {
+			at = f.dir
+		}
+		inside[at] = append(inside[at], x)
+	}
+	if rootWent {
+		s.takeExtras(ctx, root, inside[""], res)
+		s.reconcileIn(ctx, xs, root)
+	}
+	for _, f := range xs.folders {
+		if walked, ok := went[f.dir]; ok {
+			// A show's extras are told by the folder named series above the show's,
+			// which the library's folder itself may be.
+			s.takeExtras(ctx, filepath.Dir(f.dir), inside[f.dir], res)
+			if walked {
+				s.reconcileIn(ctx, xs, f.dir)
+			}
+		}
+	}
+}
+
+// reconcileIn is reconcileExtras of a folder the scan walked, when it is there
+// still: a disk that went away since hides none of its extras.
+func (s *Scanner) reconcileIn(ctx context.Context, xs *walkState, dir string) {
+	for _, w := range xs.walked {
+		if w.dir != dir {
+			continue
+		}
+		if _, there := library.StillThere(dir, w.was, nil); there {
+			s.reconcileExtras(ctx, dir)
+		}
+	}
+}
+
 // takeExtras takes the extra files a walk met in as their titles' extras,
 // or finds them again, and sends the triggers of those that wait to be
 // packaged.
-func (s *Scanner) takeExtras(ctx context.Context, root string, found []extraFile) {
+func (s *Scanner) takeExtras(ctx context.Context, root string, found []extraFile, res *scanResult) {
 	var queue []string
 	taken := 0
 	for _, x := range found {
@@ -353,6 +425,9 @@ func (s *Scanner) takeExtras(ctx context.Context, root string, found []extraFile
 		}
 		if why != "" {
 			log.Printf("scanner: %s is skipped, as no title's extra: %s", x.path, why)
+			if strings.HasPrefix(why, severalTitles) {
+				res.passes(ctx, x.path, model.ScanExtraUnplaced, nil)
+			}
 			continue
 		}
 		ex, err := s.takeExtra(ctx, x, itemID, season)
@@ -367,7 +442,6 @@ func (s *Scanner) takeExtras(ctx context.Context, root string, found []extraFile
 		if ex.State == model.ExtraPending {
 			queue = append(queue, ex.ID)
 		}
-		s.dropItemOfTheFile(ctx, x.path, itemID)
 	}
 	if taken > 0 {
 		log.Printf("scanner: %d extras found, %d of them to be packaged", taken, len(queue))
@@ -428,39 +502,6 @@ func (s *Scanner) takeExtra(ctx context.Context, x extraFile, itemID string, sea
 		return nil, nil
 	}
 	return ex, err
-}
-
-// dropItemOfTheFile takes back what the catalog held of the extra's file at
-// path as a file of a title of its own (one scanned before the scanner told
-// extras apart): its asset row goes, and the title, left without a file,
-// goes too, recorded in the deletion log.
-func (s *Scanner) dropItemOfTheFile(ctx context.Context, path, extraOf string) {
-	rows, err := s.st.Pool().Query(ctx, `DELETE FROM com_nalet_katalog_playbackassets WHERE path = $1 AND item_id <> $2
-		RETURNING item_id`, path, extraOf)
-	if err != nil {
-		log.Printf("scanner: the asset rows of the extra %s could not be deleted: %v", path, err)
-		return
-	}
-	var owners []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err == nil {
-			owners = append(owners, id)
-		}
-	}
-	rows.Close()
-	for _, id := range owners {
-		var left int
-		if err := s.st.Pool().QueryRow(ctx, `SELECT count(*) FROM com_nalet_katalog_playbackassets WHERE item_id = $1`, id).
-			Scan(&left); err != nil || left > 0 {
-			continue
-		}
-		if _, err := s.st.DeleteItem(ctx, id, store.Deletion{By: deletedByScanner,
-			Reason: "its file is an extra of item " + extraOf}); err != nil {
-			log.Printf("scanner: item %s has no files left after its file became an extra of item %s, but could not be removed: %v",
-				id, extraOf, err)
-		}
-	}
 }
 
 // reconcileExtras marks the extras the scanner took in under root whose file

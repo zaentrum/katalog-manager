@@ -133,10 +133,24 @@ func ParseSupersededAccept(v string) ([]string, string) {
 	return names, ""
 }
 
+// SettingScanSettle is how long a new file has to stay as it is before a scan
+// takes it in, so that one still being copied is left alone: a duration from 0,
+// which takes it in at once, to MaxScanSettle; DefaultScanSettle without one.
+const (
+	SettingScanSettle = "scan.settle"
+	DefaultScanSettle = 60 * time.Second
+	MaxScanSettle     = time.Hour
+)
+
 // CheckSetting says why value can't be the value of the setting key, nil when
 // it can: a setting a reader would read as other than it is meant is refused
-// when it is set (library.superseded.accept).
+// when it is set (library.superseded.accept, scan.settle).
 func CheckSetting(key, value string) error {
+	if strings.TrimSpace(key) == SettingScanSettle && strings.TrimSpace(value) != "" {
+		if d, err := ParseDuration(value); err != nil || d > MaxScanSettle {
+			return fmt.Errorf("%s can't be %q: it is a duration from 0 to 1 hour, as 60s", SettingScanSettle, value)
+		}
+	}
 	if strings.TrimSpace(key) != SettingSupersededAccept || strings.TrimSpace(value) == "" {
 		return nil
 	}

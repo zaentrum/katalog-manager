@@ -72,14 +72,16 @@ func New(d Deps) *Handlers { return &Handlers{d: d} }
 //     client forwards (chino-api's admin route), POST
 //     /api/items/{id}/takein, a title's take-in without a package, and GET
 //     /api/manage/compliance.csv (and /compliance.csv, beside /query), the
-//     compliance report's rows as CSV.
+//     compliance report's rows as CSV, and GET
+//     /api/manage/scans/{id}/files.csv (and /scans/{id}/files.csv), the files
+//     a scan lists.
 //
 // The workers' protocol of an extra (its record, its steps, its
 // packaging-complete) is in the worker group too, and so is the workers'
 // report of the rules they run with. Bodies are implemented in the per-area
 // files (artwork.go, play.go, subtitles.go, analyzer.go, segments.go,
 // chapters.go, packaging.go, package.go, settings.go, ingest.go, extras.go,
-// migrations.go, reencode.go, takein.go, rules.go, compliance.go,
+// migrations.go, reencode.go, takein.go, rules.go, compliance.go, scanfiles.go,
 // picture.go, captions.go).
 func (h *Handlers) Register(r chi.Router) {
 	pol := h.d.Cfg.Policy()
@@ -196,6 +198,9 @@ func (h *Handlers) Register(r chi.Router) {
 	// its endpoint's base.
 	r.With(pol.Require(auth.Admin)).Get("/api/manage/compliance.csv", h.getComplianceCSV)
 	r.With(pol.Require(auth.Admin)).Get("/compliance.csv", h.getComplianceCSV)
+	// The files of a scan as CSV, for admins as GraphQL's scanFiles is.
+	r.With(pol.Require(auth.Admin)).Get("/api/manage/scans/{id}/files.csv", h.getScanFilesCSV)
+	r.With(pol.Require(auth.Admin)).Get("/scans/{id}/files.csv", h.getScanFilesCSV)
 
 	// External-file ingest: register a staged file (item + primary asset) and
 	// emit discovered so it flows the pipeline. Neutral machine contract used by

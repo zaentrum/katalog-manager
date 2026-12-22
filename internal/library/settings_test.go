@@ -13,6 +13,16 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/store/storetest"
 )
 
+// Change L.C6 of the specification: scan.settle is refused, when it is set,
+// unless it is a duration from 0 to 1 hour, or taken away.
+func TestLC6TheSettleOfAScanIsADuration(t *testing.T) {
+	for v, ok := range map[string]bool{"0": true, "60s": true, "1h": true, "2m30s": true, "": true, "61m": false, "60": false, "-1s": false, "soon": false} {
+		if err := CheckSetting(SettingScanSettle, v); (err == nil) != ok {
+			t.Errorf("%q: %v", v, err)
+		}
+	}
+}
+
 // A catalog that sets nothing keeps the legacy layout and every original.
 func TestTheLibrarysDefaults(t *testing.T) {
 	d := Defaults()

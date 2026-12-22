@@ -89,9 +89,11 @@ type PeopleRefreshResult struct {
 // Narrow interfaces the graph layer depends on (implemented by integration
 // packages; structural — no import cycle).
 type ScanRunner interface {
-	Trigger(ctx context.Context, source string) (jobID string, err error)
-	// TriggerLibrary starts a scan of one library's folders.
-	TriggerLibrary(ctx context.Context, library string) (jobID string, err error)
+	// Trigger starts a scan of every library, for by, and answers the first's.
+	Trigger(ctx context.Context, source string, by model.ScanBy) (jobID string, err error)
+	// TriggerLibrary starts a scan of one library's folders, or answers the one
+	// that runs.
+	TriggerLibrary(ctx context.Context, library string, by model.ScanBy) (jobID string, err error)
 }
 type Enricher interface {
 	EnrichOne(ctx context.Context, id string) (status string, message string, err error)
@@ -215,8 +217,9 @@ type itemsArgs struct {
 	Genre  *string
 	Year   *int32
 	Search *string
-	// HasOriginal and Ids are items' alone.
+	// HasOriginal, Missing and Ids are items' alone.
 	HasOriginal *bool
+	Missing     *bool
 	Ids         *[]graphql.ID
 	Limit       *int32
 	Offset      *int32
@@ -242,8 +245,8 @@ func (r *Resolver) Items(ctx context.Context, args itemsArgs) ([]*itemResolver, 
 		}
 	}
 	return r.listItems(ctx, store.ItemFilter{
-		Type: args.Type, Genre: args.Genre, Year: args.Year, Search: args.Search, HasOriginal: args.HasOriginal, IDs: ids,
-		Limit: deref32(args.Limit), Offset: deref32(args.Offset),
+		Type: args.Type, Genre: args.Genre, Year: args.Year, Search: args.Search, HasOriginal: args.HasOriginal,
+		Missing: args.Missing, IDs: ids, Limit: deref32(args.Limit), Offset: deref32(args.Offset),
 	})
 }
 
@@ -354,11 +357,7 @@ func (r *Resolver) ScanJob(ctx context.Context, args struct{ ID graphql.ID }) (*
 	if err := r.allow(ctx, "Query.scanJob"); err != nil {
 		return nil, err
 	}
-	j, err := r.store.GetScanJob(ctx, string(args.ID))
-	if err != nil || j == nil {
-		return nil, err
-	}
-	return &scanJobResolver{m: j}, nil
+	return r.scanJob(ctx, string(args.ID))
 }
 
 func (r *Resolver) ScanJobs(ctx context.Context, args struct{ Limit *int32 }) ([]*scanJobResolver, error) {
@@ -371,7 +370,7 @@ func (r *Resolver) ScanJobs(ctx context.Context, args struct{ Limit *int32 }) ([
 	}
 	out := make([]*scanJobResolver, 0, len(js))
 	for _, j := range js {
-		out = append(out, &scanJobResolver{m: j})
+		out = append(out, &scanJobResolver{m: j, s: r.store})
 	}
 	return out, nil
 }
@@ -519,15 +518,11 @@ func (r *Resolver) TriggerScan(ctx context.Context, args struct{ Source *string 
 	if args.Source != nil && *args.Source != "" {
 		source = *args.Source
 	}
-	jobID, err := r.svc.Scanner.Trigger(ctx, source)
+	jobID, err := r.svc.Scanner.Trigger(ctx, source, r.scanBy(ctx))
 	if err != nil {
 		return nil, err
 	}
-	j, err := r.store.GetScanJob(ctx, jobID)
-	if err != nil || j == nil {
-		return nil, err
-	}
-	return &scanJobResolver{m: j}, nil
+	return r.scanJob(ctx, jobID)
 }
 
 func (r *Resolver) EnrichOne(ctx context.Context, args struct{ ID graphql.ID }) (*enrichResultResolver, error) {
