@@ -31,11 +31,11 @@ func styledSubtitlesReady(ctx context.Context, q querier) (bool, error) {
 	return ok, err
 }
 
-// How migration 053 waits for its locks — the migrations', and the
-// subtitles' table's, which its ALTER takes: a few seconds at a time
-// (styledLockTimeout), for every read of the table queues behind an ALTER
-// that waits, then giving way to them for styledPause, styledAttempts times
-// in all. Variables only so that a test can make them short.
+// How a migration that ALTERs a table in use waits for its locks (053 and
+// 065, applyLockedInTurns) — the migrations', and the table's: a few seconds
+// at a time (styledLockTimeout), for every read of the table queues behind an
+// ALTER that waits, then giving way to them for styledPause, styledAttempts
+// times in all. Variables only so that a test can make them short.
 var (
 	styledLockTimeout = "3s"
 	styledAttempts    = 6
@@ -49,6 +49,13 @@ var (
 // package's styled originals and fonts are kept by no row, and no client is
 // offered them.
 func (s *Store) EnsureStyledSubtitles(ctx context.Context) error {
+	return s.applyLockedInTurns(ctx, styledSubtitlesReady, migrations.StyledSubtitles)
+}
+
+// applyLockedInTurns is applyLocked waiting for each lock no longer than
+// styledLockTimeout, and trying again while one is not to be had, up to
+// styledAttempts times, styledPause apart.
+func (s *Store) applyLockedInTurns(ctx context.Context, ready func(context.Context, querier) (bool, error), sql string) error {
 	var err error
 	for i := 0; i < styledAttempts; i++ {
 		if i > 0 {
@@ -58,7 +65,7 @@ func (s *Store) EnsureStyledSubtitles(ctx context.Context) error {
 			case <-time.After(styledPause):
 			}
 		}
-		err = s.applyLockedWithin(ctx, styledSubtitlesReady, migrations.StyledSubtitles, styledLockTimeout)
+		err = s.applyLockedWithin(ctx, ready, sql, styledLockTimeout)
 		if !lockNotAvailable(err) {
 			return err
 		}

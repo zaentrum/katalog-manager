@@ -21,14 +21,16 @@ func SourceFoldersReady(ctx context.Context, q Querier) (bool, error) {
 }
 
 // EnsureSourceFolders applies db/migrations/065_source_folders.sql when it is
-// missing, on a catalog that keeps sources (040), under the migrations' lock.
-// Without it no original names its folder, and a moved series is told by where
-// its episodes' files lie alone.
+// missing, on a catalog that keeps sources (040), under the migrations' lock,
+// waiting for the table a few seconds at a time, as its readers wait behind it
+// (applyLockedInTurns): still in use at the end, the next start tries. Without
+// it no original names its folder, and a moved series is told by where its
+// episodes' files lie alone.
 func (s *Store) EnsureSourceFolders(ctx context.Context) error {
 	var sources bool
 	if err := s.pool.QueryRow(ctx, `SELECT to_regclass($1::text) IS NOT NULL`, SourcesTable).Scan(&sources); err != nil ||
 		!sources {
 		return err
 	}
-	return s.applyLocked(ctx, SourceFoldersReady, migrations.SourceFolders)
+	return s.applyLockedInTurns(ctx, SourceFoldersReady, migrations.SourceFolders)
 }

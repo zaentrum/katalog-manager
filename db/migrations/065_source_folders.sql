@@ -16,7 +16,10 @@
 --
 -- It adds a column that may be null and has no default: no row is written and
 -- no index built, so the lock it takes on the table is held for an instant,
--- whatever the table holds. The rows there are get theirs from the service,
+-- whatever the table holds. While another session keeps it waiting every reader
+-- waits behind it: the service lets it wait 3 seconds, gives way and tries
+-- again (store.EnsureSourceFolders); set a lock_timeout when applying it by
+-- hand. The rows there are get theirs from the service,
 -- which knows where the folders lie, a few at a time after it started
 -- (library.Paths.KnownFolders). There is no foreign key: an id outlives its
 -- folder. Nothing of a title is marked changed.
