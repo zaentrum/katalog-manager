@@ -120,6 +120,8 @@ type walkState struct {
 	// the originals' folders are kept (migration 065).
 	root          string
 	v2, folderIDs bool
+	// of is the library whose files alone the walk takes, nil for every one's.
+	of *store.Library
 }
 
 func newWalkState(on bool) *walkState {

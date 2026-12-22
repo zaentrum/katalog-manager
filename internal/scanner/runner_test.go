@@ -88,7 +88,7 @@ func TestAScanSaysItIsAliveWhileItWalks(t *testing.T) {
 			t.Fatal(err)
 		}
 		storetest.Exec(t, st, `UPDATE com_nalet_katalog_scanjobs SET heartbeatat = now() - interval '1 hour' WHERE id = $1`, job.ID)
-		s.runScan(ctx, job.ID)
+		s.runScan(ctx, job.ID, "")
 		spoke := storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_scanjobs WHERE id = $1
 			AND heartbeatat > now() - interval '1 minute'`, job.ID) == 1
 		if spoke != tc.spoke {

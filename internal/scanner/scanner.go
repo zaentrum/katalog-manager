@@ -88,13 +88,15 @@ type Scanner struct {
 	// extras sends the triggers of the extras the scanner takes in; nil:
 	// they wait for the sweep.
 	extras ExtraSender
+	// oneLibrary is held by the scan of one library that walks: another waits.
+	oneLibrary chan struct{}
 }
 
 // New constructs a Scanner. Matches graph.ScanRunner structurally via Trigger.
 // prod may be nil (events disabled) — the producer is nil-safe.
 func New(st *store.Store, cfg config.Config, steps *processing.Steps, prod *events.Producer) *Scanner {
 	return &Scanner{st: st, cfg: cfg, steps: steps, prod: prod, runner: Runner(),
-		beat: beatInterval(cfg.RetryPolicy().Timeout("scan"))}
+		beat: beatInterval(cfg.RetryPolicy().Timeout("scan")), oneLibrary: make(chan struct{}, 1)}
 }
 
 // beatInterval is how often at most a walk gives its job a word: every 30
@@ -125,7 +127,31 @@ func (s *Scanner) Trigger(ctx context.Context, source string) (string, error) {
 	}
 	// Detach from the request context so the walk is not cancelled when the
 	// triggering request returns; the goroutine owns the job's terminal state.
-	go s.runScan(context.Background(), job.ID)
+	go s.runScan(context.Background(), job.ID, "")
+	return job.ID, nil
+}
+
+// TriggerLibrary is Trigger of a scan of the folders of the library alone, as
+// one it was given has started: the added ones and, of a first library, the
+// default folder, where it takes the files of its kind. Of two at once the
+// second walks once the first is through.
+func (s *Scanner) TriggerLibrary(ctx context.Context, library string) (string, error) {
+	job, err := s.st.StartScanJob(ctx, "nfs", s.runner)
+	if err != nil {
+		return "", err
+	}
+	go func() {
+		ctx := context.Background()
+		for beat := s.heartbeat(ctx, job.ID); ; beat() {
+			select {
+			case s.oneLibrary <- struct{}{}:
+				defer func() { <-s.oneLibrary }()
+				s.runScan(ctx, job.ID, library)
+				return
+			case <-time.After(max(s.beat, time.Second)):
+			}
+		}
+	}()
 	return job.ID, nil
 }
 
@@ -168,8 +194,9 @@ func (r *scanResult) note(n model.ScanNote) {
 // runScan executes the walk and finalises the scan job. It never panics out: a
 // missing root finishes the job cleanly (status done, zero counters — matching
 // the Java "warn + empty result, no error"); a walk error finishes it failed.
-func (s *Scanner) runScan(ctx context.Context, jobID string) {
-	res, err := s.walk(ctx, s.heartbeat(ctx, jobID))
+// It scans the folders of the library of, "" for every folder.
+func (s *Scanner) runScan(ctx context.Context, jobID, of string) {
+	res, err := s.walkOf(ctx, s.heartbeat(ctx, jobID), of)
 	if err != nil {
 		msg := err.Error()
 		// Java's failure branch updates only status/finishedat/errormessage, leaving
@@ -219,7 +246,12 @@ func (s *Scanner) heartbeat(ctx context.Context, jobID string) func() {
 	}
 }
 
-// walk performs the filesystem traversal, calling beat at every entry it
+// walk is walkOf every folder.
+func (s *Scanner) walk(ctx context.Context, beat func()) (scanResult, error) {
+	return s.walkOf(ctx, beat, "")
+}
+
+// walkOf performs the filesystem traversal, calling beat at every entry it
 // visits. If the root does not exist it returns an empty result and nil error
 // (graceful no-op, like NfsScanner.scan).
 //
@@ -231,8 +263,23 @@ func (s *Scanner) heartbeat(ctx context.Context, jobID string) func() {
 //
 // After the root come the folders of the libraries that lie outside it
 // (walkFolder).
-func (s *Scanner) walk(ctx context.Context, beat func()) (scanResult, error) {
+//
+// Of one library (only its id) it walks the folders alone, and the root if it is
+// a first library: there it takes the files of the library's kind, and walks no
+// other library's folder. One that is gone by then has none.
+func (s *Scanner) walkOf(ctx context.Context, beat func(), only string) (scanResult, error) {
 	var res scanResult
+	var of *store.Library
+	if only != "" {
+		all, err := s.st.Libraries(ctx, only)
+		if err != nil {
+			return res, fmt.Errorf("the library %s could not be read: %w", only, err)
+		}
+		if len(all) == 0 {
+			return res, nil
+		}
+		of = all[0]
+	}
 	links := s.linkRecorder()
 	root := s.cfg.NFSRoot
 	var lib *library.Paths
@@ -247,15 +294,28 @@ func (s *Scanner) walk(ctx context.Context, beat func()) (scanResult, error) {
 	if err != nil {
 		return res, err
 	}
-	folders, err := s.addedFolders(ctx, abs, lib != nil)
+	folders, ignored, err := s.addedFolders(ctx, abs, lib != nil)
 	if err != nil {
 		return res, fmt.Errorf("the libraries' folders could not be read: %w", err)
 	}
+	if len(ignored) > 0 && of == nil {
+		log.Printf("scanner: %d folders of libraries are not read as theirs: %s", len(ignored), strings.Join(ignored, "; "))
+	}
 	// Root missing/unreadable: warn-equivalent no-op, no error; the added
-	// folders outside it are walked all the same.
+	// folders the walk of the root does not meet are walked all the same.
 	info, statErr := os.Stat(root)
 	rootThere := statErr == nil && info.IsDir()
-	if !rootThere && !slices.ContainsFunc(folders, func(f libraryFolder) bool { return f.outside }) {
+	apart := func(f libraryFolder) bool { return f.outside }
+	if of == nil || of.First {
+		defer s.reach(ctx, abs, only)
+	} else {
+		defer s.reach(ctx, "", only)
+		rootThere = false
+	}
+	if of != nil {
+		apart = func(f libraryFolder) bool { return f.library == of.ID && (f.outside || !of.First) }
+	}
+	if !rootThere && !slices.ContainsFunc(folders, apart) {
 		return res, nil
 	}
 
@@ -264,7 +324,7 @@ func (s *Scanner) walk(ctx context.Context, beat func()) (scanResult, error) {
 		return res, fmt.Errorf("whether the catalog links the episodes a file covers could not be read: %w", err)
 	}
 	xs := newWalkState(s.extrasOn(ctx))
-	xs.covers, xs.v2, xs.root, xs.folders = covers, lib != nil, abs, folders
+	xs.covers, xs.v2, xs.root, xs.folders, xs.of = covers, lib != nil, abs, folders, of
 	if xs.v2 {
 		if xs.folderIDs, err = store.SourceFoldersReady(ctx, s.st.Pool()); err != nil {
 			return res, fmt.Errorf("whether the catalog keeps the originals' folders could not be read: %w", err)
@@ -286,6 +346,9 @@ func (s *Scanner) walk(ctx context.Context, beat func()) (scanResult, error) {
 				if lib != nil || added {
 					return fs.SkipDir
 				}
+			}
+			if of != nil && slices.ContainsFunc(folders, func(f libraryFolder) bool { return f.dir == path && f.library != of.ID }) {
+				return fs.SkipDir
 			}
 			return nil
 		}
@@ -309,7 +372,7 @@ func (s *Scanner) walk(ctx context.Context, beat func()) (scanResult, error) {
 		s.reconcileExtras(ctx, root)
 	}
 	for _, f := range folders {
-		if walkErr == nil && f.outside {
+		if walkErr == nil && apart(f) {
 			s.walkFolder(ctx, f, xs, &res, visit)
 		}
 	}
@@ -471,6 +534,10 @@ func (s *Scanner) processFile(ctx context.Context, root, path string, d fs.DirEn
 		show = showInFolder(inFolder, name)
 	} else {
 		typ = classify(rel, isVideo, isAudio)
+		if xs.of != nil && store.LibraryKind(typ) != xs.of.Kind {
+			res.filesSeen-- // the other first library's, or none's
+			return
+		}
 		s.firstLibrary(ctx, xs, typ)
 		show = showName(rel, name)
 	}
@@ -495,6 +562,12 @@ func (s *Scanner) processFile(ctx context.Context, root, path string, d fs.DirEn
 
 	var itemID string
 	if existingItemID == nil {
+		if away, err := s.movedAway(ctx, xs, absPath); err != nil {
+			res.fail(absPath, err)
+			return
+		} else if away {
+			return
+		}
 		// A file the library knows by its size and quick hash is no new title.
 		var fixity *fixity
 		if lib != nil {
@@ -638,12 +711,9 @@ func (s *Scanner) discovered(ctx context.Context, id, typ string) {
 // TMDB fills its title/year/artwork via enrichSeries. Best-effort: any DB error
 // yields ("", false) and the episode is ingested without a parent.
 //
-// NOTE (find-or-create is safe within a single scan only): filepath.WalkDir
-// invokes its callback sequentially, so per show the first episode creates the
-// parent and the rest find it — no race. TWO overlapping scans could each
-// SELECT-miss and INSERT, duplicating the series. Hardening follow-up: a partial
-// unique index on (sorttitle) WHERE type='series' + ON CONFLICT upsert, or
-// serialize Trigger against an existing 'running' scanjob.
+// Two scans at once, as one a folder that was added started beside one that ran,
+// make a series once: it is made under a lock on its name in the library, and
+// looked for again first.
 func (s *Scanner) resolveSeriesParent(ctx context.Context, pool *pgxpool.Pool, xs *walkState, show, libraryID string) (string, bool) {
 	title := showTitle(show)
 	if strings.TrimSpace(title) == "" {
@@ -666,15 +736,10 @@ func (s *Scanner) resolveSeriesParent(ctx context.Context, pool *pgxpool.Pool, x
 	// after that would otherwise make the show another series. The series
 	// made under the name comes first; without 046, the sort title alone.
 	byScanTitle, _ := s.st.SeriesScanTitleReady(ctx)
-	if libraryID == "" && within != "" {
-		switch id, err := s.defaultSeries(ctx, pool, xs, sort, showYear(show), within, byScanTitle); {
-		case err != nil:
-			log.Printf("scanner: whether the catalog has the series %q could not be read: %v", title, err)
-			return "", false
-		case id != "":
-			return id, false
+	find := func(q store.Querier) (id string, err error) {
+		if libraryID == "" && within != "" {
+			return s.defaultSeries(ctx, q, xs, sort, showYear(show), within, byScanTitle)
 		}
-	} else {
 		in, args := "", []any{sort}
 		if within != "" {
 			in, args = " AND (library_id = $2 OR library_id IS NULL)", append(args, within)
@@ -684,12 +749,17 @@ func (s *Scanner) resolveSeriesParent(ctx context.Context, pool *pgxpool.Pool, x
 			find = `SELECT id FROM com_nalet_katalog_items WHERE type = 'series' AND (scantitle = $1 OR sorttitle = $1)` + in + `
 				ORDER BY (scantitle = $1) DESC NULLS LAST, createdat, id LIMIT 1`
 		}
-		var id string
-		if err := pool.QueryRow(ctx, find, args...).Scan(&id); err == nil {
-			return id, false
-		} else if err != pgx.ErrNoRows {
-			return "", false
+		if err := q.QueryRow(ctx, find, args...).Scan(&id); !errors.Is(err, pgx.ErrNoRows) {
+			return id, err
 		}
+		return "", nil
+	}
+	switch id, err := find(pool); {
+	case err != nil:
+		log.Printf("scanner: whether the catalog has the series %q could not be read: %v", title, err)
+		return "", false
+	case id != "":
+		return id, false
 	}
 
 	// The year its folder names goes with the series, so enrichment asks the
@@ -702,9 +772,23 @@ func (s *Scanner) resolveSeriesParent(ctx context.Context, pool *pgxpool.Pool, x
 		year = &v
 	}
 	by := createdByScanner
-	id, err := store.MakeSeriesIn(ctx, pool, title, year, &by, libraryID)
-	if err != nil {
+	id, made, err := "", false, error(nil)
+	if err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('katalog-series/' || current_schema() || '/' || $1::text || '/' || $2::text))`,
+			within, sort); err != nil {
+			return err
+		}
+		if id, err = find(tx); err != nil || id != "" {
+			return err
+		}
+		id, err = store.MakeSeriesIn(ctx, tx, title, year, &by, libraryID)
+		made = err == nil
+		return err
+	}); err != nil {
 		return "", false
+	}
+	if !made {
+		return id, false
 	}
 	// The series parent is "scanned" the moment its first episode is seen — record
 	// the step so it surfaces in the activity monitor alongside its episodes.

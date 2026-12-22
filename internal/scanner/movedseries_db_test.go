@@ -366,7 +366,7 @@ func TestLC3AScanSaysWhatItCouldNotTakeIn(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		f.s.runScan(ctx, job.ID)
+		f.s.runScan(ctx, job.ID, "")
 		job, err = st.GetScanJob(ctx, job.ID)
 		if err != nil {
 			t.Fatal(err)
@@ -407,7 +407,7 @@ func TestLC3ALibraryDeletedDuringAScan(t *testing.T) {
 		t.Fatalf("the scan made %d: %v", res.itemsInserted, err)
 	}
 	for _, path := range files {
-		if got := linesOf(said, path, "there is no library"); len(got) != 1 {
+		if got := linesOf(said, path, "taken out of one, during this one"); len(got) != 1 {
 			t.Errorf("%d lines name %s:\n%s", len(got), path, said)
 		}
 	}

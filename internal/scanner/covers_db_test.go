@@ -279,7 +279,7 @@ func TestAScanJobKeepsItsReport(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		f.s.runScan(ctx, job.ID)
+		f.s.runScan(ctx, job.ID, "")
 		got, err := st.GetScanJob(ctx, job.ID)
 		if err != nil || got == nil || got.Status != "done" {
 			t.Fatalf("migrated %v: the job %+v, %v", migrated, got, err)

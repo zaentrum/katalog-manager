@@ -3,6 +3,7 @@ package scanner
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log"
 	"os"
@@ -10,7 +11,6 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/store"
@@ -26,13 +26,13 @@ import (
 // library's folder whose name numbers no episode.
 const noEpisodeNumber = "The file's name numbers no episode. Name it like “Pioneer One S01E02”."
 
-// libraryFolder is an added folder of a library, as the walk meets it: the
-// folder's path, its library and that library's kind, and its name in the log.
-// outside says that it lies outside the default folder, whose walk does not
-// meet it.
+// libraryFolder is an added folder of a library, as the walk meets it: its id,
+// the folder's path, its library and that library's kind, and its name in the
+// log. outside says that it lies outside the default folder, whose walk does
+// not meet it.
 type libraryFolder struct {
-	dir, library, kind, name string
-	outside                  bool
+	id, dir, library, kind, name string
+	outside                      bool
 }
 
 // fileType is the type of the item a file of the folder is made: an audio
@@ -47,24 +47,29 @@ func (f libraryFolder) fileType(isAudio bool) string {
 	return "movie"
 }
 
+// Why a folder can't be reached (the specification's section Words).
+const (
+	folderNotMounted = "The volume “%s” is not mounted."
+	folderGone       = "The folder can't be reached."
+	folderEmpty      = "The folder is empty, but the catalog knows files in it."
+)
+
 // addedFolders are the added folders a scan reads as their libraries', the
 // longest path first: those inside root, the default folder, and those outside
-// it, on whichever volume, which the scan walks after it. One line of the log
-// names those it does not read: one on a volume that is not mounted; one that is
+// it, on whichever volume, which the scan walks after it. ignored are those it
+// does not read, each with why: one on a volume that is not mounted; one that is
 // root or holds it, as the files of the default folder are what their names say;
 // and with the v2 layout (v2) one outside the arrivals, where nothing arrives.
-func (s *Scanner) addedFolders(ctx context.Context, root string, v2 bool) ([]libraryFolder, error) {
+func (s *Scanner) addedFolders(ctx context.Context, root string, v2 bool) (out []libraryFolder, ignored []string, err error) {
 	added, err := library.AddedFolders(ctx, s.st.Pool(), s.cfg)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var out []libraryFolder
-	var ignored []string
 	for _, f := range added {
 		dir, why := f.Dir, ""
 		if dir != "" {
 			if dir, err = filepath.Abs(dir); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
 		inside := dir != "" && library.Within(root, dir)
@@ -80,12 +85,59 @@ func (s *Scanner) addedFolders(ctx context.Context, root string, v2 bool) ([]lib
 			ignored = append(ignored, f.Name()+" ("+f.LibraryID+"): "+why)
 			continue
 		}
-		out = append(out, libraryFolder{dir: dir, library: f.LibraryID, kind: f.Kind, name: f.Name(), outside: !inside})
+		out = append(out, libraryFolder{id: f.ID, dir: dir, library: f.LibraryID, kind: f.Kind, name: f.Name(), outside: !inside})
 	}
-	if len(ignored) > 0 {
-		log.Printf("scanner: %d folders of libraries are not read as theirs: %s", len(ignored), strings.Join(ignored, "; "))
+	return out, ignored, nil
+}
+
+// reach keeps of the folders a scan walked whether each can be reached, and why
+// not: the default folder, at root ("": the scan does not walk it), and the
+// added folders of the library only, or of every one. It is what the console
+// says of a folder, and changes nothing a scan does.
+func (s *Scanner) reach(ctx context.Context, root, only string) {
+	added, err := library.AddedFolders(ctx, s.st.Pool(), s.cfg)
+	if err != nil {
+		return
 	}
-	return out, nil
+	if root != "" {
+		added = append(added, library.Folder{AddedFolder: store.AddedFolder{ID: store.DefaultFolder, LibraryID: only}, Dir: root})
+	}
+	for _, f := range added {
+		if only != "" && f.LibraryID != only {
+			continue
+		}
+		why := ""
+		if f.Dir == "" {
+			why = fmt.Sprintf(folderNotMounted, f.Volume)
+		} else if entries, err := os.ReadDir(f.Dir); err != nil {
+			why = folderGone
+		} else if len(entries) == 0 {
+			if known, err := s.st.KnowsFilesUnder(ctx, f.Dir); err == nil && known {
+				why = folderEmpty
+			}
+		}
+		if err := s.st.FolderReached(ctx, f.ID, why); err != nil {
+			log.Printf("scanner: whether the folder %s could be reached is not kept: %v", f.Dir, err)
+		}
+	}
+}
+
+// movedAway reports whether the file at path, which the catalog does not know,
+// is another library's now than the walk took it for: a folder was added or
+// taken out of its library since the walk began. The scan started for that one
+// takes it in, or none does; made here it would be in the wrong library.
+func (s *Scanner) movedAway(ctx context.Context, xs *walkState, path string) (bool, error) {
+	was, _, _ := xs.folderOf(path)
+	now, _, err := s.addedFolders(ctx, xs.root, xs.v2)
+	if err != nil {
+		return false, err
+	}
+	is, _, _ := (&walkState{folders: now}).folderOf(path)
+	if was.id == is.id {
+		return false, nil
+	}
+	log.Printf("scanner: %s is left to the next scan: its folder was added to a library, or taken out of one, during this one", path)
+	return true, nil
 }
 
 // walkFolder walks an added folder outside the default folder, where every file
@@ -151,7 +203,7 @@ func (w *walkState) folderOf(path string) (folder libraryFolder, rel string, ok 
 // Of several the one made under the name comes before one that only has it as
 // its sort title, then the one made first, then the lowest id. No move, scan or
 // enrichment changes these of a series, so every scan takes the same one.
-func (s *Scanner) defaultSeries(ctx context.Context, pool *pgxpool.Pool, xs *walkState, sort string, year int, first string, byScanTitle bool) (string, error) {
+func (s *Scanner) defaultSeries(ctx context.Context, q store.Querier, xs *walkState, sort string, year int, first string, byScanTitle bool) (string, error) {
 	added := []string{}
 	for _, f := range xs.folders {
 		added = append(added, strings.TrimSuffix(f.dir, "/")+"/")
@@ -175,7 +227,7 @@ func (s *Scanner) defaultSeries(ctx context.Context, pool *pgxpool.Pool, xs *wal
 				AND (o.arrivalpath IS NULL OR NOT starts_with(o.arrivalpath, $3))`
 	}
 	var id string
-	err := pool.QueryRow(ctx, `SELECT i.id FROM com_nalet_katalog_items i
+	err := q.QueryRow(ctx, `SELECT i.id FROM com_nalet_katalog_items i
 		LEFT JOIN com_nalet_katalog_libraries l ON l.id = i.library_id AND l.kind = 'shows' AND l.deletedat IS NULL
 		WHERE i.type = 'series' AND `+name+` AND (i.library_id IS NULL OR i.library_id = $2
 			OR l.id IS NOT NULL AND ($5::int = 0 OR i.year IS NULL OR abs(i.year - $5) <= 1) AND EXISTS (
