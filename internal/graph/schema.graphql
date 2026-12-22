@@ -1376,10 +1376,14 @@ type Mutation {
   # reencode (true when omitted) encodes the title again from the new
   # file, as reencodeItem does, once the analyzer has read it (at once where it
   # holds what the old one held): a title whose transcode or package is running
-  # is left alone (busy), and that run is the old file's. false asks for no
+  # is left alone (busy), and that run is the old file's; one whose transcode
+  # still waits is busy too, and its new file waits with it. false asks for no
   # finished encode again, but the analyzer passes a title on once it has read
   # it: a transcode that had failed, was waiting or had never run then runs, on
-  # the new file. ifIdle (false when
+  # the new file. Where the new file holds something else and the transcode is
+  # finished but the package is not, both wait again whatever reencode asks, as
+  # the encode left for the packager is the old file's, and reencode (the
+  # answer) says so. ifIdle (false when
   # omitted) gives the title no file while one of its steps that read an
   # original (chapter, chromaprint, blackframe, silence, subtitle, transcode,
   # package, takein) runs or waits for its worker within its timeout: the

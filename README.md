@@ -661,9 +661,9 @@ mutation {
   a track by its kind and its place among the source's streams, and so apply
   to the new file's track at that place (one the new file does not have is
   passed over); every mark an admin set by hand (a segment of source
-  `manual`), whether or not it fits the new file; and everything kept
-  elsewhere by the title's id, as everyone's progress and ratings. The title
-  is modified (`modifiedAt`, `modifiedBy`).
+  `manual`), whether or not it fits the new file (with authentication on: see
+  below); and everything kept elsewhere by the title's id, as everyone's
+  progress and ratings. The title is modified (`modifiedAt`, `modifiedBy`).
 - **What goes** is what described the old file: the source asset's hash,
   probe (codec, resolution, bit rate, duration), audio and track counts (its
   size is the new file's), the tracks a package reported of the old file and
@@ -678,7 +678,10 @@ mutation {
   the workers' service account keeps the marks set by hand: a set of it that
   holds no `manual` entry replaces the others only, and what it sends of a
   kind set by hand is dropped. An administrator's `PUT` is the whole set, so
-  a set without a mark set by hand removes it, as `DELETE` does.
+  a set without a mark set by hand removes it, as `DELETE` does. With
+  authentication off (`AUTH_DISABLED=true`) the workers are not told from an
+  administrator: the set the analyzer puts for the new file is the whole set,
+  and the marks set by hand are removed with it.
 - **An analysis that fails holds nothing back.** When the analyzer gives up on
   the new file (`POST /api/analyze/items/{id}/fail`), its analysis steps that
   were still waiting or running fail, and are retried as any failed step is
@@ -687,7 +690,11 @@ mutation {
   has ended with the analyzer silent: a step taken for dead, none left to
   retry. The analysis is noted as sent with the replace itself, so one whose
   event never went (the service stopped in between) is taken for failed after
-  its step's timeout, and retried.
+  its step's timeout, and retried. With the sweep off
+  (`KATALOG_RETRY_INTERVAL=off`) nothing takes a silent step for failed,
+  retries it or sends a transcode left waiting: an admin encodes the title
+  again (`reencodeItem`), which takes it once the transcode has waited its
+  timeout (6h by default).
 - **The same file at another place** keeps its marks, chapters and analysis
   steps. With the library's v2 layout it is told by size and quick hash (a
   hash of the first and last 64 KiB and the size) against what the library
@@ -739,14 +746,21 @@ mutation {
   follow the analysis: the analyzer tells the transcoder. A title whose
   transcode or package is running is left alone (`busy`): that run is the old
   file's, and what it reports (the probe, the tracks) describes the old file
-  until the title is encoded again, which an admin asks once it is done. An
-  analysis running at the replace may likewise still report what it read of
-  the old file; `ifIdle` keeps a replace from meeting one. `false` asks for
-  no finished encode again, but does not keep the new file from the
-  transcoder: the analyzer passes a title on once it has read it, so a
-  transcode that had failed, was waiting or had never run then runs, on the
-  new file. Without an event bus or migration 033 nothing is encoded again,
-  and `reencode.message` says why.
+  until the title is encoded again, which an admin asks once it is done. One
+  whose transcode still waits for its worker is `busy` too, and its new file
+  waits with it: that run has not begun, and reads the new file. An analysis
+  running at the replace may likewise still report what it read of the old
+  file; `ifIdle` keeps a replace from meeting one. `false` asks for no
+  finished encode again, but does not keep the new file from the transcoder:
+  the analyzer passes a title on once it has read it, so a transcode that had
+  failed, was waiting or had never run then runs, on the new file.
+  Without an event bus or migration 033 nothing is encoded again, and
+  `reencode.message` says why.
+- **An encode of the old file is not packaged as the new one's.** Where the new
+  file holds something else and the transcode is finished but the package is
+  not (failed, or waiting for the packager), both wait again, whatever
+  `reencode` asks, and `reencode` says so: the encode left for the packager is
+  the old file's. A package that is running is left to end.
 - **`ifIdle`** (false when omitted) gives the title no file while one of its
   steps that read an original — `chapter`, `chromaprint`, `blackframe`,
   `silence`, `subtitle`, `transcode`, `package`, `takein` — runs or waits
