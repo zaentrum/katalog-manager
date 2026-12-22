@@ -48,6 +48,12 @@ func emptied(t *testing.T, dir, left string) (back func()) {
 	}
 }
 
+// reachable is what the catalog says of the library's folder at path.
+func reachable(t *testing.T, f *legacy, path string) bool {
+	t.Helper()
+	return storetest.Count(t, f.st, `SELECT count(*) FROM com_nalet_katalog_libraryfolders WHERE path = $1 AND reachable`, path) == 1
+}
+
 // innerShare is a first library whose default folder holds a folder of its own,
 // disk2, with two films.
 func innerShare(t *testing.T) (f *legacy, inner string) {
@@ -82,6 +88,9 @@ func TestLC6NothingIsGoneInAFolderInsideTheDefaultFolderThatIsAway(t *testing.T)
 				missing(t, f.st, f.root) != sintel {
 				t.Errorf("the scan marks %q and lists\n%s\nwant\n%s", missing(t, f.st, f.root), files, want)
 			}
+			if reachable(t, f, "/media/disk2") {
+				t.Error("the folder is passed over, and said to be reachable")
+			}
 			back()
 			if err := os.RemoveAll(filepath.Join(inner, "Tears of Steel (2012)")); err != nil {
 				t.Fatal(err)
@@ -89,7 +98,46 @@ func TestLC6NothingIsGoneInAFolderInsideTheDefaultFolderThatIsAway(t *testing.T)
 			if _, files := f.scanned(t, "movies"); files != "gone gone media:/media/disk2/"+steel {
 				t.Errorf("once it is back the scan lists\n%s", files)
 			}
+			if !reachable(t, f, "/media/disk2") {
+				t.Error("the folder is back, and said not to be reachable")
+			}
 		})
+	}
+}
+
+// Whether a folder can be reached is what the scan found: one that was away for
+// a moment of it can't be, and one without a file can while only another
+// library's titles are known in it.
+func TestLC6AFolderIsReachableAsTheScanFoundIt(t *testing.T) {
+	f, inner := innerShare(t)
+	if err := os.RemoveAll(filepath.Join(inner, "Tears of Steel (2012)")); err != nil {
+		t.Fatal(err)
+	}
+	look := 0
+	var back func()
+	f.s.looking = func() {
+		if look++; look == 1 {
+			back = emptied(t, inner, "")
+		} else if look == 2 {
+			back()
+		}
+	}
+	job, files := f.scanned(t, "movies")
+	if look < 2 {
+		t.Fatalf("the disk is not back within the scan: %d looks", look)
+	}
+	if job.Status != "done" || files != "passed folder-unavailable media:/media/disk2" || reachable(t, f, "/media/disk2") {
+		t.Errorf("away during the scan, it is reachable: %v, and the scan lists\n%s", reachable(t, f, "/media/disk2"), files)
+	}
+
+	f = newShare(t, storetest.Open(t))
+	addFolder(t, f.st, "films", "movies", "/media/films")
+	addFolder(t, f.st, "kids", "movies", "/media/films/kids")
+	f.write(t, "films/kids/"+bunny)
+	f.scanned(t, "kids")
+	emptied(t, filepath.Join(f.root, "films/kids"), "")
+	if _, files := f.scanned(t, "films"); files != "" || !reachable(t, f, "/media/films") {
+		t.Errorf("a folder without a title is reachable: %v, and the scan lists\n%s", reachable(t, f, "/media/films"), files)
 	}
 }
 
@@ -283,6 +331,68 @@ func TestLC6AnExtraInAFolderThatIsAwayStays(t *testing.T) {
 	}
 }
 
+// An extra is left as its title is: on a disk below a library's folder that left
+// its folder without a file, behind its own link that leads nowhere, and on a
+// volume that is not mounted, also when another library's scan looks for it. One
+// whose file was deleted is missing.
+func TestLC6AnExtraIsAwayAsItsTitleIs(t *testing.T) {
+	const trailer = "Sintel (2010)/Sintel (2010)-trailer.mkv"
+	on := func(f *legacy) {
+		storetest.Exec(t, f.st, `INSERT INTO com_nalet_katalog_settings (id, key, valuetext) VALUES ('x', 'extras.scan', 'on')`)
+	}
+	lost := func(what string, f *legacy, want int) {
+		t.Helper()
+		if n := storetest.Count(t, f.st, `SELECT count(*) FROM com_nalet_katalog_itemextras`); n != 1 {
+			t.Fatalf("%s: %d extras are taken in", what, n)
+		}
+		if n := storetest.Count(t, f.st, `SELECT count(*) FROM com_nalet_katalog_itemextras WHERE state = 'missing'`); n != want {
+			t.Errorf("%s: %d extras are missing, want %d", what, n, want)
+		}
+	}
+	for _, left := range []string{"", ".DS_Store"} {
+		f, dir := films(t, bunny, "disk2/"+sintel, "disk2/"+trailer)
+		on(f)
+		f.scanned(t, "films")
+		back := emptied(t, filepath.Join(dir, "disk2"), left)
+		f.scanned(t, "films")
+		lost("a disk below, leaving "+left, f, 0)
+		back()
+		if err := os.Remove(filepath.Join(dir, "disk2", trailer)); err != nil {
+			t.Fatal(err)
+		}
+		f.scanned(t, "films")
+		lost("deleted", f, 1)
+	}
+
+	f, dir := films(t, sintel)
+	on(f)
+	other := t.TempDir()
+	writeTo(t, other, "disk/trailer.mkv")
+	if err := os.Symlink(filepath.Join(other, "disk/trailer.mkv"), filepath.Join(dir, trailer)); err != nil {
+		t.Fatal(err)
+	}
+	f.scanned(t, "films")
+	emptied(t, filepath.Join(other, "disk"), "-")
+	f.scanned(t, "films")
+	lost("a link that leads nowhere", f, 0)
+
+	for _, owner := range []string{"movies", "short"} {
+		f := newShare(t, storetest.Open(t))
+		on(f)
+		f.write(t, bunny)
+		f.scan(t)
+		f.s.cfg.LibraryVolumes = map[string]string{"disk2": filepath.Join(f.root, "disk2")}
+		addFolderOn(t, f, "f2", owner, "movies", "disk2", "/films")
+		f.write(t, "disk2/films/"+sintel)
+		f.write(t, "disk2/films/"+trailer)
+		f.scanned(t, owner)
+		delete(f.s.cfg.LibraryVolumes, "disk2")
+		emptied(t, filepath.Join(f.root, "disk2"), "-")
+		f.scanned(t, "movies")
+		lost("a volume of "+owner+" not mounted", f, 0)
+	}
+}
+
 // A scan that fails before it has read the folders starts no other; a folder
 // that came would be asked for without end.
 func TestLC6AScanThatFailsStartsNoOther(t *testing.T) {
@@ -315,7 +425,7 @@ func TestLC6ANameThatIsNoUTF8(t *testing.T) {
 	xs.root = "/media"
 	res := &scanResult{xs: xs, rec: &recorder{st: st, job: job.ID, lost: func() {}}}
 	why := "The file moved here from “/media/Caf\xe9s.mkv”."
-	res.lists(ctx, "/media/Caf\xe9s.iso",model.ScanChanged, model.ScanMoved, nil, &why)
+	res.lists(ctx, "/media/Caf\xe9s.iso", model.ScanChanged, model.ScanMoved, nil, &why)
 	res.passesFolder(ctx, "media:/fran\xe7ais")
 	for i := range 20 {
 		res.passes(ctx, fmt.Sprintf("/media/later%02d.mkv", i), model.ScanUnreadable, nil)

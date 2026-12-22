@@ -2331,11 +2331,12 @@ them (`.srt`, `.vtt`, `.ass`, `.ssa`). Audio files (`.flac`, `.mp3`, `.ogg`,
   also in a library's folder inside the default folder. Such a folder is
   listed as `folder-unavailable`; so is a title's own folder that is left without a file, whose
   title is not marked. While a volume of the library's folders is not mounted, a file that may
-  have been on it is left as it is too. A disk mounted below a library's folder that takes its
-  folder with it can't be told from a folder someone deleted: its titles are marked until it is
-  back. A title whose file lies in another library's folder is marked by neither library's scan.
-  A title's file handed over again at its place (`POST /api/ingest`, `replaceSource`) loses the
-  mark at once.
+  have been on it is left as it is too; with the volume's root as the folder that is any
+  title in a folder of its own that went. An extra's file is asked the same way. A disk mounted
+  below a library's folder that takes its folder with it can't be told from a folder someone
+  deleted: its titles are marked until it is back. A title whose file lies in another library's
+  folder is marked by neither library's scan. A title's file handed over again at its place
+  (`POST /api/ingest`, `replaceSource`) loses the mark at once.
 - **The files a scan lists** (`scanFiles`, and all of them as CSV from
   `GET /api/manage/scans/{id}/files.csv?show=&search=`, also at `/scans/{id}/files.csv`
   beside `/query`): each one it added, found changed (`changed`, `back`, `moved`), found

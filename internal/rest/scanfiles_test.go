@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/csv"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zaentrum/katalog-manager/internal/model"
 	"github.com/zaentrum/katalog-manager/internal/store"
@@ -27,6 +29,43 @@ func TestLC6AFileHandedOverAgainIsBack(t *testing.T) {
 		if code, again := f.ingest(t, film); code != http.StatusOK || again["itemId"] != first["itemId"] || again["created"] != false ||
 			storetest.Count(t, f.st, `SELECT count(*) FROM com_nalet_katalog_playbackassets WHERE missingsince IS NOT NULL`) != 0 {
 			t.Errorf("v2 %v: %d %v, first %v, or its file is gone still", v2, code, again, first)
+		}
+	}
+}
+
+// A file handed over again by more callers at once than the pool has connections:
+// each is answered, as none waits for a second connection with one in its hands.
+func TestLC6AFileHandedOverAgainByManyAtOnce(t *testing.T) {
+	for _, v2 := range []bool{false, true} {
+		f := newIngester(t, v2)
+		film := map[string]any{"path": f.file(t, "Sintel (2010)/Sintel (2010).mkv"), "type": "movie", "title": "Sintel"}
+		if code, a := f.ingest(t, film); code != http.StatusOK {
+			t.Fatalf("%d %v", code, a)
+		}
+		body, err := json.Marshal(film)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		codes := make(chan int)
+		n := 3 * int(f.st.Pool().Config().MaxConns)
+		for range n {
+			go func() {
+				req := httptest.NewRequest(http.MethodPost, "/api/ingest", bytes.NewReader(body)).WithContext(ctx)
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("Authorization", "Bearer "+f.tok)
+				w := httptest.NewRecorder()
+				f.h.ServeHTTP(w, req)
+				codes <- w.Code
+			}()
+		}
+		answered := map[int]int{}
+		for range n {
+			answered[<-codes]++
+		}
+		if answered[http.StatusOK] != n {
+			t.Errorf("v2 %v: of %d at once these were answered: %v", v2, n, answered)
 		}
 	}
 }

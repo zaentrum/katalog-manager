@@ -410,6 +410,10 @@ func (r *scanResult) passes(ctx context.Context, path, kind string, item *string
 // passesFolder lists a folder of the library as passed over: name is what the
 // catalog writes it as.
 func (r *scanResult) passesFolder(ctx context.Context, name string) {
+	if r.away == nil {
+		r.away = map[string]bool{}
+	}
+	r.away[name] = true
 	if r.rec != nil {
 		r.rec.add(ctx, store.ScanFile{Path: name, Outcome: model.ScanPassed, Kind: model.ScanFolderUnavailable})
 	}

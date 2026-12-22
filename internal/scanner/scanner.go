@@ -135,6 +135,8 @@ func (s *Scanner) FailInterrupted(ctx context.Context) (int, error) {
 type scanResult struct {
 	rec *recorder
 	xs  *walkState
+	// away are the folders of the libraries it passed over, by name.
+	away map[string]bool
 
 	filesSeen     int32
 	itemsInserted int32
@@ -278,6 +280,12 @@ func (s *Scanner) walkScan(ctx context.Context, sc *scan) (scanResult, error) {
 	if err != nil {
 		return res, fmt.Errorf("the libraries' folders could not be read: %w", err)
 	}
+	var volumes []string // the paths of every library's folders on volumes that are not mounted
+	for _, f := range ignored {
+		if f.unmounted {
+			volumes = append(volumes, f.path)
+		}
+	}
 	if of != nil {
 		ignored = slices.DeleteFunc(ignored, func(f ignoredFolder) bool { return f.library != of.ID })
 	}
@@ -297,9 +305,9 @@ func (s *Scanner) walkScan(ctx context.Context, sc *scan) (scanResult, error) {
 	rootThere := statErr == nil && info.IsDir()
 	apart := func(f libraryFolder) bool { return f.outside }
 	if of == nil || of.First {
-		defer s.reach(ctx, abs, only)
+		defer s.reach(ctx, abs, only, &res)
 	} else {
-		defer s.reach(ctx, "", only)
+		defer s.reach(ctx, "", only, &res)
 		rootThere = false
 	}
 	if of != nil {
@@ -321,7 +329,7 @@ func (s *Scanner) walkScan(ctx context.Context, sc *scan) (scanResult, error) {
 	}
 	xs := newWalkState(s.extrasOn(ctx))
 	xs.covers, xs.v2, xs.root, xs.folders, xs.added, xs.of = covers, lib != nil, abs, folders, rows, of
-	xs.scan, xs.settle = sc, s.settleOf(ctx)
+	xs.scan, xs.settle, xs.volumes = sc, s.settleOf(ctx), volumes
 	for _, f := range ignored {
 		if of != nil && f.unmounted {
 			xs.unmounted = append(xs.unmounted, f.path)

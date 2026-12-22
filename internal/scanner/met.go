@@ -286,8 +286,8 @@ func (w walked) there() bool {
 
 // innerFolder is an added folder of a library inside a folder the scan walks: a
 // disk may be mounted at it, and be away while the folder around it is there. was
-// is what it was as the walk began, nil for one that was away then, and own says
-// that it is of the library scanned.
+// is what it was as the walk began, nil for one that was away then, which is
+// there once its disk came; and own says that it is of the library scanned.
 type innerFolder struct {
 	walked
 	own bool
@@ -338,17 +338,13 @@ func lastThere(path string) string {
 // unless it is only empty and the catalog knows no file in it.
 func (s *Scanner) askInner(ctx context.Context, xs *walkState, res *scanResult) {
 	for _, f := range xs.inner {
-		if xs.inUnread(f.dir) || f.was != nil && f.there() {
+		if xs.inUnread(f.dir) || f.there() {
 			continue
 		}
 		say := f.own
-		if _, err := os.ReadDir(f.dir); say && err == nil {
-			if !holdsFile(f.dir) {
-				known, err := s.knowsFilesIn(ctx, xs, f.dir)
-				say = known || err != nil
-			} else {
-				say = f.was != nil // else its disk came during the walk
-			}
+		if _, err := os.ReadDir(f.dir); say && err == nil && !holdsFile(f.dir) {
+			known, err := s.knowsFilesIn(ctx, xs, f.dir)
+			say = known || err != nil
 		}
 		xs.unread = append(xs.unread, f.dir)
 		if say {
@@ -358,17 +354,50 @@ func (s *Scanner) askInner(ctx context.Context, xs *walkState, res *scanResult) 
 	}
 }
 
+// asker is holdsFile that asks of each folder once.
+func asker() func(dir string) bool {
+	held := map[string]bool{}
+	return func(dir string) bool {
+		h, asked := held[dir]
+		if !asked {
+			h = holdsFile(dir)
+			held[dir] = h
+		}
+		return h
+	}
+}
+
+// outOfReach is why the file at path in the walked folder dir, which is not
+// there, may be out of reach and not gone, nil when it is gone: one rule for a
+// title's file and an extra's. in is the folder it is out of reach in, "" when
+// that is not known. unmounted are the paths of folders on volumes that are not
+// mounted, and holds is asker's.
+func outOfReach(dir, path string, unmounted []string, holds func(string) bool) (in string, why error) {
+	last := lastThere(path)
+	if _, err := library.EndOf(path); err != nil {
+		return last, err
+	}
+	if !holds(last) {
+		return last, fmt.Errorf("the folder %s holds no file, its disk not mounted, it seems", last)
+	}
+	if mayBeUnmounted(dir, path, unmounted, holds) {
+		return "", errors.New("it may be on a volume that is not mounted")
+	}
+	return "", nil
+}
+
 // mayBeUnmounted reports whether the file at path, which is not there, may lie
-// on a volume of one of the library's folders that is not mounted. Where such a
-// volume was the catalog does not know: it may be at every folder on path below
-// dir whose part of the library's folder holds no file.
-func (w *walkState) mayBeUnmounted(dir, path string, holds func(string) bool) bool {
+// on a volume that is not mounted, with a library's folder at one of the paths
+// unmounted in it. Where such a volume was the catalog does not know: it may be
+// at every folder on path below dir whose part of the library's folder holds no
+// file.
+func mayBeUnmounted(dir, path string, unmounted []string, holds func(string) bool) bool {
 	rel, err := filepath.Rel(dir, path)
-	if err != nil || len(w.unmounted) == 0 {
+	if err != nil {
 		return false
 	}
 	parts := strings.Split(rel, string(filepath.Separator))
-	for _, u := range w.unmounted {
+	for _, u := range unmounted {
 		in := strings.FieldsFunc(u, func(r rune) bool { return r == '/' })
 		for at := 1; at+len(in) < len(parts); at++ {
 			if slices.Equal(parts[at:at+len(in)], in) && !holds(filepath.Join(dir, filepath.Join(parts[:at+len(in)]...))) {
@@ -487,41 +516,29 @@ func (s *Scanner) markGone(ctx context.Context, xs *walkState, res *scanResult, 
 		// The files that are not there; what one that may be out of reach lies in
 		// is listed once.
 		gone := func(files []store.KnownFile) (out []store.KnownFile, dirs []string) {
-			held := map[string]bool{}
-			holds := func(dir string) bool {
-				h, asked := held[dir]
-				if !asked {
-					h = holdsFile(dir)
-					held[dir] = h
-				}
-				return h
-			}
+			holds := asker()
 			for _, f := range files {
 				beat()
 				if _, err := os.Lstat(f.Path); !library.NotThere(err) {
 					continue
 				}
-				_, err := library.EndOf(f.Path)
-				last := lastThere(f.Path)
-				if err == nil && !holds(last) {
-					err = fmt.Errorf("the folder %s holds no file, its disk not mounted, it seems", last)
-				}
-				if err != nil {
-					if !away[last] && len(away) < maxYoung {
-						away[last] = true
-						logf("scanner: whether %s is gone can't be told, and it is left as it is: %v", f.Path, err)
-						dirs = append(dirs, last)
-					}
+				in, err := outOfReach(absOf(w.dir), f.Path, xs.unmounted, holds)
+				if err == nil {
+					out = append(out, f)
 					continue
 				}
-				if xs.mayBeUnmounted(absOf(w.dir), f.Path, holds) {
-					if dir := filepath.Dir(f.Path); !away[dir] && len(away) < maxYoung {
-						away[dir] = true
-						logf("scanner: %s may be on a volume that is not mounted, and is left as it is", f.Path)
-					}
+				said := in
+				if in == "" {
+					said = filepath.Dir(f.Path)
+				}
+				if away[said] || len(away) >= maxYoung {
 					continue
 				}
-				out = append(out, f)
+				away[said] = true
+				logf("scanner: whether %s is gone can't be told, and it is left as it is: %v", f.Path, err)
+				if in != "" {
+					dirs = append(dirs, in)
+				}
 			}
 			return out, dirs
 		}

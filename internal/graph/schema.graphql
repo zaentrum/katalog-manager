@@ -418,7 +418,12 @@ type PlaybackAsset {
   sizeMB: Float
   # since when the title's file is gone: a full scan of its library did not find
   # it in its folder, which was there. Null while it is there. The title stays,
-  # and so does its package; the scan that finds the file again takes it away.
+  # and so does its package; the scan that finds the file again takes it away,
+  # and a file handed over again at its place at once. A disk mounted somewhere
+  # below a library's folder, the default folder too, that is no library's
+  # folder itself and takes its folder with it can't be told from a folder
+  # someone deleted: its titles have a time here until it is back. Add its
+  # folder to the library, and they have none.
   missingSince: Time
 }
 
@@ -2393,7 +2398,8 @@ type LibraryDeletion {
 # once it is taken out of this one. titles: the library's movies
 # and series with a file in it. reachable: what the last scan of it found,
 # null before one said; when false, unreachableSince and unreachableReason say
-# since when and why, and its titles stay as they are.
+# since when and why, and its titles stay as they are. It is false of a folder
+# without a file, hidden ones aside, while the catalog knows files in it.
 type LibraryFolder {
   id: ID!
   name: String!

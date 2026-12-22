@@ -229,7 +229,7 @@ func (h *Handlers) ingest(w http.ResponseWriter, r *http.Request) {
 		req.Path = filepath.Clean(req.Path)
 		if id, done := h.ingestKnown(w, r, req.Path, &fix); done {
 			if id != "" {
-				h.answerHeld(r.Context(), w, h.d.Store.Pool(), &req, in, id)
+				h.answerHeld(r.Context(), w, &req, in, id)
 			}
 			return
 		}
@@ -348,7 +348,10 @@ func (h *Handlers) ingestNew(ctx context.Context, w http.ResponseWriter, req *in
 	switch err := tx.QueryRow(ctx, `SELECT item_id FROM com_nalet_katalog_playbackassets WHERE path = $1 LIMIT 1`, req.Path).
 		Scan(&held); {
 	case err == nil:
-		h.answerHeld(ctx, w, tx, req, in, held)
+		// The answer reads the pool: with the transaction open each of many at
+		// once would hold a connection and wait for another.
+		_ = tx.Rollback(ctx)
+		h.answerHeld(ctx, w, req, in, held)
 		return
 	case !errors.Is(err, pgx.ErrNoRows):
 		fail(err)
@@ -657,14 +660,15 @@ func (h *Handlers) discovered(ctx context.Context, made []madeItem) {
 }
 
 // answerHeld answers an ingest of a path the catalog holds already, the item
-// held, as it reads in q: itemId, created false, and nothing happens (a
-// re-ingest). A body that names its title by an identity is refused (409)
-// when that contradicts what the catalog holds of the path (contradiction):
-// the title is never relinked to it. The answer names the series of an
-// episode handed over by its series' identity (seriesId), and the episodes
-// its file covers besides it (covered) when the body says where its file
-// ends.
-func (h *Handlers) answerHeld(ctx context.Context, w http.ResponseWriter, q store.Querier, req *ingestRequest, in identities, held string) {
+// held: itemId, created false, and nothing happens (a re-ingest) but that a
+// file that was gone is back. It is called with no transaction open. A body
+// that names its title by an identity is refused (409) when that contradicts
+// what the catalog holds of the path (contradiction): the title is never
+// relinked to it. The answer names the series of an episode handed over by its
+// series' identity (seriesId), and the episodes its file covers besides it
+// (covered) when the body says where its file ends.
+func (h *Handlers) answerHeld(ctx context.Context, w http.ResponseWriter, req *ingestRequest, in identities, held string) {
+	q := h.d.Store.Pool()
 	// The title's file, put back where it was, is gone no more.
 	if err := h.d.Store.FileIsBack(ctx, held); err != nil {
 		log.Printf("ingest: that the file of item %s is back is not kept, the next scan does: %v", held, err)

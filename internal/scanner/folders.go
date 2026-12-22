@@ -118,8 +118,9 @@ func (s *Scanner) addedFolders(ctx context.Context, root string, v2 bool) (out [
 // reach keeps of the folders a scan walked whether each can be reached, and why
 // not: the default folder, at root ("": the scan does not walk it), and the
 // added folders of the library only, or of every one. It is what the console
-// says of a folder, and changes nothing a scan does.
-func (s *Scanner) reach(ctx context.Context, root, only string) {
+// says of a folder, and changes nothing a scan does: one res lists as passed over
+// can't be reached, and else one without a file, by the scan's own rule.
+func (s *Scanner) reach(ctx context.Context, root, only string, res *scanResult) {
 	added, err := library.AddedFolders(ctx, s.st.Pool(), s.cfg)
 	if err != nil {
 		return
@@ -131,15 +132,27 @@ func (s *Scanner) reach(ctx context.Context, root, only string) {
 		if only != "" && f.LibraryID != only {
 			continue
 		}
-		why := ""
+		name := f.Name()
+		if f.ID == store.DefaultFolder {
+			name = root
+		}
+		why, passed := "", res.away[name]
 		if f.Dir == "" {
 			why = fmt.Sprintf(folderNotMounted, f.Volume)
-		} else if entries, err := os.ReadDir(f.Dir); err != nil {
+		} else if _, err := os.ReadDir(f.Dir); err != nil {
 			why = folderGone
-		} else if len(entries) == 0 {
-			if known, err := s.st.KnowsFilesUnder(ctx, f.Dir); err == nil && known {
+		} else if !holdsFile(f.Dir) {
+			known := passed
+			if !known && res.xs != nil {
+				known, _ = s.knowsFilesIn(ctx, res.xs, f.Dir)
+			} else if !known {
+				known, _ = s.st.KnowsFilesUnder(ctx, f.Dir)
+			}
+			if known {
 				why = folderEmpty
 			}
+		} else if passed {
+			why = folderGone // it was, while the scan ran
 		}
 		if err := s.st.FolderReached(ctx, f.ID, why); err != nil {
 			logf("scanner: whether the folder %s could be reached is not kept: %v", f.Dir, err)

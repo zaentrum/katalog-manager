@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/zaentrum/katalog-manager/internal/extras"
+	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/model"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
@@ -144,13 +145,15 @@ type walkState struct {
 	// walked are the folders it walked to their end, and unread those inside
 	// them it could not read. inner are the libraries' folders inside those
 	// (askInner), and unmounted the paths of the library's folders on volumes that
-	// are not mounted.
+	// are not mounted; volumes are those of every library, whose extras a scan
+	// looks for too.
 	met       map[uint64]struct{}
 	files     int
 	walked    []walked
 	inner     []innerFolder
 	unread    []string
 	unmounted []string
+	volumes   []string
 }
 
 func newWalkState(on bool) *walkState {
@@ -412,8 +415,30 @@ func (s *Scanner) reconcileIn(ctx context.Context, xs *walkState, res *scanResul
 		s.reconcileExtras(ctx, dir, func() bool {
 			s.askInner(ctx, xs, res)
 			return w.there()
-		}, xs.inUnread)
+		}, func() func(string) error {
+			holds := asker()
+			return func(path string) error {
+				_, why := outOfReach(absOf(dir), besideItsTitle(path), xs.volumes, holds)
+				if why == nil && xs.inUnread(path) {
+					why = errors.New("its folder is away")
+				}
+				return why
+			}
+		})
 	}
+}
+
+// besideItsTitle is where the extra's file path is asked for: a folder of extras
+// (trailers) that is there without it was emptied, and is no place of a disk's,
+// so the folder around it is asked.
+func besideItsTitle(path string) string {
+	in := filepath.Dir(path)
+	if _, ok := folderKind(filepath.Base(in)); ok {
+		if fi, err := os.Lstat(in); err == nil && fi.IsDir() {
+			return filepath.Join(filepath.Dir(in), filepath.Base(path))
+		}
+	}
+	return path
 }
 
 // takeExtras takes the extra files a walk met in as their titles' extras,
@@ -511,10 +536,10 @@ func (s *Scanner) takeExtra(ctx context.Context, x extraFile, itemID string, sea
 
 // reconcileExtras marks the extras the scanner took in under root whose file
 // is gone: missing, and hidden. A file that cannot be told gone (an error
-// other than its absence, or a place away says is out of reach) is left as it is.
-// They are looked for twice, and there is asked after each look whether root is
-// there still: else none is marked.
-func (s *Scanner) reconcileExtras(ctx context.Context, root string, there func() bool, away func(path string) bool) {
+// other than its absence, or one that away says may be out of reach, and why) is
+// left as it is. They are looked for twice, away made for each look, and there
+// is asked after each whether root is there still: else none is marked.
+func (s *Scanner) reconcileExtras(ctx context.Context, root string, there func() bool, away func() func(path string) error) {
 	xs, err := s.st.ScannerExtras(ctx)
 	if err != nil {
 		if !errors.Is(err, store.ErrNoExtras) {
@@ -525,18 +550,24 @@ func (s *Scanner) reconcileExtras(ctx context.Context, root string, there func()
 	xs = slices.DeleteFunc(xs, func(x *model.Extra) bool { return !underScanRoot(root, *x.SourcePath) })
 	for range 2 {
 		xs = slices.DeleteFunc(xs, func(x *model.Extra) bool {
-			_, err := os.Stat(*x.SourcePath)
-			return !errors.Is(err, os.ErrNotExist)
+			_, err := os.Lstat(*x.SourcePath)
+			return !library.NotThere(err)
 		})
 		if len(xs) == 0 || !there() {
 			return
 		}
+		why := away()
+		xs = slices.DeleteFunc(xs, func(x *model.Extra) bool {
+			err := why(*x.SourcePath)
+			if err != nil {
+				logf("scanner: whether the file of extra %s, %s, is gone can't be told, and it is left as it is: %v", x.ID, *x.SourcePath, err)
+			}
+			return err != nil
+		})
 	}
-	var gone []string
-	for _, x := range xs {
-		if !away(*x.SourcePath) {
-			gone = append(gone, x.ID)
-		}
+	gone := make([]string, len(xs))
+	for i, x := range xs {
+		gone[i] = x.ID
 	}
 	sort.Strings(gone)
 	if n, err := s.st.MarkExtrasMissing(ctx, gone, deletedByScanner); err != nil {
