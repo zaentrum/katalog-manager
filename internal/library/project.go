@@ -33,15 +33,17 @@ import (
 // their folder. It runs with the setting library.layout=v2, every 15 seconds,
 // in one instance at a time.
 //
-// While the library's folder cannot be read, a pass does nothing. A title it
-// cannot project (no item.json, no place in the tree, a failure) does not end
-// it: the title is held back for projectorRetry and then tried again.
+// While the library cannot be told to be there (its folder cannot be read, or
+// holds neither movies/ nor series/ although titles are recorded in it), a pass
+// does nothing. A title or a person it cannot project (no item.json, no place
+// in the tree, a failure) does not end it: it is held back for projectorRetry
+// and then tried again.
 
 // ProjectorInterval is how often the projector looks for what changed.
 const ProjectorInterval = 15 * time.Second
 
-// projectorRetry is how long a title a pass could not project is held back
-// before a pass tries it again.
+// projectorRetry is how long a title or a person a pass could not project is
+// held back before a pass tries again.
 const projectorRetry = time.Minute
 
 // projectorBatch is how many items or people a pass reads at once.
@@ -65,18 +67,18 @@ type Projector struct {
 
 	mu     sync.Mutex
 	cursor time.Time           // the deletion log is read from here
-	held   map[string]heldBack // titles a pass could not project
+	held   map[string]heldBack // titles and people a pass could not project, by id
 	said   string
 }
 
-// heldBack is a title the projector could not project: left alone until
-// until, and why, as said once; empty when nothing was said.
+// heldBack is a title or a person the projector could not project: left alone
+// until until, and why, as said once; empty when nothing was said.
 type heldBack struct {
 	until time.Time
 	why   string
 }
 
-// Why a title is held back, as the projector says it once.
+// Why one is held back, as the projector says it once.
 const (
 	heldNoRecord = "no record"
 	heldFailed   = "failed"
@@ -88,8 +90,8 @@ func NewProjector(pool *pgxpool.Pool, cfg config.Config) *Projector {
 	return &Projector{pool: pool, cfg: cfg, now: time.Now, held: map[string]heldBack{}}
 }
 
-// hold leaves the title id alone for projectorRetry. msg, if any, is logged
-// when why is new for the title.
+// hold leaves the title or person id alone for projectorRetry. msg, if any, is
+// logged when why is new for it.
 func (p *Projector) hold(id, why, msg string) {
 	if msg != "" && p.held[id].why != why {
 		log.Print(msg)
@@ -97,7 +99,7 @@ func (p *Projector) hold(id, why, msg string) {
 	p.held[id] = heldBack{until: p.now().Add(projectorRetry), why: why}
 }
 
-// heldAt are the titles held back at the moment at.
+// heldAt are the titles and people held back at the moment at.
 func (p *Projector) heldAt(at time.Time) []string {
 	out := []string{}
 	for id, h := range p.held {
@@ -108,15 +110,34 @@ func (p *Projector) heldAt(at time.Time) []string {
 	return out
 }
 
-// libraryThere is nil while the library's folder is there to be read. A
-// disk that is away says nothing about what it holds.
-func libraryThere(paths Paths) error {
-	fi, err := os.Stat(paths.Root)
+// libraryThere is nil while the library is there to be read: its folder, and,
+// with titles recorded in it, movies/ or series/, which hold their records. A
+// disk that is away says nothing about what it holds, and neither does the
+// empty mount point it leaves. people/ alone does not make it the library: a
+// write into that mount point makes one.
+func (p *Projector) libraryThere(ctx context.Context) error {
+	root := PathsOf(p.cfg).Root
+	fi, err := os.Stat(root)
 	if err == nil && !fi.IsDir() {
-		err = fmt.Errorf("%s is no folder", paths.Root)
+		err = fmt.Errorf("%s is no folder", root)
 	}
 	if err != nil {
 		return fmt.Errorf("the library's folder cannot be read: %w", err)
+	}
+	for _, top := range []string{MoviesDir, SeriesDir} {
+		if _, err := os.Stat(filepath.Join(root, top)); err == nil {
+			return nil
+		}
+	}
+	// A new library holds nothing yet.
+	var recorded bool
+	if err := p.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM com_nalet_katalog_items
+		WHERE recordedat IS NOT NULL)`).Scan(&recorded); err != nil {
+		return err
+	}
+	if recorded {
+		return fmt.Errorf("%s holds neither %s/ nor %s/, and titles are recorded in the library: is its volume mounted?",
+			root, MoviesDir, SeriesDir)
 	}
 	return nil
 }
@@ -152,14 +173,14 @@ func (p *Projector) say(msg string) {
 
 // Pass projects what changed, once, under the projector's lock: another
 // instance projecting, this one does nothing. It answers how many items and
-// people it projected; with the legacy layout, none. A library whose folder
-// cannot be read fails the pass before anything is looked at or written.
+// people it projected; with the legacy layout, none. A library that is not
+// there fails the pass before anything is looked at or written.
 func (p *Projector) Pass(ctx context.Context) (items, people int, err error) {
 	set, err := ReadSettings(ctx, p.pool)
 	if err != nil || !set.V2() {
 		return 0, 0, err
 	}
-	if err := libraryThere(PathsOf(p.cfg)); err != nil {
+	if err := p.libraryThere(ctx); err != nil {
 		return 0, 0, err
 	}
 	conn, err := p.pool.Acquire(ctx)
@@ -187,7 +208,7 @@ func (p *Projector) Pass(ctx context.Context) (items, people int, err error) {
 
 // items projects the items whose projection is behind, a batch at a time,
 // each tried once: one it cannot project is held back, and the next batch
-// leaves it out. It ends early when the library's folder goes.
+// leaves it out. It ends early when the library goes.
 func (p *Projector) items(ctx context.Context) (int, error) {
 	done := 0
 	// What is held back now, or from here on, stays out of this pass.
@@ -219,7 +240,7 @@ func (p *Projector) items(ctx context.Context) (int, error) {
 			case ctx.Err() != nil:
 				return done, ctx.Err()
 			case err != nil:
-				if gone := libraryThere(PathsOf(p.cfg)); gone != nil {
+				if gone := p.libraryThere(ctx); gone != nil {
 					return done, gone
 				}
 				p.hold(id, heldFailed, fmt.Sprintf("library: the projector: the projection of item %s: %v; tried again every %s",
@@ -295,8 +316,8 @@ type rendered struct {
 
 // render makes the item id's projection as q reads the catalog, its asOf
 // and projectedBy as given: nil for an item whose folder holds no record,
-// said once. An item.json that cannot be looked at, or a library whose folder
-// is not there, is an error, not a missing record. It writes nothing.
+// said once. An item.json that cannot be looked at, or a library that is not
+// there, is an error, not a missing record. It writes nothing.
 func (p *Projector) render(ctx context.Context, q Querier, id, asOf, by string) (*rendered, error) {
 	paths := PathsOf(p.cfg)
 	pl, err := PlaceOf(ctx, q, id)
@@ -312,7 +333,7 @@ func (p *Projector) render(ctx context.Context, q Querier, id, asOf, by string) 
 		if !errors.Is(err, fs.ErrNotExist) {
 			return nil, err
 		}
-		if err := libraryThere(paths); err != nil {
+		if err := p.libraryThere(ctx); err != nil {
 			return nil, err
 		}
 		p.hold(id, heldNoRecord, fmt.Sprintf("library: item %s is recorded, and its folder %s holds no item.json: no projection of it is written until it does",
@@ -552,15 +573,19 @@ func writeImages(dir string, files []ImageFile) ([]string, error) {
 }
 
 // people projects the people a recorded item credits whose projection is
-// behind; a catalog without migration 030 keeps no person to project.
+// behind, a batch at a time, each tried once, as items does; the library is
+// looked at before each. A catalog without migration 030 keeps no person to
+// project.
 func (p *Projector) people(ctx context.Context) (int, error) {
 	done := 0
+	start := p.now()
 	for {
 		rows, err := p.pool.Query(ctx, `SELECT p.id FROM com_nalet_katalog_people p
 			WHERE (p.libraryprojectedat IS NULL OR p.modifiedat > p.libraryprojectedat)
 			  AND EXISTS (SELECT 1 FROM com_nalet_katalog_itempeople ip JOIN com_nalet_katalog_items i ON i.id = ip.item_id
 			              WHERE ip.person_id = p.id AND i.recordedat IS NOT NULL)
-			ORDER BY p.id LIMIT $1`, projectorBatch)
+			  AND NOT (p.id = ANY($2::text[]))
+			ORDER BY p.id LIMIT $1`, projectorBatch, p.heldAt(start))
 		if isUndefinedColumn(err) {
 			return done, nil
 		}
@@ -581,10 +606,26 @@ func (p *Projector) people(ctx context.Context) (int, error) {
 			return done, err
 		}
 		for _, id := range ids {
-			if err := p.ProjectPerson(ctx, id); err != nil {
-				return done, fmt.Errorf("the projection of person %s: %w", id, err)
+			if err := p.libraryThere(ctx); err != nil {
+				return done, err
 			}
-			done++
+			ok, err := p.ProjectPerson(ctx, id)
+			switch {
+			case ctx.Err() != nil:
+				return done, ctx.Err()
+			case err != nil:
+				if gone := p.libraryThere(ctx); gone != nil {
+					return done, gone
+				}
+				p.hold(id, heldFailed, fmt.Sprintf("library: the projector: the projection of person %s: %v; tried again every %s",
+					id, err, projectorRetry))
+			case ok:
+				delete(p.held, id)
+				done++
+			default:
+				// Nothing to write of them: not again at once.
+				p.hold(id, "", "")
+			}
 		}
 		if len(ids) < projectorBatch || ctx.Err() != nil {
 			return done, ctx.Err()
@@ -613,20 +654,22 @@ const personSnapshot = `SELECT json_build_object(
 	FROM (SELECT to_jsonb(x) AS r FROM com_nalet_katalog_people x WHERE x.id = $1) p`
 
 // ProjectPerson writes the person id's projection, person.json and the
-// portraits it lists, and the catalog notes the state it reflects.
-func (p *Projector) ProjectPerson(ctx context.Context, id string) error {
+// portraits it lists, and the catalog notes the state it reflects; false for a
+// person there is nothing to write of. A library that went while they were
+// written is an error, and nothing is noted: the write makes its folder again.
+func (p *Projector) ProjectPerson(ctx context.Context, id string) (bool, error) {
 	var rowJSON []byte
 	var modified *time.Time
 	err := p.pool.QueryRow(ctx, personSnapshot, id).Scan(&rowJSON, &modified)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	row, err := DecodeDoc(rowJSON)
 	if err != nil {
-		return err
+		return false, err
 	}
 	proj := PersonProjection{ProjectedBy: "katalog-manager", AsOf: Timestamp(p.now())}
 	if proj.Images, err = p.artwork(ctx, p.pool, `SELECT id, kind, encode(sha256(bytes), 'hex'), length(bytes),
@@ -635,22 +678,25 @@ func (p *Projector) ProjectPerson(ctx context.Context, id string) error {
 		FROM com_nalet_katalog_personartwork WHERE person_id = $1 AND bytes IS NOT NULL
 		ORDER BY isprimary DESC NULLS LAST, fetchedat DESC NULLS LAST, id`,
 		`SELECT bytes FROM com_nalet_katalog_personartwork WHERE id = $1`, id); err != nil && !isUndefinedTable(err) {
-		return err
+		return false, err
 	}
 	doc, files, err := PersonDoc(id, row, proj)
 	if err != nil || doc == nil {
-		return err
+		return false, err
 	}
 	dir := PathsOf(p.cfg).PersonDir(id)
 	if _, err := writeImages(dir, files); err != nil {
-		return err
+		return false, err
 	}
 	if err := WriteRecord(filepath.Join(dir, "person.json"), doc); err != nil {
-		return err
+		return false, err
+	}
+	if err := p.libraryThere(ctx); err != nil {
+		return false, err
 	}
 	_, err = p.pool.Exec(ctx, `UPDATE com_nalet_katalog_people SET libraryprojectedat = COALESCE($2::timestamptz, '-infinity')
 		WHERE id = $1`, id, modified)
-	return err
+	return err == nil, err
 }
 
 // deleted removes the folders of the people the catalog deleted (the
@@ -706,7 +752,7 @@ func (p *Projector) deleted(ctx context.Context) error {
 			unread = err
 			continue
 		default:
-			if err := libraryThere(paths); err != nil {
+			if err := p.libraryThere(ctx); err != nil {
 				return err
 			}
 		}

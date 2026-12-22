@@ -2920,8 +2920,11 @@ The library's settings are read on every use, as `extras.scan` is:
   makes the version its package builds, and packaging-complete takes the v2
   payload of a version or an extra (a refused one's folder goes to
   `.work/legacy/<day>/refused/`); the projector writes `metadata.json` and
-  `person.json` from the catalog. The layout does not change while a
-  title's or an extra's transcode waits for its packager (`LAYOUT_BUSY`).
+  `person.json` from the catalog, and nothing while the library is not there:
+  its folder cannot be read, or holds neither `movies/` nor `series/` although
+  titles are recorded in it (a volume that is not mounted leaves such a
+  folder). The layout does not change while a title's or an extra's transcode
+  waits for its packager (`LAYOUT_BUSY`).
 - `library.originals`: `keep` (default) or `delete-after-package`: the
   retire job's policy, which an admin's list of originals to retire leaves
   as it is (see
