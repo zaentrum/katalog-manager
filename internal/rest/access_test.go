@@ -108,6 +108,8 @@ var routes = []route{
 	{http.MethodGet, "/compliance.csv", "", "admin"},
 	{http.MethodGet, "/api/manage/scans/scan1/files.csv", "", "admin"},
 	{http.MethodGet, "/scans/scan1/files.csv", "", "admin"},
+	{http.MethodGet, "/api/manage/titles.csv", "", "admin"},
+	{http.MethodGet, "/titles.csv", "", "admin"},
 }
 
 // Every route answers whom it is for, and refuses everyone else before it
@@ -133,6 +135,10 @@ func TestEveryRouteIsForWhomItIsFor(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// The view the platform's chart makes of a title's steps, which the
+	// titles' CSV reads.
+	storetest.Exec(t, st, `CREATE VIEW katalogservice_itemoverallstatus AS SELECT id AS item_id,
+		'pending'::varchar AS overallstatus FROM com_nalet_katalog_items`)
 	storetest.AddItem(t, st, "m1", "movie", "A Film", "")
 	storetest.AddItem(t, st, "m2", "movie", "A Packaged Film", "")
 	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_itemversions (id, item_id, state, dir) VALUES ('v2', 'm2', 'complete', $1)`,

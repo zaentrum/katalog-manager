@@ -124,6 +124,15 @@ func TestTheServiceAsRunWiresIt(t *testing.T) {
 	if code, _ := call(http.MethodGet, "/api/manage/compliance.csv", service, ""); code != http.StatusForbidden {
 		t.Errorf("the report's CSV, for the service account: %d, want 403", code)
 	}
+	// The titles as CSV, admins' too, on both of its paths.
+	for _, path := range []string{"/api/manage/titles.csv", "/titles.csv"} {
+		if code, _ := call(http.MethodGet, path, service, ""); code != http.StatusForbidden {
+			t.Errorf("%s, for the service account: %d, want 403", path, code)
+		}
+		if code, _ := call(http.MethodGet, path, "", ""); code != http.StatusUnauthorized {
+			t.Errorf("%s, without a sign-in: %d, want 401", path, code)
+		}
+	}
 
 	storetest.Exec(t, st, `UPDATE com_nalet_katalog_compliance SET blocked = 'novideo' WHERE item_id = 'm1'`)
 	if code, b := call(http.MethodPost, "/api/library/reencode", service, `{"items": ["m1"]}`); code != http.StatusOK ||

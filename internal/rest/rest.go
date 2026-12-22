@@ -72,7 +72,8 @@ func New(d Deps) *Handlers { return &Handlers{d: d} }
 //     client forwards (chino-api's admin route), POST
 //     /api/items/{id}/takein, a title's take-in without a package, and GET
 //     /api/manage/compliance.csv (and /compliance.csv, beside /query), the
-//     compliance report's rows as CSV, and GET
+//     compliance report's rows as CSV, GET /api/manage/titles.csv (and
+//     /titles.csv), the titles as CSV, and GET
 //     /api/manage/scans/{id}/files.csv (and /scans/{id}/files.csv), the files
 //     a scan lists.
 //
@@ -198,6 +199,10 @@ func (h *Handlers) Register(r chi.Router) {
 	// its endpoint's base.
 	r.With(pol.Require(auth.Admin)).Get("/api/manage/compliance.csv", h.getComplianceCSV)
 	r.With(pol.Require(auth.Admin)).Get("/compliance.csv", h.getComplianceCSV)
+	// The titles as CSV, as GraphQL's titles picks and orders them, beside
+	// each endpoint the same way.
+	r.With(pol.Require(auth.Admin)).Get("/api/manage/titles.csv", h.getTitlesCSV)
+	r.With(pol.Require(auth.Admin)).Get("/titles.csv", h.getTitlesCSV)
 	// The files of a scan as CSV, for admins as GraphQL's scanFiles is.
 	r.With(pol.Require(auth.Admin)).Get("/api/manage/scans/{id}/files.csv", h.getScanFilesCSV)
 	r.With(pol.Require(auth.Admin)).Get("/scans/{id}/files.csv", h.getScanFilesCSV)
