@@ -23,13 +23,15 @@ import (
 )
 
 // Reencoder encodes a title again with the pipeline's current settings, as
-// reencodeItem does (retry.Service).
+// reencodeItem does, and has the analyzer read a title's new file, encoding it
+// after that when encode asks (retry.Service).
 type Reencoder interface {
 	ReencodeItem(ctx context.Context, id string) (graph.ReencodeResult, error)
+	AnalyzeReplaced(ctx context.Context, id string, encode bool) (res graph.ReencodeResult, said string, err error)
 }
 
-// WithReencoder has ReplaceSource encode a title again through r once the
-// title has its new file.
+// WithReencoder has ReplaceSource have a title's new file analysed, and
+// encode the title again, through r once the title has it.
 func (s *Service) WithReencoder(r Reencoder) *Service {
 	s.reencoder = r
 	return s
@@ -109,22 +111,27 @@ type source struct {
 // is SOURCE_BUSY; anything else refused is SOURCE_REFUSED, and nothing
 // changes. In one transaction the title's source asset row moves to the new
 // file, which it describes as a scan does a new one (newSource), and what
-// described the old file goes (forgetTheOldFile). Everything else of the
-// title stays as it is: the item and its external ids, credits, genres, tags,
-// artwork, extras, segments, chapters, package, subtitles and steps, and the
-// languages an admin set for its tracks; the item is modified (modifiedat,
-// modifiedby), as by any change of it. What is kept elsewhere by the item's
-// id (everyone's progress, what they rated) is so kept too.
+// described the old file goes (forgetTheOldFile). Unless the new file holds
+// what the old one did (holdsTheSame), so do the marks and chapters read of
+// the old one, and the analysis steps wait (forgetTheAnalysis): a mark set by
+// hand stays. Everything else of the title stays as it is: the item and its
+// external ids, credits, genres, tags, artwork, extras, package, subtitles and
+// its other steps, and the languages an admin set for its tracks; the item is
+// modified (modifiedat, modifiedby), as by any change of it. What is kept
+// elsewhere by the item's id (everyone's progress, what they rated) is so kept
+// too.
 //
 // The lock ingest and the scanner take on the path of a title's file is held
 // on the new file's path for all of it, its transaction and the moves of its
 // files: a scan or an ingest of it waits, then finds the title's.
 //
 // Then, the title having its new file, the old file is deleted when asked
-// (dropOldFile, the legacy layout), and the title is encoded again from the
-// new file when asked, as reencodeItem does: a title whose transcode or
-// package is running is left alone (busy), and without an event bus nothing
-// is encoded. Neither fails the call: the answer says what they did.
+// (dropOldFile, the legacy layout), the analyzer is told to read the new one,
+// and the title is encoded again from it when asked, after the analysis
+// (AnalyzeReplaced), as reencodeItem does: a title whose transcode or package
+// is running is left alone (busy), and without an event bus nothing is
+// analysed or encoded. The package the title has plays until a new one is
+// made. None of this fails the call: the answer says what they did.
 //
 // With the setting library.layout=v2 the new file lies under ARRIVALS_ROOT or
 // in .work/replace/, from where it is taken into the arrivals: a link of its
@@ -406,6 +413,12 @@ func (s *Service) replaceSource(ctx, asked context.Context, in graph.ReplaceSour
 			return res, graph.RefuseSource(codeSourceBusy, "%s cannot be read: %v", path, err)
 		}
 	}
+	// Whether the new file holds what the old one did is told while both are
+	// where they were.
+	same, err := s.holdsTheSame(ctx, tx, src, old, path, fsize, qh1)
+	if err != nil {
+		return res, err
+	}
 	// The file handed over gets its name in the arrivals now, under the
 	// path's lock; until the transaction is committed, it goes again on any
 	// failure.
@@ -463,6 +476,11 @@ func (s *Service) replaceSource(ctx, asked context.Context, in graph.ReplaceSour
 	if err := forgetTheOldFile(ctx, tx, src.itemID); err != nil {
 		return res, err
 	}
+	if !same {
+		if err := forgetTheAnalysis(ctx, tx, src.itemID); err != nil {
+			return res, err
+		}
+	}
 	if _, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_items SET modifiedat = now(), modifiedby = left($2, 255) WHERE id = $1`,
 		src.itemID, by); err != nil {
 		return res, err
@@ -496,10 +514,19 @@ func (s *Service) replaceSource(ctx, asked context.Context, in graph.ReplaceSour
 	// The files are where they go: the name is let go before the re-encode,
 	// which a scan or an ingest of it does not wait for.
 	unlock()
-	if in.Reencode {
-		res.Reencode = s.encodeAgain(ctx, src.itemID)
+	var read string
+	switch {
+	case same:
+		read = "the new file holds what the old one did: its marks and chapters stay"
+		if in.Reencode {
+			res.Reencode = s.encodeAgain(ctx, src.itemID)
+		}
+	default:
+		var analysis string
+		res.Reencode, analysis = s.readAgain(ctx, src.itemID, in.Reencode)
+		read = "the old file's marks and chapters are gone, but a mark set by hand stays as it is; " + analysis
 	}
-	res.Message = replacedMessage(res, said, sidecars)
+	res.Message = replacedMessage(res, said, sidecars, read)
 	return res, nil
 }
 
@@ -1293,10 +1320,32 @@ func (s *Service) encodeAgain(ctx context.Context, itemID string) *graph.Reencod
 	return &r
 }
 
+// readAgain has the analyzer read the title's new file, and the title encoded
+// after that when encode asks: what came of the encode (nil when not asked),
+// as encodeAgain answers it, and what became of the analysis.
+func (s *Service) readAgain(ctx context.Context, itemID string, encode bool) (*graph.ReencodeResult, string) {
+	if s.reencoder == nil {
+		var res *graph.ReencodeResult
+		if encode {
+			res = s.encodeAgain(ctx, itemID)
+		}
+		return res, "its analysis waits, unsent: nothing analyses a title again here"
+	}
+	r, said, err := s.reencoder.AnalyzeReplaced(ctx, itemID, encode)
+	if err != nil {
+		log.Printf("replace: the analysis and encode of item %s's new file: %v", itemID, err)
+		r.ItemID, r.Message = itemID, err.Error()
+	}
+	if !encode {
+		return nil, said
+	}
+	return &r, said
+}
+
 // replacedMessage says what a replace did: the title's files, what became of
-// the old one (said) and of the subtitle files named after it, and what
-// encoding it again did.
-func replacedMessage(res graph.ReplaceSourceResult, said string, sidecars []string) string {
+// the old one (said) and of the subtitle files named after it, what became of
+// what was read of the old one (read), and what encoding it again did.
+func replacedMessage(res graph.ReplaceSourceResult, said string, sidecars []string, read string) string {
 	parts := []string{fmt.Sprintf("the title's file is %s now, in place of %s", res.Path, res.OldPath), said}
 	if n := len(sidecars); n > 0 {
 		paired := 0
@@ -1316,6 +1365,7 @@ func replacedMessage(res graph.ReplaceSourceResult, said string, sidecars []stri
 				"and the packager no longer takes them, outside the new file's folder; the next scan pairs those named after the new one", n))
 		}
 	}
+	parts = append(parts, read)
 	switch r := res.Reencode; {
 	case r == nil:
 		parts = append(parts, "it is not encoded again: a package it has is the old file's until reencodeItem encodes the new one")

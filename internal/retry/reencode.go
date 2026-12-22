@@ -123,7 +123,7 @@ func (s *Service) reencodeItem(ctx context.Context, id string) (graph.ReencodeRe
 	var whys []string
 	var failed error
 	for _, t := range titles {
-		row, why, err := s.reset(ctx, t)
+		row, why, err := s.reset(ctx, t, reencodeSet)
 		if err != nil {
 			failed = fmt.Errorf("re-encode %s: %w", t, err)
 			break
@@ -252,10 +252,11 @@ type chainStep struct {
 
 // reset claims a title's transcode and package for a re-encode, in one
 // transaction: the steps it lacks are added (waiting, no run yet), its steps
-// are locked, and unless the title is busy both are reset (reencodeSet). It
-// returns the transcode's row, or why the title was left alone, in which
-// case nothing changed (the steps added go with the transaction).
-func (s *Service) reset(ctx context.Context, itemID string) (transcode, why string, err error) {
+// are locked, and unless the title is busy both are reset (set: reencodeSet,
+// or replacedSet). It returns the transcode's row, or why the title was left
+// alone, in which case nothing changed (the steps added go with the
+// transaction).
+func (s *Service) reset(ctx context.Context, itemID, set string) (transcode, why string, err error) {
 	tx, err := s.st.Pool().Begin(ctx)
 	if err != nil {
 		return "", "", err
@@ -294,7 +295,7 @@ func (s *Service) reset(ctx context.Context, itemID string) (transcode, why stri
 		return "", why, nil
 	}
 
-	rows, err = tx.Query(ctx, `UPDATE `+tbl+` s SET `+reencodeSet+`
+	rows, err = tx.Query(ctx, `UPDATE `+tbl+` s SET `+set+`
 		WHERE s.item_id = $1 AND s.step = ANY($2)
 		RETURNING s.id, s.step`, itemID, chain)
 	if err != nil {

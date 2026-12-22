@@ -385,8 +385,8 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store) (*service, er
 	// removes superseded versions and empties the trash after their grace.
 	retries := retry.New(st, cfg.RetryPolicy(), eventProducer, cfg.RetryInterval).WithExtras(extrasSvc).
 		WithLibrary(library.NewRetirer(st.Pool(), cfg, steps)).WithCompliance(check)
-	// A title given another file (replaceSource) is encoded again from it as
-	// reencodeItem encodes one.
+	// A title given another file (replaceSource) has it analysed, and is
+	// encoded again from it as reencodeItem encodes one.
 	actions.WithReencoder(retries)
 
 	// GraphQL.

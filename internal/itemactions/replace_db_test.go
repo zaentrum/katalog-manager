@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -37,6 +38,16 @@ func (f *fakeReencoder) ReencodeItem(_ context.Context, id string) (graph.Reenco
 	r := f.res
 	r.ItemID = id
 	return r, f.err
+}
+
+// AnalyzeReplaced records a title it is asked to encode after its analysis as
+// ReencodeItem does, and says the analyzer is told.
+func (f *fakeReencoder) AnalyzeReplaced(ctx context.Context, id string, encode bool) (graph.ReencodeResult, string, error) {
+	if !encode {
+		return graph.ReencodeResult{ItemID: id}, "the analyzer is told", nil
+	}
+	r, err := f.ReencodeItem(ctx, id)
+	return r, "the analyzer is told", err
 }
 
 func (f *fakeReencoder) take() []string {
@@ -131,8 +142,9 @@ var asOperator = auth.WithPrincipal(context.Background(), &auth.Principal{Subjec
 
 // keptOf is everything of the item a replace keeps: the item, but when and by
 // whom it was modified, and every row that hangs off it but its source asset
-// (sourceID), the tracks a package reported of its file and its diagnostics.
-func keptOf(t *testing.T, st *store.Store, item, sourceID string) string {
+// (sourceID), the tracks a package reported of its file and its diagnostics,
+// and the tables named in without.
+func keptOf(t *testing.T, st *store.Store, item, sourceID string, without ...string) string {
 	t.Helper()
 	var b strings.Builder
 	read := func(sql string, args ...any) {
@@ -147,6 +159,9 @@ func keptOf(t *testing.T, st *store.Store, item, sourceID string) string {
 		tagline, metadatalocked, createdat, createdby FROM com_nalet_katalog_items WHERE id = $1`, item)
 	for _, table := range []string{"itemgenres", "itempeople", "itemtags", "itemexternalids", "itemartwork", "itemartworkdata",
 		"subtitleassets", "mediasegments", "itemchapters", "itemtrailerlinks", "itemprocessingsteps", "itemtracklanguages", "itemextras"} {
+		if slices.Contains(without, table) {
+			continue
+		}
 		read(`SELECT * FROM com_nalet_katalog_`+table+` WHERE item_id = $1`, item)
 	}
 	read(`SELECT * FROM com_nalet_katalog_playbackassets WHERE item_id = $1 AND id <> $2`, item, sourceID)
@@ -189,14 +204,14 @@ func sourceRefusal(t *testing.T, err error) *graph.SourceRefused {
 // A film given its original by the path of its small copy keeps itself: the
 // same asset row has the new file, with its size and nothing of the old
 // file's description; the item, its credits, genres, artwork, extras, its
-// package and its subtitles, the languages an admin set, its steps: all as
-// they were; what described the old file (the tracks a package reported, the
-// diagnostics) is gone. The old file is deleted when asked, the subtitle file
+// package and its subtitles, the languages an admin set, the mark set by
+// hand, its steps: all as they were; what described the old file (the tracks
+// a package reported, the diagnostics, its chapters) is gone. The old file is deleted when asked, the subtitle file
 // named after it stays, said, and the film is encoded again. What is kept by
 // the item's id elsewhere (everyone's progress and ratings) is kept with it.
 func TestAFilmGivenItsOriginalKeepsItself(t *testing.T) {
 	f := newReplacing(t)
-	kept := keptOf(t, f.st, bunny, "a-bunny")
+	kept := keptOf(t, f.st, bunny, "a-bunny", "itemchapters")
 	sidecar := filepath.Join(f.cfg.NFSRoot, "BigBuckBunny_320x180.en.srt")
 
 	res, err := f.svc.ReplaceSource(asOperator, graph.ReplaceSourceRequest{ItemPath: f.old, Path: " " + f.cur + " ",
@@ -207,6 +222,7 @@ func TestAFilmGivenItsOriginalKeepsItself(t *testing.T) {
 	}
 	if want := "the title's file is " + f.cur + " now, in place of " + f.old + "; the old file is deleted; " +
 		"the subtitle files named after the old file (1) stay the title's as they are; the next scan pairs those named after the new one; " +
+		"the old file's marks and chapters are gone, but a mark set by hand stays as it is; the analyzer is told; " +
 		"encoding it again"; res.Message != want {
 		t.Errorf("the message:\n %s\nwant\n %s", res.Message, want)
 	}
@@ -216,8 +232,11 @@ func TestAFilmGivenItsOriginalKeepsItself(t *testing.T) {
 	if got, want := assetOf(t, f.st, "a-bunny"), bunny+" "+f.cur+" 5000 primary=true kind=primary holds="; got != want {
 		t.Errorf("the film's source asset:\n %s\nwant\n %s", got, want)
 	}
-	if after := keptOf(t, f.st, bunny, "a-bunny"); after != kept {
+	if after := keptOf(t, f.st, bunny, "a-bunny", "itemchapters"); after != kept {
 		t.Errorf("what the film keeps changed:\nbefore %s\nafter  %s", kept, after)
+	}
+	if n := chaptersOf(t, f.st, bunny); n != 0 {
+		t.Errorf("%d chapters of the old file stay", n)
 	}
 	for _, table := range []string{"com_nalet_katalog_itemtracks", "com_nalet_katalog_itemdiagnostics"} {
 		if n := storetest.Count(t, f.st, `SELECT count(*) FROM `+table+` WHERE item_id = $1`, bunny); n != 0 {
@@ -245,6 +264,7 @@ func TestAFilmGivenItsOriginalKeepsItself(t *testing.T) {
 	}
 	if want := "the title's file is " + better + " now, in place of " + sintel + "; the old file stays, under the media root: " +
 		"the next scan takes it in as a title of its own unless it is moved out of it or deleted; " +
+		"the old file's marks and chapters are gone, but a mark set by hand stays as it is; the analyzer is told; " +
 		"it is not encoded again: a package it has is the old file's until reencodeItem encodes the new one"; res.Message != want {
 		t.Errorf("the message:\n %s\nwant\n %s", res.Message, want)
 	}

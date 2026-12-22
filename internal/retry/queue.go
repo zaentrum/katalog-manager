@@ -632,7 +632,7 @@ func (s *Service) sendQueued(ctx context.Context, set library.Settings, p *Queue
 			p.Refused++
 			continue
 		}
-		tr, busy, err := s.reset(ctx, r.item)
+		tr, busy, err := s.reset(ctx, r.item, reencodeSet)
 		if err != nil {
 			failed = fmt.Errorf("re-encode %s: %w", r.item, err)
 			break

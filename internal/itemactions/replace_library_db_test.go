@@ -681,6 +681,11 @@ type lockProbe struct {
 	free  bool
 }
 
+func (p *lockProbe) AnalyzeReplaced(ctx context.Context, id string, _ bool) (graph.ReencodeResult, string, error) {
+	r, err := p.ReencodeItem(ctx, id)
+	return r, "the analyzer is told", err
+}
+
 func (p *lockProbe) ReencodeItem(ctx context.Context, id string) (graph.ReencodeResult, error) {
 	p.asked++
 	conn, err := p.pool.Pool().Acquire(ctx)

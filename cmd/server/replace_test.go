@@ -23,15 +23,15 @@ import (
 )
 
 // replacing wires an instance as main does: the real retries, sending
-// through pub, and the item actions that give a title another file,
-// encoding it again through those retries.
+// through pub, and the item actions that give a title another file, having
+// it analysed and encoded again through those retries.
 func replacing(pub retry.Publisher) wiring {
 	return wiring{
 		pipeline: func(st *store.Store) graph.Pipeline {
 			return retry.New(st, processing.DefaultPolicy(), pub, time.Minute)
 		},
 		sources: func(st *store.Store, cfg config.Config, pipe graph.Pipeline) graph.SourceReplacer {
-			return itemactions.New(st, cfg, processing.New(st.Pool()), nil).WithReencoder(pipe)
+			return itemactions.New(st, cfg, processing.New(st.Pool()), nil).WithReencoder(pipe.(itemactions.Reencoder))
 		},
 	}
 }
@@ -60,11 +60,12 @@ func jsonString(s string) string {
 // event, as the demo's seed Job asks it: by the path of its small copy, the
 // small copy deleted. A viewer is refused, and so is the service account,
 // which may not delete the file, before anything changes. For an admin the film keeps its id, its trailer
-// and the language an admin set for a track; the transcoder's trigger goes,
-// not as a retry; the record the workers read names the new file and the
-// language; and a scan then finds the new file the film's, and takes nothing
-// in. A film whose transcode runs is given its file all the same and left
-// alone, saying that run is the old file's.
+// and the language an admin set for a track; the analyzer is told to read the
+// new file, not as a retry, and the encode follows it; the record the workers
+// read names the new file and the language; and a scan then finds the new file
+// the film's, and takes nothing in. A film whose transcode runs is given its
+// file all the same and that run left alone, saying it is the old file's; the
+// analyzer is told of that film too.
 func TestReplaceSourceThroughTheService(t *testing.T) {
 	b := &markingBus{}
 	in := newInstanceWired(t, replacing(b))
@@ -119,14 +120,16 @@ func TestReplaceSourceThroughTheService(t *testing.T) {
 
 	want := `{"replaceSource":{"itemId":"bbb","oldPath":` + jsonString(old) + `,"path":` + jsonString(cur) +
 		`,"replaced":true,"oldFileDeleted":true,"oldSidecars":0,"reencode":{"reencoded":1,"busy":0,"notSent":0},"message":` +
-		jsonString("the title's file is "+cur+" now, in place of "+old+"; the old file is deleted; encoding it again: "+
-			"its transcode and package wait for their workers ("+events.TopicAnalyzed+" sent); "+
-			"the current package plays until the packager starts on the new one") + `}}`
+		jsonString("the title's file is "+cur+" now, in place of "+old+"; the old file is deleted; "+
+			"the old file's marks and chapters are gone, but a mark set by hand stays as it is; "+
+			"the analyzer is told to read the new file ("+events.TopicEnriched+" sent); "+
+			"encoding it again: the analyzer reads the new file first, its transcode and package follow; "+
+			"the current package plays until the new one is ready") + `}}`
 	if got := gql(doc); got != want {
 		t.Errorf("an admin's replace:\n %s\nwant\n %s", got, want)
 	}
-	if sent := b.take(); sent != events.TopicAnalyzed+" bbb transcode reencode reencode movie" {
-		t.Errorf("the replace sent %q, want the transcoder's trigger, not marked as a retry", sent)
+	if sent := b.take(); sent != events.TopicEnriched+" bbb analyze reencode reencode movie" {
+		t.Errorf("the replace sent %q, want the analyzer's trigger, not marked as a retry", sent)
 	}
 	if _, err := os.Stat(old); !os.IsNotExist(err) {
 		t.Errorf("the small copy is still there: %v", err)
@@ -150,8 +153,8 @@ func TestReplaceSourceThroughTheService(t *testing.T) {
 		!strings.HasSuffix(got, `; that run is the old file's: encode the title again (reencodeItem) once it is done"}}`) {
 		t.Errorf("a replace of a film being encoded: %s", got)
 	}
-	if sent := b.take(); sent != "" {
-		t.Errorf("a film being encoded was sent %s", sent)
+	if sent := b.take(); sent != events.TopicEnriched+" f2 analyze reencode reencode movie" {
+		t.Errorf("a film being encoded was sent %q, want the analyzer's trigger alone", sent)
 	}
 
 	job, err := scanner.New(st, in.cfg, processing.New(st.Pool()), nil).Trigger(context.Background(), "nfs")
@@ -195,9 +198,9 @@ func TestReplaceSourceWithoutAnEventBus(t *testing.T) {
 }
 
 // A seed Job hands a title a better file with the platform's service account,
-// as the demo's does: the title takes the new file and its encode is sent, and
-// the old file stays on disk, for the Job to delete — deleting one is an
-// admin's.
+// as the demo's does: the title takes the new file and the analyzer is told to
+// read it, the encode to follow, and the old file stays on disk, for the Job
+// to delete — deleting one is an admin's.
 func TestTheServiceAccountGivesATitleAnotherFileAndDeletesNone(t *testing.T) {
 	b := &markingBus{}
 	in := newInstanceWired(t, replacing(b))
@@ -218,8 +221,8 @@ func TestTheServiceAccountGivesATitleAnotherFileAndDeletesNone(t *testing.T) {
 	if _, err := os.Stat(old); err != nil {
 		t.Errorf("the old file went, which only an admin may have done: %v", err)
 	}
-	if sent := b.take(); sent != events.TopicAnalyzed+" sintel transcode reencode reencode movie" {
-		t.Errorf("the replace sent %q, want the transcoder's trigger", sent)
+	if sent := b.take(); sent != events.TopicEnriched+" sintel analyze reencode reencode movie" {
+		t.Errorf("the replace sent %q, want the analyzer's trigger", sent)
 	}
 }
 
@@ -231,8 +234,9 @@ func TestTheServiceAccountGivesATitleAnotherFileAndDeletesNone(t *testing.T) {
 // changes: the title keeps its old file, the new one waits in .work/replace,
 // nothing is sent. Once the transcode is done the title takes the new file
 // into the arrivals, the old file stays where it lies, superseded by the new
-// one, and the title's encode is sent; a scan then takes nothing in, the old
-// file no title of its own — even one recorded without its quick hash.
+// one, and the analyzer is told to read the new one, the encode to follow; a
+// scan then takes nothing in, the old file no title of its own — even one
+// recorded without its quick hash.
 func TestAnAddonReplacesAHeldTitlesFileWhileItIsIdle(t *testing.T) {
 	b := &markingBus{}
 	in := newInstanceWired(t, replacing(b))
@@ -309,8 +313,8 @@ func TestAnAddonReplacesAHeldTitlesFileWhileItIsIdle(t *testing.T) {
 	if !strings.HasPrefix(string(a.Data), want) {
 		t.Errorf("the replace once the title is idle:\n %s\nwant\n %s…", a.Data, want)
 	}
-	if sent := b.take(); sent != events.TopicAnalyzed+" film transcode reencode reencode movie" {
-		t.Errorf("the replace sent %q, want the transcoder's trigger", sent)
+	if sent := b.take(); sent != events.TopicEnriched+" film analyze reencode reencode movie" {
+		t.Errorf("the replace sent %q, want the analyzer's trigger", sent)
 	}
 	if _, err := os.Stat(handed); !os.IsNotExist(err) {
 		t.Errorf("%s is still there: %v", handed, err)
