@@ -75,6 +75,37 @@ func TestLC5AFolderOutOfReachRefusesTheRemoval(t *testing.T) {
 	}
 }
 
+// A volume that is not mounted has no folder here to look in. A title whose file
+// may lie in a library's folder on it is not removed with its files, and
+// nothing of it goes, also not by an extra's file; without the files it goes. A
+// file that lies elsewhere stays and is noted, as ever.
+func TestLC5AVolumeThatIsNotMountedRefusesTheRemoval(t *testing.T) {
+	r, volume := archived(t)
+	r.svc.cfg.LibraryVolumes = nil
+	if p, err := r.svc.PreviewRemoval(context.Background(), series); err != nil || p.Refused == nil || !strings.Contains(*p.Refused, "archive:/shows") {
+		t.Errorf("the preview: %+v, %v", p, err)
+	}
+	_, err := r.svc.RemoveItem(context.Background(), series, true, false, "")
+	refusal(t, err, "FOLDER_NOT_THERE", "nothing was removed", "archive:/shows")
+	if !r.has(t, rmDirect) || !r.has(t, series) || !there(r.original[rmDirect]) {
+		t.Error("the refused removal took a title or its file")
+	}
+	r.place(t, rmDirect, filepath.Join(volume, "other", "1.mkv"))
+	if res, err := r.svc.RemoveItem(context.Background(), rmDirect, true, false, ""); err != nil || !res.Deleted || !there(r.original[rmDirect]) ||
+		!strings.Contains(strings.Join(res.Errors, "\n"), "lies in no library's folder: it stays") {
+		t.Errorf("a title whose file lies elsewhere: %+v, %v", res, err)
+	}
+	extra := filepath.Join(volume, "shows", "A Series", "extras", "One.mkv")
+	storetest.Exec(t, r.st, `INSERT INTO com_nalet_katalog_itemextras (id, item_id, kind, title, registeredby, sourcepath)
+		VALUES ('x-far', $1, 'trailer', 'One', 'api', $2)`, series, extra)
+	storetest.Exec(t, r.st, `UPDATE com_nalet_katalog_playbackassets SET path = '/elsewhere/' || id WHERE item_id = $1`, rmSeasonal)
+	_, err = r.svc.RemoveItem(context.Background(), series, true, false, "")
+	refusal(t, err, "FOLDER_NOT_THERE", "archive:/shows")
+	if res, err := r.svc.RemoveItem(context.Background(), series, false, false, ""); err != nil || !res.Deleted {
+		t.Errorf("without the files: %+v, %v", res, err)
+	}
+}
+
 // The titles of a folder taken out of its library stay the catalog's, and their
 // files are nobody's to delete: a removal keeps them, and says so.
 func TestLC5AFileInNoLibrarysFolderStays(t *testing.T) {
@@ -124,6 +155,17 @@ func TestLC5AFileInALibrarysFolderIsATitlesFile(t *testing.T) {
 	res, err = f.svc.ReplaceSource(asOperator, graph.ReplaceSourceRequest{ItemID: bunny, Path: f.cur})
 	if err != nil || !there(second) || !strings.Contains(res.Message, "the old file stays, in a library's folder: the next scan takes it in") {
 		t.Errorf("the old file not asked to go: %+v, %v", res, err)
+	}
+}
+
+// A library's folder named as a folder of extras holds titles' files.
+func TestLC5AFileInALibrarysFolderNamedAsExtras(t *testing.T) {
+	f, volume := replacingInFolders(t)
+	storetest.Exec(t, f.st, `UPDATE com_nalet_katalog_libraryfolders SET path = '/Trailers' WHERE id = 'f-archive'`)
+	path := filepath.Join(volume, "Trailers", "1.mkv")
+	librarytest.Write(t, path, []byte("a film"))
+	if _, err := f.svc.ReplaceSource(asOperator, graph.ReplaceSourceRequest{ItemID: bunny, Path: path}); err != nil {
+		t.Error(err)
 	}
 }
 

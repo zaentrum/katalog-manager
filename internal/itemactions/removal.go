@@ -74,6 +74,7 @@ type removal struct {
 	// added are the libraries' added folders, which it never prunes, and
 	// folders those the catalog's files lie in.
 	added      []string
+	unmounted  []library.Folder // the libraries' folders on volumes that are not mounted
 	folders    []*mount
 	identities map[string]store.Identity
 	res        graph.RemoveResult
@@ -212,14 +213,15 @@ func (s *Service) mountsOf(v2 bool, added []string) []*mount {
 
 // away is the first folder that is not there of those in which the catalog
 // has a file that f deletes, "" when they all are: its disk is not mounted, it
-// seems, and a file not found in it is not gone.
+// seems, and a file not found in it is not gone. One of a library on a volume
+// that is not mounted here is named as the catalog names it (archive:/films).
 func (r *removal) away(f *footprint) string {
 	for _, m := range r.folders {
 		if slices.ContainsFunc(f.named, func(path string) bool { return underRoot(m.path, path) }) && !m.there() {
 			return m.path
 		}
 	}
-	return ""
+	return f.unmounted
 }
 
 // note says why what lies at path was kept.
@@ -375,10 +377,11 @@ func (s *Service) newRemoval(ctx context.Context, id string, deleteFiles, delete
 	if err != nil {
 		return nil, nil, fmt.Errorf("the library's settings could not be read, and nothing is removed: %w", err)
 	}
-	added, err := s.addedFolders(ctx, s.st.Pool())
+	folders, err := s.librariesFolders(ctx, s.st.Pool())
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w; nothing is removed", err)
 	}
+	added := library.FolderDirs(folders)
 	conn, err := s.st.Pool().Acquire(ctx)
 	if err != nil {
 		return nil, nil, err
@@ -396,7 +399,8 @@ func (s *Service) newRemoval(ctx context.Context, id string, deleteFiles, delete
 	}
 	r := &removal{s: s, conn: conn, v2: set.V2(), deleteFiles: deleteFiles, deletePackages: deletePackages,
 		alone: alone, identities: map[string]store.Identity{}, same: map[string][]string{}, added: added, back: map[string]bool{},
-		keeps: map[string]string{}, folders: s.mountsOf(set.V2(), added)}
+		keeps: map[string]string{}, folders: s.mountsOf(set.V2(), added),
+		unmounted: slices.DeleteFunc(folders, func(f library.Folder) bool { return f.Dir != "" })}
 	if err = r.aloneIn(ctx, id); err == nil {
 		r.fileTables, err = fileTablesOf(ctx, conn)
 	}

@@ -87,6 +87,9 @@ type footprint struct {
 	begun, went bool
 	// named are the paths the catalog has of what is deleted.
 	named []string
+	// unmounted is a folder of a library, on a volume that is not mounted, that
+	// a file of it may lie in, "" for none (unmountedOf).
+	unmounted string
 	// notes are what is not deleted though a row names it, each said while
 	// it is there.
 	notes []note
@@ -145,7 +148,7 @@ func (r *removal) footprint(ctx context.Context, tx pgx.Tx, it removedItem, back
 		}
 	}
 	if r.deleteFiles {
-		if err := r.s.mediaOf(ctx, tx, f, extras, r.v2, r.added); err != nil {
+		if err := r.s.mediaOf(ctx, tx, f, extras, r.v2, r.added, r.unmounted); err != nil {
 			return nil, err
 		}
 	}
@@ -389,10 +392,13 @@ func (s *Service) mediaRoots(added []string) []string {
 }
 
 // mediaOf reads the files of the item of f a removal with deleteFiles
-// deletes; added are the added folders of the libraries. With the legacy
-// layout a title's file that lies in none of them, as one of a folder taken
-// out of its library or on a volume that is not mounted, stays, and is noted.
-func (s *Service) mediaOf(ctx context.Context, tx pgx.Tx, f *footprint, extras []*model.Extra, v2 bool, added []string) error {
+// deletes; added are the added folders of the libraries, and unmounted those
+// on a volume that is not mounted among them. With the legacy layout a title's
+// file that lies in none of them, as one of a folder taken out of its library,
+// stays, and is noted; one that may lie in one of unmounted refuses the
+// removal (away).
+func (s *Service) mediaOf(ctx context.Context, tx pgx.Tx, f *footprint, extras []*model.Extra, v2 bool, added []string,
+	unmounted []library.Folder) error {
 	roots := map[string]string{} // of each file
 	if v2 {
 		arrivals, err := s.presentArrivals(ctx, tx, f.id, extras, roots)
@@ -462,7 +468,12 @@ func (s *Service) mediaOf(ctx context.Context, tx pgx.Tx, f *footprint, extras [
 				return err
 			}
 		}
-		if roots[p.path] == "" && p.own && !underRoot(s.cfg.PackagesRoot, p.path) {
+		if roots[p.path] != "" || underRoot(s.cfg.PackagesRoot, p.path) {
+			continue
+		}
+		if name := unmountedOf(unmounted, p.path); name != "" {
+			f.unmounted = name
+		} else if p.own {
 			f.notes = append(f.notes, note{p.path, fmt.Sprintf("media: %s lies in no library's folder: it stays", p.path)})
 		}
 	}
@@ -473,6 +484,11 @@ func (s *Service) mediaOf(ctx context.Context, tx pgx.Tx, f *footprint, extras [
 		for _, root := range append(slices.Clone(media), s.cfg.Roots(false).Extras) {
 			if err := add(root, *x.SourcePath); err != nil {
 				return err
+			}
+		}
+		if from := *x.SourcePath; roots[from] == "" && !underRoot(s.cfg.PackagesRoot, from) {
+			if name := unmountedOf(unmounted, *x.SourcePath); name != "" {
+				f.unmounted = name
 			}
 		}
 	}
@@ -1455,11 +1471,31 @@ func underRoot(root, path string) bool {
 // on the volumes that are mounted, read by q: who holds a connection asks on
 // it, as others may hold the pool's rest, waiting for a lock of the asker's.
 func (s *Service) addedFolders(ctx context.Context, q store.Querier) ([]string, error) {
+	added, err := s.librariesFolders(ctx, q)
+	return library.FolderDirs(added), err
+}
+
+// librariesFolders is addedFolders with those on a volume that is not mounted
+// too.
+func (s *Service) librariesFolders(ctx context.Context, q store.Querier) ([]library.Folder, error) {
 	added, err := library.AddedFolders(ctx, q, s.cfg)
 	if err != nil {
 		return nil, fmt.Errorf("the libraries' folders could not be read: %w", err)
 	}
-	return library.FolderDirs(added), nil
+	return added, nil
+}
+
+// unmountedOf is the name of the folder of a library, of those on a volume that
+// is not mounted here, that a file at path may lie in, "" for none. Where the
+// volume was mounted nothing says; the folder's own path on it is in the
+// file's.
+func unmountedOf(added []library.Folder, path string) string {
+	for _, f := range added {
+		if inside := strings.TrimSuffix(filepath.Join("/", f.Path), "/") + "/"; f.Dir == "" && strings.Contains(path, inside) {
+			return f.Name()
+		}
+	}
+	return ""
 }
 
 // pruneAbove removes the folders the deletion of at left empty, up to its
