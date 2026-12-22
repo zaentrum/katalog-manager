@@ -330,6 +330,7 @@ func heldAs(itemID, why string) *refusal {
 // library has the v2 layout.
 func (h *Handlers) ingestNew(ctx context.Context, w http.ResponseWriter, req *ingestRequest, in identities, fix *fixity, v2 bool) {
 	fail := func(err error) { writeError(w, http.StatusInternalServerError, "ingest failed: "+err.Error()) }
+	was, _ := os.Stat(req.Path)
 	tx, err := h.d.Store.Pool().Begin(ctx)
 	if err != nil {
 		fail(err)
@@ -362,6 +363,9 @@ func (h *Handlers) ingestNew(ctx context.Context, w http.ResponseWriter, req *in
 	if err == nil && ref == nil {
 		t, ref, err = h.writeNew(ctx, tx, req, in, fix, folder)
 	}
+	if err == nil && ref == nil && (was != nil || fix != nil) {
+		ref = stillThere(req.Path, was)
+	}
 	switch {
 	case err != nil:
 		fail(err)
@@ -393,6 +397,22 @@ func (h *Handlers) ingestNew(ctx context.Context, w http.ResponseWriter, req *in
 		answer["covered"] = t.covered
 	}
 	writeJSON(w, http.StatusOK, answer)
+}
+
+// stillThere refuses (409) a title whose file is not at path any more, or is
+// another than it was. Asked once the title's row is written: a deletion lets no
+// one write one while it takes a file, so the row may have waited for it, and one
+// that comes later finds the row.
+func stillThere(path string, was os.FileInfo) *refusal {
+	now, err := os.Stat(path)
+	if err == nil && was != nil && os.SameFile(was, now) {
+		return nil
+	}
+	why := path + " is another file than it was when it was read: take it in again"
+	if err != nil {
+		why = "the file went while it was taken in, and no title is made of it: " + err.Error()
+	}
+	return &refusal{status: http.StatusConflict, body: map[string]any{"error": why}}
 }
 
 // writeNew writes the title of the body in tx: the series of an episode handed
