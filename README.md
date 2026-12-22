@@ -1378,7 +1378,9 @@ default stands.
   key last either way and a tie by the title's id: `first` (100, at most
   500) after the cursor `after` (the last page's `nextCursor`, of the same
   sort and direction; one of another is refused). Each row has its findings
-  (`{rule, text, measured, limit, detail}`), sizes, its place in the
+  (`{rule, text, measured, limit, detail}`), their rules by the names the
+  view rules gives them, each once and in its order (`ruleTags`, "bit rate >
+  cap"), which `zae catalog rules` prints as its column rules, sizes, its place in the
   re-encode queue (`queued`, `sent`, `done` or `failed`, why in words,
   `queueReason`, "It is waiting in the queue." of a title queued and not
   yet sent that nothing else holds, and that reason's technical part,

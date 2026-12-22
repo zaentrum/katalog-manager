@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -546,6 +548,39 @@ func (r *complianceRowResolver) Findings() []*complianceFindingResolver {
 	out := make([]*complianceFindingResolver, 0, len(r.m.Findings))
 	for i := range r.m.Findings {
 		out = append(out, &complianceFindingResolver{m: r.m.Findings[i]})
+	}
+	return out
+}
+
+// ruleTags are the rules as the view rules names them, in the order it lists
+// them.
+var ruleTags = []struct{ rule, tag string }{
+	{"NOT_PACKAGED", "not packaged"},
+	{"PACKAGING_FAILED", "packaging failed"},
+	{"OVER_BITRATE_CAP", "bit rate > cap"},
+	{"OVER_SIZE_CAP", "size > cap"},
+	{"VIDEO_NOT_HEVC", "not HEVC"},
+	{"NO_SURROUND", "no surround"},
+	{"IMAGE_SUBTITLES_MISSING", "image subs missing"},
+}
+
+// RuleTags are the rules the title breaks by those names, each once; a rule
+// without one reads as its own name, after the others. A list of texts, so
+// that a table can print it in a cell, as findings it can't.
+func (r *complianceRowResolver) RuleTags() []string {
+	broken := map[string]bool{}
+	for _, f := range r.m.Findings {
+		broken[f.Rule] = true
+	}
+	out := make([]string, 0, len(broken))
+	for _, t := range ruleTags {
+		if broken[t.rule] {
+			out = append(out, t.tag)
+			delete(broken, t.rule)
+		}
+	}
+	for _, rule := range slices.Sorted(maps.Keys(broken)) {
+		out = append(out, strings.ToLower(strings.ReplaceAll(rule, "_", " ")))
 	}
 	return out
 }
