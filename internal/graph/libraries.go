@@ -108,6 +108,8 @@ func busyError(err error) error {
 type libraryOpResolver struct {
 	m *store.Library
 	r *Resolver
+	// times is shared by the libraries of one answer; nil: read for this one.
+	times *scanTimes
 }
 
 func (l *libraryOpResolver) ID() graphql.ID      { return gid(l.m.ID) }
@@ -352,9 +354,9 @@ func (r *Resolver) Libraries(ctx context.Context) ([]*libraryOpResolver, error) 
 	if err != nil {
 		return nil, err
 	}
-	out := make([]*libraryOpResolver, 0, len(all))
+	out, times := make([]*libraryOpResolver, 0, len(all)), &scanTimes{}
 	for _, l := range all {
-		out = append(out, &libraryOpResolver{m: l, r: r})
+		out = append(out, &libraryOpResolver{m: l, r: r, times: times})
 	}
 	return out, nil
 }

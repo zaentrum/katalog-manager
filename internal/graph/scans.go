@@ -6,11 +6,13 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	graphql "github.com/graph-gophers/graphql-go"
 
 	"github.com/zaentrum/katalog-manager/internal/auth"
+	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/model"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
@@ -120,6 +122,55 @@ func (l *libraryOpResolver) RunningScan(ctx context.Context) (*scanJobResolver, 
 
 func (l *libraryOpResolver) LastScan(ctx context.Context) (*scanJobResolver, error) {
 	return l.scan(ctx, false)
+}
+
+// scanTimes are the times of every library's scans and the nightly hour, read
+// once for the libraries of an answer.
+type scanTimes struct {
+	once  sync.Once
+	night library.Nightly
+	of    store.ScanTimes
+	err   error
+}
+
+func (t *scanTimes) read(ctx context.Context, st *store.Store) error {
+	t.once.Do(func() {
+		var ready bool
+		if ready, t.err = st.LibraryScansReady(ctx); t.err != nil || !ready {
+			return
+		}
+		if t.night, _, t.err = library.ReadNightly(ctx, st.Pool()); t.err == nil {
+			t.of, t.err = st.ScanTimes(ctx, nil)
+		}
+	})
+	return t.err
+}
+
+// NextScan is when the catalog scans the library next by itself; null when it
+// does not.
+func (l *libraryOpResolver) NextScan(ctx context.Context) (*graphql.Time, error) {
+	t := l.times
+	if t == nil {
+		t = &scanTimes{}
+	}
+	if err := t.read(ctx, l.r.store); err != nil {
+		return nil, err
+	}
+	now := t.of.Now.In(time.Local)
+	for _, x := range t.of.Of {
+		if x.Library != l.m.ID {
+			continue
+		}
+		at, _, ok := library.NextScan(x, now, t.night)
+		if !ok {
+			return nil, nil
+		}
+		if at.Before(now) {
+			at = now
+		}
+		return gtimeUTC(&at), nil
+	}
+	return nil, nil
 }
 
 // MissingSince is since when the file is gone.

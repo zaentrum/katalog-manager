@@ -2378,8 +2378,9 @@ enum LibraryKind {
   SHOWS
 }
 
-# When a library is scanned: as its files change, on a schedule, or only when
-# someone starts a scan.
+# When a library is scanned: as its files change (every night at the setting
+# scan.nightly for now), on a schedule, scanInterval after its last full scan
+# ended, or only when someone starts a scan.
 enum ScanMode {
   WATCH
   SCHEDULE
@@ -2431,6 +2432,11 @@ type Library {
   # the scan of it that runs, and the one that ended last
   runningScan: ScanJob
   lastScan: ScanJob
+  # when the catalog scans it next by itself: with SCHEDULE scanInterval after
+  # its last full scan ended, null while one runs; with WATCH at the setting
+  # scan.nightly; null with MANUAL and for a library without a folder. Now for
+  # one that is due and waits for the scan of another library
+  nextScan: Time
   # the names of its folders
   folderNames: [String!]!
   # its folder of this id, else of this name; null for none
