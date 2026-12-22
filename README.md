@@ -3881,7 +3881,10 @@ never walks). With the library's v2 layout the roots are the library's:
 `<LIBRARY_ROOT>/.work`), `ARRIVALS_ROOT` (default `<WORK_ROOT>/incoming`, the
 scan root) and `EXTRAS_ROOT` (default `<WORK_ROOT>/extras`). A root the
 environment sets wins in either layout, and the layout is read where a root
-is used, so switching it needs no restart. The extras' topics are `<KAFKA_TOPIC_PREFIX>catalog.extra.queued`,
+is used, so switching it needs no restart. `LIBRARY_VOLUMES` names the
+further volumes the libraries' folders may lie on, each with the folder it is
+mounted at (`archive=/var/lib/katalog-volumes/archive,films=/var/lib/katalog-volumes/films`;
+none when unset); the volume `media` is the share. The extras' topics are `<KAFKA_TOPIC_PREFIX>catalog.extra.queued`,
 `.transcoded` and `.packaged`; where the broker creates no topic by itself
 they must be provisioned.
 The enricher reads `<KAFKA_TOPIC_PREFIX>catalog.item.discovered` in the

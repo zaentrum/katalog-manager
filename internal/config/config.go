@@ -64,6 +64,9 @@ type Config struct {
 	// Share is the export's mount, under which the roots the environment
 	// does not set lie.
 	Share string // /var/lib/katalog
+	// LibraryVolumes are the further volumes the libraries' folders may lie
+	// on, each name with the folder it is mounted at (volumes.go).
+	LibraryVolumes map[string]string // LIBRARY_VOLUMES
 
 	// TMDB
 	TMDBAPIKey   string // TMDB_API_KEY (blank -> enrichment disabled)
@@ -394,15 +397,20 @@ func (c Config) Policy() auth.Policy {
 
 // Load reads configuration from the process environment. A value that cannot
 // mean anything sensible fails it: KATALOG_CREDIT_ROLES naming something that
-// is not a role TMDB's credits give, KATALOG_ROLES_CLAIM no claim path, or a
-// retry setting (KATALOG_RETRY_*, KATALOG_STEP_TIMEOUTS) that is no number or
-// duration it can take.
+// is not a role TMDB's credits give, KATALOG_ROLES_CLAIM no claim path,
+// LIBRARY_VOLUMES no volumes and where they are mounted, or a retry setting
+// (KATALOG_RETRY_*, KATALOG_STEP_TIMEOUTS) that is no number or duration it
+// can take.
 func Load() (Config, error) {
 	roles, err := creditRoles(env("KATALOG_CREDIT_ROLES"))
 	if err != nil {
 		return Config{}, err
 	}
 	claim, err := rolesClaim(env("KATALOG_ROLES_CLAIM"))
+	if err != nil {
+		return Config{}, err
+	}
+	volumes, err := libraryVolumes(env("LIBRARY_VOLUMES"))
 	if err != nil {
 		return Config{}, err
 	}
@@ -432,6 +440,8 @@ func Load() (Config, error) {
 		ArrivalsRoot: cleanRoot(env("ARRIVALS_ROOT")),
 		ExtrasRoot:   cleanRoot(env("EXTRAS_ROOT")),
 		Share:        "/var/lib/katalog",
+
+		LibraryVolumes: volumes,
 
 		TMDBAPIKey:          envDefault(DefaultTMDBToken, "TMDB_API_KEY"),
 		TMDBLanguage:        envDefault("en-US", "TMDB_LANGUAGE"),

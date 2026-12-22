@@ -116,14 +116,14 @@ func (r *Resolver) defaultFolder(ctx context.Context) (volume *string, path, dir
 }
 
 // place is where the folder lies: its volume and path, and its directory, ""
-// for one of a volume the service does not know.
+// for one of a volume that is not mounted.
 func (f *libraryFolderResolver) place(ctx context.Context) (volume *string, path, dir string, err error) {
 	if f.f.Default {
 		return f.l.r.defaultFolder(ctx)
 	}
 	volume, path = f.f.Volume, strDeref(f.f.Path)
-	if share := f.l.r.cfg.Share; share != "" && volume != nil && *volume == store.MediaVolume {
-		dir = filepath.Join(share, path)
+	if volume != nil {
+		dir = f.l.r.cfg.VolumeFolder(*volume, path)
 	}
 	return volume, path, dir, nil
 }

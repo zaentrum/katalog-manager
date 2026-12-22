@@ -130,6 +130,30 @@ func TestLC3AFolderCountsItsOwnTitles(t *testing.T) {
 	}
 }
 
+// A folder on a further volume counts the titles whose file lies where that
+// volume is mounted, and none on a volume that is not mounted.
+func TestLC4AFolderOnAFurtherVolumeCountsItsTitles(t *testing.T) {
+	st := storetest.Open(t)
+	cfg := testConfig
+	cfg.Share, cfg.NFSRoot = "/share", "/share/media"
+	cfg.LibraryVolumes = map[string]string{"archive": "/volumes/archive"}
+	schema := MustSchema(NewResolver(st, cfg, Services{}))
+	storetest.AddItem(t, st, "m1", "movie", "A Film", "")
+	storetest.AddItem(t, st, "m2", "movie", "Another Film", "")
+	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_playbackassets (id, item_id, path, sizebytes, isprimary, kind) VALUES
+		('a-m1', 'm1', '/volumes/archive/films/A Film (2001).mkv', 1, true, 'primary'),
+		('a-m2', 'm2', '/volumes/archive-2/films/Another Film (2002).mkv', 1, true, 'primary')`)
+	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_libraryfolders (id, library_id, volume, path)
+		VALUES ('f', 'movies', 'archive', '/films'), ('g', 'movies', 'gone', '/films')`)
+	resp := schema.Exec(as(admin), `{ library(id: "movies") { folders { name volume path titles } } }`, "", nil)
+	want := `{"library":{"folders":[{"name":"media:/media","volume":"media","path":"/media","titles":0},` +
+		`{"name":"archive:/films","volume":"archive","path":"/films","titles":1},` +
+		`{"name":"gone:/films","volume":"gone","path":"/films","titles":0}]}}`
+	if len(resp.Errors) > 0 || string(resp.Data) != want {
+		t.Errorf("got  %s %v\nwant %s", resp.Data, resp.Errors, want)
+	}
+}
+
 // On a catalog older than migration 061 there is no library, and none is made.
 func TestLC3ACatalogWithoutLibraries(t *testing.T) {
 	st := storetest.OpenBeforeLibraries(t)
