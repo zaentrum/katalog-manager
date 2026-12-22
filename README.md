@@ -98,7 +98,8 @@ The surface is split deliberately:
     retried, in the same transaction and before the rest are skipped, but for
     one set waiting again meanwhile, which stays waiting. The answer then lists
     the failed ones in `unstoredSteps`; a name that is no analysis step is
-    refused (400).
+    refused (400). `GET /api/analyze/items/{id}/steps` says
+    `takesUnstoredSteps`, so the analyzer knows before it sends the list.
   - `PUT /api/analyze/rules/{worker}` — the transcoder and the packager
     report the rules they run with (see
     [Library compliance](#library-compliance)).

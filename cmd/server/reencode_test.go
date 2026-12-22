@@ -164,7 +164,7 @@ func TestReencodeThroughTheService(t *testing.T) {
 	// what the transcoder's and the packager's guards read: both waiting,
 	// so each runs its step
 	if code, body := in.get(t, "/api/analyze/items/f1/steps", service); code != http.StatusOK ||
-		body != `{"itemId":"f1","steps":{"package":"pending","transcode":"pending"}}`+"\n" {
+		body != `{"itemId":"f1","steps":{"package":"pending","transcode":"pending"},"takesUnstoredSteps":true}`+"\n" {
 		t.Errorf("the steps a worker reads: %d %q", code, body)
 	}
 

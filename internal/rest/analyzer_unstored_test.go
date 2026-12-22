@@ -232,3 +232,20 @@ func TestAFailureNamesTheStepsNotStoredWithoutTheRetriesMigration(t *testing.T) 
 	}
 	a.wantSteps("the report", map[string]string{"scan": "failed -1", "chapter": "failed -1", "blackframe": "skipped -1"})
 }
+
+// The step list says that the failure report takes the steps not stored, so
+// the analyzer knows before it sends it.
+func TestTheStepListSaysAFailureTakesUnstoredSteps(t *testing.T) {
+	a := newAnalysis(t, storetest.Open(t))
+	a.running()
+	var list struct {
+		Steps              map[string]string `json:"steps"`
+		TakesUnstoredSteps bool              `json:"takesUnstoredSteps"`
+	}
+	if err := json.Unmarshal([]byte(a.do(http.MethodGet, "/steps", "", http.StatusOK)), &list); err != nil {
+		t.Fatal(err)
+	}
+	if !list.TakesUnstoredSteps || list.Steps["chapter"] != "in_progress" {
+		t.Errorf("the step list: %+v", list)
+	}
+}

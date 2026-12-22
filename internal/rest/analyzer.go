@@ -327,6 +327,9 @@ type analyzeItemView struct {
 }
 
 // getSteps ports AnalyzerController#stepsForItem: {itemId, steps:{step:status}}.
+// takesUnstoredSteps says that the report of a failed analysis (failItem) takes
+// the steps whose segments are not stored: the analyzer asks before it sends
+// them that way.
 func (h *Handlers) getSteps(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	rows, err := h.d.Store.Pool().Query(reqCtx(r),
@@ -349,7 +352,7 @@ func (h *Handlers) getSteps(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "steps scan failed", http.StatusInternalServerError)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"itemId": id, "steps": steps})
+	writeJSON(w, http.StatusOK, map[string]any{"itemId": id, "steps": steps, "takesUnstoredSteps": true})
 }
 
 // skipSteps ports AnalyzerController#markStepsNotApplicable: bulk-mark steps
