@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -70,12 +71,15 @@ type Library struct {
 
 // LibraryFolder is a folder of a library. The default folder holds no volume
 // and no path: the service's configuration names it. Reachable is what the
-// last scan found, nil before one said.
+// last scan found, nil before one said; UnreachableSince and
+// UnreachableReason since when it can't be reached and why.
 type LibraryFolder struct {
-	ID, LibraryID string
-	Volume, Path  *string
-	Default       bool
-	Reachable     *bool
+	ID, LibraryID     string
+	Volume, Path      *string
+	Default           bool
+	Reachable         *bool
+	UnreachableSince  *time.Time
+	UnreachableReason *string
 }
 
 // Libraries are the libraries, by name, or with id the one of that id; none
@@ -112,7 +116,7 @@ func librariesIn(ctx context.Context, q querier, id string) ([]*Library, error) 
 	if err := rows.Err(); err != nil || len(out) == 0 {
 		return out, err
 	}
-	folders, err := q.Query(ctx, `SELECT id, library_id, volume, path, isdefault, reachable
+	folders, err := q.Query(ctx, `SELECT id, library_id, volume, path, isdefault, reachable, unreachablesince, unreachablereason
 		FROM com_nalet_katalog_libraryfolders WHERE library_id = ANY($1) ORDER BY isdefault DESC, volume, path, id`, ids)
 	if err != nil {
 		return nil, err
@@ -120,7 +124,8 @@ func librariesIn(ctx context.Context, q querier, id string) ([]*Library, error) 
 	defer folders.Close()
 	for folders.Next() {
 		var f LibraryFolder
-		if err := folders.Scan(&f.ID, &f.LibraryID, &f.Volume, &f.Path, &f.Default, &f.Reachable); err != nil {
+		if err := folders.Scan(&f.ID, &f.LibraryID, &f.Volume, &f.Path, &f.Default, &f.Reachable, &f.UnreachableSince,
+			&f.UnreachableReason); err != nil {
 			return nil, err
 		}
 		byID[f.LibraryID].Folders = append(byID[f.LibraryID].Folders, f)
@@ -179,11 +184,13 @@ func (s *Store) LibrariesOf(ctx context.Context, ids []string) (map[string]Title
 }
 
 // NewLibrary is a library to make. Without an ID it is made of the name;
-// without a scan mode it is watch, without an interval 60 minutes.
+// without a scan mode it is watch, without an interval 60 minutes. Folder is
+// its first folder, nil for none: refused, the library is not made either.
 type NewLibrary struct {
 	Name, Kind   string
 	ID, ScanMode *string
 	ScanInterval *int32
+	Folder       *NewFolder
 }
 
 // libraryIDPattern is what a library's id is.
@@ -253,20 +260,7 @@ func (s *Store) onLibraries(ctx context.Context, f func(tx pgx.Tx) error) error 
 			return ErrNoLibraries
 		}
 	}
-	return Again(func() error {
-		tx, err := s.pool.Begin(ctx)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('katalog-libraries/' || current_schema()))`); err != nil {
-			return err
-		}
-		if err := f(tx); err != nil {
-			return err
-		}
-		return tx.Commit(ctx)
-	})
+	return s.UnderLibrariesLock(ctx, f)
 }
 
 // nameFree refuses a name another library than except has, whatever the case
@@ -291,7 +285,8 @@ func oneLibrary(ctx context.Context, q querier, id string) (*Library, error) {
 	return all[0], nil
 }
 
-// CreateLibrary makes the library n, without a folder, by by.
+// CreateLibrary makes the library n, with its first folder if it names one, by
+// by.
 func (s *Store) CreateLibrary(ctx context.Context, n NewLibrary, by string) (*Library, error) {
 	name, err := libraryName(n.Name)
 	if err != nil {
@@ -351,6 +346,12 @@ func (s *Store) CreateLibrary(ctx context.Context, n NewLibrary, by string) (*Li
 		if _, err := tx.Exec(ctx, `INSERT INTO com_nalet_katalog_libraries
 				(id, name, kind, scanmode, scaninterval, createdby, modifiedby) VALUES ($1, $2, $3, $4, $5, $6, $6)`,
 			id, name, n.Kind, mode, every, by); err != nil {
+			return err
+		}
+		if out, err = oneLibrary(ctx, tx, id); err != nil || n.Folder == nil {
+			return err
+		}
+		if _, err := addFolder(ctx, tx, out, *n.Folder, by); err != nil {
 			return err
 		}
 		out, err = oneLibrary(ctx, tx, id)
