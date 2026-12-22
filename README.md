@@ -22,7 +22,8 @@ The surface is split deliberately:
   tracks a title has), `searchItems`
   (a page of matches, and in `total` how many match in all), `catalogStats`
   (how many movies, series, episodes and people the catalog holds, counted
-  rather than paged), `scanJobs` (each with its `report`, see
+  rather than paged), `libraryStorage` (what the library takes on disk, see
+  [What the library takes](#what-the-library-takes)), `scanJobs` (each with its `report`, see
   [Disc images](#disc-images)), `settings`, `deletedItems` (the deletion
   log, read-only), `people` and
   `person` (a person's TMDB details, locks and field origins, and their
@@ -3660,6 +3661,57 @@ once, in one query however many items it lists (the console's 200), and
 only when a field of them is asked; an item read on its own reads its own.
 On a catalog without migration 040 a title's original is its file, and on
 one without 045 no episode is covered.
+
+### What the library takes
+
+GraphQL `libraryStorage`, for admins, adds up what the library takes, from
+what the catalog has recorded: no file and no folder is read for it.
+
+```graphql
+{ libraryStorage { packagesBytes originalsBytes extrasBytes titles unsized
+    largest(limit: 50, offset: 0) {
+      id title type year packageBytes originalBytes totalBytes unsized } } }
+```
+
+| Figure | Adds up | Recorded by |
+|---|---|---|
+| `packagesBytes` | every title's package in use, its packaged row | packaging-complete: its version's `package.json` (`sizeBytes`), with the legacy layout the files of its package's folder as it hands over |
+| `originalsBytes` | a title's `originalBytes` (above), and the file of an extra that has its package | the scan, which writes a file's size again at every scan; ingest (the size its caller gives); `replaceSource`; the retire job and a removal take an original off |
+| `extrasBytes` | the package of every extra that is not removed, and the file of one that waits to be packaged | the extra's packaging-complete (the files of its package's folder); the scan and `addExtra` (its file) |
+
+A title is a movie, an episode or a track, and all three count in the sums.
+`titles` and `largest` are of movies and shows: a show is one row with its
+episodes, a title's extras count with it, and an episode with no show above it
+has none. In a row, `packageBytes` is the packages of the title and of its
+extras, `originalBytes` its originals and its extras' files, waiting or kept,
+and `totalBytes` the two. `largest` lists them by `totalBytes`, the largest
+first and by id where two take the same, at most `limit` (1 to 200, else 50)
+from `offset`.
+
+- **Once each.** A file two titles share counts once in the sums and in the
+  row of each. So does a file with several names (hard links): the scan
+  records of every such name it meets which file it is
+  (`com_nalet_katalog_filelinks`, migration
+  `064_file_links.sql`, applied at startup), and a later scan that finds the
+  name another file or size writes that. A name no scan has met counts on its
+  own.
+- **Without a size.** A file or a package the catalog holds without its size
+  (none recorded, or 0, which the scan writes for a file it could not read)
+  is left out of the figures and counted in `unsized`, of the library and of
+  its row.
+- **Libraries.** The figures are of the whole catalog: a title counts whatever
+  library it is in, and also one left in a library marked deleted.
+- **Not in them.** A package being built or replaced, the library's records
+  and their pictures, and any file the catalog does not know take room that no
+  figure here says; the pictures kept in the database are part of the
+  database's size. A title's file that went from disk without the catalog
+  being told counts at its recorded size.
+
+Nothing is kept between two asks: the sums are one query over the whole
+catalog, made when one of their fields is asked, and a page of `largest`
+another. Each adds up every recorded size, so both take longer as the library
+grows, and each runs in a read-only transaction of its own with `work_mem`
+32MB.
 
 ### Retiring the originals of a list
 

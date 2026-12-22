@@ -1209,6 +1209,70 @@ type Query {
 }
 
 # ---------------------------------------------------------------------------
+# What the library takes on disk, added up when asked from what the catalog
+# has recorded: no file and no folder is read for it, so a figure is as fresh
+# as the record it comes from. What a title has is what Item.originalBytes and
+# Item.packageBytes say of it:
+#   originals  a title's sources present or superseded, else its primary file.
+#              The scan records a file's size and writes it again at every
+#              scan; ingest and replaceSource record the file they are given;
+#              the retire job and a removal take it off the sum.
+#   packages   the package in use, as packaging-complete recorded its size.
+#   extras     every extra that is not removed: its package, as
+#              packaging-complete recorded it, and its file, as the scan or
+#              addExtra recorded it.
+# The sums are in bytes. Each file and package counts once, also one that two
+# titles share, and also one with several names (hard links) once a scan has
+# met it under them. The figures are of the whole catalog, whatever library a
+# title is in. Not in them: a package being built or replaced, the records and
+# their pictures, and any file the catalog does not know. The pictures kept in
+# the database are part of the database's size. A file gone from disk without
+# the catalog being told still counts at its recorded size; an extra the scan
+# found gone does not.
+# ---------------------------------------------------------------------------
+
+type LibraryStorage {
+  # the packages of the titles
+  packagesBytes: Float!
+  # the originals kept: a title's, and an extra's once the extra has its
+  # package
+  originalsBytes: Float!
+  # the extras' packages, and the file of an extra that waits to be packaged
+  extrasBytes: Float!
+  # how many movies and shows have a file or a package: those largest lists
+  titles: Int!
+  # how many files and packages the catalog holds without their size, which
+  # the three sums leave out
+  unsized: Int!
+  # the movies and shows by what they take, the largest first, and by id where
+  # two take the same: at most limit (1 to 200, else 50), from offset (below 0
+  # is 0). A show is one row with its episodes; a title's extras count with
+  # it.
+  largest(limit: Int, offset: Int): [LibraryStorageTitle!]!
+}
+
+type LibraryStorageTitle {
+  id: ID!
+  title: String!
+  # movie or series
+  type: String!
+  year: Int
+  # its packages and its extras' packages
+  packageBytes: Float!
+  # its originals and its extras' files, waiting or kept
+  originalBytes: Float!
+  # the two
+  totalBytes: Float!
+  # how many of its files and packages have no size recorded, which its figures
+  # leave out
+  unsized: Int!
+}
+
+extend type Query {
+  libraryStorage: LibraryStorage!
+}
+
+# ---------------------------------------------------------------------------
 # Mutations
 # ---------------------------------------------------------------------------
 

@@ -33,6 +33,7 @@ var fieldAccess = map[string]auth.Access{
 	"Query.albums":                auth.Admin,
 	"Query.searchItems":           auth.Admin,
 	"Query.catalogStats":          auth.Admin, // the portal's setup checklist reads it with an admin's token
+	"Query.libraryStorage":        auth.Admin,
 	"Query.scanJob":               auth.Admin,
 	"Query.scanJobs":              auth.Admin,
 	"Query.activity":              auth.Admin,

@@ -102,6 +102,11 @@ func run() error {
 	if err := st.EnsureStepRetries(bgCtx); err != nil {
 		log.Printf("catalog: migration db/migrations/033_step_retries.sql is missing and could not be applied: %v; no step is retried until it is", err)
 	}
+	// Which file each name of a file with more than one is (migration 064),
+	// so that what the library takes counts it once.
+	if err := st.EnsureFileLinks(bgCtx); err != nil {
+		log.Printf("catalog: migration db/migrations/064_file_links.sql is missing and could not be applied: %v; a file with several names counts once for each until it is", err)
+	}
 	// Who runs a scan job, and its scanner's last word (migration 034). Without
 	// it a scan a restart cuts short says running for ever, as before.
 	if err := st.EnsureScanJobRunner(bgCtx); err != nil {
