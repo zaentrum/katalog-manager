@@ -106,6 +106,10 @@ func (f *fakes) RemoveItem(_ context.Context, id string, files, packages bool, _
 	f.called(fmt.Sprintf("remove %s, files %v, packages %v", id, files, packages))
 	return graph.RemoveResult{Deleted: true, ItemsRemoved: 1}, nil
 }
+func (f *fakes) RemoveExpecting(_ context.Context, id string, files, packages bool, _ string, episodes int32) (graph.RemoveResult, error) {
+	f.called(fmt.Sprintf("remove %s with %d episodes, files %v, packages %v", id, episodes, files, packages))
+	return graph.RemoveResult{Deleted: true, ItemsRemoved: 1}, nil
+}
 func (f *fakes) PreviewRemoval(_ context.Context, id string) (graph.RemovalPreview, error) {
 	f.called("preview the removal of " + id)
 	return graph.RemovalPreview{Items: 1}, nil

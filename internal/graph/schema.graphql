@@ -1131,7 +1131,10 @@ type DeleteItemResult {
 # seasons and episodes, or a season's episodes), the seasons and the episodes
 # among them, the files that go with deleteFiles, the package folders that go
 # with deletePackages, and the titles of which such a package is the only
-# copy. refused is why deleteItem would refuse it, null when it would not.
+# copy. unlinked are the titles of the episodes that stay items and lose their
+# file, one of an item that goes, which covers them besides it (see
+# Item.covers). refused is why deleteItem would refuse it, asked with both,
+# null when it would not.
 type RemovalPreview {
   items: Int!
   seasons: Int!
@@ -1139,6 +1142,7 @@ type RemovalPreview {
   files: Int!
   packages: Int!
   onlyCopies: [String!]!
+  unlinked: [String!]!
   refused: String
 }
 
@@ -1522,13 +1526,17 @@ type Mutation {
   # Refused, nothing deleted: ITEM_BUSY, naming each item whose transcode,
   # package or take-in runs, or an extra's of it, or whose original is being
   # retired, and while another removal has the item; ITEM_HAS_OTHERS, naming
-  # what stands under a series or a season and is no episode or season of it.
+  # what stands under a series or a season and is no episode or season of it;
+  # FOLDER_NOT_THERE, a folder in which the catalog has files to delete being
+  # missing or empty, as one whose disk is not mounted is; EPISODES_CHANGED,
+  # asked with expectedEpisodes (removalPreview's episodes) and another number
+  # of episodes would go now.
   # The items go one after the other, episodes, seasons, series. Stopped on
   # the way: REMOVAL_UNFINISHED, by a file that could not be deleted, or an
   # item put to work, moved or added meanwhile, saying what is gone and what is
   # left; what is left is whole, and removing the item again finishes it.
   # removalPreview says before what would go.
-  deleteItem(id: ID!, deleteFiles: Boolean, deletePackages: Boolean, reason: String): DeleteItemResult!
+  deleteItem(id: ID!, deleteFiles: Boolean, deletePackages: Boolean, reason: String, expectedEpisodes: Int): DeleteItemResult!
   setItemGenres(id: ID!, genres: [String!]!): Item!
   setItemTags(id: ID!, tags: [String!]!): Item!
 

@@ -8,8 +8,10 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
+	"syscall"
 
 	"github.com/jackc/pgx/v5"
 
@@ -39,26 +41,48 @@ import (
 // its episodes are gone (removeSeriesDir).
 //
 // A file the catalog has for another title too, and a folder that holds a
-// file of another, stay while that title stands, said in Errors.
+// file of another, stay while that title stands, said in Errors, also when
+// the other title's row reaches them by another path, through a linked folder
+// (sameFiles, keptIn). A title's row that is itself a link of another name to
+// the file is not found so.
+//
+// What is deleted is what was checked: a path is looked at, and deleted, where
+// it leads with the links of its folders followed (locate). One that leads out
+// of its root stays, said in Errors.
+
+// spot is a file or a folder a removal deletes.
+type spot struct {
+	// path is where the catalog says it is, and real where that is with the
+	// links of its folders followed, which is what is deleted: "" when the
+	// folder it lies in is not there.
+	path, real string
+	// stop is the folder at which pruning those it leaves empty stops.
+	stop string
+}
+
+// there reports whether something lies at s.
+func (s spot) there() bool { return s.real != "" && exists(s.real) }
 
 // footprint is what a removal deletes from disk of one item.
 type footprint struct {
 	removedItem
-	// media are its files, and stops where the folders each leaves empty
-	// stop being pruned: the root it lies in.
-	media []string
-	stops map[string]string
+	// media are its files.
+	media []spot
 	// recorded are its originals in its versions' folders.
 	recorded []recordedOriginal
-	// packages are its package folders, and pkgStops where pruning stops:
-	// the package store, or the library's.
-	packages []string
-	pkgStops map[string]string
+	// packages are its package folders.
+	packages []spot
 	// seriesDir is a series' folder in the record, which holds its episodes'.
-	seriesDir string
+	seriesDir *spot
 	// onlyCopy is where its package lies when no original of it is there,
 	// "" otherwise.
 	onlyCopy string
+	// lost says that the catalog has a package of it which is not there, and
+	// no original of it is: a removal that stopped deleted it. went says that
+	// this one began to delete the only copy.
+	lost, went bool
+	// named are the paths the catalog has of what is deleted.
+	named []string
 	// notes are what is not deleted though a row names it, each said while
 	// it is there.
 	notes []note
@@ -66,7 +90,7 @@ type footprint struct {
 
 // footprint reads, in tx, what the removal deletes from disk of it.
 func (r *removal) footprint(ctx context.Context, tx pgx.Tx, it removedItem) (*footprint, error) {
-	f := &footprint{removedItem: it, stops: map[string]string{}, pkgStops: map[string]string{}}
+	f := &footprint{removedItem: it}
 	extras, err := store.ExtrasOfItemsIn(ctx, tx, []string{it.id})
 	if err != nil {
 		return nil, err
@@ -92,22 +116,85 @@ func (r *removal) footprint(ctx context.Context, tx pgx.Tx, it removedItem) (*fo
 	return f, nil
 }
 
+// locate finds path, which must lie in root as it reads, where it is with the
+// links of its folders followed, as whoever opens or deletes it finds it: a
+// ".." after a linked folder leads out of the folder it links to. A link at
+// path itself is not followed: deleting it deletes the link. out says that it
+// leads out of root: nothing is deleted there.
+func locate(root, path, stop string) (at spot, out bool, err error) {
+	at = spot{path: path, stop: stop}
+	slash := strings.LastIndexByte(path, filepath.Separator)
+	dir, err := filepath.EvalSymlinks(path[:slash+1])
+	if notThere(err) {
+		return at, false, nil
+	}
+	if err != nil {
+		return at, false, err
+	}
+	at.real = filepath.Join(dir, path[slash+1:])
+	return at, !underRoot(resolvedRoot(root), at.real), nil
+}
+
+// notThere reports whether err says that there is nothing at a path.
+func notThere(err error) bool {
+	return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
+}
+
+// locate is locate of a path the removal of f deletes, what it is said to be
+// in a note: a path that leads out of root is noted, and not to be deleted.
+func (f *footprint) locate(what, root, path, stop string) (at spot, ok bool, err error) {
+	at, out, err := locate(root, path, stop)
+	if err != nil {
+		return at, false, fmt.Errorf("%s: %w", what, err)
+	}
+	if out {
+		f.notes = append(f.notes, note{path, fmt.Sprintf("%s: %s leads out of %s, to %s: it stays", what, path, root, at.real)})
+	}
+	return at, !out, nil
+}
+
+// addMedia adds the file at path, in root, to those of f.
+func (f *footprint) addMedia(root, path, stop string) error {
+	at, ok, err := f.locate("media", root, path, stop)
+	if ok {
+		f.media = append(f.media, at)
+	}
+	return err
+}
+
 // mediaOf reads the files of the item of f a removal with deleteFiles
 // deletes.
 func (s *Service) mediaOf(ctx context.Context, tx pgx.Tx, f *footprint, extras []*model.Extra, v2 bool) error {
-	var err error
+	roots := map[string]string{} // of each file
 	if v2 {
-		if f.media, err = s.presentArrivals(ctx, tx, f.id, extras, f.stops); err != nil {
+		arrivals, err := s.presentArrivals(ctx, tx, f.id, extras, roots)
+		if err != nil {
 			return err
 		}
+		moved := map[string]bool{} // found in its version's folder
 		for _, o := range f.recorded {
-			f.media = append(f.media, o.path)
-			f.stops[o.path] = filepath.Dir(o.path) // nothing is pruned in the record
+			moved[o.arrival] = true
+		}
+		for _, path := range arrivals {
+			if !moved[filepath.Clean(path)] {
+				f.named = append(f.named, path)
+			}
+			if err := f.addMedia(roots[path], path, roots[path]); err != nil {
+				return err
+			}
+		}
+		for _, o := range f.recorded {
+			f.named = append(f.named, o.path)
+			// nothing is pruned in the record
+			if err := f.addMedia(library.PathsOf(s.cfg).Root, o.path, filepath.Dir(o.path)); err != nil {
+				return err
+			}
 			switch root := s.arrivalRoot(o.arrival); {
-			case !o.back || root == "" || f.stops[o.arrival] != "":
+			case !o.back || root == "" || roots[o.arrival] != "":
 			case o.same:
-				f.media = append(f.media, o.arrival)
-				f.stops[o.arrival] = root
+				if err := f.addMedia(root, o.arrival, root); err != nil {
+					return err
+				}
 			default:
 				f.notes = append(f.notes, note{o.arrival, fmt.Sprintf("media: the original %s is gone, and %s, where it arrived, is not "+
 					"known to be it: it stays", o.path, o.arrival)})
@@ -125,12 +212,19 @@ func (s *Service) mediaOf(ctx context.Context, tx pgx.Tx, f *footprint, extras [
 	if err != nil {
 		return err
 	}
+	add := func(root, path string) error {
+		if !underRoot(root, path) || roots[path] != "" {
+			return nil
+		}
+		roots[path] = root
+		f.named = append(f.named, path)
+		return f.addMedia(root, path, root)
+	}
 	for _, p := range paths {
 		// Only paths inside the media root — packaged manifests live under
 		// the packages root and are covered by the package-dir removal.
-		if underRoot(s.cfg.NFSRoot, p) {
-			f.media = append(f.media, p)
-			f.stops[p] = s.cfg.NFSRoot
+		if err := add(s.cfg.NFSRoot, p); err != nil {
+			return err
 		}
 	}
 	for _, x := range extras {
@@ -138,9 +232,8 @@ func (s *Service) mediaOf(ctx context.Context, tx pgx.Tx, f *footprint, extras [
 			continue
 		}
 		for _, root := range []string{s.cfg.NFSRoot, s.cfg.Roots(false).Extras} {
-			if p := *x.SourcePath; underRoot(root, p) && f.stops[p] == "" {
-				f.media = append(f.media, p)
-				f.stops[p] = root
+			if err := add(root, *x.SourcePath); err != nil {
+				return err
 			}
 		}
 	}
@@ -152,30 +245,60 @@ func (s *Service) mediaOf(ctx context.Context, tx pgx.Tx, f *footprint, extras [
 // the item, or of the extra, whose package it is: a row that names another
 // folder, one that holds every show's package say, deletes none.
 func (s *Service) packagesOf(ctx context.Context, tx pgx.Tx, f *footprint, extras []*model.Extra, v2 bool) error {
-	add := func(root, name string) {
-		if root == "" || !underRoot(s.cfg.PackagesRoot, root) || f.pkgStops[root] != "" {
-			return
+	seen := map[string]bool{}
+	add := func(root, name string) error {
+		if root == "" || !underRoot(s.cfg.PackagesRoot, root) || seen[root] {
+			return nil
 		}
 		if filepath.Base(root) != name {
 			if !v2 || !inRecord(library.PathsOf(s.cfg), root) { // the record's go with the item's folder
 				f.notes = append(f.notes, note{root, fmt.Sprintf("package: the catalog has a package of %s in %s, which is no folder "+
 					"of its own: %s stays", name, root, root)})
 			}
-			return
+			return nil
 		}
-		f.packages = append(f.packages, root)
-		f.pkgStops[root] = s.cfg.PackagesRoot
+		seen[root] = true
+		at, ok, err := f.locate("package", s.cfg.PackagesRoot, root, s.cfg.PackagesRoot)
+		if ok {
+			f.packages = append(f.packages, at)
+		}
+		return err
 	}
 	if v2 {
+		record := library.PathsOf(s.cfg).Root
 		folders, seriesDir, err := s.libraryFolders(ctx, tx, f.id, extras)
 		if err != nil {
 			return err
 		}
-		f.seriesDir = seriesDir
-		for dir, stop := range folders {
-			f.packages = append(f.packages, dir)
-			f.pkgStops[dir] = stop
+		if seriesDir != "" {
+			at, ok, err := f.locate("package", record, seriesDir, filepath.Join(record, library.SeriesDir))
+			if err != nil {
+				return err
+			}
+			if ok {
+				f.seriesDir = &at
+			}
 		}
+		for dir, stop := range folders {
+			seen[dir] = true
+			at, ok, err := f.locate("package", record, dir, stop)
+			if err != nil {
+				return err
+			}
+			if ok {
+				f.packages = append(f.packages, at)
+			}
+		}
+		rows, err := tx.Query(ctx, `SELECT dir FROM com_nalet_katalog_itemversions WHERE item_id = $1
+			AND state IN ('complete', 'superseded') AND dir IS NOT NULL`, f.id)
+		if err != nil {
+			return err
+		}
+		versions, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return err
+		}
+		f.named = append(f.named, versions...)
 	}
 	// The packaged asset's manifest path is AUTHORITATIVE for where the
 	// package lives — an item whose type changed after packaging (e.g. a
@@ -191,72 +314,92 @@ func (s *Service) packagesOf(ctx context.Context, tx pgx.Tx, f *footprint, extra
 	if err != nil {
 		return err
 	}
+	type folder struct{ dir, name string }
+	var folders []folder
 	for _, p := range manifests {
-		add(filepath.Dir(p), f.id) // …/<itemID>/manifest.json -> the package root
+		f.named = append(f.named, p)
+		folders = append(folders, folder{filepath.Dir(p), f.id}) // …/<itemID>/manifest.json -> the package root
 	}
 	// Type-derived fallback covers partially-packaged leftovers with no
 	// packaged row yet.
-	add(packageRoot(s.cfg.PackagesRoot, f.typ, f.id), f.id)
+	folders = append(folders, folder{packageRoot(s.cfg.PackagesRoot, f.typ, f.id), f.id})
 	// The extras' packages, wherever their rows say they are and where
 	// the packager puts them, and their handoffs in the inbox.
 	for _, x := range extras {
 		if x.PackagePath != nil {
-			add(filepath.Clean(*x.PackagePath), x.ID)
+			f.named = append(f.named, *x.PackagePath)
+			folders = append(folders, folder{filepath.Clean(*x.PackagePath), x.ID})
 		}
-		add(extraPackageRoot(s.cfg.PackagesRoot, x.ID), x.ID)
-		add(filepath.Join(s.cfg.PackagesRoot, "_inbox", "extra-"+x.ID), "extra-"+x.ID)
+		folders = append(folders, folder{extraPackageRoot(s.cfg.PackagesRoot, x.ID), x.ID},
+			folder{filepath.Join(s.cfg.PackagesRoot, "_inbox", "extra-"+x.ID), "extra-" + x.ID})
 	}
-	sort.Strings(f.packages)
+	for _, d := range folders {
+		if err := add(d.dir, d.name); err != nil {
+			return err
+		}
+	}
+	sort.Slice(f.packages, func(i, j int) bool { return f.packages[i].path < f.packages[j].path })
 	return nil
 }
 
 // onlyCopyOf notes in f where the item's package lies when it is the only
 // copy of the title: the package goes with the folders of f, and no original
-// of the item is there.
+// of the item is there. An original is a file that is there: not a trailer's
+// row, a link that leads nowhere, or, with the v2 layout, a file that lies
+// where the original arrived and is not known to be it.
 func onlyCopyOf(ctx context.Context, tx pgx.Tx, f *footprint, v2 bool) error {
 	packages := `SELECT path FROM com_nalet_katalog_playbackassets WHERE item_id = $1 AND kind = 'packaged' AND path IS NOT NULL`
-	originals := `SELECT path FROM com_nalet_katalog_playbackassets WHERE item_id = $1 AND COALESCE(kind, 'primary') <> 'packaged'
-		AND path IS NOT NULL`
+	originals := `SELECT path FROM com_nalet_katalog_playbackassets WHERE item_id = $1
+		AND COALESCE(kind, 'primary') NOT IN ('packaged', 'trailer') AND path IS NOT NULL`
 	if v2 {
 		packages += ` UNION SELECT dir FROM com_nalet_katalog_itemversions WHERE item_id = $1 AND state IN ('complete', 'superseded')
 			AND dir IS NOT NULL`
 		originals += ` UNION SELECT arrivalpath FROM com_nalet_katalog_itemsources WHERE item_id = $1
 			AND state IN ('present', 'superseded', 'retiring') AND arrivalpath IS NOT NULL`
 	}
-	there := func(sql string, counts func(path string) bool) (string, error) {
+	read := func(sql string) ([]string, error) {
 		rows, err := tx.Query(ctx, sql, f.id)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
-		paths, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			return "", err
-		}
-		for _, p := range paths {
-			if counts(p) && exists(p) {
-				return p, nil
-			}
-		}
-		return "", nil
+		return pgx.CollectRows(rows, pgx.RowTo[string])
 	}
+	paths, err := read(originals)
+	if err != nil {
+		return err
+	}
+	another := map[string]bool{} // files that lie where an original arrived, not known to be it
 	for _, o := range f.recorded {
-		if o.back || exists(o.path) {
+		if o.back && o.same || isFile(o.path) {
+			return nil
+		}
+		another[o.arrival] = true
+	}
+	for _, p := range paths {
+		if !another[filepath.Clean(p)] && isFile(p) {
 			return nil
 		}
 	}
-	if original, err := there(originals, func(string) bool { return true }); err != nil || original != "" {
+	if paths, err = read(packages); err != nil {
 		return err
 	}
-	var err error
-	f.onlyCopy, err = there(packages, func(path string) bool {
-		for _, root := range f.packages {
-			if underRoot(root, path) {
-				return true
-			}
+	for _, p := range paths {
+		if !slices.ContainsFunc(f.packages, func(dir spot) bool { return underRoot(dir.path, p) }) {
+			continue
 		}
-		return false
-	})
-	return err
+		if exists(p) {
+			f.onlyCopy, f.lost = p, false
+			return nil
+		}
+		f.lost = true
+	}
+	return nil
+}
+
+// isFile reports whether a file lies at path, the links there followed.
+func isFile(path string) bool {
+	fi, err := os.Stat(path)
+	return err == nil && fi.Mode().IsRegular()
 }
 
 // fileColumn is a column of the catalog that names a file or a folder of an
@@ -288,42 +431,173 @@ func fileTablesOf(ctx context.Context, q library.Querier) ([]fileColumn, error) 
 	return out, nil
 }
 
-// others are those of paths the catalog has, as q reads it, for an item that
-// is not one of except, each with that item.
-func (r *removal) others(ctx context.Context, q library.Querier, paths, except []string) (map[string]string, error) {
-	if len(paths) == 0 {
+// others are those of files the catalog has, as q reads it, for an item that
+// is not one of except, each by where it is (spot.real) with that item: one
+// whose row names the file as f does, or by another path (sameFiles).
+func (r *removal) others(ctx context.Context, q library.Querier, files []spot, except []string) (map[string]string, error) {
+	if len(files) == 0 {
 		return nil, nil
+	}
+	except = append([]string{}, except...)
+	if err := r.sameFiles(ctx, q, files); err != nil {
+		return nil, err
+	}
+	paths := make([]string, len(files))
+	var ids []string
+	for i, f := range files {
+		paths[i] = f.path
+		ids = append(ids, r.same[f.real]...)
 	}
 	var each []string
 	for _, c := range r.fileTables {
 		each = append(each, `SELECT t.`+c.column+` AS path, t.item_id FROM `+c.table+` t WHERE t.`+c.column+` = ANY($1)`+c.where)
 	}
 	rows, err := q.Query(ctx, `SELECT f.path, min(i.id) FROM (`+strings.Join(each, " UNION ALL ")+`) f
-		JOIN com_nalet_katalog_items i ON i.id = f.item_id WHERE NOT (i.id = ANY($2)) GROUP BY f.path`, paths, append([]string{}, except...))
+		JOIN com_nalet_katalog_items i ON i.id = f.item_id WHERE NOT (i.id = ANY($2)) GROUP BY f.path`, paths, except)
 	if err != nil {
 		return nil, err
 	}
-	out := map[string]string{}
+	named := map[string]string{}
 	var path, id string
-	_, err = pgx.ForEachRow(rows, []any{&path, &id}, func() error { out[path] = id; return nil })
-	return out, err
+	if _, err = pgx.ForEachRow(rows, []any{&path, &id}, func() error { named[path] = id; return nil }); err != nil {
+		return nil, err
+	}
+	stand := map[string]bool{}
+	if len(ids) > 0 {
+		rows, err := q.Query(ctx, `SELECT id FROM com_nalet_katalog_items WHERE id = ANY($1) AND NOT (id = ANY($2))`, ids, except)
+		if err != nil {
+			return nil, err
+		}
+		if _, err = pgx.ForEachRow(rows, []any{&id}, func() error { stand[id] = true; return nil }); err != nil {
+			return nil, err
+		}
+	}
+	out := map[string]string{}
+	for _, f := range files {
+		other := named[f.path]
+		for _, id := range r.same[f.real] {
+			if stand[id] && (other == "" || id < other) {
+				other = id
+			}
+		}
+		if other != "" {
+			out[f.real] = other
+		}
+	}
+	return out, nil
+}
+
+// fileID is a file, whatever path leads to it.
+type fileID struct{ dev, ino uint64 }
+
+// fileIDOf is the file at path, its links followed. there is false when there
+// is none, and an error says that it cannot be told.
+func fileIDOf(path string) (id fileID, there bool, err error) {
+	fi, err := os.Stat(path)
+	if notThere(err) {
+		return id, false, nil
+	}
+	if err != nil {
+		return id, false, err
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return id, false, fmt.Errorf("%s: its file system tells no file from another", path)
+	}
+	return fileID{uint64(st.Dev), uint64(st.Ino)}, true, nil
+}
+
+// sameFiles notes in r.same, for each of files it has not looked at yet, the
+// items whose rows lead to the file by a path that ends in its name: also one
+// through a linked folder, or another mount of the same disk. A path of which
+// it cannot be told counts as one. The catalog's rows are read whole for it,
+// so a removal asks once, for all it takes, as it is checked; a file that
+// appears later is asked for by itself.
+func (r *removal) sameFiles(ctx context.Context, q library.Querier, files []spot) error {
+	byFile := map[fileID][]string{}
+	byName, unread := map[string][]string{}, map[string][]string{}
+	var names []string
+	for _, f := range files {
+		if _, asked := r.same[f.real]; asked || f.real == "" {
+			continue
+		}
+		id, there, err := fileIDOf(f.real)
+		if err == nil && !there {
+			continue // nothing to lose
+		}
+		r.same[f.real] = nil
+		name := filepath.Base(f.real)
+		names = append(names, name)
+		byName[name] = append(byName[name], f.real)
+		if err != nil {
+			unread[name] = append(unread[name], f.real)
+		} else {
+			byFile[id] = append(byFile[id], f.real)
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	var each []string
+	for _, c := range r.fileTables {
+		each = append(each, `SELECT t.`+c.column+` AS path, t.item_id FROM `+c.table+` t
+			WHERE regexp_replace(t.`+c.column+`, '^.*/', '') = ANY($1)`+c.where)
+	}
+	rows, err := q.Query(ctx, strings.Join(each, " UNION "), names)
+	if err != nil {
+		return err
+	}
+	var path, item string
+	_, err = pgx.ForEachRow(rows, []any{&path, &item}, func() error {
+		var led []string
+		switch id, there, err := fileIDOf(path); {
+		case err != nil:
+			led = byName[filepath.Base(path)]
+		case there:
+			led = append(append(led, byFile[id]...), unread[filepath.Base(path)]...)
+		}
+		for _, real := range led {
+			r.same[real] = append(r.same[real], item)
+		}
+		return nil
+	})
+	return err
 }
 
 // keptIn is an item of the catalog, as q reads it, that has a file in the
 // folder dir, "" when none has: one a folder in it (names) is named after, or
-// one whose asset, original, version, subtitle or extra lies there.
-func (r *removal) keptIn(ctx context.Context, q library.Querier, dir string, names []string) (string, error) {
+// one whose asset, original, version, subtitle or extra lies there, by the
+// folder's path or by another that leads to it under the folder's name.
+func (r *removal) keptIn(ctx context.Context, q library.Querier, dir spot, names []string) (string, error) {
+	const slash = string(filepath.Separator)
+	name := slash + filepath.Base(dir.path)
 	var each []string
 	for _, c := range r.fileTables {
-		each = append(each, `SELECT t.item_id FROM `+c.table+` t WHERE starts_with(t.`+c.column+`, $1)`+c.where)
+		each = append(each, `SELECT t.item_id, t.`+c.column+` AS path FROM `+c.table+` t WHERE strpos(t.`+c.column+`, $1) > 0`+c.where)
 	}
-	var id string
-	err := q.QueryRow(ctx, `SELECT i.id FROM com_nalet_katalog_items i WHERE i.id = ANY($2) OR i.id IN (`+
-		strings.Join(each, " UNION ALL ")+`) ORDER BY i.id LIMIT 1`, dir+string(filepath.Separator), append([]string{}, names...)).Scan(&id)
-	if isNoRows(err) {
-		return "", nil
+	rows, err := q.Query(ctx, `SELECT i.id, '' FROM com_nalet_katalog_items i WHERE i.id = ANY($2)
+		UNION SELECT i.id, f.path FROM (`+strings.Join(each, " UNION ALL ")+`) f JOIN com_nalet_katalog_items i ON i.id = f.item_id
+		ORDER BY 1`, name+slash, append([]string{}, names...))
+	if err != nil {
+		return "", err
 	}
-	return id, err
+	this, _, unread := fileIDOf(dir.real)
+	var id, path, kept string
+	_, err = pgx.ForEachRow(rows, []any{&id, &path}, func() error {
+		if kept != "" {
+			return nil
+		}
+		if path == "" || strings.HasPrefix(path, dir.path+slash) {
+			kept = id
+			return nil
+		}
+		at, there, err := fileIDOf(path[:strings.Index(path, name+slash)+len(name)])
+		if err != nil || there && (unread != nil || at == this) {
+			kept = id
+		}
+		return nil
+	})
+	return kept, err
 }
 
 // removeFiles deletes what f says of its item from disk, counted in the
@@ -337,72 +611,80 @@ func (r *removal) removeFiles(ctx context.Context, tx pgx.Tx, f *footprint) erro
 		return err
 	}
 	for _, p := range f.media {
-		if other := shared[p]; other != "" {
-			r.notes = append(r.notes, note{p, fmt.Sprintf("media: %s is a file of item %s too, which is kept: it stays", p, other)})
+		if p.real == "" {
+			continue // already gone — fine
+		}
+		if other := shared[p.real]; other != "" {
+			r.notes = append(r.notes, note{p.path, fmt.Sprintf("media: %s is a file of item %s too, which is kept: it stays", p.path, other)})
 			continue
 		}
-		if err := os.Remove(p); err != nil {
+		if err := os.Remove(p.real); err != nil {
 			if errors.Is(err, os.ErrNotExist) {
-				continue // already gone — fine
+				continue
 			}
 			return fmt.Errorf("media: %w", err)
 		}
 		r.res.FilesRemoved++
-		pruneEmptyDirs(filepath.Dir(p), f.stops[p])
+		pruneAbove(p, r.added)
 	}
-	for _, root := range f.packages {
-		if _, err := os.Stat(root); errors.Is(err, os.ErrNotExist) {
+	for _, dir := range f.packages {
+		if dir.real == "" {
 			continue // never packaged / already gone
+		}
+		if _, err := os.Stat(dir.real); errors.Is(err, os.ErrNotExist) {
+			continue
 		} else if err != nil {
 			return fmt.Errorf("package: %w", err)
 		}
-		why, err := r.staysFor(ctx, tx, root, nil)
+		why, err := r.staysFor(ctx, tx, dir, nil)
 		if err == nil && why == "" {
-			why, err = putBack(root, f.recorded, r.deleteFiles)
+			why, err = putBack(dir.path, f.recorded, r.deleteFiles)
 		}
 		if err != nil {
 			return fmt.Errorf("package: %w", err)
 		}
 		if why != "" {
-			r.notes = append(r.notes, note{root, "package: " + why})
+			r.notes = append(r.notes, note{dir.path, "package: " + why})
 			continue
 		}
-		if err := os.RemoveAll(root); err != nil {
+		f.went = f.went || underRoot(dir.path, f.onlyCopy)
+		if err := os.RemoveAll(dir.real); err != nil {
 			return fmt.Errorf("package: %w", err)
 		}
 		r.res.PackagesRemoved++
-		pruneEmptyDirs(filepath.Dir(root), f.pkgStops[root])
+		pruneAbove(dir, r.added)
 	}
-	if f.seriesDir == "" {
+	if f.seriesDir == nil || f.seriesDir.real == "" {
 		return nil
 	}
-	why, err := r.removeSeriesDir(ctx, tx, f.seriesDir)
+	why, err := r.removeSeriesDir(ctx, tx, *f.seriesDir)
 	if err != nil {
 		return fmt.Errorf("package: %w", err)
 	}
 	if why != "" {
-		r.notes = append(r.notes, note{f.seriesDir, "package: " + why})
+		r.notes = append(r.notes, note{f.seriesDir.path, "package: " + why})
 	}
 	return nil
 }
 
 // staysFor says why the folder dir stays, "" when it may go: it holds a file
 // of an item that keeps its row (keptIn).
-func (r *removal) staysFor(ctx context.Context, tx pgx.Tx, dir string, names []string) (string, error) {
+func (r *removal) staysFor(ctx context.Context, tx pgx.Tx, dir spot, names []string) (string, error) {
 	kept, err := r.keptIn(ctx, tx, dir, names)
 	if err != nil || kept == "" {
 		return "", err
 	}
-	return fmt.Sprintf("%s holds files of item %s, which is kept: %s stays", dir, kept, dir), nil
+	return fmt.Sprintf("%s holds files of item %s, which is kept: %s stays", dir.path, kept, dir.path), nil
 }
 
 // removeSeriesDir deletes a series' folder in the record, dir, once its
 // episodes' folders are gone from it, and says why it stays, "" when it went:
 // it holds a file of an item that keeps its row (keptIn), or an original
 // (putBack). The folder of an episode is deleted only when it was looked at
-// here, never one that appears meanwhile. tx is the series' transaction, its
-// rows deleted in it.
-func (r *removal) removeSeriesDir(ctx context.Context, tx pgx.Tx, dir string) (string, error) {
+// here, never one that appears meanwhile, and none through a link. tx is the
+// series' transaction, its rows deleted in it.
+func (r *removal) removeSeriesDir(ctx context.Context, tx pgx.Tx, at spot) (string, error) {
+	dir := at.real
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return "", nil
@@ -411,6 +693,9 @@ func (r *removal) removeSeriesDir(ctx context.Context, tx pgx.Tx, dir string) (s
 		return "", err
 	}
 	episodes := filepath.Join(dir, "episodes")
+	if fi, err := os.Lstat(episodes); err == nil && !fi.IsDir() {
+		return fmt.Sprintf("%s is no folder of its own: %s stays", episodes, at.path), nil
+	}
 	inside, err := os.ReadDir(episodes)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", err
@@ -419,10 +704,10 @@ func (r *removal) removeSeriesDir(ctx context.Context, tx pgx.Tx, dir string) (s
 	for i, e := range inside {
 		names[i] = e.Name()
 	}
-	if why, err := r.staysFor(ctx, tx, dir, names); err != nil || why != "" {
+	if why, err := r.staysFor(ctx, tx, at, names); err != nil || why != "" {
 		return why, err
 	}
-	if why, err := putBack(dir, nil, r.deleteFiles); err != nil || why != "" {
+	if why, err := putBack(at.path, nil, r.deleteFiles); err != nil || why != "" {
 		return why, err
 	}
 	for _, name := range names {
@@ -444,7 +729,7 @@ func (r *removal) removeSeriesDir(ctx context.Context, tx pgx.Tx, dir string) (s
 		}
 	}
 	r.res.PackagesRemoved++
-	pruneEmptyDirs(filepath.Dir(dir), filepath.Join(library.PathsOf(r.s.cfg).Root, library.SeriesDir))
+	pruneAbove(at, r.added)
 	return "", nil
 }
 
@@ -529,6 +814,8 @@ func (s *Service) recordedOriginals(ctx context.Context, tx pgx.Tx, id string) (
 			if library.IsOriginalName(filepath.Base(*src.ArrivalPath)) {
 				o := recordedOriginal{path: filepath.Clean(*src.ArrivalPath), arrival: p.ArrivalOf(src)}
 				if o.arrival != "" && !exists(o.path) && exists(o.arrival) {
+					// The quick hash reads the size and the file's two ends:
+					// another file that differs only between them passes for it.
 					size, qh1, err := library.QH1(o.arrival)
 					o.back, o.same = true, err == nil && src.QH1 != nil && size == src.SizeBytes && qh1 == *src.QH1
 				}
@@ -663,7 +950,7 @@ func (s *Service) libraryFolders(ctx context.Context, tx pgx.Tx, id string, extr
 				out[dir] = stop
 			}
 		}
-		out[p.InboxDir(id)] = p.Work
+		out[p.InboxDir(id)] = filepath.Dir(p.InboxDir(id))
 	}
 	rows, err := tx.Query(ctx, `SELECT id FROM com_nalet_katalog_itemversions WHERE item_id = $1`, id)
 	if err != nil {
@@ -675,12 +962,13 @@ func (s *Service) libraryFolders(ctx context.Context, tx pgx.Tx, id string, extr
 	}
 	own := map[string]bool{id: true} // the names its folders have
 	for _, vid := range versions {
-		own[vid], out[p.StagingDir(vid)] = true, p.Work
+		own[vid], out[p.StagingDir(vid)] = true, filepath.Dir(p.StagingDir(vid))
 	}
 	for _, x := range extras {
 		own["extra-"+x.ID] = true
-		out[p.ExtraInboxDir(x.ID)] = p.Work
-		out[p.ExtraStagingDir(x.ID)] = p.Work
+		for _, dir := range []string{p.ExtraInboxDir(x.ID), p.ExtraStagingDir(x.ID)} {
+			out[dir] = filepath.Dir(dir)
+		}
 	}
 	for dir := range out {
 		if !underRoot(p.Root, dir) || !own[filepath.Base(dir)] {
@@ -702,15 +990,55 @@ func underRoot(root, path string) bool {
 	return strings.HasPrefix(path, root+string(filepath.Separator))
 }
 
+// addedFolders are the folders the libraries have on the media volume besides
+// the default folder.
+func (s *Service) addedFolders(ctx context.Context) ([]string, error) {
+	if s.cfg.Share == "" {
+		return nil, nil
+	}
+	added, err := s.st.AddedFolders(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("the libraries' folders could not be read: %w", err)
+	}
+	var out []string
+	for _, f := range added {
+		if f.Volume == store.MediaVolume {
+			out = append(out, filepath.Join(s.cfg.Share, f.Path))
+		}
+	}
+	return out, nil
+}
+
+// pruneAbove removes the folders the deletion of at left empty, up to its
+// stop and never one of keep (pruneEmptyDirs). A path that does not read as
+// it leads, by a linked folder and "..", prunes none.
+func pruneAbove(at spot, keep []string) {
+	dir := filepath.Dir(at.path)
+	if real, err := filepath.EvalSymlinks(dir); err == nil && real == filepath.Dir(at.real) {
+		pruneEmptyDirs(dir, at.stop, keep...)
+	}
+}
+
 // pruneEmptyDirs removes now-empty parent directories up to (excluding) stop —
 // e.g. a series folder after its last episode file is gone. os.Remove fails on
-// non-empty dirs, which ends the walk naturally.
-func pruneEmptyDirs(dir, stop string) {
+// non-empty dirs, which ends the walk naturally. The walk ends too at a linked
+// folder, which is a link to be kept, and at one of keep or above one.
+func pruneEmptyDirs(dir, stop string, keep ...string) {
 	stop = filepath.Clean(stop)
+	holds := func(dir, kept string) bool { return dir == kept || underRoot(dir, kept) }
 	for {
 		dir = filepath.Clean(dir)
 		if dir == stop || !underRoot(stop, dir) {
 			return
+		}
+		if fi, err := os.Lstat(dir); err != nil || !fi.IsDir() {
+			return
+		}
+		real := resolvedRoot(dir)
+		for _, kept := range keep {
+			if holds(dir, filepath.Clean(kept)) || holds(real, resolvedRoot(kept)) {
+				return
+			}
 		}
 		if err := os.Remove(dir); err != nil {
 			return

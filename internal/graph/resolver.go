@@ -108,6 +108,9 @@ type Packager interface {
 // caller and the reason (which may be empty). Implemented by itemactions.
 type Remover interface {
 	RemoveItem(ctx context.Context, id string, deleteFiles, deletePackages bool, reason string) (RemoveResult, error)
+	// RemoveExpecting is RemoveItem of an item with that many episodes, as
+	// the caller was told before: with another number now it is refused.
+	RemoveExpecting(ctx context.Context, id string, deleteFiles, deletePackages bool, reason string, episodes int32) (RemoveResult, error)
 	// PreviewRemoval says what RemoveItem would take now, and changes nothing.
 	PreviewRemoval(ctx context.Context, id string) (RemovalPreview, error)
 }
@@ -115,11 +118,14 @@ type Remover interface {
 // RemovalPreview is what removing an item would take now: the item with what
 // goes with it, the files that go with deleteFiles, the package folders that
 // go with deletePackages, and the titles of which such a package is the only
-// copy. Refused says why the removal would be refused, nil when it would not.
+// copy. Unlinked are the titles of the episodes that stay and lose their file:
+// it is one of an item that goes, which covers them. Refused says why the
+// removal would be refused, nil when it would not.
 type RemovalPreview struct {
 	Items, Seasons, Episodes int32
 	Files, Packages          int32
 	OnlyCopies               []string
+	Unlinked                 []string
 	Refused                  *string
 }
 
@@ -821,10 +827,11 @@ func (r *Resolver) RemovalPreview(ctx context.Context, args struct{ ID graphql.I
 }
 
 func (r *Resolver) DeleteItem(ctx context.Context, args struct {
-	ID             graphql.ID
-	DeleteFiles    *bool
-	DeletePackages *bool
-	Reason         *string
+	ID               graphql.ID
+	DeleteFiles      *bool
+	DeletePackages   *bool
+	Reason           *string
+	ExpectedEpisodes *int32
 }) (*deleteItemResultResolver, error) {
 	if err := r.allow(ctx, "Mutation.deleteItem"); err != nil {
 		return nil, err
@@ -834,8 +841,14 @@ func (r *Resolver) DeleteItem(ctx context.Context, args struct {
 	}
 	// Nothing leaves the disk unless the caller asks for it: a delete that
 	// says nothing of the files keeps the source media and the packages.
-	res, err := r.svc.Remover.RemoveItem(ctx, string(args.ID), derefBool(args.DeleteFiles),
-		derefBool(args.DeletePackages), strDeref(args.Reason))
+	id, files, packages, reason := string(args.ID), derefBool(args.DeleteFiles), derefBool(args.DeletePackages), strDeref(args.Reason)
+	var res RemoveResult
+	var err error
+	if n := args.ExpectedEpisodes; n != nil {
+		res, err = r.svc.Remover.RemoveExpecting(ctx, id, files, packages, reason, *n)
+	} else {
+		res, err = r.svc.Remover.RemoveItem(ctx, id, files, packages, reason)
+	}
 	if err != nil {
 		return nil, busyError(err)
 	}

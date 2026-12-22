@@ -776,16 +776,19 @@ func ExtrasOfItemsIn(ctx context.Context, tx pgx.Tx, ids []string) ([]*model.Ext
 }
 
 // ExtrasInWorkIn lists, in tx, the extras of the items of ids whose transcode
-// or package runs, each locked until tx ends; none on a catalog without the
-// table (migration 039).
-func ExtrasInWorkIn(ctx context.Context, tx pgx.Tx, ids []string) ([]*model.Extra, error) {
+// or package runs; none on a catalog without the table (migration 039). With
+// lock all their extras are locked until tx ends, so that none begins
+// meanwhile; without, no one who has one is waited for.
+func ExtrasInWorkIn(ctx context.Context, tx pgx.Tx, ids []string, lock bool) ([]*model.Extra, error) {
 	var exists bool
 	if err := tx.QueryRow(ctx, `SELECT to_regclass($1::text) IS NOT NULL`, extrasTable).Scan(&exists); err != nil || !exists {
 		return nil, err
 	}
-	// all are locked, so that none begins while tx has them
-	xs, err := queryExtras(ctx, tx, `SELECT `+extraCols+` FROM `+extrasTable+`
-		WHERE item_id = ANY($1) AND removedat IS NULL ORDER BY id FOR UPDATE`, ids)
+	sql := `SELECT ` + extraCols + ` FROM ` + extrasTable + ` WHERE item_id = ANY($1) AND removedat IS NULL ORDER BY id`
+	if lock {
+		sql += ` FOR UPDATE`
+	}
+	xs, err := queryExtras(ctx, tx, sql, ids)
 	return slices.DeleteFunc(xs, func(x *model.Extra) bool {
 		return x.State != model.ExtraTranscoding && x.State != model.ExtraPackaging
 	}), err

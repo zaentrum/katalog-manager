@@ -196,6 +196,7 @@ func (r *removalPreviewResolver) Episodes() int32      { return r.m.Episodes }
 func (r *removalPreviewResolver) Files() int32         { return r.m.Files }
 func (r *removalPreviewResolver) Packages() int32      { return r.m.Packages }
 func (r *removalPreviewResolver) OnlyCopies() []string { return append([]string{}, r.m.OnlyCopies...) }
+func (r *removalPreviewResolver) Unlinked() []string   { return append([]string{}, r.m.Unlinked...) }
 func (r *removalPreviewResolver) Refused() *string     { return r.m.Refused }
 
 type packageResultResolver struct{ m PackageResult }

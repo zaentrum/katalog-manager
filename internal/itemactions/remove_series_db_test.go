@@ -61,7 +61,7 @@ type runningReencoder struct {
 	pid    int
 }
 
-func (r *runningReencoder) RunningIn(ctx context.Context, tx pgx.Tx, id string) (string, error) {
+func (r *runningReencoder) RunningIn(ctx context.Context, tx pgx.Tx, id string, _ bool) (string, error) {
 	if r.before != nil {
 		if err := tx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&r.pid); err != nil {
 			return "", err

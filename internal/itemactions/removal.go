@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -24,11 +25,14 @@ import (
 )
 
 // The GraphQL codes of a removal refused (an item of it is in work; an item
-// that is no episode or season stands under it), and of one stopped on its
-// way.
+// that is no episode or season stands under it; another number of episodes
+// goes than the caller was told; a folder its files lie in is not there), and
+// of one stopped on its way.
 const (
 	codeItemBusy          = "ITEM_BUSY"
 	codeItemHasOthers     = "ITEM_HAS_OTHERS"
+	codeEpisodesChanged   = "EPISODES_CHANGED"
+	codeFolderNotThere    = "FOLDER_NOT_THERE"
 	codeRemovalUnfinished = "REMOVAL_UNFINISHED"
 )
 
@@ -40,10 +44,10 @@ const checkedAtOnce = 100
 const namedAtMost = 5
 
 // RunningTeller tells, in a transaction, which of a title's steps that write
-// its folders or move its original runs now, "" when none does, those steps
-// locked until the transaction ends (retry.Service).
+// its folders or move its original runs now, "" when none does, with lock those
+// steps locked until the transaction ends (retry.Service).
 type RunningTeller interface {
-	RunningIn(ctx context.Context, tx pgx.Tx, itemID string) (string, error)
+	RunningIn(ctx context.Context, tx pgx.Tx, itemID string, lock bool) (string, error)
 }
 
 // removedItem is an item a removal takes, as the removal found it.
@@ -63,10 +67,77 @@ type removal struct {
 	asked      removedItem
 	titles     map[string]string
 	fileTables []fileColumn
+	// same are the items whose rows lead to a file it deletes, by where the
+	// file is (sameFiles).
+	same map[string][]string
+	// added are the libraries' added folders, which it never prunes, and
+	// folders those the catalog's files lie in.
+	added      []string
+	folders    []*mount
 	identities map[string]store.Identity
 	res        graph.RemoveResult
 	// notes are what it kept on disk, each said while it is there.
 	notes []note
+}
+
+// mount is a folder the catalog's files lie in, a root the service is
+// configured with or a folder added to a library: it may be a disk's. was is
+// the folder as the removal found it first.
+type mount struct {
+	path string
+	was  os.FileInfo
+}
+
+// there reports whether the folder is there, with something in it, and still
+// the one the removal found first. One that this removal has emptied since is.
+func (m *mount) there() bool {
+	now, err := os.Stat(m.path)
+	if err != nil {
+		return false
+	}
+	if m.was == nil {
+		dir, err := os.Open(m.path)
+		if err != nil {
+			return false
+		}
+		defer dir.Close()
+		if _, err := dir.Readdirnames(1); err != nil {
+			return false
+		}
+		m.was = now
+	}
+	return os.SameFile(m.was, now)
+}
+
+// mountsOf are the folders the catalog's files lie in, with added those of the
+// libraries.
+func (s *Service) mountsOf(v2 bool, added []string) []*mount {
+	paths := []string{s.cfg.NFSRoot, s.cfg.PackagesRoot, s.cfg.Roots(false).Extras}
+	if v2 {
+		p := library.PathsOf(s.cfg)
+		paths = append(paths, p.Root, p.Arrivals, p.Extras)
+	}
+	var out []*mount
+	seen := map[string]bool{}
+	for _, path := range append(paths, added...) {
+		if path != "" && !seen[path] {
+			seen[path] = true
+			out = append(out, &mount{path: path})
+		}
+	}
+	return out
+}
+
+// away is the first folder that is not there of those in which the catalog
+// has a file that f deletes, "" when they all are: its disk is not mounted, it
+// seems, and a file not found in it is not gone.
+func (r *removal) away(f *footprint) string {
+	for _, m := range r.folders {
+		if slices.ContainsFunc(f.named, func(path string) bool { return underRoot(m.path, path) }) && !m.there() {
+			return m.path
+		}
+	}
+	return ""
 }
 
 // note says why what lies at path was kept.
@@ -82,15 +153,19 @@ type note struct{ path, text string }
 //     episode nor a season of it refuses the whole removal (ITEM_HAS_OTHERS),
 //     and so does an item whose transcode, package or take-in runs, or an
 //     extra's of it, or whose original is being retired (ITEM_BUSY), each
-//     named. A held original (holdOriginal) refuses nothing: the hold stops
-//     the catalog's own deletions alone. The log then names the item, what was
-//     asked and how much goes.
+//     named. So does a folder that is missing or empty while the catalog has
+//     files in it that would be deleted (FOLDER_NOT_THERE): its disk is not
+//     mounted, it seems, and they are not gone. A held original (holdOriginal)
+//     refuses nothing: the hold stops the catalog's own deletions alone. The
+//     log then names the item, what was asked and how much goes.
 //  2. The items go one at a time (take), the episodes first, then the seasons,
 //     then the series, each in a transaction of its own that holds the item's
-//     lock (library.LockItem) and asks again what can refuse: its row is
-//     deleted and recorded in the deletion log, attributed to the caller, then
-//     its files go (removeFiles), then the row is committed. A catalog that
-//     cannot delete the row deletes no file. Whatever ends a removal on its
+//     lock (library.LockItem) and its row, and asks again what can refuse: its
+//     row is deleted and recorded in the deletion log, attributed to the
+//     caller, then its files go (removeFiles), then the row is committed. A
+//     catalog that cannot delete the row deletes no file. A worker's report
+//     of the item meanwhile waits for the row, and is refused once it is gone
+//     (processing.ErrNoItem). Whatever ends a removal on its
 //     way, what is left is a smaller series, whole, and removing it again
 //     finishes it.
 //  3. One removal event is sent for the whole cascade, naming the identities
@@ -114,6 +189,19 @@ type note struct{ path, text string }
 // covered besides it, unlinked, with no file now, and the result says which
 // (Unlinked).
 func (s *Service) RemoveItem(ctx context.Context, id string, deleteFiles, deletePackages bool, reason string) (graph.RemoveResult, error) {
+	return s.remove(ctx, id, deleteFiles, deletePackages, reason, nil)
+}
+
+// RemoveExpecting implements graph.Remover: RemoveItem, refused
+// (EPISODES_CHANGED) unless as many episodes go as expected, the number the
+// caller was told before: nothing goes that they were not told of.
+func (s *Service) RemoveExpecting(ctx context.Context, id string, deleteFiles, deletePackages bool, reason string,
+	episodes int32) (graph.RemoveResult, error) {
+	return s.remove(ctx, id, deleteFiles, deletePackages, reason, &episodes)
+}
+
+func (s *Service) remove(ctx context.Context, id string, deleteFiles, deletePackages bool, reason string,
+	expected *int32) (graph.RemoveResult, error) {
 	// What the removal's event names of the item's identities is read while
 	// its rows are there.
 	var identity events.Identity
@@ -133,6 +221,10 @@ func (s *Service) RemoveItem(ctx context.Context, id string, deleteFiles, delete
 	if refused != nil {
 		return graph.RemoveResult{}, refused
 	}
+	if expected != nil && *expected != plan.Episodes {
+		return graph.RemoveResult{}, graph.Refused(http.StatusConflict, codeEpisodesChanged,
+			"nothing was removed: %s has %d episodes now, not the %d expected", r.titles[id], plan.Episodes, *expected)
+	}
 	log.Printf("remove: %s (%q, %s) begins, by %s, deleteFiles %v, deletePackages %v: items=%d files=%d packages=%d onlyCopies=%d",
 		id, r.titles[id], r.asked.typ, r.deletion.By, deleteFiles, deletePackages, plan.Items, plan.Files, plan.Packages,
 		len(plan.OnlyCopies))
@@ -148,7 +240,7 @@ func (s *Service) RemoveItem(ctx context.Context, id string, deleteFiles, delete
 		var busy *heldUp
 		if i == 0 && !begun {
 			if errors.As(err, &busy) {
-				return graph.RemoveResult{}, graph.Refused(http.StatusConflict, codeItemBusy, "nothing was removed: %s (%s): %v",
+				return graph.RemoveResult{}, graph.Refused(http.StatusConflict, busy.code, "nothing was removed: %s (%s): %v",
 					r.titles[it.id], it.id, err)
 			}
 			return graph.RemoveResult{}, err
@@ -193,6 +285,10 @@ func (s *Service) newRemoval(ctx context.Context, id string, deleteFiles, delete
 	if err != nil {
 		return nil, nil, fmt.Errorf("the library's settings could not be read, and nothing is removed: %w", err)
 	}
+	added, err := s.addedFolders(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w; nothing is removed", err)
+	}
 	conn, err := s.st.Pool().Acquire(ctx)
 	if err != nil {
 		return nil, nil, err
@@ -209,7 +305,8 @@ func (s *Service) newRemoval(ctx context.Context, id string, deleteFiles, delete
 		})
 	}
 	r := &removal{s: s, conn: conn, v2: set.V2(), deleteFiles: deleteFiles, deletePackages: deletePackages,
-		alone: alone, identities: map[string]store.Identity{}}
+		alone: alone, identities: map[string]store.Identity{}, same: map[string][]string{}, added: added,
+		folders: s.mountsOf(set.V2(), added)}
 	if err = r.aloneIn(ctx, id); err == nil {
 		r.fileTables, err = fileTablesOf(ctx, conn)
 	}
@@ -367,8 +464,7 @@ func (r *removal) check(ctx context.Context) (graph.RemovalPreview, *graph.Extra
 		return plan, nil, err
 	}
 	plan.Items = int32(len(r.items))
-	why := map[string]string{}
-	media := map[string]bool{}
+	found := findings{why: map[string]string{}, away: map[string]string{}}
 	for _, it := range r.items {
 		switch strings.ToLower(it.typ) {
 		case "episode":
@@ -379,34 +475,75 @@ func (r *removal) check(ctx context.Context) (graph.RemovalPreview, *graph.Extra
 	}
 	for from := 0; from < len(r.items); from += checkedAtOnce {
 		some := r.items[from:min(from+checkedAtOnce, len(r.items))]
-		if err := r.checkSome(ctx, some, why, media, &plan); err != nil {
+		if err := r.checkSome(ctx, some, &found, &plan); err != nil {
 			return plan, nil, err
 		}
 	}
-	paths := make([]string, 0, len(media))
-	for p := range media {
-		paths = append(paths, p)
-	}
-	shared, err := r.others(ctx, r.conn, paths, r.ids())
+	shared, err := r.others(ctx, r.conn, found.media, r.ids())
 	if err != nil {
 		return plan, nil, err
 	}
-	plan.Files = int32(len(paths) - len(shared))
-	if len(why) == 0 {
-		return plan, nil, nil
-	}
-	var said []string
-	for _, it := range r.items {
-		if why[it.id] != "" {
-			said = append(said, fmt.Sprintf("%s (%s): %s", r.titles[it.id], it.id, why[it.id]))
+	files := map[string]bool{}
+	for _, f := range found.media {
+		if shared[f.real] == "" {
+			files[f.real] = true
 		}
 	}
-	return plan, graph.Refused(http.StatusConflict, codeItemBusy, "nothing was removed: %s", atMost(said, "; ")), nil
+	plan.Files = int32(len(files))
+	if plan.Unlinked, err = r.uncovered(ctx); err != nil {
+		return plan, nil, err
+	}
+	var said, away []string
+	for _, it := range r.items {
+		if why := found.why[it.id]; why != "" {
+			said = append(said, fmt.Sprintf("%s (%s): %s", r.titles[it.id], it.id, why))
+		}
+		if dir := found.away[it.id]; dir != "" {
+			away = append(away, fmt.Sprintf("%s (%s) in %s", r.titles[it.id], it.id, dir))
+		}
+	}
+	switch {
+	case len(said) > 0:
+		return plan, graph.Refused(http.StatusConflict, codeItemBusy, "nothing was removed: %s", atMost(said, "; ")), nil
+	case len(away) > 0:
+		return plan, graph.Refused(http.StatusConflict, codeFolderNotThere, "nothing was removed: a folder is missing or empty, its disk "+
+			"not mounted, it seems, and the catalog has files in it that would be deleted: %s; a removal that keeps the files and the "+
+			"packages does not look for them", atMost(away, "; ")), nil
+	}
+	return plan, nil, nil
+}
+
+// uncovered are the titles of the episodes that stay and have no file any
+// more once the removal's items are gone, whose file covers them.
+func (r *removal) uncovered(ctx context.Context) ([]string, error) {
+	// The column of migration 045 is read by name, so that a catalog without
+	// it reads none.
+	rows, err := r.conn.Query(ctx, `SELECT id FROM com_nalet_katalog_items i
+		WHERE to_jsonb(i)->>'coveredby' = ANY($1) AND NOT (id = ANY($1)) ORDER BY id`, r.ids())
+	if err != nil {
+		return nil, err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || len(ids) == 0 {
+		return nil, err
+	}
+	titles, err := library.TitlesOf(ctx, r.conn, ids)
+	out := make([]string, len(ids))
+	for i, id := range ids {
+		out[i] = titles[id]
+	}
+	return out, err
+}
+
+// findings are what a check finds of its items: why one is in work, the files
+// that are there, and the folder with files of one that is not (away).
+type findings struct {
+	why, away map[string]string
+	media     []spot
 }
 
 // checkSome is check of the items some, in one transaction.
-func (r *removal) checkSome(ctx context.Context, some []removedItem, why map[string]string, media map[string]bool,
-	plan *graph.RemovalPreview) error {
+func (r *removal) checkSome(ctx context.Context, some []removedItem, found *findings, plan *graph.RemovalPreview) error {
 	tx, err := r.conn.Begin(ctx)
 	if err != nil {
 		return err
@@ -426,25 +563,29 @@ func (r *removal) checkSome(ctx context.Context, some []removedItem, why map[str
 			return err
 		}
 	}
-	busy, err := r.s.inWork(ctx, tx, ids)
+	busy, err := r.inWork(ctx, tx, ids)
 	if err != nil {
 		return err
 	}
 	for id, w := range busy {
-		why[id] = w
+		found.why[id] = w
 	}
 	for _, it := range some {
 		f, err := r.footprint(ctx, tx, it)
 		if err != nil {
 			return err
 		}
+		found.away[it.id] = r.away(f)
 		for _, p := range f.media {
-			if exists(p) {
-				media[p] = true
+			if p.there() {
+				found.media = append(found.media, p)
 			}
 		}
-		for _, dir := range append(f.packages, f.seriesDir) {
-			if dir != "" && exists(dir) {
+		if f.seriesDir != nil {
+			f.packages = append(f.packages, *f.seriesDir)
+		}
+		for _, dir := range f.packages {
+			if dir.there() {
 				plan.Packages++
 			}
 		}
@@ -459,10 +600,11 @@ func (r *removal) checkSome(ctx context.Context, some []removedItem, why map[str
 // transcode, the package or the take-in of it or of an extra of it runs,
 // which writes its folders or moves its original, or an original of it is
 // being retired, which the retire job has. What it reads of them stays as it
-// is until tx ends.
-func (s *Service) inWork(ctx context.Context, tx pgx.Tx, ids []string) (map[string]string, error) {
+// is until tx ends, but for a preview, which locks nothing and waits for no
+// one.
+func (r *removal) inWork(ctx context.Context, tx pgx.Tx, ids []string) (map[string]string, error) {
 	why := map[string]string{}
-	extras, err := store.ExtrasInWorkIn(ctx, tx, ids)
+	extras, err := store.ExtrasInWorkIn(ctx, tx, ids, r.alone)
 	if err != nil {
 		return nil, err
 	}
@@ -474,7 +616,7 @@ func (s *Service) inWork(ctx context.Context, tx pgx.Tx, ids []string) (map[stri
 		why[x.ItemID] = fmt.Sprintf("the %s of its extra %s (%s) is running", step, x.Title, x.ID)
 	}
 	for _, id := range ids {
-		running, err := s.running(ctx, tx, id)
+		running, err := r.running(ctx, tx, id)
 		if err != nil {
 			return nil, fmt.Errorf("whether item %s is being processed could not be read: %w", id, err)
 		}
@@ -501,9 +643,9 @@ func (s *Service) inWork(ctx context.Context, tx pgx.Tx, ids []string) (map[stri
 // running says, in tx, which step of the title writes its folders or moves
 // its original now. A service whose re-encoder cannot tell a run whose worker
 // went silent from one that goes on takes every run for one that goes on.
-func (s *Service) running(ctx context.Context, tx pgx.Tx, id string) (string, error) {
-	if rt, ok := s.reencoder.(RunningTeller); ok {
-		return rt.RunningIn(ctx, tx, id)
+func (r *removal) running(ctx context.Context, tx pgx.Tx, id string) (string, error) {
+	if rt, ok := r.s.reencoder.(RunningTeller); ok {
+		return rt.RunningIn(ctx, tx, id, r.alone)
 	}
 	var step string
 	err := tx.QueryRow(ctx, `SELECT step FROM com_nalet_katalog_itemprocessingsteps
@@ -519,14 +661,16 @@ func (s *Service) running(ctx context.Context, tx pgx.Tx, id string) (string, er
 }
 
 // heldUp says what changed about an item since the removal was checked, for
-// which it does not go.
-type heldUp struct{ why string }
+// which it does not go, and the code of a removal it refuses.
+type heldUp struct{ code, why string }
 
 func (e *heldUp) Error() string { return e.why }
 
 // take removes it: its row, then its files, then the row is committed, in one
-// transaction that holds its lock. An item no longer there is passed over.
-// begun says whether files of it may have gone.
+// transaction that holds its lock and its row. An item no longer there is
+// passed over. begun says whether files of it may have gone. Its title is
+// named (OnlyCopies) once its package, the only copy, began to go, whether or
+// not the row went with it, and when a removal that stopped had deleted it.
 func (r *removal) take(ctx context.Context, it removedItem) (begun bool, err error) {
 	tx, err := r.conn.Begin(ctx)
 	if err != nil {
@@ -537,7 +681,7 @@ func (r *removal) take(ctx context.Context, it removedItem) (begun bool, err err
 		return false, err
 	}
 	now := removedItem{id: it.id}
-	err = tx.QueryRow(ctx, `SELECT type, COALESCE(parent_id, '') FROM com_nalet_katalog_items WHERE id = $1`, it.id).
+	err = tx.QueryRow(ctx, `SELECT type, COALESCE(parent_id, '') FROM com_nalet_katalog_items WHERE id = $1 FOR UPDATE`, it.id).
 		Scan(&now.typ, &now.parent)
 	if isNoRows(err) {
 		return false, nil
@@ -546,25 +690,29 @@ func (r *removal) take(ctx context.Context, it removedItem) (begun bool, err err
 		return false, err
 	}
 	if now != it {
-		return false, &heldUp{fmt.Sprintf("changed meanwhile: it is of the type %q under item %q now", now.typ, now.parent)}
+		return false, &heldUp{codeItemBusy, fmt.Sprintf("changed meanwhile: it is of the type %q under item %q now", now.typ, now.parent)}
 	}
-	busy, err := r.s.inWork(ctx, tx, []string{it.id})
+	busy, err := r.inWork(ctx, tx, []string{it.id})
 	if err != nil {
 		return false, err
 	}
 	if why := busy[it.id]; why != "" {
-		return false, &heldUp{why}
+		return false, &heldUp{codeItemBusy, why}
 	}
 	if hasEpisodes(it.typ) {
 		if added, err := childrenOf(ctx, tx, it.id); err != nil {
 			return false, err
 		} else if len(added) > 0 {
-			return false, &heldUp{"added meanwhile: item " + atMost(added, ", item ")}
+			return false, &heldUp{codeItemBusy, "added meanwhile: item " + atMost(added, ", item ")}
 		}
 	}
 	f, err := r.footprint(ctx, tx, it)
 	if err != nil {
 		return false, err
+	}
+	if dir := r.away(f); dir != "" {
+		return false, &heldUp{codeFolderNotThere, fmt.Sprintf("%s, which it has files in, is not the folder it was: its disk is not mounted "+
+			"any more, it seems", dir)}
 	}
 	identities, err := store.IdentitiesOf(ctx, tx, []string{it.id})
 	if err != nil {
@@ -575,7 +723,11 @@ func (r *removal) take(ctx context.Context, it removedItem) (begun bool, err err
 		return false, err
 	}
 	r.identities[it.id] = identities[it.id]
-	if err := r.removeFiles(ctx, tx, f); err != nil {
+	err = r.removeFiles(ctx, tx, f)
+	if f.went || f.lost {
+		r.res.OnlyCopies = append(r.res.OnlyCopies, r.titles[it.id])
+	}
+	if err != nil {
 		return true, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -583,9 +735,6 @@ func (r *removal) take(ctx context.Context, it removedItem) (begun bool, err err
 	}
 	r.res.ItemsRemoved += int32(n)
 	r.res.Unlinked = append(r.res.Unlinked, unlinked...)
-	if f.onlyCopy != "" && !exists(f.onlyCopy) {
-		r.res.OnlyCopies = append(r.res.OnlyCopies, r.titles[it.id])
-	}
 	if hasEpisodes(it.typ) {
 		// One added while the row was committed keeps its row and its file.
 		if left, err := childrenOf(ctx, r.conn, it.id); err != nil {

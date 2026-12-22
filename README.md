@@ -2674,7 +2674,20 @@ lock: whatever ends a removal on its way (`REMOVAL_UNFINISHED`), what is left
 is a smaller series, whole, and `deleteItem` asked again finishes it. A second
 removal of the series, or of one of its items, is refused meanwhile.
 `removalPreview(id)` says before what would go, and names the titles whose
-package is the only copy.
+package is the only copy (`onlyCopies`) and the episodes that stay and lose
+their file (`unlinked`); `deleteItem` asked with its number of episodes
+(`expectedEpisodes`) is refused when another number would go
+(`EPISODES_CHANGED`).
+
+A removal deletes a file only where it was checked: its path, with the links of
+its folders followed, must lie in its root, and a file or a folder another title
+reaches, by whatever linked folder, stays. The empty folders it prunes end at a
+link, at the root and at a library's folder. A folder (`NFS_ROOT`,
+`PACKAGES_ROOT`, the library's roots, a library's added folder) that is missing
+or empty while the catalog has files in it that would be deleted counts as not
+mounted: nothing is removed (`FOLDER_NOT_THERE`), unless the removal is asked to
+leave those files alone. Another folder a disk is mounted on is not known. A
+worker's report of a title that is gone is answered 404.
 
 ### The scanner's convention
 

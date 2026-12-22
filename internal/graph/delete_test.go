@@ -35,6 +35,12 @@ type fakeRemover struct {
 	id                          string
 	deleteFiles, deletePackages bool
 	reason                      string
+	expected                    *int32
+}
+
+func (f *fakeRemover) RemoveExpecting(ctx context.Context, id string, deleteFiles, deletePackages bool, reason string, episodes int32) (RemoveResult, error) {
+	f.expected = &episodes
+	return f.RemoveItem(ctx, id, deleteFiles, deletePackages, reason)
 }
 
 func (f *fakeRemover) RemoveItem(_ context.Context, id string, deleteFiles, deletePackages bool, reason string) (RemoveResult, error) {
@@ -46,7 +52,7 @@ func (f *fakeRemover) PreviewRemoval(_ context.Context, id string) (RemovalPrevi
 	f.id = id
 	why := "nothing was removed: its package is running"
 	return RemovalPreview{Items: 6, Seasons: 1, Episodes: 4, Files: 2, Packages: 5, OnlyCopies: []string{"A Show · S01E02"},
-		Refused: &why}, nil
+		Unlinked: []string{"A Show · S02E01"}, Refused: &why}, nil
 }
 
 // The console asks before a removal what it would take, and a removal says
@@ -55,9 +61,9 @@ func TestTheRemovalPreviewAndTheOnlyCopies(t *testing.T) {
 	rm := &fakeRemover{}
 	schema := MustSchema(NewResolver(nil, testConfig, Services{Remover: rm}))
 	for _, c := range []struct{ query, want string }{
-		{`{ removalPreview(id: "x") { items seasons episodes files packages onlyCopies refused } }`,
+		{`{ removalPreview(id: "x") { items seasons episodes files packages onlyCopies unlinked refused } }`,
 			`{"removalPreview":{"items":6,"seasons":1,"episodes":4,"files":2,"packages":5,"onlyCopies":["A Show · S01E02"],` +
-				`"refused":"nothing was removed: its package is running"}}`},
+				`"unlinked":["A Show · S02E01"],"refused":"nothing was removed: its package is running"}}`},
 		{`mutation { deleteItem(id: "x") { onlyCopies } }`, `{"deleteItem":{"onlyCopies":["A Film (1991)"]}}`},
 	} {
 		resp := schema.Exec(as(admin), c.query, "", nil)
@@ -82,6 +88,26 @@ func TestDeleteItemPassesTheReason(t *testing.T) {
 		}
 		if rm.id != "x" || rm.reason != tc.reason {
 			t.Errorf("%s: remover got %+v, want id x and reason %q", tc.query, *rm, tc.reason)
+		}
+	}
+}
+
+// The number of episodes the caller was told travels to the remover, 0 as
+// any other; without one, none is expected.
+func TestDeleteItemPassesTheEpisodesExpected(t *testing.T) {
+	for args, want := range map[string]int32{`, expectedEpisodes: 4`: 4, `, expectedEpisodes: 0`: 0, ``: -1, `, expectedEpisodes: null`: -1} {
+		rm := &fakeRemover{}
+		schema := MustSchema(NewResolver(nil, testConfig, Services{Remover: rm}))
+		q := `mutation { deleteItem(id: "x", deletePackages: true, reason: "r"` + args + `) { deleted } }`
+		if resp := schema.Exec(as(admin), q, "", nil); len(resp.Errors) > 0 {
+			t.Fatalf("%s: %v", q, resp.Errors)
+		}
+		got := int32(-1)
+		if rm.expected != nil {
+			got = *rm.expected
+		}
+		if got != want || rm.id != "x" || rm.deleteFiles || !rm.deletePackages || rm.reason != "r" {
+			t.Errorf("%s: the remover got %+v, %d episodes expected; want %d", q, *rm, got, want)
 		}
 	}
 }

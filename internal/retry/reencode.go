@@ -329,12 +329,16 @@ func (s *Service) resetUnless(ctx context.Context, itemID, set string, left func
 // runs or waits within its timeout, and since when —, and locks them until
 // tx ends.
 func (s *Service) chainOf(ctx context.Context, tx pgx.Tx, itemID string) (map[string]chainStep, error) {
-	return s.stepsOf(ctx, tx, itemID, chain)
+	return s.stepsOf(ctx, tx, itemID, chain, true)
 }
 
 // stepsOf reads, in tx, the title's steps of steps as chainOf reads its
-// transcode and package, and locks them until tx ends.
-func (s *Service) stepsOf(ctx context.Context, tx pgx.Tx, itemID string, steps []string) (map[string]chainStep, error) {
+// transcode and package, and with lock locks them until tx ends.
+func (s *Service) stepsOf(ctx context.Context, tx pgx.Tx, itemID string, steps []string, lock bool) (map[string]chainStep, error) {
+	locked := ""
+	if lock {
+		locked = ` FOR UPDATE OF s`
+	}
 	secs := make([]float64, len(steps))
 	for i, step := range steps {
 		secs[i] = s.pol.Timeout(step).Seconds()
@@ -347,8 +351,7 @@ func (s *Service) stepsOf(ctx context.Context, tx pgx.Tx, itemID string, steps [
 			COALESCE(s.dispatchedat, COALESCE(s.modifiedat, s.startedat, s.createdat)::timestamptz)
 		FROM `+tbl+` s JOIN unnest($2::text[], $3::float8[]) AS t(step, secs) ON t.step = s.step
 		WHERE s.item_id = $1
-		ORDER BY s.step
-		FOR UPDATE OF s`, itemID, steps, secs)
+		ORDER BY s.step`+locked, itemID, steps, secs)
 	if err != nil {
 		return nil, err
 	}
@@ -375,7 +378,7 @@ func (s *Service) stepsOf(ctx context.Context, tx pgx.Tx, itemID string, steps [
 // new file only while no run reads the old one, whose report would be taken
 // for the new file's.
 func (s *Service) BusyIn(ctx context.Context, tx pgx.Tx, itemID string) (string, error) {
-	cur, err := s.stepsOf(ctx, tx, itemID, processing.OriginalSteps)
+	cur, err := s.stepsOf(ctx, tx, itemID, processing.OriginalSteps, true)
 	if err != nil {
 		return "", err
 	}
@@ -409,10 +412,10 @@ var movingSteps = []string{"takein", "transcode", "package"}
 
 // RunningIn says, in tx, which of the title's transcode, package and take-in
 // runs now, its worker heard within the step's timeout; "" when none does. One
-// that waits for its worker does not run. Those steps stay locked until tx
-// ends.
-func (s *Service) RunningIn(ctx context.Context, tx pgx.Tx, itemID string) (string, error) {
-	cur, err := s.stepsOf(ctx, tx, itemID, movingSteps)
+// that waits for its worker does not run. With lock those steps stay locked
+// until tx ends; without, no one who has them is waited for.
+func (s *Service) RunningIn(ctx context.Context, tx pgx.Tx, itemID string, lock bool) (string, error) {
+	cur, err := s.stepsOf(ctx, tx, itemID, movingSteps, lock)
 	if err != nil {
 		return "", err
 	}

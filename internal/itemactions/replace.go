@@ -1133,11 +1133,12 @@ func forgetTheOldFile(ctx context.Context, tx pgx.Tx, itemID string) error {
 
 // dropOldFile deletes the title's old file once the title has its new one,
 // when asked, with the legacy layout: as RemoveItem deletes a title's files,
-// only under the media root (its root guard) and never under the package
-// store, and only one nothing of the catalog is any more (no asset row, no
-// live extra) and the new file does not lead to (a link to it); the folders
-// it leaves empty go, up to the root. It says what became of the file, also
-// when it was not asked to go.
+// only under the media root (its root guard), with the links of its folders
+// followed too, and never under the package store, and only one nothing of the
+// catalog is any more (no asset row, no live extra) and the new file does not
+// lead to (a link to it); the folders it leaves empty go, up to the root or a
+// library's folder. It says what became of the file, also when it was not
+// asked to go.
 func (s *Service) dropOldFile(ctx context.Context, old, cur string, asked bool) (bool, string) {
 	root := s.cfg.NFSRoot
 	if old == "" {
@@ -1164,7 +1165,18 @@ func (s *Service) dropOldFile(ctx context.Context, old, cur string, asked bool) 
 			return false, "the old file is kept: the new one leads to it"
 		}
 	}
-	fi, err := os.Lstat(old)
+	at, out, err := locate(root, old, root)
+	switch {
+	case err != nil:
+		return false, "the old file is kept: " + err.Error()
+	case at.real == "":
+		return false, "the old file was gone already"
+	case out:
+		return false, "the old file is kept: it leads out of the media root"
+	case underRoot(resolvedRoot(s.cfg.PackagesRoot), at.real):
+		return false, "the old file is kept: it leads into the package store"
+	}
+	fi, err := os.Lstat(at.real)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		return false, "the old file was gone already"
@@ -1173,13 +1185,17 @@ func (s *Service) dropOldFile(ctx context.Context, old, cur string, asked bool) 
 	case fi.IsDir():
 		return false, "the old file is kept: it is a folder"
 	}
-	if err := os.Remove(old); err != nil {
+	if err := os.Remove(at.real); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return false, "the old file was gone already"
 		}
 		return false, "the old file could not be deleted: " + err.Error()
 	}
-	pruneEmptyDirs(filepath.Dir(old), root)
+	if added, err := s.addedFolders(ctx); err != nil {
+		log.Printf("replaceSource: the folders %s left empty stay: %v", old, err)
+	} else {
+		pruneAbove(at, added)
+	}
 	return true, "the old file is deleted"
 }
 

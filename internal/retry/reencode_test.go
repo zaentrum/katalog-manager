@@ -653,9 +653,22 @@ func TestATitleIsMovedOnlyWhileItsWorkerIsHeard(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got, err := newService(t, st, &bus{}).RunningIn(ctx, tx, "m1")
+		got, err := newService(t, st, &bus{}).RunningIn(ctx, tx, "m1", true)
 		if err != nil || got != c.says {
 			t.Errorf("%s %s (%s): %q, %v; want %q", c.step, c.status, c.set, got, err, c.says)
+		}
+		if c.step != "chapter" {
+			// Asked without the lock, another reads the same and does not wait.
+			quick, cancel := context.WithTimeout(ctx, 5*time.Second)
+			other, err := st.Pool().Begin(quick)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, err := newService(t, st, &bus{}).RunningIn(quick, other, "m1", false); err != nil || got != c.says {
+				t.Errorf("%s %s (%s), locked: %q, %v; want %q", c.step, c.status, c.set, got, err, c.says)
+			}
+			_ = other.Rollback(ctx)
+			cancel()
 		}
 		if c.step != "chapter" {
 			quick, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
