@@ -416,10 +416,73 @@ func TestWhichFoldersMayBeADisk(t *testing.T) {
 			l.has("a", l.dir+"/"+c.at+"/x.mkv")
 			l.cfg.Share = l.dir
 			storetest.Exec(t, l.st, `INSERT INTO com_nalet_katalog_libraryfolders (id, library_id, volume, path) VALUES ('f', 'kids', 'media', 'm/disk/kids')`)
-			if got, h := l.deletes(l.look(), file); got != c.want {
+			look := l.look()
+			look = NewLook(l.cfg, append(look.mounts, &Mount{Path: l.cfg.PackagesRoot})) // as a removal has it
+			if got, h := l.deletes(look, file); got != c.want {
 				t.Errorf("%s (%s); want %s", got, h.Why, c.want)
 			}
 		})
+	}
+}
+
+// An original the packager moved into a version's folder the catalog does not
+// know yet holds the file there, and no other: the folder it arrived in, which it
+// left empty, is no disk that is away.
+func TestAnOriginalThatWasMovedIsHeldWhereItIs(t *testing.T) {
+	ctx := context.Background()
+	l := newLooking(t)
+	storetest.AddItem(t, l.st, rtOther, "movie", "Moved", "")
+	pl, err := PlaceOf(ctx, l.st.Pool(), rtOther)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.mkdir("m/arrived")
+	at := filepath.Join(PathsOf(l.cfg).ItemDir(pl), "versions", "77777777-0000-4000-8000-000000000077", "original.mkv")
+	librarytest.Write(t, at, []byte("the film that was moved"))
+	size, qh1, err := QH1(at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	storetest.Exec(t, l.st, `INSERT INTO com_nalet_katalog_itemsources (id, item_id, filename, arrivalpath, sizebytes, qh1, state)
+		VALUES ('s', $4, 'x', $1, $2, $3, 'present')`, l.dir+"/m/arrived/x.mkv", size, qh1, rtOther)
+	if got, h := l.deletes(l.look(), at); got != "held" {
+		t.Errorf("it: %s (%s)", got, h.Why)
+	}
+	if got, h := l.deletes(l.look(), l.file("m/a/x.mkv")); got != "goes" {
+		t.Errorf("another file: %s (%s)", got, h.Why)
+	}
+}
+
+// An attached subtitle's file that cannot be deleted is said to stay.
+func TestAnAttachedSubtitlesFileThatCannotBeDeletedStays(t *testing.T) {
+	l := newLooking(t)
+	path := l.file("lib/movies/ot/other/subs/a.srt")
+	shut(l, path, 0o555)
+	if why := deleteAttached(context.Background(), l.st.Pool(), l.cfg, "other", path); !strings.Contains(why, "permission denied") || !exists(path) {
+		t.Errorf("%q; it is there: %v", why, exists(path))
+	}
+}
+
+// A retirement goes on with what it saw of the catalog's files for a minute.
+func TestARetirementLooksAnewOnceItsLookIsOld(t *testing.T) {
+	ctx := context.Background()
+	f := newRetireFixture(t)
+	rt := f.recorded(t)
+	look := func() *Look {
+		l, err := f.r.lookFor(ctx, rt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l
+	}
+	first := look()
+	first.begun = time.Now()
+	if look() != first {
+		t.Error("a look just made is not used again")
+	}
+	first.begun = time.Now().Add(-2 * youngLook)
+	if look() == first {
+		t.Error("an old look is used again")
 	}
 }
 

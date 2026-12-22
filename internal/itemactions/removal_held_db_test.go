@@ -3,6 +3,7 @@ package itemactions
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/zaentrum/katalog-manager/internal/graph"
+	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/library/librarytest"
 	"github.com/zaentrum/katalog-manager/internal/store/storetest"
 )
@@ -102,6 +104,54 @@ func TestAFileInAFolderThatGoesKeepsIt(t *testing.T) {
 			}
 		}
 	})
+}
+
+// An episode's original, in its version's folder, of which it cannot be told
+// whether an episode that goes after it has it, is kept until that one is gone,
+// and its folder with it: a removal that ends between has lost neither.
+func TestAFileALaterEpisodeMayHaveStaysUntilThatIsGone(t *testing.T) {
+	for _, ends := range []bool{false, true} {
+		r := newRemoving(t, "v2")
+		at := r.inVersion(t, rmDirect, r.original[rmDirect], r.pkg[rmDirect])
+		circle := filepath.Join(r.root(), "circle.mkv")
+		mkdir(t, r.root())
+		link(t, "circle.mkv", circle)
+		storetest.Exec(t, r.st, `INSERT INTO com_nalet_katalog_itemsources (id, item_id, filename, arrivalpath, sizebytes, state)
+			VALUES ('circle', $1, 'x', $2, 1, 'present')`, rmSeasonal, circle)
+		if ends {
+			r.re.asItGoes(rmRetired, func() { // the one before
+				storetest.Exec(t, r.st, `UPDATE com_nalet_katalog_items SET parent_id = $2 WHERE id = $1`, rmSeasonal, rmOtherSeason)
+			})
+		}
+		res, err := r.svc.RemoveItem(context.Background(), series, true, true, "")
+		if ends {
+			refusal(t, err, codeRemovalUnfinished, "2 of 6 items were removed")
+		} else if err != nil || res.ItemsRemoved != 6 {
+			t.Errorf("RemoveItem: %+v, %v", res, err)
+		}
+		if there(at) != ends {
+			t.Errorf("the removal ended early: %v; the file is there: %v", ends, there(at))
+		}
+	}
+}
+
+// A file that may be an original, which the catalog does not know, keeps the
+// folder it lies in while it cannot be told whether another title has it.
+func TestAnUnknownOriginalInAFolderThatGoesIsAskedFor(t *testing.T) {
+	r := newRemoving(t, "v2")
+	at := filepath.Join(r.pkg[rmRetired], "original.mkv")
+	librarytest.Write(t, at, []byte("the only copy of another film"))
+	mkdir(t, r.root())
+	circle := filepath.Join(r.root(), "circle.mkv")
+	link(t, "circle.mkv", circle)
+	r.share(t, rmElsewhere, circle)
+	res, err := r.svc.RemoveItem(context.Background(), rmRetired, true, true, "")
+	if !there(at) {
+		t.Fatalf("the file is gone: %+v, %v", res, err)
+	}
+	if err == nil && !strings.Contains(strings.Join(res.Errors, "\n"), "cannot be told") {
+		t.Errorf("RemoveItem: %+v", res)
+	}
 }
 
 // A file two episodes have, which lies in the version's folder of the first,
@@ -218,6 +268,27 @@ func TestARemovalWhileAnotherTitleIsPackaged(t *testing.T) {
 		res, err := r.svc.RemoveItem(ctx, rmSeasonal, true, false, "")
 		if err != nil || !there(at) || !strings.Contains(strings.Join(res.Errors, "\n"), rmElsewhere) {
 			t.Errorf("RemoveItem: %+v, %v; the file is there: %v", res, err, there(at))
+		}
+	})
+	t.Run("in a version's folder the catalog does not know yet", func(t *testing.T) {
+		r := newRemoving(t, "v2")
+		place, err := library.PlaceOf(ctx, r.st.Pool(), rmSeasonal)
+		if err != nil {
+			t.Fatal(err)
+		}
+		at := filepath.Join(r.p.ItemDir(place), "versions", "77777777-0000-4000-8000-000000000077", "original.mkv")
+		mkdir(t, filepath.Dir(at))
+		if err := os.Rename(r.original[rmSeasonal], at); err != nil {
+			t.Fatal(err)
+		}
+		size, qh1, err := library.QH1(at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		storetest.Exec(t, r.st, `UPDATE com_nalet_katalog_itemsources SET sizebytes = $2, qh1 = $3 WHERE item_id = $1`, rmSeasonal, size, qh1)
+		res, err := r.svc.RemoveItem(ctx, rmElsewhere, true, false, "")
+		if err != nil || res.FilesRemoved != 1 || len(res.Errors) != 0 {
+			t.Errorf("RemoveItem: %+v, %v", res, err)
 		}
 	})
 	t.Run("not known to be there", func(t *testing.T) {

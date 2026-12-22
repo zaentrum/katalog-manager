@@ -2,6 +2,7 @@ package library
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -312,6 +313,8 @@ func TestNothingGoesForWhatIsNotThere(t *testing.T) {
 		storetest.Exec(t, f.st, `UPDATE com_nalet_katalog_itemversions SET state = 'removed'`)
 		if err := f.r.deleteFiles(ctx, f.p, f.settings(t), rt); err == nil || !strings.Contains(err.Error(), "the title has no complete version") || !exists(f.original) {
 			t.Errorf("%v; the original is there: %v", err, exists(f.original))
+		} else if stays := new(kept); !errors.As(err, &stays) {
+			t.Errorf("%v: its event is not taken back", err)
 		}
 	})
 	t.Run("a subtitle's rendition", func(t *testing.T) {

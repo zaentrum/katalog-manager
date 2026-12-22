@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/library/librarytest"
@@ -136,6 +137,53 @@ func TestSubtitlesOfSeveralTitlesRemovedAtOnceGo(t *testing.T) {
 	}
 	if strings.Contains(said.String(), "stays") {
 		t.Error(said.String())
+	}
+}
+
+// A subtitle's file goes though its deletion ended as a deadlock first, with a
+// writer of the title's file that then waits for the title.
+func TestASubtitlesFileGoesAfterADeadlock(t *testing.T) {
+	f := packagedFilm(t)
+	w := do(f.h, http.MethodPost, "/api/library/items/"+filmItem+"/subtitles",
+		attachBody(t, map[string]any{"language": "de", "origin": "provider", "content": germanSRT}), f.iss.Admin(t))
+	var id, path string
+	if err := f.st.Pool().QueryRow(t.Context(), `SELECT id, path FROM com_nalet_katalog_subtitleassets WHERE origin = 'provider'`).
+		Scan(&id, &path); err != nil {
+		t.Fatalf("attach: %d %s; %v", w.Code, w.Body, err)
+	}
+	tx, err := f.st.Pool().Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(t.Context()) }()
+	// the deletion is the one that is given up
+	for _, sql := range []string{`SET LOCAL deadlock_timeout = '1min'`, `UPDATE com_nalet_katalog_playbackassets SET path = path`} {
+		if _, err := tx.Exec(t.Context(), sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var said bytes.Buffer
+	log.SetOutput(&said)
+	defer log.SetOutput(os.Stderr)
+	done := make(chan error, 1)
+	go func() { done <- library.Detach(t.Context(), f.st.Pool(), f.cfg, filmItem, id, "", true) }()
+	for deadline := time.Now().Add(time.Minute); storetest.Count(t, f.st, `SELECT count(*) FROM pg_locks WHERE NOT granted
+		AND relation = 'com_nalet_katalog_playbackassets'::regclass`) == 0; {
+		if time.Now().After(deadline) {
+			t.Fatal("the deletion never waited")
+		}
+	}
+	if err := library.LockItem(t.Context(), tx, filmItem); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil || strings.Contains(said.String(), "stays") {
+		t.Errorf("%v; %s", err, said.String())
+	}
+	if _, err := os.Stat(path); err == nil {
+		t.Error("the file is there")
 	}
 }
 
