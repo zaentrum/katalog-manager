@@ -1,0 +1,520 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5"
+	"golang.org/x/text/unicode/norm"
+)
+
+// The operations on libraries (change L.C3 of the specification): they list
+// them, make, change and delete one, and move titles between them. None of
+// them deletes a title or a file. The rules of what a title's library is are
+// the database's, for every writer (db/migrations/063_library_moves.sql).
+
+// MaxLibraries is the most libraries the catalog keeps, and MaxMovedTitles
+// the most titles one move takes.
+const (
+	MaxLibraries   = 50
+	MaxMovedTitles = 500
+)
+
+// The codes an operation on libraries is refused with (the specification's
+// section Words).
+const (
+	RefusedNotFound         = "NOT_FOUND"
+	RefusedLibraryName      = "LIBRARY_NAME"
+	RefusedLibraryNameTaken = "LIBRARY_NAME_TAKEN"
+	RefusedLibraryID        = "LIBRARY_ID"
+	RefusedLibraryIDTaken   = "LIBRARY_ID_TAKEN"
+	RefusedLibraryLimit     = "LIBRARY_LIMIT"
+	RefusedLibraryNotEmpty  = "LIBRARY_NOT_EMPTY"
+	RefusedLibraryKind      = "LIBRARY_KIND"
+	RefusedTitleNotMovable  = "TITLE_NOT_MOVABLE"
+	RefusedScanInterval     = "SCAN_INTERVAL"
+)
+
+// LibraryRefused is an operation on libraries refused, nothing changed: its
+// code, and what was not found.
+type LibraryRefused struct{ Code, What string }
+
+func (e *LibraryRefused) Error() string {
+	if e.What != "" {
+		return e.Code + ": " + e.What
+	}
+	return e.Code
+}
+
+func refused(code string) error { return &LibraryRefused{Code: code} }
+
+// ErrNoLibraries is a catalog without migration 061, which keeps none, or
+// without 063, which holds a change of them to its rules.
+var ErrNoLibraries = errors.New("libraries can't be changed: migrations 061 and 063 are not both applied")
+
+// Library is a library that is not deleted: First when it has the default
+// folder, Titles its movies or its series.
+type Library struct {
+	ID, Name, Kind, ScanMode string
+	ScanInterval             int32
+	First                    bool
+	Titles                   int32
+	Folders                  []LibraryFolder
+}
+
+// LibraryFolder is a folder of a library. The default folder holds no volume
+// and no path: the service's configuration names it. Reachable is what the
+// last scan found, nil before one said.
+type LibraryFolder struct {
+	ID, LibraryID string
+	Volume, Path  *string
+	Default       bool
+	Reachable     *bool
+}
+
+// Libraries are the libraries, by name, or with id the one of that id; none
+// on a catalog without migration 061.
+func (s *Store) Libraries(ctx context.Context, id string) ([]*Library, error) {
+	if ok, err := librariesReady(ctx, s.pool); err != nil || !ok {
+		return nil, err
+	}
+	return librariesIn(ctx, s.pool, id)
+}
+
+func librariesIn(ctx context.Context, q querier, id string) ([]*Library, error) {
+	rows, err := q.Query(ctx, `SELECT l.id, l.name, l.kind, l.scanmode, l.scaninterval,
+			EXISTS (SELECT 1 FROM com_nalet_katalog_libraryfolders f WHERE f.library_id = l.id AND f.isdefault),
+			(SELECT count(*) FROM com_nalet_katalog_items i WHERE i.library_id = l.id
+				AND lower(btrim(i.type)) = CASE l.kind WHEN 'movies' THEN 'movie' ELSE 'series' END)::int
+		FROM com_nalet_katalog_libraries l WHERE l.deletedat IS NULL AND ($1 = '' OR l.id = $1)
+		ORDER BY lower(l.name), l.id`, id)
+	if err != nil {
+		return nil, err
+	}
+	var out []*Library
+	var ids []string
+	byID := map[string]*Library{}
+	for rows.Next() {
+		l := &Library{}
+		if err := rows.Scan(&l.ID, &l.Name, &l.Kind, &l.ScanMode, &l.ScanInterval, &l.First, &l.Titles); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		out, ids, byID[l.ID] = append(out, l), append(ids, l.ID), l
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil || len(out) == 0 {
+		return out, err
+	}
+	folders, err := q.Query(ctx, `SELECT id, library_id, volume, path, isdefault, reachable
+		FROM com_nalet_katalog_libraryfolders WHERE library_id = ANY($1) ORDER BY isdefault DESC, volume, path, id`, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer folders.Close()
+	for folders.Next() {
+		var f LibraryFolder
+		if err := folders.Scan(&f.ID, &f.LibraryID, &f.Volume, &f.Path, &f.Default, &f.Reachable); err != nil {
+			return nil, err
+		}
+		byID[f.LibraryID].Folders = append(byID[f.LibraryID].Folders, f)
+	}
+	return out, folders.Err()
+}
+
+// TitlesUnder counts the movies and the series of the library libraryID that
+// have a file under dir and under none of except.
+func (s *Store) TitlesUnder(ctx context.Context, libraryID, dir string, except []string) (int32, error) {
+	under := func(d string) string {
+		return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(strings.TrimSuffix(d, "/")) + "/%"
+	}
+	not := []string{}
+	for _, d := range except {
+		not = append(not, under(d))
+	}
+	var n int32
+	err := s.pool.QueryRow(ctx, `SELECT count(DISTINCT CASE WHEN lower(btrim(i.type)) = 'movie' THEN i.id
+			WHEN lower(btrim(p.type)) = 'series' THEN p.id WHEN lower(btrim(g.type)) = 'series' THEN g.id END)::int
+		FROM com_nalet_katalog_playbackassets a
+		JOIN com_nalet_katalog_items i ON i.id = a.item_id
+		LEFT JOIN com_nalet_katalog_items p ON p.id = i.parent_id
+		LEFT JOIN com_nalet_katalog_items g ON g.id = p.parent_id
+		WHERE i.library_id = $1 AND a.isprimary AND a.path LIKE $2 ESCAPE '\'
+			AND NOT EXISTS (SELECT 1 FROM unnest($3::text[]) AS x(prefix) WHERE a.path LIKE x.prefix ESCAPE '\')`,
+		libraryID, under(dir), not).Scan(&n)
+	return n, err
+}
+
+// TitleLibrary is a title's library: its id and its name.
+type TitleLibrary struct{ ID, Name string }
+
+// LibrariesOf are the libraries of the items ids, by item; an item of no
+// library has none.
+func (s *Store) LibrariesOf(ctx context.Context, ids []string) (map[string]TitleLibrary, error) {
+	out := map[string]TitleLibrary{}
+	if ok, err := librariesReady(ctx, s.pool); err != nil || !ok {
+		return out, err
+	}
+	rows, err := s.pool.Query(ctx, `SELECT i.id, l.id, l.name FROM com_nalet_katalog_items i
+		JOIN com_nalet_katalog_libraries l ON l.id = i.library_id AND l.deletedat IS NULL WHERE i.id = ANY($1)`, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var item string
+		var l TitleLibrary
+		if err := rows.Scan(&item, &l.ID, &l.Name); err != nil {
+			return nil, err
+		}
+		out[item] = l
+	}
+	return out, rows.Err()
+}
+
+// NewLibrary is a library to make. Without an ID it is made of the name;
+// without a scan mode it is watch, without an interval 60 minutes.
+type NewLibrary struct {
+	Name, Kind   string
+	ID, ScanMode *string
+	ScanInterval *int32
+}
+
+// libraryIDPattern is what a library's id is.
+var libraryIDPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
+
+// idOfName is the id made of a library's name: its letters in lower case
+// without their marks, its digits, and a hyphen for every run of anything
+// else. A name without a letter to begin with begins with the kind.
+func idOfName(name, kind string) string {
+	var b strings.Builder
+	gap := false
+	for _, r := range norm.NFKD.String(strings.ToLower(name)) {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
+			if gap && b.Len() > 0 {
+				b.WriteByte('-')
+			}
+			gap = false
+			b.WriteRune(r)
+		case unicode.Is(unicode.Mn, r): // a mark: its letter stays
+		default:
+			gap = true
+		}
+	}
+	id := b.String()
+	if id == "" {
+		return kind
+	}
+	if id[0] < 'a' || id[0] > 'z' {
+		id = kind + "-" + id
+	}
+	return cutID(id, 32)
+}
+
+// cutID is id cut to n bytes, ending in no hyphen.
+func cutID(id string, n int) string {
+	if len(id) > n {
+		id = id[:n]
+	}
+	return strings.TrimRight(id, "-")
+}
+
+func libraryName(name string) (string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" || !utf8.ValidString(name) || utf8.RuneCountInString(name) > 60 || strings.ContainsRune(name, 0) {
+		return "", refused(RefusedLibraryName)
+	}
+	return name, nil
+}
+
+func scanInterval(minutes *int32) error {
+	if minutes != nil && (*minutes < 1 || *minutes > 10080) {
+		return refused(RefusedScanInterval)
+	}
+	return nil
+}
+
+// onLibraries runs f in a transaction that holds the lock libraries are made
+// under, so that of two changes at once the second sees the first.
+func (s *Store) onLibraries(ctx context.Context, f func(tx pgx.Tx) error) error {
+	for _, ready := range []func(context.Context, querier) (bool, error){librariesReady, libraryMovesReady} {
+		if ok, err := ready(ctx, s.pool); err != nil {
+			return err
+		} else if !ok {
+			return ErrNoLibraries
+		}
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('katalog-libraries/' || current_schema()))`); err != nil {
+		return err
+	}
+	if err := f(tx); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// nameFree refuses a name another library than except has, whatever the case
+// of its letters.
+func nameFree(ctx context.Context, tx pgx.Tx, name, except string) error {
+	var taken bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM com_nalet_katalog_libraries
+		WHERE deletedat IS NULL AND lower(name) = lower($1) AND id <> $2)`, name, except).Scan(&taken); err != nil {
+		return err
+	}
+	if taken {
+		return refused(RefusedLibraryNameTaken)
+	}
+	return nil
+}
+
+func oneLibrary(ctx context.Context, q querier, id string) (*Library, error) {
+	all, err := librariesIn(ctx, q, id)
+	if err != nil || len(all) == 0 {
+		return nil, err
+	}
+	return all[0], nil
+}
+
+// CreateLibrary makes the library n, without a folder, by by.
+func (s *Store) CreateLibrary(ctx context.Context, n NewLibrary, by string) (*Library, error) {
+	name, err := libraryName(n.Name)
+	if err != nil {
+		return nil, err
+	}
+	if n.Kind != LibraryOfMovies && n.Kind != LibraryOfShows {
+		return nil, refused(RefusedLibraryKind)
+	}
+	if err := scanInterval(n.ScanInterval); err != nil {
+		return nil, err
+	}
+	mode, every := "watch", int32(60)
+	if n.ScanMode != nil {
+		mode = *n.ScanMode
+	}
+	if n.ScanInterval != nil {
+		every = *n.ScanInterval
+	}
+	if n.ID != nil && !libraryIDPattern.MatchString(*n.ID) {
+		return nil, refused(RefusedLibraryID)
+	}
+	var out *Library
+	err = s.onLibraries(ctx, func(tx pgx.Tx) error {
+		var count int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM com_nalet_katalog_libraries WHERE deletedat IS NULL`).
+			Scan(&count); err != nil {
+			return err
+		}
+		if count >= MaxLibraries {
+			return refused(RefusedLibraryLimit)
+		}
+		if err := nameFree(ctx, tx, name, ""); err != nil {
+			return err
+		}
+		// An id in use, or a deleted library's, is never given again.
+		rows, err := tx.Query(ctx, `SELECT id FROM com_nalet_katalog_libraries`)
+		if err != nil {
+			return err
+		}
+		used, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return err
+		}
+		var id string
+		if n.ID != nil {
+			if id = *n.ID; slices.Contains(used, id) {
+				return refused(RefusedLibraryIDTaken)
+			}
+		} else {
+			base := idOfName(name, n.Kind)
+			id = base
+			for i := 2; slices.Contains(used, id); i++ {
+				suffix := "-" + strconv.Itoa(i)
+				id = cutID(base, 32-len(suffix)) + suffix
+			}
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO com_nalet_katalog_libraries
+				(id, name, kind, scanmode, scaninterval, createdby, modifiedby) VALUES ($1, $2, $3, $4, $5, $6, $6)`,
+			id, name, n.Kind, mode, every, by); err != nil {
+			return err
+		}
+		out, err = oneLibrary(ctx, tx, id)
+		return err
+	})
+	return out, err
+}
+
+// LibraryChange is what UpdateLibrary changes of a library: what is not nil.
+type LibraryChange struct {
+	Name, ScanMode *string
+	ScanInterval   *int32
+}
+
+// UpdateLibrary changes the library id, by by. Its id and kind never change.
+func (s *Store) UpdateLibrary(ctx context.Context, id string, c LibraryChange, by string) (*Library, error) {
+	var out *Library
+	err := s.onLibraries(ctx, func(tx pgx.Tx) error {
+		was, err := oneLibrary(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if was == nil || id == "" {
+			return &LibraryRefused{Code: RefusedNotFound, What: "unknown library: " + id}
+		}
+		if c.Name != nil {
+			name, err := libraryName(*c.Name)
+			if err != nil {
+				return err
+			}
+			if err := nameFree(ctx, tx, name, id); err != nil {
+				return err
+			}
+			c.Name = &name
+		}
+		if err := scanInterval(c.ScanInterval); err != nil {
+			return err
+		}
+		if c.Name != nil || c.ScanMode != nil || c.ScanInterval != nil {
+			if _, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_libraries SET name = COALESCE($2, name),
+					scanmode = COALESCE($3, scanmode), scaninterval = COALESCE($4, scaninterval),
+					modifiedat = now(), modifiedby = $5 WHERE id = $1`, id, c.Name, c.ScanMode, c.ScanInterval, by); err != nil {
+				return err
+			}
+		}
+		out, err = oneLibrary(ctx, tx, id)
+		return err
+	})
+	return out, err
+}
+
+// kindOf is the kind of the library id that is not deleted, its row locked as
+// lock says; NOT_FOUND without one.
+func kindOf(ctx context.Context, tx pgx.Tx, id, lock string) (string, error) {
+	var kind string
+	err := tx.QueryRow(ctx, `SELECT kind FROM com_nalet_katalog_libraries WHERE id = $1 AND deletedat IS NULL `+lock, id).
+		Scan(&kind)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", &LibraryRefused{Code: RefusedNotFound, What: "unknown library: " + id}
+	}
+	return kind, err
+}
+
+// DeleteLibrary deletes the library id, by by: it frees its folders and keeps
+// its row, so that its id is not given again. It holds no title then: it was
+// empty, or its titles go into the library moveTo of its kind, all or
+// nothing. No title and no file is deleted. It answers how many movies and
+// series moved.
+func (s *Store) DeleteLibrary(ctx context.Context, id string, moveTo *string, by string) (moved int32, err error) {
+	err = s.onLibraries(ctx, func(tx pgx.Tx) error {
+		// The titles before the library, the order a title made under one of
+		// them takes the two in (063): neither waits for the other.
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM com_nalet_katalog_items WHERE library_id = $1 ORDER BY id FOR UPDATE`, id); err != nil {
+			return err
+		}
+		kind, err := kindOf(ctx, tx, id, "FOR UPDATE")
+		if err != nil {
+			return err
+		}
+		if moveTo != nil && *moveTo != id {
+			other, err := kindOf(ctx, tx, *moveTo, "FOR KEY SHARE")
+			if err != nil {
+				return err
+			}
+			if other != kind {
+				return refused(RefusedLibraryKind)
+			}
+			if err := tx.QueryRow(ctx, `SELECT count(*)::int FROM com_nalet_katalog_items WHERE library_id = $1
+				AND lower(btrim(type)) IN ('movie', 'series')`, id).Scan(&moved); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_items SET library_id = $2 WHERE library_id = $1`, id, *moveTo); err != nil {
+				return err
+			}
+		}
+		var holds bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM com_nalet_katalog_items WHERE library_id = $1)`, id).
+			Scan(&holds); err != nil {
+			return err
+		}
+		if holds {
+			return refused(RefusedLibraryNotEmpty)
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM com_nalet_katalog_libraryfolders WHERE library_id = $1`, id); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `UPDATE com_nalet_katalog_libraries SET deletedat = now(), modifiedat = now(), modifiedby = $2
+			WHERE id = $1`, id, by)
+		return err
+	})
+	if err != nil {
+		return 0, err
+	}
+	return moved, nil
+}
+
+// MoveTitles moves the movies and the series ids into the library to, all or
+// nothing: a movie into a movies library, a series with its seasons and
+// episodes into a shows library. It answers how many moved, a series with
+// what is in it counted once, and one that is there already not at all.
+func (s *Store) MoveTitles(ctx context.Context, ids []string, to string) (moved int32, err error) {
+	ids = slices.Clone(ids)
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
+	err = s.onLibraries(ctx, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT id, lower(btrim(type)) FROM com_nalet_katalog_items WHERE id = ANY($1)
+			ORDER BY id FOR UPDATE`, ids)
+		if err != nil {
+			return err
+		}
+		types := map[string]string{}
+		for rows.Next() {
+			var id, typ string
+			if err := rows.Scan(&id, &typ); err != nil {
+				rows.Close()
+				return err
+			}
+			types[id] = typ
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		kind, err := kindOf(ctx, tx, to, "FOR KEY SHARE")
+		if err != nil {
+			return err
+		}
+		for _, id := range ids {
+			typ, ok := types[id]
+			switch {
+			case !ok:
+				return &LibraryRefused{Code: RefusedNotFound, What: "unknown item: " + id}
+			case typ == "episode" || typ == "season":
+				return refused(RefusedTitleNotMovable)
+			case LibraryKind(typ) != kind:
+				return refused(RefusedLibraryKind)
+			}
+		}
+		tag, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_items SET library_id = $2
+			WHERE id = ANY($1) AND library_id IS DISTINCT FROM $2`, ids, to)
+		if err != nil {
+			return err
+		}
+		moved = int32(tag.RowsAffected())
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return moved, nil
+}
