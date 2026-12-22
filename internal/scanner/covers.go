@@ -158,6 +158,40 @@ func (s *Scanner) coverEpisode(ctx context.Context, res *scanResult, holder, pat
 		log.Printf("scanner: episode %s of the series of %s could not be read: %v", code, path, err)
 		return
 	}
+	if len(eps) == 0 {
+		// The catalog has no episode of that number: the scan makes it, as it
+		// makes any episode, linked to its file from the start. Under a lock on its
+		// number, and looked for again first: of two scans at once one makes it.
+		var id string
+		if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('katalog-episode/' || current_schema() || '/' || $1::text || '/' || $2::int || '/' || $3::int))`,
+				series, season, n); err != nil {
+				return err
+			}
+			var err error
+			if eps, err = library.EpisodesNumbered(ctx, tx, series, season, n, holder); err != nil || len(eps) > 0 {
+				return err
+			}
+			if err := tx.QueryRow(ctx, `INSERT INTO com_nalet_katalog_items
+					(id, type, title, sorttitle, year, parent_id, seasonnumber, episodenumber, createdby, createdat, modifiedat)
+				VALUES (gen_random_uuid()::varchar, 'episode', $1, $2, $3, $4, $5, $6, '`+createdByScanner+`', now(), now())
+				RETURNING id`, title, strings.ToLower(title), year, parent, season, n).Scan(&id); err != nil {
+				return err
+			}
+			_, err = library.Link(ctx, tx, holder, id)
+			return err
+		}); err != nil {
+			log.Printf("scanner: episode %s, which %s covers, could not be made: %v", code, path, err)
+			return
+		}
+		if id != "" {
+			res.itemsInserted++
+			_ = s.steps.Upsert(ctx, id, "scan", processing.StatusDone, nil, nil)
+			s.discovered(ctx, id, "episode")
+			log.Printf("scanner: %s covers episode %s too, made for it (item %s)", path, code, id)
+			return
+		}
+	}
 	for _, e := range eps {
 		if !e.OwnFile {
 			continue
@@ -172,38 +206,18 @@ func (s *Scanner) coverEpisode(ctx context.Context, res *scanResult, holder, pat
 			Reason: fmt.Sprintf("%s has a file of its own, which wins: the file of episode %s does not cover it", code, holder)})
 		return
 	}
-	if len(eps) > 0 {
-		e := eps[0]
-		if e.By != nil && *e.By != holder {
-			id := e.ID
-			res.note(model.ScanNote{Kind: model.ScanNoteNotLinked, Path: path, ItemID: &id,
-				Reason: fmt.Sprintf("%s is covered by the file of episode %s already", code, *e.By)})
-			return
-		}
-		if linked, err := library.Link(ctx, pool, holder, e.ID); err != nil {
-			log.Printf("scanner: episode %s could not be linked to %s: %v", e.ID, path, err)
-		} else if linked {
-			log.Printf("scanner: %s covers episode %s (%s) too", path, code, e.ID)
-		}
+	e := eps[0]
+	if e.By != nil && *e.By != holder {
+		id := e.ID
+		res.note(model.ScanNote{Kind: model.ScanNoteNotLinked, Path: path, ItemID: &id,
+			Reason: fmt.Sprintf("%s is covered by the file of episode %s already", code, *e.By)})
 		return
 	}
-	// The catalog has no episode of that number: the scan makes it, as it
-	// makes any episode.
-	var id string
-	if err := pool.QueryRow(ctx, `INSERT INTO com_nalet_katalog_items
-			(id, type, title, sorttitle, year, parent_id, seasonnumber, episodenumber, createdby, createdat, modifiedat)
-		VALUES (gen_random_uuid()::varchar, 'episode', $1, $2, $3, $4, $5, $6, '`+createdByScanner+`', now(), now())
-		RETURNING id`, title, strings.ToLower(title), year, parent, season, n).Scan(&id); err != nil {
-		log.Printf("scanner: episode %s, which %s covers, could not be made: %v", code, path, err)
-		return
+	if linked, err := library.Link(ctx, pool, holder, e.ID); err != nil {
+		log.Printf("scanner: episode %s could not be linked to %s: %v", e.ID, path, err)
+	} else if linked {
+		log.Printf("scanner: %s covers episode %s (%s) too", path, code, e.ID)
 	}
-	res.itemsInserted++
-	_ = s.steps.Upsert(ctx, id, "scan", processing.StatusDone, nil, nil)
-	if _, err := library.Link(ctx, pool, holder, id); err != nil {
-		log.Printf("scanner: episode %s could not be linked to %s: %v", id, path, err)
-	}
-	s.discovered(ctx, id, "episode")
-	log.Printf("scanner: %s covers episode %s too, made for it (item %s)", path, code, id)
 }
 
 // passOverDiscImage passes over the disc image at path: it is no title's

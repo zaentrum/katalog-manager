@@ -113,8 +113,9 @@ type walkState struct {
 	// libraries are the kinds of library whose first the walk asked for.
 	libraries map[string]bool
 	// folders are the added folders of the libraries, whose files' kind the
-	// library says (folders.go).
+	// library says (folders.go), and added the catalog's rows as the walk began.
 	folders []libraryFolder
+	added   []store.AddedFolder
 	// root is the default folder, which the walk walks first, absolute, and v2
 	// whether it is the arrivals of the library's v2 layout. folderIDs says that
 	// the originals' folders are kept (migration 065).

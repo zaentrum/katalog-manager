@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -59,12 +60,15 @@ const (
 // it, on whichever volume, which the scan walks after it. ignored are those it
 // does not read, each with why: one on a volume that is not mounted; one that is
 // root or holds it, as the files of the default folder are what their names say;
-// and with the v2 layout (v2) one outside the arrivals, where nothing arrives.
+// one that the disk says is another of them, by a link or another spelling, or
+// lies around or inside one, as each file would be met by two paths; and with the
+// v2 layout (v2) one outside the arrivals, where nothing arrives.
 func (s *Scanner) addedFolders(ctx context.Context, root string, v2 bool) (out []libraryFolder, ignored []string, err error) {
 	added, err := library.AddedFolders(ctx, s.st.Pool(), s.cfg)
-	if err != nil {
+	if err != nil || len(added) == 0 {
 		return nil, nil, err
 	}
+	def, trails := library.TrailOf(root), []library.Trail{}
 	for _, f := range added {
 		dir, why := f.Dir, ""
 		if dir != "" {
@@ -72,19 +76,34 @@ func (s *Scanner) addedFolders(ctx context.Context, root string, v2 bool) (out [
 				return nil, nil, err
 			}
 		}
-		inside := dir != "" && library.Within(root, dir)
+		inside, trail := dir != "" && library.Within(root, dir), library.Trail{}
+		if dir != "" {
+			trail = library.TrailOf(dir)
+		}
+		// One whose path says it lies inside another is read as the inner one.
+		again := func(o libraryFolder, at library.Trail) bool {
+			return !library.Within(o.dir, dir) && !library.Within(dir, o.dir) && (trail.In(at) >= 0 || at.In(trail) >= 0)
+		}
 		switch {
 		case dir == "":
 			why = "its volume is not mounted"
-		case dir == root || library.Within(dir, root):
+		case def.In(trail) >= 0:
 			why = "it is or holds the default folder"
 		case v2 && !inside:
 			why = "it is outside the arrivals"
+		case !inside && trail.In(def) >= 0:
+			why = "it lies inside the default folder, which knows it by another name"
+		}
+		for i, o := range out {
+			if why == "" && again(o, trails[i]) {
+				why = "it is, holds or lies inside " + o.name + ", by another path"
+			}
 		}
 		if why != "" {
 			ignored = append(ignored, f.Name()+" ("+f.LibraryID+"): "+why)
 			continue
 		}
+		trails = append(trails, trail)
 		out = append(out, libraryFolder{id: f.ID, dir: dir, library: f.LibraryID, kind: f.Kind, name: f.Name(), outside: !inside})
 	}
 	return out, ignored, nil
@@ -127,6 +146,13 @@ func (s *Scanner) reach(ctx context.Context, root, only string) {
 // taken out of its library since the walk began. The scan started for that one
 // takes it in, or none does; made here it would be in the wrong library.
 func (s *Scanner) movedAway(ctx context.Context, xs *walkState, path string) (bool, error) {
+	// Where the folders lie is read from the disk only if the catalog has others.
+	rows, err := store.AddedFolders(ctx, s.st.Pool())
+	if err != nil || slices.EqualFunc(rows, xs.added, func(a, b store.AddedFolder) bool {
+		return a.ID == b.ID && a.LibraryID == b.LibraryID && a.Name() == b.Name()
+	}) {
+		return false, err
+	}
 	was, _, _ := xs.folderOf(path)
 	now, _, err := s.addedFolders(ctx, xs.root, xs.v2)
 	if err != nil {
@@ -192,9 +218,10 @@ func (w *walkState) folderOf(path string) (folder libraryFolder, rel string, ok 
 // folder's; so an episode of it has to be: one with a file, by the places the
 // catalog knows of it, in the default folder and in no added folder. An original
 // the v2 layout took into the library has no such place left; the folder kept
-// with it says it then (migration 065). Where that is unknown, or of a folder
-// taken out of its library since, it counts where nothing says otherwise: it is
-// known in no added folder, and its library has none. One whose year is known
+// with it says it then (migration 065), also when that folder was taken out of
+// its library since: such an episode is never the default folder's. Where that
+// is unknown it counts where nothing says otherwise: it is known in no added
+// folder, and its library has none. One whose year is known
 // and more than one from year, the year the show's folder names (0: none), is
 // another show of the name: enrichment often gives a series the year next to
 // its folder's. The first library's of another year is taken where none fits,
@@ -221,8 +248,8 @@ func (s *Scanner) defaultSeries(ctx context.Context, q store.Querier, xs *walkSt
 				WHERE o.item_id = e.id AND o.librarypath IS NOT NULL`
 	}
 	if xs.v2 && xs.folderIDs {
-		kept = ` UNION ALL SELECT o.folder_id = '` + store.DefaultFolder + `', EXISTS (SELECT 1 FROM com_nalet_katalog_libraryfolders d
-				WHERE d.id = o.folder_id AND NOT d.isdefault) FROM com_nalet_katalog_itemsources o
+		kept = ` UNION ALL SELECT o.folder_id = '` + store.DefaultFolder + `', o.folder_id <> '` + store.DefaultFolder + `'
+			FROM com_nalet_katalog_itemsources o
 			WHERE o.item_id = e.id AND o.folder_id IS NOT NULL AND o.librarypath IS NULL
 				AND (o.arrivalpath IS NULL OR NOT starts_with(o.arrivalpath, $3))`
 	}

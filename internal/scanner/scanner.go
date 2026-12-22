@@ -32,6 +32,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -89,14 +90,19 @@ type Scanner struct {
 	// they wait for the sweep.
 	extras ExtraSender
 	// oneLibrary is held by the scan of one library that walks: another waits.
+	// walked is when that one last met a file or a folder, in Unix nanoseconds,
+	// and silent for how long it may meet none before those that wait give up.
 	oneLibrary chan struct{}
+	walked     atomic.Int64
+	silent     time.Duration
 }
 
 // New constructs a Scanner. Matches graph.ScanRunner structurally via Trigger.
 // prod may be nil (events disabled) — the producer is nil-safe.
 func New(st *store.Store, cfg config.Config, steps *processing.Steps, prod *events.Producer) *Scanner {
 	return &Scanner{st: st, cfg: cfg, steps: steps, prod: prod, runner: Runner(),
-		beat: beatInterval(cfg.RetryPolicy().Timeout("scan")), oneLibrary: make(chan struct{}, 1)}
+		beat: beatInterval(cfg.RetryPolicy().Timeout("scan")), oneLibrary: make(chan struct{}, 1),
+		silent: cfg.RetryPolicy().Timeout("scan")}
 }
 
 // beatInterval is how often at most a walk gives its job a word: every 30
@@ -134,21 +140,30 @@ func (s *Scanner) Trigger(ctx context.Context, source string) (string, error) {
 // TriggerLibrary is Trigger of a scan of the folders of the library alone, as
 // one it was given has started: the added ones and, of a first library, the
 // default folder, where it takes the files of its kind. Of two at once the
-// second walks once the first is through.
+// second walks once the first is through; where that one hangs, on a volume that
+// answers no more, the second fails with a reason, as the first does by the
+// reaper.
 func (s *Scanner) TriggerLibrary(ctx context.Context, library string) (string, error) {
 	job, err := s.st.StartScanJob(ctx, "nfs", s.runner)
 	if err != nil {
 		return "", err
 	}
 	go func() {
-		ctx := context.Background()
+		ctx, since := context.Background(), time.Now().UnixNano()
 		for beat := s.heartbeat(ctx, job.ID); ; beat() {
 			select {
 			case s.oneLibrary <- struct{}{}:
 				defer func() { <-s.oneLibrary }()
+				s.walked.Store(time.Now().UnixNano())
 				s.runScan(ctx, job.ID, library)
 				return
-			case <-time.After(max(s.beat, time.Second)):
+			case <-time.After(min(max(s.beat, time.Second), s.silent)):
+			}
+			if quiet := time.Since(time.Unix(0, max(since, s.walked.Load()))); quiet > s.silent {
+				msg := fmt.Sprintf("another library's scan has met no file for %s, and this one waited for it: a folder there may answer no more",
+					quiet.Round(time.Second))
+				_ = s.st.FinishScanJob(ctx, job.ID, store.ScanJobResult{Status: "failed", ErrorMessage: &msg})
+				return
 			}
 		}
 	}()
@@ -196,7 +211,11 @@ func (r *scanResult) note(n model.ScanNote) {
 // the Java "warn + empty result, no error"); a walk error finishes it failed.
 // It scans the folders of the library of, "" for every folder.
 func (s *Scanner) runScan(ctx context.Context, jobID, of string) {
-	res, err := s.walkOf(ctx, s.heartbeat(ctx, jobID), of)
+	beat := s.heartbeat(ctx, jobID)
+	if job := beat; of != "" {
+		beat = func() { s.walked.Store(time.Now().UnixNano()); job() }
+	}
+	res, err := s.walkOf(ctx, beat, of)
 	if err != nil {
 		msg := err.Error()
 		// Java's failure branch updates only status/finishedat/errormessage, leaving
@@ -294,6 +313,10 @@ func (s *Scanner) walkOf(ctx context.Context, beat func(), only string) (scanRes
 	if err != nil {
 		return res, err
 	}
+	rows, err := store.AddedFolders(ctx, s.st.Pool())
+	if err != nil {
+		return res, fmt.Errorf("the libraries' folders could not be read: %w", err)
+	}
 	folders, ignored, err := s.addedFolders(ctx, abs, lib != nil)
 	if err != nil {
 		return res, fmt.Errorf("the libraries' folders could not be read: %w", err)
@@ -324,7 +347,7 @@ func (s *Scanner) walkOf(ctx context.Context, beat func(), only string) (scanRes
 		return res, fmt.Errorf("whether the catalog links the episodes a file covers could not be read: %w", err)
 	}
 	xs := newWalkState(s.extrasOn(ctx))
-	xs.covers, xs.v2, xs.root, xs.folders, xs.of = covers, lib != nil, abs, folders, of
+	xs.covers, xs.v2, xs.root, xs.folders, xs.added, xs.of = covers, lib != nil, abs, folders, rows, of
 	if xs.v2 {
 		if xs.folderIDs, err = store.SourceFoldersReady(ctx, s.st.Pool()); err != nil {
 			return res, fmt.Errorf("whether the catalog keeps the originals' folders could not be read: %w", err)
@@ -841,26 +864,34 @@ func (s *Scanner) scanSidecars(ctx context.Context, pool *pgxpool.Pool, videoPat
 		}
 		labelArg = &label
 
-		var exists *int
-		err = pool.QueryRow(ctx,
-			`SELECT 1 FROM com_nalet_katalog_subtitleassets WHERE path = $1 LIMIT 1`,
-			absPath).Scan(&exists)
-		if err != nil && err != pgx.ErrNoRows {
-			// Table missing / access error — log-equivalent debug, keep walking.
-			continue
-		}
-		if exists != nil {
-			_, _ = pool.Exec(ctx,
+		update := func(q store.Querier) (known bool, err error) {
+			tag, err := q.Exec(ctx,
 				`UPDATE com_nalet_katalog_subtitleassets SET item_id = $1, format = $2, lang = $3, label = $4, isdefault = false
 				 WHERE path = $5`,
 				itemID, format, langArg, labelArg, absPath)
-		} else {
-			_, _ = pool.Exec(ctx,
+			return tag.RowsAffected() > 0, err
+		}
+		if known, err := update(pool); known || err != nil {
+			// Table missing / access error — log-equivalent debug, keep walking.
+			continue
+		}
+		// A new row, under a lock on its path and looked for again first: of two
+		// scans at once one makes it.
+		_ = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('katalog-subtitle/' || current_schema() || '/' || $1::text))`,
+				absPath); err != nil {
+				return err
+			}
+			if known, err := update(tx); known || err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx,
 				`INSERT INTO com_nalet_katalog_subtitleassets
 				   (id, item_id, path, format, lang, label, isdefault)
 				 VALUES (gen_random_uuid()::varchar, $1, $2, $3, $4, $5, false)`,
 				itemID, absPath, format, langArg, labelArg)
-		}
+			return err
+		})
 	}
 }
 
