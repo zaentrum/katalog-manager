@@ -5,6 +5,1331 @@
   "base": "/api/manage",
   "commands": [
     {
+      "name": "titles",
+      "summary": "the titles, the newest first, as the view titles lists them",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "query Catalog($type: String, $genre: String, $year: Int, $search: String, $hasOriginal: Boolean, $limit: Int, $offset: Int) { items(type: $type, genre: $genre, year: $year, search: $search, hasOriginal: $hasOriginal, limit: $limit, offset: $offset) { id type title year isPackaged overallStatus { overallStatus } originalBytes packageBytes } }",
+        "variables": {
+          "type": "{type}",
+          "genre": "{genre}",
+          "year": "{year}",
+          "search": "{search}",
+          "hasOriginal": "{hasOriginal}",
+          "limit": "{limit}",
+          "offset": "{offset}"
+        },
+        "result": "items"
+      },
+      "params": [
+        {
+          "name": "search",
+          "in": "body",
+          "type": "string",
+          "summary": "titles whose title holds this"
+        },
+        {
+          "name": "type",
+          "in": "body",
+          "type": "string",
+          "summary": "titles of this type; all without",
+          "values": [
+            "movie",
+            "series",
+            "episode",
+            "album"
+          ]
+        },
+        {
+          "name": "genre",
+          "in": "body",
+          "type": "string",
+          "summary": "titles of this genre, by its name"
+        },
+        {
+          "name": "year",
+          "in": "body",
+          "type": "int",
+          "summary": "titles of this year"
+        },
+        {
+          "name": "hasOriginal",
+          "in": "body",
+          "type": "bool",
+          "summary": "titles with an original on disk; --has-original=false for those with none"
+        },
+        {
+          "name": "limit",
+          "in": "body",
+          "type": "int"
+        },
+        {
+          "name": "offset",
+          "in": "body",
+          "type": "int"
+        }
+      ],
+      "page": {
+        "size": "limit",
+        "default": 50,
+        "max": 199,
+        "offset": "offset"
+      },
+      "output": {
+        "columns": [
+          {
+            "heading": "id",
+            "path": "id"
+          },
+          {
+            "heading": "title",
+            "path": "title"
+          },
+          {
+            "heading": "type",
+            "path": "type"
+          },
+          {
+            "heading": "year",
+            "path": "year"
+          },
+          {
+            "heading": "original",
+            "path": "originalBytes",
+            "format": "bytes"
+          },
+          {
+            "heading": "package",
+            "path": "packageBytes",
+            "format": "bytes"
+          },
+          {
+            "heading": "packaged",
+            "path": "isPackaged",
+            "values": {
+              "true": "ready",
+              "false": "—"
+            }
+          },
+          {
+            "heading": "status",
+            "path": "overallStatus.overallStatus",
+            "values": {
+              "complete": "done",
+              "processing": "running",
+              "queued": "waiting",
+              "pending": "waiting",
+              "failed": "failed",
+              "partial_failure": "partly failed",
+              "not_applicable": "not applicable",
+              "null": "unknown"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "title",
+      "summary": "a title, with what its overview shows",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "query Item($id: ID!) { item(id: $id) { id type title year rating isPackaged metadataLocked overallStatus { overallStatus doneCount totalSteps } tagline description runtimeMin genres { name } tags externalIds { source externalId } } }",
+        "variables": {
+          "id": "{id}"
+        },
+        "result": "item"
+      },
+      "params": [
+        {
+          "name": "id",
+          "in": "body",
+          "type": "string",
+          "summary": "the title's id",
+          "required": true,
+          "positional": true
+        }
+      ],
+      "output": {
+        "sections": [
+          {
+            "when": {
+              "path": "id",
+              "set": false
+            },
+            "lines": [
+              {
+                "text": "not in catalog"
+              }
+            ]
+          },
+          {
+            "when": {
+              "path": "id",
+              "set": true
+            },
+            "fields": [
+              {
+                "label": "id",
+                "path": "id"
+              },
+              {
+                "label": "title",
+                "path": "title"
+              },
+              {
+                "label": "type",
+                "path": "type"
+              },
+              {
+                "label": "year",
+                "path": "year"
+              },
+              {
+                "label": "rating",
+                "path": "rating"
+              },
+              {
+                "label": "packaged",
+                "path": "isPackaged",
+                "values": {
+                  "true": "yes",
+                  "false": "no"
+                }
+              },
+              {
+                "label": "locked",
+                "path": "metadataLocked",
+                "values": {
+                  "true": "yes",
+                  "false": "no"
+                }
+              },
+              {
+                "label": "status",
+                "path": "overallStatus.overallStatus",
+                "values": {
+                  "complete": "done",
+                  "processing": "running",
+                  "queued": "waiting",
+                  "pending": "waiting",
+                  "failed": "failed",
+                  "partial_failure": "partly failed",
+                  "not_applicable": "not applicable",
+                  "null": "unknown"
+                }
+              },
+              {
+                "label": "tagline",
+                "path": "tagline",
+                "values": {
+                  "": "—"
+                }
+              },
+              {
+                "label": "description",
+                "path": "description",
+                "values": {
+                  "": "—"
+                }
+              },
+              {
+                "label": "tags",
+                "path": "tags",
+                "values": {
+                  "[]": "—"
+                }
+              },
+              {
+                "label": "runtime (min)",
+                "path": "runtimeMin",
+                "format": "count",
+                "when": {
+                  "path": "runtimeMin",
+                  "set": true
+                }
+              },
+              {
+                "label": "steps done",
+                "path": "overallStatus.doneCount",
+                "format": "count",
+                "when": {
+                  "path": "overallStatus.overallStatus",
+                  "set": true
+                }
+              },
+              {
+                "label": "steps",
+                "path": "overallStatus.totalSteps",
+                "format": "count",
+                "when": {
+                  "path": "overallStatus.overallStatus",
+                  "set": true
+                }
+              }
+            ]
+          },
+          {
+            "when": {
+              "path": "genres",
+              "set": true
+            },
+            "items": "genres",
+            "columns": [
+              {
+                "heading": "genres",
+                "path": "name"
+              }
+            ]
+          },
+          {
+            "when": {
+              "path": "externalIds",
+              "set": true
+            },
+            "title": "external ids",
+            "items": "externalIds",
+            "columns": [
+              {
+                "heading": "source",
+                "path": "source"
+              },
+              {
+                "heading": "id",
+                "path": "externalId"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "person",
+      "summary": "a person's record, and the titles that credit them",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "query Person($id: ID!) { person(id: $id) { id name sortName alsoKnownAs birthDate deathDate birthPlace biography { language text } tmdbPersonId imdbId knownForDepartment metadataLocked lockedFields tmdbFetchedAt modifiedAt credits { id role job character episodeCount item { id title year seasonNumber episodeNumber parent { id title } } } } }",
+        "variables": {
+          "id": "{id}"
+        },
+        "result": "person"
+      },
+      "params": [
+        {
+          "name": "id",
+          "in": "body",
+          "type": "string",
+          "summary": "the person's id",
+          "required": true,
+          "positional": true
+        }
+      ],
+      "output": {
+        "sections": [
+          {
+            "when": {
+              "path": "id",
+              "set": false
+            },
+            "lines": [
+              {
+                "text": "not in catalog"
+              }
+            ]
+          },
+          {
+            "when": {
+              "path": "id",
+              "set": true
+            },
+            "fields": [
+              {
+                "label": "name",
+                "path": "name"
+              },
+              {
+                "label": "known for",
+                "path": "knownForDepartment",
+                "values": {
+                  "": "—"
+                }
+              },
+              {
+                "label": "born",
+                "path": "birthDate",
+                "values": {
+                  "": "—"
+                }
+              },
+              {
+                "label": "birthplace",
+                "path": "birthPlace",
+                "values": {
+                  "": "—"
+                }
+              },
+              {
+                "label": "died",
+                "path": "deathDate",
+                "when": {
+                  "path": "deathDate",
+                  "set": true
+                }
+              },
+              {
+                "label": "also known as",
+                "path": "alsoKnownAs",
+                "values": {
+                  "[]": "—"
+                }
+              },
+              {
+                "label": "sort name",
+                "path": "sortName",
+                "values": {
+                  "": "—"
+                }
+              },
+              {
+                "label": "tmdb",
+                "path": "tmdbPersonId",
+                "values": {
+                  "": "—"
+                }
+              },
+              {
+                "label": "imdb",
+                "path": "imdbId",
+                "values": {
+                  "": "—"
+                }
+              },
+              {
+                "label": "locked",
+                "path": "metadataLocked",
+                "values": {
+                  "true": "every field"
+                },
+                "when": {
+                  "path": "metadataLocked",
+                  "is": [
+                    true
+                  ]
+                }
+              },
+              {
+                "label": "locked",
+                "path": "lockedFields",
+                "values": {
+                  "[]": "no"
+                },
+                "when": {
+                  "path": "metadataLocked",
+                  "is": [
+                    false
+                  ]
+                }
+              },
+              {
+                "label": "read from tmdb",
+                "path": "tmdbFetchedAt",
+                "format": "date"
+              },
+              {
+                "label": "modified",
+                "path": "modifiedAt",
+                "format": "date"
+              }
+            ]
+          },
+          {
+            "when": {
+              "path": "biography",
+              "set": true
+            },
+            "title": "biography",
+            "items": "biography",
+            "columns": [
+              {
+                "heading": "language",
+                "path": "language"
+              },
+              {
+                "heading": "text",
+                "path": "text"
+              }
+            ]
+          },
+          {
+            "when": {
+              "path": "credits",
+              "set": true
+            },
+            "title": "credits",
+            "items": "credits",
+            "columns": [
+              {
+                "heading": "id",
+                "path": "item.id"
+              },
+              {
+                "heading": "title",
+                "path": "item.title"
+              },
+              {
+                "heading": "series",
+                "path": "item.parent.title"
+              },
+              {
+                "heading": "season",
+                "path": "item.seasonNumber"
+              },
+              {
+                "heading": "episode",
+                "path": "item.episodeNumber"
+              },
+              {
+                "heading": "year",
+                "path": "item.year"
+              },
+              {
+                "heading": "role",
+                "path": "role"
+              },
+              {
+                "heading": "job",
+                "path": "job"
+              },
+              {
+                "heading": "character",
+                "path": "character"
+              },
+              {
+                "heading": "episodes",
+                "path": "episodeCount"
+              }
+            ]
+          },
+          {
+            "when": {
+              "path": "credits",
+              "is": [
+                []
+              ]
+            },
+            "lines": [
+              {
+                "text": "no credits."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "match",
+      "summary": "match a title again, by its title or a TMDB id, as identify does",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "mutation Identify($id: ID!, $title: String, $tmdbId: Int) { identify(id: $id, title: $title, tmdbId: $tmdbId) { status message } }",
+        "variables": {
+          "id": "{id}",
+          "title": "{title}",
+          "tmdbId": "{tmdbId}"
+        },
+        "result": "identify"
+      },
+      "params": [
+        {
+          "name": "id",
+          "in": "body",
+          "type": "string",
+          "summary": "the title's id",
+          "required": true,
+          "positional": true
+        },
+        {
+          "name": "title",
+          "in": "body",
+          "type": "string",
+          "summary": "search by this title"
+        },
+        {
+          "name": "tmdbId",
+          "in": "body",
+          "type": "int",
+          "summary": "take this TMDB id; wins over --title"
+        }
+      ],
+      "output": {
+        "sections": [
+          {
+            "when": {
+              "path": "status",
+              "is": [
+                "done"
+              ]
+            },
+            "lines": [
+              {
+                "text": "matched"
+              }
+            ]
+          },
+          {
+            "when": {
+              "path": "status",
+              "not": [
+                "done"
+              ]
+            },
+            "lines": [
+              {
+                "text": "couldn’t match the title"
+              },
+              {
+                "text": "{status}: {message}",
+                "when": {
+                  "path": "message",
+                  "set": true
+                }
+              },
+              {
+                "text": "{status}",
+                "when": {
+                  "path": "message",
+                  "set": false
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "edit",
+      "summary": "change a title's title, year, tagline or description and lock it: enrichment then leaves these four as they are; unlock undoes it",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "mutation UpdateItem($id: ID!, $input: ItemInput!) { updateItem(id: $id, input: $input) { id } }",
+        "variables": {
+          "id": "{id}",
+          "input": {
+            "title": "{title}",
+            "year": "{year}",
+            "tagline": "{tagline}",
+            "description": "{description}",
+            "metadataLocked": true
+          }
+        },
+        "result": "updateItem"
+      },
+      "params": [
+        {
+          "name": "id",
+          "in": "body",
+          "type": "string",
+          "summary": "the title's id",
+          "required": true,
+          "positional": true
+        },
+        {
+          "name": "title",
+          "in": "body",
+          "type": "string",
+          "summary": "the title"
+        },
+        {
+          "name": "year",
+          "in": "body",
+          "type": "int",
+          "summary": "the year"
+        },
+        {
+          "name": "tagline",
+          "in": "body",
+          "type": "string",
+          "summary": "the tagline"
+        },
+        {
+          "name": "description",
+          "in": "body",
+          "type": "string",
+          "summary": "the description"
+        }
+      ],
+      "confirm": {},
+      "output": {
+        "lines": [
+          {
+            "text": "saved"
+          }
+        ]
+      }
+    },
+    {
+      "name": "unlock",
+      "summary": "let enrichment change a title's title, year, tagline and description again",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "mutation UpdateItem($id: ID!, $input: ItemInput!) { updateItem(id: $id, input: $input) { id } }",
+        "variables": {
+          "id": "{id}",
+          "input": {
+            "metadataLocked": false
+          }
+        },
+        "result": "updateItem"
+      },
+      "params": [
+        {
+          "name": "id",
+          "in": "body",
+          "type": "string",
+          "summary": "the title's id",
+          "required": true,
+          "positional": true
+        }
+      ],
+      "confirm": {},
+      "output": {
+        "lines": [
+          {
+            "text": "unlocked"
+          }
+        ]
+      }
+    },
+    {
+      "name": "remove",
+      "summary": "remove a title from the catalog, a series with its episodes; this cannot be undone",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "mutation Delete($id: ID!, $files: Boolean, $packages: Boolean) { deleteItem(id: $id, deleteFiles: $files, deletePackages: $packages) { deleted itemsRemoved filesRemoved packagesRemoved errors } }",
+        "variables": {
+          "id": "{id}",
+          "files": "{files}",
+          "packages": "{files}"
+        },
+        "result": "deleteItem"
+      },
+      "params": [
+        {
+          "name": "id",
+          "in": "body",
+          "type": "string",
+          "summary": "the title's id",
+          "required": true,
+          "positional": true
+        },
+        {
+          "name": "files",
+          "in": "body",
+          "type": "bool",
+          "summary": "delete its media files and packages from disk too, which is irreversible"
+        }
+      ],
+      "confirm": {
+        "plan": {
+          "body": {
+            "query": "query Item($id: ID!) { item(id: $id) { id type title assets { path kind } } }",
+            "variables": {
+              "id": "{id}"
+            },
+            "result": "item"
+          },
+          "output": {
+            "sections": [
+              {
+                "when": {
+                  "path": "id",
+                  "set": false
+                },
+                "lines": [
+                  {
+                    "text": "not in catalog"
+                  }
+                ]
+              },
+              {
+                "when": {
+                  "path": "id",
+                  "set": true
+                },
+                "lines": [
+                  {
+                    "text": "removes “{title}” from the catalog. this cannot be undone.",
+                    "when": {
+                      "path": "type",
+                      "not": [
+                        "series"
+                      ]
+                    }
+                  },
+                  {
+                    "text": "removes “{title}” from the catalog — including ALL of its episodes. this cannot be undone.",
+                    "when": {
+                      "path": "type",
+                      "is": [
+                        "series"
+                      ]
+                    }
+                  }
+                ]
+              },
+              {
+                "when": {
+                  "path": "assets",
+                  "set": true
+                },
+                "title": "files",
+                "items": "assets",
+                "columns": [
+                  {
+                    "heading": "kind",
+                    "path": "kind",
+                    "values": {
+                      "null": "primary"
+                    }
+                  },
+                  {
+                    "heading": "path",
+                    "path": "path"
+                  }
+                ]
+              },
+              {
+                "when": {
+                  "path": "id",
+                  "set": true
+                },
+                "lines": [
+                  {
+                    "text": "with --files: delete media file(s) from disk — irreversible; delete packaged (HLS) files, regenerable by re-packaging"
+                  },
+                  {
+                    "text": "without --files: left on disk, the next scan re-imports this item"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "type": {
+          "plan": "title"
+        },
+        "typeWhen": "files"
+      },
+      "output": {
+        "lines": [
+          {
+            "text": "deleted",
+            "when": {
+              "path": "deleted",
+              "is": [
+                true
+              ]
+            }
+          }
+        ],
+        "sections": [
+          {
+            "fields": [
+              {
+                "label": "items removed",
+                "path": "itemsRemoved",
+                "format": "count"
+              },
+              {
+                "label": "media files removed",
+                "path": "filesRemoved",
+                "format": "count",
+                "when": {
+                  "path": "filesRemoved",
+                  "set": true
+                }
+              },
+              {
+                "label": "packages removed",
+                "path": "packagesRemoved",
+                "format": "count",
+                "when": {
+                  "path": "packagesRemoved",
+                  "set": true
+                }
+              }
+            ]
+          },
+          {
+            "when": {
+              "path": "errors",
+              "set": true
+            },
+            "title": "errors",
+            "items": "errors"
+          }
+        ]
+      }
+    },
+    {
+      "name": "track-language",
+      "summary": "set the language a track of a title plays as",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "mutation SetTrackLanguage($i: ID!, $k: String!, $o: Int!, $l: String) { setTrackLanguage(itemId: $i, kind: $k, ordinal: $o, language: $l) { id } }",
+        "variables": {
+          "i": "{id}",
+          "k": "{kind}",
+          "o": "{ordinal}",
+          "l": "{language}"
+        },
+        "result": "setTrackLanguage"
+      },
+      "params": [
+        {
+          "name": "id",
+          "in": "body",
+          "type": "string",
+          "summary": "the title's id",
+          "required": true,
+          "positional": true
+        },
+        {
+          "name": "kind",
+          "in": "body",
+          "type": "string",
+          "summary": "audio or subtitle",
+          "required": true,
+          "positional": true,
+          "values": [
+            "audio",
+            "subtitle"
+          ]
+        },
+        {
+          "name": "ordinal",
+          "in": "body",
+          "type": "int",
+          "summary": "the track's place among those of its kind, from 0",
+          "required": true,
+          "positional": true
+        },
+        {
+          "name": "language",
+          "in": "body",
+          "type": "string",
+          "summary": "an ISO 639-2 code such as deu, zxx for no dialogue, und for unknown, or none for as the source says",
+          "required": true,
+          "positional": true,
+          "clear": "none"
+        }
+      ],
+      "output": {
+        "sections": [
+          {
+            "when": {
+              "path": "id",
+              "set": false
+            },
+            "lines": [
+              {
+                "text": "not in catalog"
+              }
+            ]
+          },
+          {
+            "when": {
+              "path": "id",
+              "set": true
+            },
+            "lines": [
+              {
+                "text": "language set"
+              },
+              {
+                "text": "applied to package: after re-encode"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "enrich",
+      "summary": "ask enrichment for a title again",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "mutation Enrich($id: ID!) { enrichOne(id: $id) { status message } }",
+        "variables": {
+          "id": "{id}"
+        },
+        "result": "enrichOne"
+      },
+      "params": [
+        {
+          "name": "id",
+          "in": "body",
+          "type": "string",
+          "summary": "the title's id",
+          "required": true,
+          "positional": true
+        }
+      ],
+      "output": {
+        "sections": [
+          {
+            "when": {
+              "path": "status",
+              "is": [
+                "done"
+              ]
+            },
+            "lines": [
+              {
+                "text": "enriched"
+              }
+            ]
+          },
+          {
+            "when": {
+              "path": "status",
+              "not": [
+                "done"
+              ]
+            },
+            "lines": [
+              {
+                "text": "couldn’t enrich the title"
+              },
+              {
+                "text": "{status}: {message}",
+                "when": {
+                  "path": "message",
+                  "set": true
+                }
+              },
+              {
+                "text": "{status}",
+                "when": {
+                  "path": "message",
+                  "set": false
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "check",
+      "summary": "check a title's files, and print what was found",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "mutation Validate($id: ID!) { validateItem(id: $id) { code message sourcePath packagePath findings { code message } } }",
+        "variables": {
+          "id": "{id}"
+        },
+        "result": "validateItem"
+      },
+      "params": [
+        {
+          "name": "id",
+          "in": "body",
+          "type": "string",
+          "summary": "the title's id",
+          "required": true,
+          "positional": true
+        }
+      ],
+      "output": {
+        "sections": [
+          {
+            "lines": [
+              {
+                "text": "validated",
+                "when": {
+                  "path": "code",
+                  "is": [
+                    "ok"
+                  ]
+                }
+              },
+              {
+                "text": "couldn’t validate the title",
+                "when": {
+                  "path": "code",
+                  "not": [
+                    "ok",
+                    "series"
+                  ]
+                }
+              },
+              {
+                "text": "{code}: {message}",
+                "when": {
+                  "path": "code",
+                  "not": [
+                    "ok"
+                  ]
+                }
+              },
+              {
+                "text": "source path: {sourcePath}",
+                "when": {
+                  "path": "sourcePath",
+                  "set": true
+                }
+              },
+              {
+                "text": "package path: {packagePath}",
+                "when": {
+                  "path": "packagePath",
+                  "set": true
+                }
+              }
+            ]
+          },
+          {
+            "when": {
+              "path": "findings",
+              "set": true
+            },
+            "title": "findings",
+            "items": "findings",
+            "columns": [
+              {
+                "heading": "code",
+                "path": "code"
+              },
+              {
+                "heading": "finding",
+                "path": "message"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "package",
+      "summary": "have a title packaged, a series its episodes",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "mutation Package($id: ID!) { packageItem(id: $id) { status message alreadyActive episodesEnqueued } }",
+        "variables": {
+          "id": "{id}"
+        },
+        "result": "packageItem"
+      },
+      "params": [
+        {
+          "name": "id",
+          "in": "body",
+          "type": "string",
+          "summary": "the title's id",
+          "required": true,
+          "positional": true
+        }
+      ],
+      "output": {
+        "lines": [
+          {
+            "text": "packaging",
+            "when": {
+              "path": "alreadyActive",
+              "not": [
+                true
+              ]
+            }
+          },
+          {
+            "text": "already packaging",
+            "when": {
+              "path": "alreadyActive",
+              "is": [
+                true
+              ]
+            }
+          },
+          {
+            "text": "{message}",
+            "when": {
+              "path": "message",
+              "set": true
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "reencode",
+      "summary": "encode a movie, an episode or a series again with the current settings",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "mutation Reencode($id: ID!) { reencodeItem(id: $id) { itemId titles reencoded busy notSent message } }",
+        "variables": {
+          "id": "{id}"
+        },
+        "result": "reencodeItem"
+      },
+      "params": [
+        {
+          "name": "id",
+          "in": "body",
+          "type": "string",
+          "summary": "the title's id",
+          "required": true,
+          "positional": true
+        }
+      ],
+      "confirm": {
+        "plan": {
+          "body": {
+            "query": "query Item($id: ID!) { item(id: $id) { id type title } }",
+            "variables": {
+              "id": "{id}"
+            },
+            "result": "item"
+          },
+          "output": {
+            "sections": [
+              {
+                "when": {
+                  "path": "id",
+                  "set": false
+                },
+                "lines": [
+                  {
+                    "text": "not in catalog"
+                  }
+                ]
+              },
+              {
+                "when": {
+                  "path": "id",
+                  "set": true
+                },
+                "lines": [
+                  {
+                    "text": "title: {title}"
+                  },
+                  {
+                    "text": "encodes: the title",
+                    "when": {
+                      "path": "type",
+                      "not": [
+                        "series"
+                      ]
+                    }
+                  },
+                  {
+                    "text": "encodes: each episode with a file",
+                    "when": {
+                      "path": "type",
+                      "is": [
+                        "series"
+                      ]
+                    }
+                  },
+                  {
+                    "text": "settings: current"
+                  },
+                  {
+                    "text": "plays meanwhile: current package"
+                  },
+                  {
+                    "text": "when packaging starts: on-demand transcoding"
+                  },
+                  {
+                    "text": "on-demand transcoding: until the new package is complete"
+                  },
+                  {
+                    "text": "viewers: start again"
+                  },
+                  {
+                    "text": "running transcode or package: left alone"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "output": {
+        "lines": [
+          {
+            "text": "re-encoding",
+            "when": {
+              "path": "reencoded",
+              "not": [
+                0
+              ]
+            }
+          },
+          {
+            "text": "couldn’t re-encode the title",
+            "when": {
+              "path": "reencoded",
+              "is": [
+                0
+              ]
+            }
+          },
+          {
+            "text": "{message}",
+            "when": {
+              "path": "message",
+              "set": true
+            }
+          }
+        ],
+        "sections": [
+          {
+            "fields": [
+              {
+                "label": "started",
+                "path": "reencoded",
+                "format": "count"
+              },
+              {
+                "label": "busy",
+                "path": "busy",
+                "format": "count"
+              },
+              {
+                "label": "not sent",
+                "path": "notSent",
+                "format": "count"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
       "name": "rules",
       "summary": "the titles that break a rule of the transcoder or the packager: the last check, the count by rule and the titles",
       "method": "POST",

@@ -29,8 +29,24 @@ type declared struct {
 
 type declaredParam struct {
 	Name, In string
-	Values   map[string]string
+	Values   declaredValues
 	Default  any
+}
+
+// declaredValues are the words an input takes, each with the value sent: a
+// map of them, or a list of words that are sent as they are.
+type declaredValues map[string]string
+
+func (v *declaredValues) UnmarshalJSON(b []byte) error {
+	var words []string
+	if json.Unmarshal(b, &words) == nil {
+		*v = declaredValues{}
+		for _, w := range words {
+			(*v)[w] = w
+		}
+		return nil
+	}
+	return json.Unmarshal(b, (*map[string]string)(v))
 }
 
 // given are the inputs typed, and the defaults the command declares for
@@ -62,7 +78,7 @@ type declaredCommand struct {
 
 type declaredBody struct {
 	Query     string
-	Variables map[string]string
+	Variables map[string]any
 	Result    string
 }
 
@@ -153,20 +169,47 @@ func shows(t *testing.T, name string, o *declaredOutput, v any) {
 	}
 }
 
+// variables are an operation's variables as zae fills them: "{name}" is the
+// input's value, "{plan.<path>}" the plan's, at any depth, what else is
+// written is sent as it is, and an input that is not given leaves what names
+// it.
+func variables(b *declaredBody, given map[string]any, plan any) map[string]any {
+	var fill func(v any) (any, bool)
+	fill = func(v any) (any, bool) {
+		switch x := v.(type) {
+		case string:
+			if !strings.HasPrefix(x, "{") || !strings.HasSuffix(x, "}") {
+				return x, true
+			}
+			placeholder := strings.Trim(x, "{}")
+			if p, ok := strings.CutPrefix(placeholder, "plan."); ok {
+				value, _ := member(plan, p)
+				return value, true
+			}
+			value, ok := given[placeholder]
+			return value, ok
+		case map[string]any:
+			out := map[string]any{}
+			for k, e := range x {
+				if value, keep := fill(e); keep {
+					out[k] = value
+				}
+			}
+			return out, true
+		}
+		return v, true
+	}
+	vars, _ := fill(map[string]any(b.Variables))
+	out, _ := vars.(map[string]any)
+	return out
+}
+
 // run makes a declared GraphQL operation as zae makes it: the variable of an
 // input that is not given leaves the operation. It answers what is at the
 // operation's result.
 func (in *instance) run(t *testing.T, base, token string, b *declaredBody, given map[string]any, plan any) any {
 	t.Helper()
-	vars := map[string]any{}
-	for name, from := range b.Variables {
-		placeholder := strings.Trim(from, "{}")
-		if p, ok := strings.CutPrefix(placeholder, "plan."); ok {
-			vars[name], _ = member(plan, p)
-		} else if v, ok := given[placeholder]; ok {
-			vars[name] = v
-		}
-	}
+	vars := variables(b, given, plan)
 	body, _ := json.Marshal(map[string]any{"query": b.Query, "variables": vars})
 	req, err := http.NewRequest(http.MethodPost, in.url+base+"/query", strings.NewReader(string(body)))
 	if err != nil {
@@ -222,7 +265,9 @@ func TestTheCatalogsCommandsForRulesProcessingAndActivity_K_C29(t *testing.T) {
 		}
 	}
 	// these three change something and ask first; the others don't ask
-	for _, c := range d.Commands {
+	for _, n := range []string{"rules", "rules check", "rules csv", "rework", "rework matching", "reencode-queue",
+		"processing", "failed", "retry", "retry all", "activity"} {
+		c := commands[n]
 		asks := c.Name == "rework" || c.Name == "rework matching" || c.Name == "retry all"
 		if (c.Confirm != nil) != asks {
 			t.Errorf("%s asks before it runs: %v, want %v", c.Name, c.Confirm != nil, asks)
@@ -262,7 +307,7 @@ func TestTheCatalogsCommandsForRulesProcessingAndActivity_K_C29(t *testing.T) {
 
 	// Every input of the filters: each word is one the schema takes.
 	rules := commands["rules"]
-	words := map[string]map[string]string{}
+	words := map[string]declaredValues{}
 	for _, p := range rules.Params {
 		words[p.Name] = p.Values
 	}

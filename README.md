@@ -128,6 +128,14 @@ the admin's sign-in, each one a GraphQL operation or a route of this service:
 
 | Command | Calls |
 |---|---|
+| `zae catalog titles` | `items` |
+| `zae catalog title <id>`, `person <id>` | `item`, `person` |
+| `zae catalog match <id>`, `enrich <id>` | `identify`, `enrichOne` |
+| `zae catalog edit <id>`, `unlock <id>` | `updateItem` |
+| `zae catalog remove <id>` (`--files`) | `deleteItem`; its plan `item` |
+| `zae catalog track-language <id> <kind> <ordinal> <language>` | `setTrackLanguage` |
+| `zae catalog check <id>`, `package <id>` | `validateItem`, `packageItem` |
+| `zae catalog reencode <id>` | `reencodeItem`; its plan `item` |
 | `zae catalog rules`, `rules check` | `libraryCompliance`, `refreshCompliance` |
 | `zae catalog rules csv` | `GET /api/manage/compliance.csv` |
 | `zae catalog rework <id>…`, `rework matching` | `queueRework`, `queueReworkMatching` |
