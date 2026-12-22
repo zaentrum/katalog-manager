@@ -1490,12 +1490,19 @@ type Mutation {
   # updateItem and deleteItem are refused with CATALOG_BUSY, nothing changed,
   # when other writers held the same titles three times in a row.
   updateItem(id: ID!, input: ItemInput!): Item!
-  # Remove an item from the catalog (a series cascades to its episodes). File
+  # Remove an item from the catalog (a series cascades to its seasons and to
+  # every episode, under it or under a season; a season to its episodes). File
   # cleanup is explicit, and nothing leaves the disk unless asked:
   # deleteFiles: true removes the SOURCE MEDIA (irreversible; left in place, a
   # rescan re-imports the item); deletePackages: true removes the packaged HLS
-  # artifacts (regenerable). Either omitted is false. Every item removed is
-  # recorded in the deletion log with the caller and the optional reason.
+  # artifacts (regenerable while the original is there; once it was retired,
+  # the package is the only copy). Either omitted is false. Every item removed
+  # is recorded in the deletion log with the caller and the optional reason.
+  # Refused, nothing deleted: ITEM_BUSY, naming each item whose transcode,
+  # package or take-in runs or whose original is being retired. Stopped on the
+  # way: REMOVAL_UNFINISHED, by a file that could not be deleted or an episode
+  # added meanwhile; what is left keeps its rows, and removing the item again
+  # finishes it.
   deleteItem(id: ID!, deleteFiles: Boolean, deletePackages: Boolean, reason: String): DeleteItemResult!
   setItemGenres(id: ID!, genres: [String!]!): Item!
   setItemTags(id: ID!, tags: [String!]!): Item!

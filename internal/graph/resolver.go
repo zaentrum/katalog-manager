@@ -102,7 +102,8 @@ type Packager interface {
 	PackageItem(ctx context.Context, id string) (PackageResult, error)
 }
 
-// Remover deletes an item (a series cascades to episodes) and optionally its
+// Remover deletes an item (a series cascades to its seasons and to every
+// episode of it, a season to its episodes) and optionally its
 // files on disk, recording every item it removes in the deletion log with the
 // caller and the reason (which may be empty). Implemented by itemactions.
 type Remover interface {

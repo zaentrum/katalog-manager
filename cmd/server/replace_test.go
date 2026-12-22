@@ -22,6 +22,9 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/store/storetest"
 )
 
+// The retries tell a removal which of a title's steps run, as main wires them.
+var _ itemactions.RunningTeller = (*retry.Service)(nil)
+
 // replacing wires an instance as main does: the real retries, sending
 // through pub, and the item actions that give a title another file, having
 // it analysed and encoded again through those retries.
