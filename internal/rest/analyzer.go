@@ -637,6 +637,13 @@ func (h *Handlers) resetSeries(w http.ResponseWriter, r *http.Request) {
 // new file (replaceSource), or the title's transcode waits unsent for the
 // analyzer, those steps fail instead, to be retried, and that transcode is
 // sent now: encoding the title does not depend on the analysis succeeding.
+//
+// The body may name in unstoredSteps the analysis steps that ran and whose
+// segments are not stored: they fail, to be retried, before the rest are
+// skipped, but for those the catalog set waiting again meanwhile, which stay
+// waiting. The answer then lists those failed in unstoredSteps, by which the
+// analyzer sees that the list was taken. A name that is no analysis step
+// refuses the report. All of it is one transaction.
 func (h *Handlers) failItem(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	// The analyzer says it once: what it starts is done, whether or not it
@@ -644,74 +651,119 @@ func (h *Handlers) failItem(w http.ResponseWriter, r *http.Request) {
 	ctx := context.WithoutCancel(reqCtx(r))
 
 	var body struct {
-		Reason *string `json:"reason"`
+		Reason        *string  `json:"reason"`
+		UnstoredSteps []string `json:"unstoredSteps"`
 	}
 	_ = decodeJSON(r, &body) // body optional
 	reason := "unspecified analyzer error"
 	if body.Reason != nil && trimBlank(*body.Reason) != "" {
 		reason = *body.Reason
 	}
-
-	if err := h.d.Steps.Upsert(ctx, id, "scan", processing.StatusFailed, &reason, nil); err != nil {
-		if errors.Is(err, processing.ErrBadStep) || errors.Is(err, processing.ErrBadStatus) {
-			writeError(w, http.StatusBadRequest, err.Error())
+	for _, step := range body.UnstoredSteps {
+		if !slices.Contains(processing.AnalyzerSteps, step) {
+			writeError(w, http.StatusBadRequest, "not an analysis step: "+step)
 			return
 		}
-		if errors.Is(err, processing.ErrNoItem) {
-			writeError(w, http.StatusNotFound, err.Error()+": "+id)
-			return
-		}
-		writeError(w, http.StatusInternalServerError, "step upsert affected 0 rows")
-		return
 	}
+	slices.Sort(body.UnstoredSteps)
+	named := append([]string{}, slices.Compact(body.UnstoredSteps)...) // never NULL to the database
 
-	// to_jsonb reads dispatchedat where migration 033 added it.
-	var newFile, waits bool
-	if err := h.d.Store.Pool().QueryRow(ctx, `SELECT
-		EXISTS (SELECT 1 FROM com_nalet_katalog_itemprocessingsteps
-			WHERE item_id = $1 AND step = ANY($2) AND details = $3),
-		EXISTS (SELECT 1 FROM com_nalet_katalog_itemprocessingsteps s
-			WHERE s.item_id = $1 AND s.step = 'transcode' AND s.status = 'pending' AND to_jsonb(s)->>'dispatchedat' IS NULL)`,
-		id, processing.AnalyzerSteps, processing.NewFileNote).Scan(&newFile, &waits); err != nil {
-		http.Error(w, "fail (read steps) failed", http.StatusInternalServerError)
-		return
-	}
-
+	var waits bool
 	var skipped int64
-	if newFile || waits {
-		if err := h.failAnalysis(ctx, id, reason); err != nil {
-			log.Printf("failItem: the analysis steps of %s: %v", id, err)
-			http.Error(w, "fail (analysis steps) failed", http.StatusInternalServerError)
-			return
+	var unstored []string
+	var at string // the part that failed
+	err := h.d.Steps.InTx(ctx, func(tx pgx.Tx) error {
+		skipped, at = 0, "scan"
+		if err := h.d.Steps.UpsertIn(ctx, tx, id, "scan", processing.StatusFailed, &reason, nil); err != nil {
+			return err
 		}
-	} else {
-		tag, err := h.d.Store.Pool().Exec(ctx, `
+
+		// to_jsonb reads dispatchedat where migration 033 added it.
+		var newFile bool
+		at = "read steps"
+		if err := tx.QueryRow(ctx, `SELECT
+			EXISTS (SELECT 1 FROM com_nalet_katalog_itemprocessingsteps
+				WHERE item_id = $1 AND step = ANY($2) AND details = $3),
+			EXISTS (SELECT 1 FROM com_nalet_katalog_itemprocessingsteps s
+				WHERE s.item_id = $1 AND s.step = 'transcode' AND s.status = 'pending' AND to_jsonb(s)->>'dispatchedat' IS NULL)`,
+			id, processing.AnalyzerSteps, processing.NewFileNote).Scan(&newFile, &waits); err != nil {
+			return err
+		}
+
+		at = "unstored steps"
+		var err error
+		if unstored, err = h.failUnstored(ctx, tx, id, named, "segments not stored: "+reason); err != nil {
+			return err
+		}
+
+		if newFile || waits {
+			at = "analysis steps"
+			return h.failAnalysis(ctx, tx, id, reason)
+		}
+		at = "skip steps"
+		tag, err := tx.Exec(ctx, `
 			UPDATE com_nalet_katalog_itemprocessingsteps
 			SET status = 'skipped', finishedat = COALESCE(finishedat, now()), modifiedat = now()
-			WHERE item_id = $1 AND status IN ('pending','in_progress') AND step = ANY($2)`,
-			id, processing.AnalyzerSteps)
-		if err != nil {
-			http.Error(w, "fail (skip steps) failed", http.StatusInternalServerError)
-			return
-		}
+			WHERE item_id = $1 AND status IN ('pending','in_progress') AND step = ANY($2)
+			  AND NOT (step = ANY($3::text[]))`,
+			id, processing.AnalyzerSteps, named)
 		skipped = tag.RowsAffected()
+		return err
+	})
+	switch {
+	case errors.Is(err, processing.ErrNoItem):
+		writeError(w, http.StatusNotFound, err.Error()+": "+id)
+		return
+	case err != nil:
+		log.Printf("failItem: %s of %s: %v", at, id, err)
+		writeError(w, http.StatusInternalServerError, "fail ("+at+") failed")
+		return
 	}
+
 	// A transcode that could not be sent is failed, and retried.
 	if waits && h.d.Analyses != nil {
 		if _, err := h.d.Analyses.SendWaitingTranscode(ctx, id); err != nil {
 			log.Printf("failItem: the transcode of %s: %v", id, err)
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"itemId": id, "status": "failed", "stepsSkipped": skipped,
-	})
+	answer := map[string]any{"itemId": id, "status": "failed", "stepsSkipped": skipped}
+	if body.UnstoredSteps != nil {
+		answer["unstoredSteps"] = unstored
+	}
+	writeJSON(w, http.StatusOK, answer)
 }
 
-// failAnalysis fails the title's analysis steps that wait or run, for reason,
-// as a worker's report of a failure does, so that each is retried; they keep
-// saying that they are of a new file.
-func (h *Handlers) failAnalysis(ctx context.Context, itemID, reason string) error {
-	rows, err := h.d.Store.Pool().Query(ctx, `SELECT step FROM com_nalet_katalog_itemprocessingsteps
+// failUnstored fails in tx the steps of the title whose segments are not
+// stored, for why, and answers which. One that waits is left: the catalog set
+// it waiting again (a series' reset, another file) or sent it again, and what
+// the pass found is not its run's. A step failed already counts no failure
+// again.
+func (h *Handlers) failUnstored(ctx context.Context, tx pgx.Tx, itemID string, steps []string, why string) ([]string, error) {
+	failed := []string{}
+	for _, step := range steps {
+		var status string
+		var details *string // kept: they may say the step is of a new file
+		err := tx.QueryRow(ctx, `SELECT status, details FROM com_nalet_katalog_itemprocessingsteps
+			WHERE item_id = $1 AND step = $2 FOR UPDATE`, itemID, step).Scan(&status, &details)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+		if status == processing.StatusPending {
+			continue
+		}
+		if err := h.d.Steps.UpsertIn(ctx, tx, itemID, step, processing.StatusFailed, &why, details); err != nil {
+			return nil, err
+		}
+		failed = append(failed, step)
+	}
+	return failed, nil
+}
+
+// failAnalysis fails in tx the title's analysis steps that wait or run, for
+// reason, as a worker's report of a failure does, so that each is retried;
+// they keep saying that they are of a new file.
+func (h *Handlers) failAnalysis(ctx context.Context, tx pgx.Tx, itemID, reason string) error {
+	rows, err := tx.Query(ctx, `SELECT step FROM com_nalet_katalog_itemprocessingsteps
 		WHERE item_id = $1 AND status IN ('pending','in_progress') AND step = ANY($2)`, itemID, processing.AnalyzerSteps)
 	if err != nil {
 		return err
@@ -722,7 +774,7 @@ func (h *Handlers) failAnalysis(ctx context.Context, itemID, reason string) erro
 	}
 	note := processing.NewFileNote
 	for _, step := range steps {
-		if err := h.d.Steps.Upsert(ctx, itemID, step, processing.StatusFailed, &reason, &note); err != nil {
+		if err := h.d.Steps.UpsertIn(ctx, tx, itemID, step, processing.StatusFailed, &reason, &note); err != nil {
 			return err
 		}
 	}

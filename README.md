@@ -91,6 +91,14 @@ The surface is split deliberately:
     package's subtitles, each with whether it is forced, keeps those files
     (the packager's rendition of one gets no row of its own), and records
     the source's tracks the manifest lists.
+  - `POST /api/analyze/items/{id}/fail` — the analyzer gives up on a title:
+    the title's `scan` step fails and its analysis steps that wait or run are
+    skipped. The body, `{"reason", "unstoredSteps"}`, may name the analysis
+    steps that ran and whose segments are not stored: each fails, to be
+    retried, in the same transaction and before the rest are skipped, but for
+    one set waiting again meanwhile, which stays waiting. The answer then lists
+    the failed ones in `unstoredSteps`; a name that is no analysis step is
+    refused (400).
   - `PUT /api/analyze/rules/{worker}` — the transcoder and the packager
     report the rules they run with (see
     [Library compliance](#library-compliance)).

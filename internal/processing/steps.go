@@ -9,6 +9,7 @@ import (
 	"errors"
 	"sync/atomic"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -175,6 +176,21 @@ func (s *Steps) UpsertIn(ctx context.Context, q Execer, itemID, step, status str
 		sql, args = legacyUpsertSQL, args[:5]
 	}
 	return written(q.Exec(ctx, sql, args...))
+}
+
+// InTx runs fn in one transaction, which writes its steps with UpsertIn and
+// is committed when fn answers no error. On a table without migration 033 not
+// yet found out, the first such write fails and ends the transaction: it is
+// run again, writing as before the migration, so fn starts afresh each time.
+func (s *Steps) InTx(ctx context.Context, fn func(pgx.Tx) error) error {
+	for {
+		legacy := s.legacy.Load()
+		err := pgx.BeginFunc(ctx, s.pool, fn)
+		if legacy || !missingRetryColumns(err) {
+			return err
+		}
+		s.legacy.Store(true)
+	}
 }
 
 func (s *Steps) exec(ctx context.Context, sql string, args ...any) error {
