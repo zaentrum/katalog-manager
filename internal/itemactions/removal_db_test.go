@@ -69,18 +69,21 @@ func TestARemovalRefusesWhatIsNoEpisodeOrSeasonOfTheSeries(t *testing.T) {
 }
 
 // What a series is removed with stands under it, whatever library each item
-// names: a series put into another library, whose season and episodes the
-// catalog leaves where they were, goes whole, and one of the same name in the
-// library they were left in stays whole.
+// names: a series put into another library before migration 063, which left its
+// season and episodes where they were, goes whole, and one of the same name in
+// the library they were left in stays whole.
 func TestASeriesIsRemovedWholeAcrossLibraries(t *testing.T) {
 	both(t, func(t *testing.T, layout string) {
 		r := newRemoving(t, layout)
 		ctx := context.Background()
 		storetest.Exec(t, r.st, `INSERT INTO com_nalet_katalog_libraries (id, name, kind, deletedat) VALUES
 			('kids', 'Kids', 'shows', NULL), ('gone', 'Gone', 'shows', now())`)
+		// The catalog refuses such rows now, and keeps those it has.
+		storetest.Exec(t, r.st, `ALTER TABLE com_nalet_katalog_items DISABLE TRIGGER USER`)
 		storetest.Exec(t, r.st, `UPDATE com_nalet_katalog_items SET library_id = 'kids' WHERE id = $1`, series)
 		storetest.Exec(t, r.st, `UPDATE com_nalet_katalog_items SET library_id = 'gone' WHERE id = $1`, rmSeasonal)
 		storetest.Exec(t, r.st, `UPDATE com_nalet_katalog_items SET library_id = NULL WHERE id = $1`, rmRetired)
+		storetest.Exec(t, r.st, `ALTER TABLE com_nalet_katalog_items ENABLE TRIGGER USER`)
 		storetest.Exec(t, r.st, `UPDATE com_nalet_katalog_items SET title = 'A Series', sorttitle = 'a series' WHERE id IN ($1, $2)`, series, rmOther)
 		if n := storetest.Count(t, r.st, `SELECT count(DISTINCT COALESCE(library_id, '')) FROM com_nalet_katalog_items`); n != 4 {
 			t.Fatalf("the items name %d libraries, want 4: shows, kids, gone and none", n)
