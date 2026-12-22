@@ -205,10 +205,12 @@ func sourceRefusal(t *testing.T, err error) *graph.SourceRefused {
 // same asset row has the new file, with its size and nothing of the old
 // file's description; the item, its credits, genres, artwork, extras, its
 // package and its subtitles, the languages an admin set, the mark set by
-// hand, its steps: all as they were; what described the old file (the tracks
-// a package reported, the diagnostics, its chapters) is gone. The old file is deleted when asked, the subtitle file
-// named after it stays, said, and the film is encoded again. What is kept by
-// the item's id elsewhere (everyone's progress and ratings) is kept with it.
+// hand, its steps: all as they were, but for the analysis steps, which wait
+// for the analyzer; what described the old file (the tracks a package
+// reported, the diagnostics, its chapters) is gone. The old file is deleted
+// when asked, the subtitle file named after it stays, said, and the film is
+// encoded again. What is kept by the item's id elsewhere (everyone's progress
+// and ratings) is kept with it.
 func TestAFilmGivenItsOriginalKeepsItself(t *testing.T) {
 	f := newReplacing(t)
 	kept := keptOf(t, f.st, bunny, "a-bunny", "itemchapters")
@@ -231,6 +233,12 @@ func TestAFilmGivenItsOriginalKeepsItself(t *testing.T) {
 	}
 	if got, want := assetOf(t, f.st, "a-bunny"), bunny+" "+f.cur+" 5000 primary=true kind=primary holds="; got != want {
 		t.Errorf("the film's source asset:\n %s\nwant\n %s", got, want)
+	}
+	// the film had no analysis steps: they are added, and wait for the analyzer
+	tag, err := f.st.Pool().Exec(context.Background(), `DELETE FROM com_nalet_katalog_itemprocessingsteps
+		WHERE item_id = $1 AND step = ANY($2) AND status = 'pending'`, bunny, processing.EveryAnalysisSteps)
+	if err != nil || tag.RowsAffected() != int64(len(processing.EveryAnalysisSteps)) {
+		t.Errorf("%d analysis steps wait, want %d (%v)", tag.RowsAffected(), len(processing.EveryAnalysisSteps), err)
 	}
 	if after := keptOf(t, f.st, bunny, "a-bunny", "itemchapters"); after != kept {
 		t.Errorf("what the film keeps changed:\nbefore %s\nafter  %s", kept, after)
