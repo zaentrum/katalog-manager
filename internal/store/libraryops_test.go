@@ -262,7 +262,8 @@ func TestLC3ALibraryIsDeletedOnlyEmptyOrWithWhereItsTitlesGo(t *testing.T) {
 	if catalogState(t, st) != before {
 		t.Error("deleting a library changed or deleted something of the titles")
 	}
-	if n := storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_libraryfolders`); n != 0 {
+	if n := storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_libraryfolders f
+		JOIN com_nalet_katalog_libraries l ON l.id = f.library_id WHERE l.deletedat IS NOT NULL`); n != 0 {
 		t.Errorf("%d folders of deleted libraries are left", n)
 	}
 	if n := storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_libraries

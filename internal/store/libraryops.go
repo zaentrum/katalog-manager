@@ -413,13 +413,15 @@ func kindOf(ctx context.Context, tx pgx.Tx, id, lock string) (string, error) {
 // DeleteLibrary deletes the library id, by by: it frees its folders and keeps
 // its row, so that its id is not given again. It holds no title then: it was
 // empty, or its titles go into the library moveTo of its kind, all or
-// nothing. No title and no file is deleted. It answers how many movies and
+// nothing, and with them the default folder, if it has it. No title and no file is deleted. It answers how many movies and
 // series moved.
 func (s *Store) DeleteLibrary(ctx context.Context, id string, moveTo *string, by string) (moved int32, err error) {
 	err = s.onLibraries(ctx, func(tx pgx.Tx) error {
-		// The titles before the library, the order a title made under one of
-		// them takes the two in (063): neither waits for the other.
-		if _, err := tx.Exec(ctx, `SELECT 1 FROM com_nalet_katalog_items WHERE library_id = $1 ORDER BY id FOR UPDATE`, id); err != nil {
+		// Each series before its seasons, those before the episodes, and the
+		// titles before the library: the order a title made under one of them
+		// takes them in (063), so neither waits for the other.
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM com_nalet_katalog_items WHERE library_id = $1
+			ORDER BY CASE lower(btrim(type)) WHEN 'season' THEN 1 WHEN 'episode' THEN 2 ELSE 0 END, id FOR UPDATE`, id); err != nil {
 			return err
 		}
 		kind, err := kindOf(ctx, tx, id, "FOR UPDATE")
@@ -439,6 +441,13 @@ func (s *Store) DeleteLibrary(ctx context.Context, id string, moveTo *string, by
 				return err
 			}
 			if _, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_items SET library_id = $2 WHERE library_id = $1`, id, *moveTo); err != nil {
+				return err
+			}
+			// A first library's default folder goes where its titles go, else
+			// the next scan would make another first library and split their
+			// shows. The one that gets it keeps its scan mode.
+			if _, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_libraryfolders SET library_id = $2
+				WHERE library_id = $1 AND isdefault`, id, *moveTo); err != nil {
 				return err
 			}
 		}

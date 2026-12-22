@@ -13,9 +13,14 @@
 --
 -- The function and the triggers of 061 are replaced; nothing of a title is
 -- written. A title made while its series moves, or while its library is
--- deleted, waits for that and goes where it leads: its parent's row is read
--- FOR SHARE, and its library's FOR KEY SHARE, which only a delete (FOR UPDATE)
--- keeps waiting.
+-- deleted, waits for that and goes where it leads. A writer of a season or an
+-- episode takes its series' row, then its season's, then its library's:
+--   - the first two FOR NO KEY UPDATE, the lock 041 takes on the series in the
+--     same statement: two that shared it first would each wait for the other;
+--   - the series before the season, as a move does, which goes from the series
+--     to what is in it;
+--   - the library's FOR KEY SHARE, which only a delete (FOR UPDATE) keeps
+--     waiting.
 
 -- The library of a title made, given another type or parent, or given another
 -- library (migration 063).
@@ -55,7 +60,9 @@ BEGIN
   END IF;
 
   IF NEW.parent_id IS NOT NULL AND lower(btrim(NEW.type)) IN ('season', 'episode') THEN
-    SELECT p.library_id INTO parents FROM com_nalet_katalog_items p WHERE p.id = NEW.parent_id FOR SHARE;
+    PERFORM 1 FROM com_nalet_katalog_items s WHERE s.id = (SELECT p.parent_id FROM com_nalet_katalog_items p
+      WHERE p.id = NEW.parent_id AND lower(btrim(p.type)) = 'season') FOR NO KEY UPDATE;
+    SELECT p.library_id INTO parents FROM com_nalet_katalog_items p WHERE p.id = NEW.parent_id FOR NO KEY UPDATE;
     IF parents IS NOT NULL THEN
       PERFORM 1 FROM com_nalet_katalog_libraries l
         WHERE l.id = parents AND l.kind = wanted AND l.deletedat IS NULL FOR KEY SHARE;
@@ -127,5 +134,6 @@ BEGIN
   RETURN NEW;
 END $$;
 
-CREATE OR REPLACE TRIGGER one_default_folder BEFORE INSERT OR UPDATE ON com_nalet_katalog_libraryfolders
+CREATE OR REPLACE TRIGGER one_default_folder
+  BEFORE INSERT OR UPDATE OF isdefault, library_id ON com_nalet_katalog_libraryfolders
   FOR EACH ROW WHEN (NEW.isdefault) EXECUTE FUNCTION com_nalet_katalog_one_default_folder();
