@@ -178,7 +178,7 @@ func TestTheCatalogDeclaresTheScanCommands_K_C32(t *testing.T) {
 		walk(name, &o)
 	}
 	for at, want := range map[string]string{
-		"scan: when": "date","scan: scans": "count", "scans: when": "date", "scans: scans": "count",
+		"libraries: last scan": "date", "scan: when": "date", "scan: scans": "count", "scans: when": "date", "scans: scans": "count",
 		"scans: added": "count", "scans: changed": "count", "scans: gone": "count", "scans: passed over": "count",
 		"scans files: when": "date", "scans files: files": "count",
 	} {
@@ -476,5 +476,23 @@ func TestTheScansCSVCommandWritesAScansFiles_K_C32(t *testing.T) {
 	}
 	if code, body := download("nothing", nil); code != http.StatusNotFound || !strings.Contains(body, "unknown scan: nothing") {
 		t.Errorf("scans csv of a scan that isn't there: %d %s", code, body)
+	}
+}
+
+// libraries says when the last scan of each library that ended began, and
+// "never scanned" of one that has none.
+func TestTheLibrariesTableSaysTheLastScan_L_C18(t *testing.T) {
+	c := newScansCLI(t)
+	st := c.in.st
+	table := func() []string { t.Helper(); return c.does(t, "libraries", nil).out }
+	if got := cells(table(), "last scan"); !slices.Equal(got, []string{"never scanned", "never scanned"}) {
+		t.Errorf("libraries before a scan: %q", got)
+	}
+	records(t, st, aScan{library: "movies", by: model.ScanByFolder, at: "09:00:00", took: time.Second})
+	records(t, st, aScan{library: "movies", by: model.ScanByFolder, at: "10:00:00", took: time.Second, failed: "no folder"})
+	records(t, st, aScan{library: "movies", by: model.ScanByFolder, at: "11:00:00", runs: true})
+	records(t, st, aScan{library: "shows", by: model.ScanByFolder, at: "12:00:00", runs: true})
+	if got, want := cells(table(), "last scan"), []string{"2026-11-12T10:00:00Z", "never scanned"}; !slices.Equal(got, want) {
+		t.Errorf("libraries: %q, want %q", got, want)
 	}
 }

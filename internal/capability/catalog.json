@@ -1663,7 +1663,7 @@
       "path": "/query",
       "role": "admin",
       "body": {
-        "query": "query Libraries { libraryCount defaultFolder libraries { id name kind titles scanMode folderNames } }"
+        "query": "query Libraries { libraryCount defaultFolder libraries { id name kind titles scanMode lastScan { startedAt } folderNames } }"
       },
       "output": {
         "sections": [
@@ -1734,6 +1734,14 @@
                   "WATCH": "when files change",
                   "SCHEDULE": "on a schedule",
                   "MANUAL": "only by hand"
+                }
+              },
+              {
+                "heading": "last scan",
+                "path": "lastScan.startedAt",
+                "format": "date",
+                "values": {
+                  "null": "never scanned"
                 }
               },
               {
