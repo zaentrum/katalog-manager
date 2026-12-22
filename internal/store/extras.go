@@ -765,6 +765,16 @@ func (s *Store) ExtrasOfItems(ctx context.Context, ids []string) ([]*model.Extra
 	return out, err
 }
 
+// ExtrasOfItemsIn is ExtrasOfItems in tx, which a catalog without the table
+// (migration 039) leaves usable.
+func ExtrasOfItemsIn(ctx context.Context, tx pgx.Tx, ids []string) ([]*model.Extra, error) {
+	var exists bool
+	if err := tx.QueryRow(ctx, `SELECT to_regclass($1::text) IS NOT NULL`, extrasTable).Scan(&exists); err != nil || !exists {
+		return nil, err
+	}
+	return queryExtras(ctx, tx, `SELECT `+extraCols+` FROM `+extrasTable+` WHERE item_id = ANY($1) ORDER BY id`, ids)
+}
+
 // deleteExtrasOf removes, in tx, the extras of the items of ids, on a catalog
 // that has the table (migration 039).
 func deleteExtrasOf(ctx context.Context, tx pgx.Tx, ids []string) error {

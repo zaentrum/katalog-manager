@@ -259,15 +259,31 @@ func (s *Store) deleteItemsAndUnlink(ctx context.Context, ids []string, d Deleti
 	if len(ids) == 0 {
 		return 0, nil, nil
 	}
-	by, reason, err := d.values()
-	if err != nil {
-		return 0, nil, err
-	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return 0, nil, err
 	}
 	defer tx.Rollback(ctx)
+	n, unlinked, err := DeleteItemsIn(ctx, tx, ids, d)
+	if err != nil {
+		return 0, nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, nil, err
+	}
+	return n, unlinked, nil
+}
+
+// DeleteItemsIn is DeleteItemsAndUnlink in tx, the caller's to commit: a
+// removal deletes the items' files before it does.
+func DeleteItemsIn(ctx context.Context, tx pgx.Tx, ids []string, d Deletion) (int64, []string, error) {
+	if len(ids) == 0 {
+		return 0, nil, nil
+	}
+	by, reason, err := d.values()
+	if err != nil {
+		return 0, nil, err
+	}
 	credited, err := personIDs(ctx, tx, `SELECT DISTINCT person_id FROM com_nalet_katalog_itempeople
 		WHERE item_id = ANY($1)`, ids)
 	if err != nil {
@@ -300,9 +316,6 @@ func (s *Store) deleteItemsAndUnlink(ctx context.Context, ids []string, d Deleti
 	}
 	if _, err := DeleteUncreditedPeople(ctx, tx, credited, Deletion{By: by,
 		Reason: "no title credits them any more: the title that did was deleted"}); err != nil {
-		return 0, nil, err
-	}
-	if err := tx.Commit(ctx); err != nil {
 		return 0, nil, err
 	}
 	return ct.RowsAffected(), unlinked, nil

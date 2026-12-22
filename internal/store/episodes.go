@@ -31,3 +31,11 @@ func SeriesOfSQL(parent, grandparent string) string {
 func EpisodesOfSQL(param string) string {
 	return `SELECT id FROM (` + SeriesEpisodesSQL("= "+param) + `) episodes`
 }
+
+// RemovedWithSQL is, in SQL, the ids of what is removed with the series or the
+// season whose id is the parameter param ("$1"): its episodes (a season's are
+// those directly under it), and whatever else stands directly under it, a
+// series' seasons.
+func RemovedWithSQL(param string) string {
+	return EpisodesOfSQL(param) + ` UNION SELECT id FROM com_nalet_katalog_items WHERE parent_id = ` + param
+}
