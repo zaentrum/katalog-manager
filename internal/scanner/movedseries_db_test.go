@@ -125,6 +125,101 @@ func TestLC3TheFirstLibrarysSeriesComesFirst(t *testing.T) {
 	}
 }
 
+// A series that moves back and forth while files are taken in is found in
+// whichever library it is, and never made a second time.
+func TestLC3ASeriesThatMovesDuringAScanStaysOne(t *testing.T) {
+	st := storetest.Open(t)
+	f := newShare(t, st)
+	f.write(t, "series/A Show/A.Show.S01E01.mkv")
+	f.scan(t)
+	id, to := seriesID(t, st, "A Show", "shows"), newLibrary(t, st, "Grown ups")
+	stop, moves := make(chan struct{}), make(chan error, 1)
+	go func() {
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				moves <- nil
+				return
+			default:
+			}
+			if _, err := st.MoveTitles(context.Background(), []string{id}, []string{to, "shows"}[i%2]); err != nil {
+				moves <- err
+				return
+			}
+		}
+	}()
+	xs := &walkState{root: f.root}
+	for i := range 2000 {
+		if got, made := f.s.resolveSeriesParent(context.Background(), st.Pool(), xs, "A Show", ""); made || got != id {
+			t.Errorf("episode %d: the series is %q, made anew %v; want %s", i, got, made, id)
+			break
+		}
+	}
+	close(stop)
+	if err := <-moves; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A show of another year than the moved series of its name is another show. A
+// folder that names no year, and a series that has none, are the same show as
+// before.
+func TestLC3ARemakeIsNotTheMovedSeries(t *testing.T) {
+	for _, c := range []struct {
+		name, first, next string
+		noYear            bool
+		want              string // the next episode's library
+	}{
+		{"another year", "A Show (1978)", "A Show (2004)", false, "shows"},
+		{"the same year", "A Show (1978)", "A Show (1978)", false, "kids"},
+		{"a folder without a year", "A Show (1978)", "A Show", false, "kids"},
+		{"a series without a year", "A Show (1978)", "A Show (2004)", true, "kids"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			st := storetest.Open(t)
+			f := newShare(t, st)
+			f.write(t, "series/"+c.first+"/A.Show.S01E01.mkv")
+			f.scan(t)
+			move(t, st, seriesID(t, st, "A Show", "shows"), newLibrary(t, st, "Kids"))
+			if c.noYear {
+				storetest.Exec(t, st, `UPDATE com_nalet_katalog_items SET year = NULL WHERE type = 'series'`)
+			}
+			next := f.write(t, "series/"+c.next+"/A.Show.S01E02.mkv")
+			f.scan(t)
+			if n := storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_items i JOIN com_nalet_katalog_playbackassets a
+				ON a.item_id = i.id WHERE a.path = $1 AND i.library_id = $2`, next, c.want); n != 1 {
+				t.Errorf("the next episode is not in %s:\n%s", c.want, f.titles(t))
+			}
+		})
+	}
+}
+
+// Once the remake is in the first library, the next episodes of both go each to
+// the show of the year their folder names.
+func TestLC3AMovedSeriesAndItsRemakeGoOnApart(t *testing.T) {
+	st := storetest.Open(t)
+	f := newShare(t, st)
+	f.write(t, "series/A Show (1978)/A.Show.S01E01.mkv")
+	f.scan(t)
+	move(t, st, seriesID(t, st, "A Show", "shows"), newLibrary(t, st, "Kids"))
+	f.write(t, "series/A Show (2004)/A.Show.S01E01.mkv")
+	f.scan(t)
+	f.write(t, "series/A Show (1978)/A.Show.S01E02.mkv")
+	f.write(t, "series/A Show (2004)/A.Show.S01E02.mkv")
+	f.scan(t)
+	want := strings.Join([]string{
+		"series/A Show (1978)/A.Show.S01E01.mkv episode kids A Show 1978",
+		"series/A Show (1978)/A.Show.S01E02.mkv episode kids A Show 1978",
+		"series/A Show (2004)/A.Show.S01E01.mkv episode shows A Show 2004",
+		"series/A Show (2004)/A.Show.S01E02.mkv episode shows A Show 2004",
+		"A Show series kids - -",
+		"A Show series shows - -",
+	}, "\n")
+	if got := f.titles(t); inOrder(got) != inOrder(want) {
+		t.Errorf("the titles:\n%s\nwant:\n%s", got, want)
+	}
+}
+
 // Of two moved series of one name the one made first is taken, in every scan,
 // whichever was moved or written last.
 func TestLC3OfTwoMovedSeriesTheOldestIsTaken(t *testing.T) {

@@ -92,20 +92,25 @@ func (w *walkState) folderOf(path string) (folder libraryFolder, rel string, ok 
 	return libraryFolder{}, "", false
 }
 
-// movedSeries is the series of the default folder found by the name sort (its
-// scan name, with migration 046, or its sort title) in a shows library other
-// than first, the first one: an admin moved it there, and its next episode
-// follows it. "" when there is none. Another library may hold a series of the
-// same name that is not the default folder's; so an episode of it has to be:
-// one with a file, by the places the catalog knows of it, in the default folder
-// and in no added folder. An original the v2 layout took into the library has
-// no such place left; it counts where nothing says otherwise: it is known in no
-// added folder, and its library has none.
+// defaultSeries is the series of the default folder found by the name sort (its
+// scan name, with migration 046, or its sort title): the one in first, the
+// first shows library, before one in another shows library, where an admin moved
+// it and its next episode follows it. "" when there is none. One query reads
+// both, so that a series on its way from one to the other is in one of them.
+//
+// Another library may hold a series of the same name that is not the default
+// folder's; so an episode of it has to be: one with a file, by the places the
+// catalog knows of it, in the default folder and in no added folder. An original
+// the v2 layout took into the library has no such place left; it counts where
+// nothing says otherwise: it is known in no added folder, and its library has
+// none. One whose year is known and is not year, the year the show's folder
+// names (0: none), is another show of the name; the first library's of another
+// year is taken where none fits, as a show of one library is found by its name.
 //
 // Of several the one made under the name comes before one that only has it as
 // its sort title, then the one made first, then the lowest id. No move, scan or
 // enrichment changes these of a series, so every scan takes the same one.
-func (s *Scanner) movedSeries(ctx context.Context, pool *pgxpool.Pool, xs *walkState, sort, first string, byScanTitle bool) (string, error) {
+func (s *Scanner) defaultSeries(ctx context.Context, pool *pgxpool.Pool, xs *walkState, sort string, year int, first string, byScanTitle bool) (string, error) {
 	added := []string{}
 	for _, f := range xs.folders {
 		added = append(added, strings.TrimSuffix(f.dir, "/")+"/")
@@ -123,8 +128,9 @@ func (s *Scanner) movedSeries(ctx context.Context, pool *pgxpool.Pool, xs *walkS
 	}
 	var id string
 	err := pool.QueryRow(ctx, `SELECT i.id FROM com_nalet_katalog_items i
-		JOIN com_nalet_katalog_libraries l ON l.id = i.library_id AND l.kind = 'shows' AND l.deletedat IS NULL
-		WHERE i.type = 'series' AND `+name+` AND i.library_id <> $2 AND EXISTS (
+		LEFT JOIN com_nalet_katalog_libraries l ON l.id = i.library_id AND l.kind = 'shows' AND l.deletedat IS NULL
+		WHERE i.type = 'series' AND `+name+` AND (i.library_id IS NULL OR i.library_id = $2
+			OR l.id IS NOT NULL AND ($5::int = 0 OR i.year IS NULL OR i.year = $5) AND EXISTS (
 			SELECT 1 FROM (SELECT i.id UNION ALL
 					SELECT s.id FROM com_nalet_katalog_items s WHERE s.parent_id = i.id AND s.type = 'season') of(id)
 				JOIN com_nalet_katalog_items e ON e.parent_id = of.id AND e.type = 'episode'
@@ -132,8 +138,9 @@ func (s *Scanner) movedSeries(ctx context.Context, pool *pgxpool.Pool, xs *walkS
 					FROM (SELECT f.path, EXISTS (SELECT 1 FROM unnest($4::text[]) d(dir) WHERE starts_with(f.path, d.dir)) AS added
 						FROM (`+places+`) f(path)) p) w
 			WHERE w.here OR (NOT w.added AND NOT EXISTS (SELECT 1 FROM com_nalet_katalog_libraryfolders o
-				WHERE o.library_id = i.library_id AND NOT o.isdefault)))
-		ORDER BY `+order+`i.createdat, i.id LIMIT 1`, sort, first, strings.TrimSuffix(xs.root, "/")+"/", added).Scan(&id)
+				WHERE o.library_id = i.library_id AND NOT o.isdefault))))
+		ORDER BY ($5 <> 0 AND i.year IS NOT NULL AND i.year <> $5), (i.library_id IS NULL OR i.library_id = $2) DESC, `+order+`i.createdat, i.id LIMIT 1`,
+		sort, first, strings.TrimSuffix(xs.root, "/")+"/", added, year).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}

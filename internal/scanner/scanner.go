@@ -594,7 +594,7 @@ func (s *Scanner) discovered(ctx context.Context, id, typ string) {
 // that holds the file ("": the default folder, whose episodes are the first
 // shows library's). A series is found by its name within that library: on the
 // normalised show title (sorttitle); one of the default folder also where an
-// admin moved it (movedSeries). The series row is metadata-only — it has NO playback asset,
+// admin moved it (defaultSeries). The series row is metadata-only — it has NO playback asset,
 // so it never enters analyze/transcode/package (gated in the enrich consumer);
 // TMDB fills its title/year/artwork via enrichSeries. Best-effort: any DB error
 // yields ("", false) and the episode is ingested without a parent.
@@ -620,10 +620,6 @@ func (s *Scanner) resolveSeriesParent(ctx context.Context, pool *pgxpool.Pool, x
 			within = id
 		}
 	}
-	in, args := "", []any{sort}
-	if within != "" {
-		in, args = " AND (library_id = $2 OR library_id IS NULL)", append(args, within)
-	}
 
 	// A series is found by the name the scanner made it under (scantitle,
 	// migration 046) before its sort title: enrichment gives a series the
@@ -631,26 +627,29 @@ func (s *Scanner) resolveSeriesParent(ctx context.Context, pool *pgxpool.Pool, x
 	// after that would otherwise make the show another series. The series
 	// made under the name comes first; without 046, the sort title alone.
 	byScanTitle, _ := s.st.SeriesScanTitleReady(ctx)
-	find := `SELECT id FROM com_nalet_katalog_items WHERE type = 'series' AND sorttitle = $1` + in + ` LIMIT 1`
-	if byScanTitle {
-		find = `SELECT id FROM com_nalet_katalog_items WHERE type = 'series' AND (scantitle = $1 OR sorttitle = $1)` + in + `
-			ORDER BY (scantitle = $1) DESC NULLS LAST, createdat, id LIMIT 1`
-	}
-	var id string
-	err := pool.QueryRow(ctx, find, args...).Scan(&id)
-	if err == nil {
-		return id, false
-	}
-	if err != pgx.ErrNoRows {
-		return "", false
-	}
 	if libraryID == "" && within != "" {
-		switch id, err := s.movedSeries(ctx, pool, xs, sort, within, byScanTitle); {
+		switch id, err := s.defaultSeries(ctx, pool, xs, sort, showYear(show), within, byScanTitle); {
 		case err != nil:
-			log.Printf("scanner: whether the series %q was moved to another library could not be read: %v", title, err)
+			log.Printf("scanner: whether the catalog has the series %q could not be read: %v", title, err)
 			return "", false
 		case id != "":
 			return id, false
+		}
+	} else {
+		in, args := "", []any{sort}
+		if within != "" {
+			in, args = " AND (library_id = $2 OR library_id IS NULL)", append(args, within)
+		}
+		find := `SELECT id FROM com_nalet_katalog_items WHERE type = 'series' AND sorttitle = $1` + in + ` LIMIT 1`
+		if byScanTitle {
+			find = `SELECT id FROM com_nalet_katalog_items WHERE type = 'series' AND (scantitle = $1 OR sorttitle = $1)` + in + `
+				ORDER BY (scantitle = $1) DESC NULLS LAST, createdat, id LIMIT 1`
+		}
+		var id string
+		if err := pool.QueryRow(ctx, find, args...).Scan(&id); err == nil {
+			return id, false
+		} else if err != pgx.ErrNoRows {
+			return "", false
 		}
 	}
 
@@ -664,7 +663,7 @@ func (s *Scanner) resolveSeriesParent(ctx context.Context, pool *pgxpool.Pool, x
 		year = &v
 	}
 	by := createdByScanner
-	id, err = store.MakeSeriesIn(ctx, pool, title, year, &by, libraryID)
+	id, err := store.MakeSeriesIn(ctx, pool, title, year, &by, libraryID)
 	if err != nil {
 		return "", false
 	}

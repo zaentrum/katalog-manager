@@ -2707,12 +2707,17 @@ episodes to one of the kind `shows`; an item of another type to none.
   first library's default folder goes to that library too, which keeps its own
   scan mode. The last library of a kind may go once it is empty, and the
   catalog makes another as above when it needs one. A change is logged with
-  who made it.
+  who made it. One the database gives up as a deadlock with another writer is
+  tried three times, then refused (`CATALOG_BUSY`), nothing changed; so are
+  `updateItem` and `deleteItem`.
 - **The next episode of a moved series** in the default folder goes to that
   series: where the first shows library has none of the name, the scan takes
   the one in another shows library that has an episode from the default folder,
-  of several the one made first. An episode whose original the v2 layout took
-  into the library counts as one, unless its library has an added folder.
+  of several the one made under that name, then the one made first. One whose
+  year is known and is not the year the show's folder names is another show,
+  and is not taken; the first library's of another year is, where no moved one
+  fits. An episode whose original the v2 layout took into the library counts as
+  one, unless its library has an added folder.
 - **What a scan could not take in** for an error is named in the log with the
   error, and counted in the scan job's `errorMessage`; its status is `done`
   all the same, and the next scan tries again. One line of the log a scan
