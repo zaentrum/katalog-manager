@@ -764,7 +764,8 @@ type ScanJob {
   scope: ScanScope
   trigger: ScanTrigger
   # who or what started it, as a page shows it: an admin's name, as their
-  # sign-in gives it, "the platform", "a new folder"
+  # sign-in gives it, "the platform", "a new folder"; an admin's name is null for
+  # a caller who is none
   startedBy: String
   # How many files it added, found changed, found gone and passed over, and how
   # many of them scanFiles does not hold: it lists 100000. They are kept while

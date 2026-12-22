@@ -496,7 +496,11 @@ func TestLC1TheReadSideMayReadTheLibraries(t *testing.T) {
 	if err := st.EnsureLibraries(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	for _, table := range []string{store.LibrariesTable, store.LibraryFoldersTable} {
+	// The scans' files (L.C6, migration 066) as well.
+	if err := st.EnsureLibraryScans(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range []string{store.LibrariesTable, store.LibraryFoldersTable, "com_nalet_katalog_scanfiles"} {
 		if got, want := lines(t, st, `SELECT concat_ws(' ', has_table_privilege($1, $3, 'SELECT'),
 				has_table_privilege($1, $3, 'INSERT, UPDATE, DELETE'), has_table_privilege($2, $3, 'SELECT'))`, reader, other, table),
 			"t f f"; got != want {

@@ -132,6 +132,12 @@ func (r *Resolver) ReplaceSource(ctx context.Context, args struct {
 	if err != nil {
 		return nil, err
 	}
+	// The title's file, put back where it was, changes nothing else of it.
+	if !res.Replaced && r.store != nil {
+		if err := r.store.FileIsBack(ctx, res.ItemID); err != nil {
+			log.Printf("replaceSource: that the file of item %s is back is not kept, the next scan does: %v", res.ItemID, err)
+		}
+	}
 	return &replaceSourceResultResolver{m: res}, nil
 }
 

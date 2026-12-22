@@ -3,11 +3,12 @@ package scanner
 import (
 	"context"
 	"errors"
+	"fmt"
 	"hash/maphash"
 	"io/fs"
-	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -47,7 +48,7 @@ func (s *Scanner) settleOf(ctx context.Context) time.Duration {
 	}
 	d, err := library.ParseDuration(set.ValueText)
 	if err != nil || d > library.MaxScanSettle {
-		log.Printf("scanner: %s is %q, which is no duration from 0 to 1 hour: %s is used", library.SettingScanSettle, set.ValueText,
+		logf("scanner: %s is %q, which is no duration from 0 to 1 hour: %s is used", library.SettingScanSettle, set.ValueText,
 			library.DefaultScanSettle)
 		return library.DefaultScanSettle
 	}
@@ -151,7 +152,7 @@ func (s *Scanner) secondLook(ctx context.Context, xs *walkState, res *scanResult
 		left, ahead := xs.unsettled(info)
 		same := info.Size() == y.size && info.ModTime().Equal(y.modified)
 		if left > 0 && !(ahead && same && wait >= min(xs.settle, s.settleMost)) {
-			log.Printf("scanner: %s is still being written, and is left to the next scan", y.path)
+			logf("scanner: %s is still being written, and is left to the next scan", y.path)
 			res.passes(ctx, y.path, model.ScanStillChanging, nil)
 			continue
 		}
@@ -169,16 +170,23 @@ func (s *Scanner) secondLook(ctx context.Context, xs *walkState, res *scanResult
 // scanner may read. ok is false for one it passes over: it lists one that can't
 // be read, and says nothing of one that went meanwhile or is a folder.
 func (s *Scanner) readable(ctx context.Context, path string, res *scanResult, item *string) (info fs.FileInfo, ok bool) {
-	f, err := os.Open(path)
+	// What it is comes first: a named pipe is opened once someone writes to it.
+	info, err := os.Stat(path)
+	if err == nil && !info.Mode().IsRegular() {
+		return nil, false
+	}
 	if err == nil {
-		defer f.Close()
-		info, err = f.Stat()
+		var f *os.File
+		if f, err = os.Open(path); err == nil {
+			defer f.Close()
+			info, err = f.Stat()
+		}
 	}
 	if err != nil {
 		if _, link := os.Lstat(path); library.NotThere(err) && (link != nil || item == nil) {
 			return nil, false
 		}
-		log.Printf("scanner: %s can't be read, and is passed over: %v", path, err)
+		logf("scanner: %s can't be read, and is passed over: %v", path, err)
 		res.passes(ctx, path, model.ScanUnreadable, item)
 		return nil, false
 	}
@@ -257,7 +265,7 @@ func (s *Scanner) meetKnown(ctx context.Context, xs *walkState, res *scanResult,
 // writeFirst keeps the marks of the files the scan saw first.
 func (s *Scanner) writeFirst(ctx context.Context, xs *walkState) {
 	if err := s.st.FirstMarks(ctx, xs.first); err != nil && ctx.Err() == nil {
-		log.Printf("scanner: when %d files were last modified could not be kept, the next scan does: %v", len(xs.first), err)
+		logf("scanner: when %d files were last modified could not be kept, the next scan does: %v", len(xs.first), err)
 	}
 	xs.first = xs.first[:0]
 }
@@ -267,6 +275,108 @@ func (s *Scanner) writeFirst(ctx context.Context, xs *walkState) {
 type walked struct {
 	dir, name string
 	was       os.FileInfo
+}
+
+// there reports whether the folder is still the one that was walked, with a file
+// in it.
+func (w walked) there() bool {
+	_, ok := library.StillThere(w.dir, w.was, nil)
+	return ok && holdsFile(w.dir)
+}
+
+// innerFolder is an added folder of a library inside a folder the scan walks: a
+// disk may be mounted at it, and be away while the folder around it is there. was
+// is what it was as the walk began, nil for one that was away then, and own says
+// that it is of the library scanned.
+type innerFolder struct {
+	walked
+	own bool
+}
+
+// holdsFile reports whether a file that is not hidden lies in dir or below it. A
+// disk that is not mounted leaves its folder without one: empty, or with what a
+// desktop left there.
+func holdsFile(dir string) bool {
+	real, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return false
+	}
+	found := false
+	_ = filepath.WalkDir(real, func(path string, d fs.DirEntry, err error) error {
+		switch {
+		case err != nil && d != nil && d.IsDir():
+			return fs.SkipDir
+		case err != nil:
+			return nil
+		case path != real && strings.HasPrefix(d.Name(), "."):
+			if d.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		case d.IsDir():
+			return nil
+		}
+		found = true
+		return fs.SkipAll
+	})
+	return found
+}
+
+// lastThere is what there is of path: path itself, or the nearest folder above
+// it that is there.
+func lastThere(path string) string {
+	for at := filepath.Clean(path); ; at = filepath.Dir(at) {
+		if _, err := os.Lstat(at); !library.NotThere(err) || at == filepath.Dir(at) {
+			return at
+		}
+	}
+}
+
+// askInner asks the added folders inside the walked ones whether each is there,
+// as it was when the walk began, with a file in it. In one that is not nothing
+// is gone from then on, and one of the scan's library is listed as passed over,
+// unless it is only empty and the catalog knows no file in it.
+func (s *Scanner) askInner(ctx context.Context, xs *walkState, res *scanResult) {
+	for _, f := range xs.inner {
+		if xs.inUnread(f.dir) || f.was != nil && f.there() {
+			continue
+		}
+		say := f.own
+		if _, err := os.ReadDir(f.dir); say && err == nil {
+			if !holdsFile(f.dir) {
+				known, err := s.knowsFilesIn(ctx, xs, f.dir)
+				say = known || err != nil
+			} else {
+				say = f.was != nil // else its disk came during the walk
+			}
+		}
+		xs.unread = append(xs.unread, f.dir)
+		if say {
+			logf("scanner: the folder %s of the library is away: nothing in it is marked gone", f.name)
+			res.passesFolder(ctx, f.name)
+		}
+	}
+}
+
+// mayBeUnmounted reports whether the file at path, which is not there, may lie
+// on a volume of one of the library's folders that is not mounted. Where such a
+// volume was the catalog does not know: it may be at every folder on path below
+// dir whose part of the library's folder holds no file.
+func (w *walkState) mayBeUnmounted(dir, path string, holds func(string) bool) bool {
+	rel, err := filepath.Rel(dir, path)
+	if err != nil || len(w.unmounted) == 0 {
+		return false
+	}
+	parts := strings.Split(rel, string(filepath.Separator))
+	for _, u := range w.unmounted {
+		in := strings.FieldsFunc(u, func(r rune) bool { return r == '/' })
+		for at := 1; at+len(in) < len(parts); at++ {
+			if slices.Equal(parts[at:at+len(in)], in) && !holds(filepath.Join(dir, filepath.Join(parts[:at+len(in)]...))) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // pathSeed is what the paths a scan met are told by.
@@ -287,6 +397,12 @@ func (w *walkState) hasMet(path string) bool {
 // went is false then, and nothing in it is gone.
 func (s *Scanner) walkRoot(ctx context.Context, dir, name string, xs *walkState, res *scanResult, visit fs.WalkDirFunc) (went bool, err error) {
 	was, there := library.StillThere(dir, nil, nil)
+	for _, f := range xs.folders {
+		if abs := absOf(dir); f.dir != abs && library.Within(abs, f.dir) {
+			in, _ := library.StillThere(f.dir, nil, nil)
+			xs.inner = append(xs.inner, innerFolder{walked{f.dir, f.name, in}, xs.of != nil && f.library == xs.of.ID})
+		}
+	}
 	files := xs.files
 	if there {
 		if err := filepath.WalkDir(dir, visit); err != nil {
@@ -295,6 +411,7 @@ func (s *Scanner) walkRoot(ctx context.Context, dir, name string, xs *walkState,
 	}
 	if there && xs.files > files {
 		xs.walked = append(xs.walked, walked{dir, name, was})
+		s.askInner(ctx, xs, res)
 		return true, nil
 	}
 	if _, err := os.ReadDir(dir); err == nil {
@@ -303,6 +420,7 @@ func (s *Scanner) walkRoot(ctx context.Context, dir, name string, xs *walkState,
 		}
 	}
 	res.passesFolder(ctx, name)
+	xs.unread = append(xs.unread, absOf(dir))
 	return false, nil
 }
 
@@ -343,10 +461,10 @@ func (s *Scanner) eachFileOf(ctx context.Context, xs *walkState, dir string, do 
 	}
 }
 
-// inUnread reports whether path lies in a folder the walk could not read.
+// inUnread reports whether path is or lies in a folder the walk could not read.
 func (w *walkState) inUnread(path string) bool {
 	for _, dir := range w.unread {
-		if library.Within(dir, path) {
+		if dir == path || library.Within(dir, path) {
 			return true
 		}
 	}
@@ -356,7 +474,10 @@ func (w *walkState) inUnread(path string) bool {
 // markGone marks the library's titles whose file a full walk did not meet, and
 // lists them. Only a file that is not there and whose own folder is counts: one
 // in a folder whose disk is away, before the walk or since, is left as it is,
-// and its folder is listed as passed over. Nothing is deleted.
+// and its folder is listed as passed over. A disk that is mounted somewhere
+// below a library's folder and is no folder of a library is told by what it
+// leaves: a folder without a file. One that takes its folder with it can't be
+// told from a folder someone deleted. Nothing is deleted.
 func (s *Scanner) markGone(ctx context.Context, xs *walkState, res *scanResult, job string, beat func()) error {
 	if xs.of == nil || !xs.marks {
 		return nil
@@ -366,26 +487,43 @@ func (s *Scanner) markGone(ctx context.Context, xs *walkState, res *scanResult, 
 		// The files that are not there; what one that may be out of reach lies in
 		// is listed once.
 		gone := func(files []store.KnownFile) (out []store.KnownFile, dirs []string) {
+			held := map[string]bool{}
+			holds := func(dir string) bool {
+				h, asked := held[dir]
+				if !asked {
+					h = holdsFile(dir)
+					held[dir] = h
+				}
+				return h
+			}
 			for _, f := range files {
 				beat()
 				if _, err := os.Lstat(f.Path); !library.NotThere(err) {
 					continue
 				}
-				if _, err := library.EndOf(f.Path); err != nil {
+				_, err := library.EndOf(f.Path)
+				last := lastThere(f.Path)
+				if err == nil && !holds(last) {
+					err = fmt.Errorf("the folder %s holds no file, its disk not mounted, it seems", last)
+				}
+				if err != nil {
+					if !away[last] && len(away) < maxYoung {
+						away[last] = true
+						logf("scanner: whether %s is gone can't be told, and it is left as it is: %v", f.Path, err)
+						dirs = append(dirs, last)
+					}
+					continue
+				}
+				if xs.mayBeUnmounted(absOf(w.dir), f.Path, holds) {
 					if dir := filepath.Dir(f.Path); !away[dir] && len(away) < maxYoung {
 						away[dir] = true
-						log.Printf("scanner: whether %s is gone can't be told, and it is left as it is: %v", f.Path, err)
-						dirs = append(dirs, dir)
+						logf("scanner: %s may be on a volume that is not mounted, and is left as it is", f.Path)
 					}
 					continue
 				}
 				out = append(out, f)
 			}
 			return out, dirs
-		}
-		there := func() bool {
-			_, ok := library.StillThere(w.dir, w.was, nil)
-			return ok
 		}
 		lost := false
 		err := s.eachFileOf(ctx, xs, w.dir, func(files []store.KnownFile) (bool, error) {
@@ -406,11 +544,15 @@ func (s *Scanner) markGone(ctx context.Context, xs *walkState, res *scanResult, 
 				}
 				var dirs []string
 				unmet, dirs = gone(unmet)
-				if lost = !there(); lost {
+				if lost = !w.there(); lost {
 					return false, nil
 				}
+				s.askInner(ctx, xs, res)
+				unmet = slices.DeleteFunc(unmet, func(f store.KnownFile) bool { return xs.inUnread(f.Path) })
 				for _, dir := range dirs {
-					res.passes(ctx, dir, model.ScanFolderUnavailable, nil)
+					if !xs.inUnread(dir) {
+						res.passes(ctx, dir, model.ScanFolderUnavailable, nil)
+					}
 				}
 			}
 			for len(unmet) > 0 {
@@ -420,7 +562,7 @@ func (s *Scanner) markGone(ctx context.Context, xs *walkState, res *scanResult, 
 					return false, err
 				}
 				for _, f := range marked {
-					log.Printf("scanner: the file of item %s, %s, is gone: the title stays", f.ItemID, f.Path)
+					logf("scanner: the file of item %s, %s, is gone: the title stays", f.ItemID, f.Path)
 					res.lists(ctx, f.Path, model.ScanGone, model.ScanGone, &f.ItemID, nil)
 				}
 				unmet = unmet[n:]
@@ -431,7 +573,7 @@ func (s *Scanner) markGone(ctx context.Context, xs *walkState, res *scanResult, 
 			return err
 		}
 		if lost {
-			log.Printf("scanner: the folder %s went away during the scan: nothing in it is marked gone", w.dir)
+			logf("scanner: the folder %s went away during the scan: nothing in it is marked gone", w.dir)
 			res.passesFolder(ctx, w.name)
 		}
 	}

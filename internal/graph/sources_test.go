@@ -3,7 +3,10 @@ package graph
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"testing"
+
+	"github.com/zaentrum/katalog-manager/internal/store/storetest"
 )
 
 // fakeSources records what replaceSource asks of it, and answers res or err.
@@ -24,6 +27,27 @@ func (f *fakeSources) ReplaceSourceDone(_ context.Context, itemID, key string) (
 		return nil, f.err
 	}
 	return &f.res, nil
+}
+
+// Change L.C6 of the specification: a replace by the file the title has already,
+// put back at its place, takes the mark of a file that is gone off at once; one
+// by a file that is not there does not.
+func TestLC6AReplaceByTheTitlesOwnFileIsBack(t *testing.T) {
+	st := storetest.Open(t)
+	path := t.TempDir() + "/Sintel.mkv"
+	storetest.AddItem(t, st, "m1", "movie", "Sintel", "")
+	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_playbackassets (id, item_id, path, sizebytes, isprimary, missingsince)
+		VALUES ('a', 'm1', $1, 5, true, now())`, path)
+	schema := MustSchema(NewResolver(st, testConfig, Services{Sources: &fakeSources{res: ReplaceSourceResult{ItemID: "m1", OldPath: path, Path: path}}}))
+	for _, want := range []int{1, 0} {
+		resp := schema.Exec(as(admin), `mutation { replaceSource(itemId: "m1", path: "`+path+`") { replaced } }`, "", nil)
+		if n := storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_playbackassets WHERE missingsince IS NOT NULL`); n != want || len(resp.Errors) > 0 {
+			t.Errorf("%d files are gone, want %d: %v", n, want, resp.Errors)
+		}
+		if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 // The title travels as it was named, by its id or by its file, with the new

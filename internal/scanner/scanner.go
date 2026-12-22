@@ -30,7 +30,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -150,7 +149,7 @@ type scanResult struct {
 // in the log.
 func (r *scanResult) fail(path string, err error) {
 	r.failed++
-	log.Printf("scanner: %s could not be taken in, the next scan tries it again: %v", path, err)
+	logf("scanner: %s could not be taken in, the next scan tries it again: %v", path, err)
 }
 
 // maxReport is the most a scan's report holds; the log says every one.
@@ -162,7 +161,7 @@ func (r *scanResult) note(n model.ScanNote) {
 	if n.ItemID != nil {
 		item = " (item " + *n.ItemID + ")"
 	}
-	log.Printf("scanner: %s %s%s: %s", n.Kind, n.Path, item, n.Reason)
+	logf("scanner: %s %s%s: %s", n.Kind, n.Path, item, n.Reason)
 	if len(r.report) >= maxReport {
 		r.unreported++
 		return
@@ -274,7 +273,7 @@ func (s *Scanner) walkScan(ctx context.Context, sc *scan) (scanResult, error) {
 	if err != nil {
 		return res, fmt.Errorf("the libraries' folders could not be read: %w", err)
 	}
-	sc.added = rows
+	sc.added, sc.read = rows, true
 	folders, ignored, err := s.addedFolders(ctx, abs, lib != nil)
 	if err != nil {
 		return res, fmt.Errorf("the libraries' folders could not be read: %w", err)
@@ -290,7 +289,7 @@ func (s *Scanner) walkScan(ctx context.Context, sc *scan) (scanResult, error) {
 				res.passesFolder(ctx, f.name)
 			}
 		}
-		log.Printf("scanner: %d folders of libraries are not read as theirs: %s", len(ignored), strings.Join(said, "; "))
+		logf("scanner: %d folders of libraries are not read as theirs: %s", len(ignored), strings.Join(said, "; "))
 	}
 	// Root missing/unreadable: warn-equivalent no-op, no error; the added
 	// folders the walk of the root does not meet are walked all the same.
@@ -323,6 +322,11 @@ func (s *Scanner) walkScan(ctx context.Context, sc *scan) (scanResult, error) {
 	xs := newWalkState(s.extrasOn(ctx))
 	xs.covers, xs.v2, xs.root, xs.folders, xs.added, xs.of = covers, lib != nil, abs, folders, rows, of
 	xs.scan, xs.settle = sc, s.settleOf(ctx)
+	for _, f := range ignored {
+		if of != nil && f.unmounted {
+			xs.unmounted = append(xs.unmounted, f.path)
+		}
+	}
 	res.xs = xs
 	if xs.marks, err = s.st.LibraryScansReady(ctx); err != nil {
 		return res, fmt.Errorf("whether the catalog keeps the files of a scan could not be read: %w", err)
@@ -353,7 +357,7 @@ func (s *Scanner) walkScan(ctx context.Context, sc *scan) (scanResult, error) {
 			// such a folder is taken for gone.
 			if d != nil && d.IsDir() {
 				if !library.NotThere(err) {
-					log.Printf("scanner: the folder %s can't be read, and is passed over: %v", path, err)
+					logf("scanner: the folder %s can't be read, and is passed over: %v", path, err)
 					xs.unread = append(xs.unread, absOf(path))
 					res.passes(ctx, absOf(path), model.ScanFolderUnavailable, nil)
 				}
@@ -461,15 +465,15 @@ func (s *Scanner) newItem(ctx context.Context, path, typ, title string, year *in
 	fi, err := os.Stat(path)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
-		log.Printf("scanner: %s is gone once the scan had its lock: no title is made of it", path)
+		logf("scanner: %s is gone once the scan had its lock: no title is made of it", path)
 		return "", nil
 	case err != nil:
 		return "", err
 	case fi.IsDir():
-		log.Printf("scanner: %s is a folder once the scan had its lock: no title is made of it", path)
+		logf("scanner: %s is a folder once the scan had its lock: no title is made of it", path)
 		return "", nil
 	case v2 && fi.Size() != size:
-		log.Printf("scanner: %s is of %d bytes once the scan had its lock, %d when it met it: no title is made of it now, "+
+		logf("scanner: %s is of %d bytes once the scan had its lock, %d when it met it: no title is made of it now, "+
 			"the next scan sees it as it is", path, fi.Size(), size)
 		return "", nil
 	}
@@ -478,7 +482,7 @@ func (s *Scanner) newItem(ctx context.Context, path, typ, title string, year *in
 		case err != nil:
 			return "", err
 		case k != nil && (k.State == library.SourcePresent || k.State == library.SourceRetiring || k.State == library.SourceSuperseded):
-			log.Printf("scanner: %s is an original of item %s (%s) once the scan had its lock: no title is made of it", path,
+			logf("scanner: %s is an original of item %s (%s) once the scan had its lock: no title is made of it", path,
 				k.ItemID, k.State)
 			return "", nil
 		}
@@ -506,7 +510,7 @@ func (s *Scanner) newItem(ctx context.Context, path, typ, title string, year *in
 	// With its row written no replace deletes the file as an old one (it
 	// waits for the row); one that did before is seen here.
 	if _, err := os.Stat(path); err != nil {
-		log.Printf("scanner: %s went meanwhile, no title is made of it: %v", path, err)
+		logf("scanner: %s went meanwhile, no title is made of it: %v", path, err)
 		return "", nil
 	}
 	return itemID, tx.Commit(ctx)
@@ -703,10 +707,13 @@ func (s *Scanner) processFile(ctx context.Context, root, path string, d fs.DirEn
 		if err != nil {
 			// A link that leads nowhere is there, and says nothing of its file.
 			if _, gone := os.Lstat(absPath); gone == nil {
-				log.Printf("scanner: %s, the file of item %s, can't be read: %v", absPath, itemID, err)
+				logf("scanner: %s, the file of item %s, can't be read: %v", absPath, itemID, err)
 				res.passes(ctx, absPath, model.ScanUnreadable, &itemID)
 			}
 			return
+		}
+		if !info.Mode().IsRegular() {
+			return // a pipe, say, which no reader comes back from
 		}
 		if lib != nil {
 			s.refix(ctx, *lib, itemID, absPath, info.Size())
@@ -741,7 +748,7 @@ func (s *Scanner) firstLibrary(ctx context.Context, xs *walkState, typ string) {
 		id, err = s.st.FirstLibrary(ctx, kind)
 	}
 	if err != nil {
-		log.Printf("scanner: the first library of %s could not be found or made: %v", kind, err)
+		logf("scanner: the first library of %s could not be found or made: %v", kind, err)
 		return
 	}
 	// A scan of a library takes in its own files alone: the library it made on
@@ -749,9 +756,9 @@ func (s *Scanner) firstLibrary(ctx context.Context, xs *walkState, typ string) {
 	if there || xs.scan.rec == nil {
 		return
 	}
-	log.Printf("scanner: the first library of %s is made: %s", kind, id)
+	logf("scanner: the first library of %s is made: %s", kind, id)
 	if _, err := s.start(ctx, id, xs.scan.by); err != nil {
-		log.Printf("scanner: no scan of the library %s could be started: %v", id, err)
+		logf("scanner: no scan of the library %s could be started: %v", id, err)
 	}
 }
 
@@ -843,7 +850,7 @@ func (s *Scanner) resolveSeriesParent(ctx context.Context, pool *pgxpool.Pool, x
 	}
 	switch id, err := find(pool); {
 	case err != nil:
-		log.Printf("scanner: whether the catalog has the series %q could not be read: %v", title, err)
+		logf("scanner: whether the catalog has the series %q could not be read: %v", title, err)
 		return "", false
 	case id != "":
 		return id, false

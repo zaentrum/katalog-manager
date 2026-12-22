@@ -43,9 +43,19 @@ func upper(v *string) *string {
 	return &s
 }
 
+// StartedBy is who or what started the scan. An admin's name is for admins:
+// triggerScan answers the platform's service account a scan an admin started.
+func (r *scanJobResolver) StartedBy(ctx context.Context) *string {
+	if r.m.Trigger != nil && *r.m.Trigger == model.ScanByAdmin("").Trigger {
+		if p, _ := auth.PrincipalFrom(ctx); !r.access.IsAdmin(p) {
+			return nil
+		}
+	}
+	return r.m.StartedBy
+}
+
 func (r *scanJobResolver) Scope() *string     { return upper(r.m.Scope) }
 func (r *scanJobResolver) Trigger() *string   { return upper(r.m.Trigger) }
-func (r *scanJobResolver) StartedBy() *string { return r.m.StartedBy }
 func (r *scanJobResolver) Added() *int32      { return r.m.Added }
 func (r *scanJobResolver) Changed() *int32    { return r.m.Changed }
 func (r *scanJobResolver) Gone() *int32       { return r.m.Gone }
@@ -69,7 +79,7 @@ func (r *Resolver) scanJob(ctx context.Context, id string) (*scanJobResolver, er
 	if err != nil || j == nil {
 		return nil, err
 	}
-	return &scanJobResolver{m: j, s: r.store}, nil
+	return &scanJobResolver{m: j, s: r.store, access: r.access}, nil
 }
 
 // ---- Library ----
@@ -84,7 +94,7 @@ func (l *libraryOpResolver) scan(ctx context.Context, running bool) (*scanJobRes
 	if err != nil || j == nil {
 		return nil, err
 	}
-	return &scanJobResolver{m: j, s: l.r.store}, nil
+	return &scanJobResolver{m: j, s: l.r.store, access: l.r.access}, nil
 }
 
 func (l *libraryOpResolver) RunningScan(ctx context.Context) (*scanJobResolver, error) {
@@ -217,7 +227,7 @@ func (r *Resolver) Scans(ctx context.Context, args struct {
 	}
 	p := &scanPageResolver{rows: make([]*scanJobResolver, 0, len(jobs)), total: total, next: next}
 	for _, j := range jobs {
-		p.rows = append(p.rows, &scanJobResolver{m: j, s: r.store})
+		p.rows = append(p.rows, &scanJobResolver{m: j, s: r.store, access: r.access})
 	}
 	return p, nil
 }

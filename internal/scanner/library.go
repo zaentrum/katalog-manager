@@ -2,7 +2,6 @@ package scanner
 
 import (
 	"context"
-	"log"
 	"os"
 
 	"github.com/zaentrum/katalog-manager/internal/library"
@@ -43,31 +42,31 @@ type fixity struct {
 func (s *Scanner) knownArrival(ctx context.Context, lib library.Paths, path string, res *scanResult) (*fixity, bool) {
 	size, qh1, err := library.QH1(path)
 	if err != nil {
-		log.Printf("scanner: %s cannot be read, and is passed over: %v", path, err)
+		logf("scanner: %s cannot be read, and is passed over: %v", path, err)
 		return nil, false
 	}
 	f := &fixity{size: size, qh1: qh1}
 	pool := s.st.Pool()
 	switch k, err := library.SourceAt(ctx, pool, path); {
 	case err != nil:
-		log.Printf("scanner: the original at %s could not be read, and it is passed over: %v", path, err)
+		logf("scanner: the original at %s could not be read, and it is passed over: %v", path, err)
 		return f, true
 	case k != nil && (k.State == library.SourcePresent || k.State == library.SourceRetiring || k.State == library.SourceSuperseded):
-		log.Printf("scanner: %s is an original of item %s (%s) that is no title's file now: another file took its place, "+
+		logf("scanner: %s is an original of item %s (%s) that is no title's file now: another file took its place, "+
 			"and it is no title of its own", path, k.ItemID, k.State)
 		res.passes(ctx, path, model.ScanSuperseded, &k.ItemID)
 		return f, true
 	}
 	known, err := library.SourcesByFixity(ctx, pool, size, qh1)
 	if err != nil {
-		log.Printf("scanner: the originals %s may be could not be read, and it is passed over: %v", path, err)
+		logf("scanner: the originals %s may be could not be read, and it is passed over: %v", path, err)
 		return f, true
 	}
 	for _, k := range known {
 		switch k.State {
 		case library.SourcePresent:
 			if k.ArrivalPath != nil && fileThere(*k.ArrivalPath) {
-				log.Printf("scanner: %s is a copy of the original of item %s at %s, and is no title of its own", path,
+				logf("scanner: %s is a copy of the original of item %s at %s, and is no title of its own", path,
 					k.ItemID, *k.ArrivalPath)
 				res.passes(ctx, path, model.ScanCopy, &k.ItemID)
 				return f, true
@@ -81,12 +80,12 @@ func (s *Scanner) knownArrival(ctx context.Context, lib library.Paths, path stri
 			} else if k.RetireEventAt != nil {
 				when = "at " + library.Timestamp(*k.RetireEventAt)
 			}
-			log.Printf("scanner: %s is already in the library as item %s (retired %s); use replaceSource to make it a new version",
+			logf("scanner: %s is already in the library as item %s (retired %s); use replaceSource to make it a new version",
 				path, k.ItemID, when)
 			res.passes(ctx, path, model.ScanAlreadyHeld, &k.ItemID)
 			return f, true
 		case library.SourceSuperseded:
-			log.Printf("scanner: %s is the old original of item %s, another file took its place, and is no title of its own: "+
+			logf("scanner: %s is the old original of item %s, another file took its place, and is no title of its own: "+
 				"the retire job retires it once the title's version made without it is complete and verified", path, k.ItemID)
 			res.passes(ctx, path, model.ScanSuperseded, &k.ItemID)
 			return f, true
@@ -109,14 +108,14 @@ func (s *Scanner) moved(ctx context.Context, lib library.Paths, k *library.Sourc
 	if _, err := pool.Exec(ctx, `UPDATE com_nalet_katalog_playbackassets SET path = $3, sourceid = $2
 		WHERE item_id = $1 AND COALESCE(kind, 'primary') = 'primary' AND (sourceid = $2 OR (sourceid IS NULL AND path = $4))`,
 		k.ItemID, k.ID, path, old); err != nil {
-		log.Printf("scanner: the original of item %s moved to %s, and its asset could not follow: %v", k.ItemID, path, err)
+		logf("scanner: the original of item %s moved to %s, and its asset could not follow: %v", k.ItemID, path, err)
 		return
 	}
 	if err := lib.MoveSource(ctx, pool, k, path); err != nil {
-		log.Printf("scanner: the original of item %s moved to %s, and its source could not follow: %v", k.ItemID, path, err)
+		logf("scanner: the original of item %s moved to %s, and its source could not follow: %v", k.ItemID, path, err)
 		return
 	}
-	log.Printf("scanner: the original of item %s moved from %s to %s", k.ItemID, old, path)
+	logf("scanner: the original of item %s moved from %s to %s", k.ItemID, old, path)
 	res.itemsUpdated++
 	why := "The file moved here from “" + old + "”."
 	res.lists(ctx, path, model.ScanChanged, model.ScanMoved, &k.ItemID, &why)
@@ -129,12 +128,12 @@ func (s *Scanner) addSource(ctx context.Context, lib library.Paths, itemID, path
 	pool := s.st.Pool()
 	src, err := lib.AddSource(ctx, pool, itemID, path, f.size, f.qh1)
 	if err != nil {
-		log.Printf("scanner: the source of item %s at %s could not be kept: %v", itemID, path, err)
+		logf("scanner: the source of item %s at %s could not be kept: %v", itemID, path, err)
 		return
 	}
 	if _, err := pool.Exec(ctx, `UPDATE com_nalet_katalog_playbackassets SET sourceid = $3 WHERE item_id = $1 AND path = $2`,
 		itemID, path, src.ID); err != nil {
-		log.Printf("scanner: the asset of item %s could not name its source: %v", itemID, err)
+		logf("scanner: the asset of item %s could not name its source: %v", itemID, err)
 	}
 }
 
@@ -149,17 +148,17 @@ func (s *Scanner) refix(ctx context.Context, lib library.Paths, itemID, path str
 	}
 	if err != nil || src == nil || src.SizeBytes == size || src.RecordedAt != nil {
 		if err != nil {
-			log.Printf("scanner: the source of item %s at %s: %v", itemID, path, err)
+			logf("scanner: the source of item %s at %s: %v", itemID, path, err)
 		}
 		return
 	}
 	sz, qh1, err := library.QH1(path)
 	if err != nil {
-		log.Printf("scanner: %s cannot be read: %v", path, err)
+		logf("scanner: %s cannot be read: %v", path, err)
 		return
 	}
 	if err := library.Refix(ctx, pool, src.ID, sz, qh1); err != nil {
-		log.Printf("scanner: the source of item %s at %s: %v", itemID, path, err)
+		logf("scanner: the source of item %s at %s: %v", itemID, path, err)
 	}
 }
 

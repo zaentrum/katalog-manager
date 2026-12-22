@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
-	"log"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -60,7 +59,7 @@ func (r *linkRecorder) see(ctx context.Context, path string, d fs.DirEntry) {
 		return
 	}
 	if err := r.s.st.PutFileLink(ctx, now); err != nil {
-		log.Printf("scanner: which file %s is could not be recorded: %v", abs, err)
+		logf("scanner: which file %s is could not be recorded: %v", abs, err)
 		return
 	}
 	r.known[abs] = now
@@ -73,7 +72,7 @@ func (r *linkRecorder) read(ctx context.Context) bool {
 		r.known, err = r.s.st.FileLinks(ctx)
 	}
 	if err != nil {
-		log.Printf("scanner: the names of files with several could not be read, so this scan records none: %v", err)
+		logf("scanner: the names of files with several could not be read, so this scan records none: %v", err)
 	}
 	r.off = err != nil || !ready
 	return !r.off

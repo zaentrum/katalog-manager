@@ -3,15 +3,14 @@ package scanner
 import (
 	"context"
 	"errors"
-	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/zaentrum/katalog-manager/internal/extras"
-	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/model"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
@@ -143,11 +142,15 @@ type walkState struct {
 	looked bool
 	// met are the files the walk met, and files how many of them are not hidden;
 	// walked are the folders it walked to their end, and unread those inside
-	// them it could not read.
-	met    map[uint64]struct{}
-	files  int
-	walked []walked
-	unread []string
+	// them it could not read. inner are the libraries' folders inside those
+	// (askInner), and unmounted the paths of the library's folders on volumes that
+	// are not mounted.
+	met       map[uint64]struct{}
+	files     int
+	walked    []walked
+	inner     []innerFolder
+	unread    []string
+	unmounted []string
 }
 
 func newWalkState(on bool) *walkState {
@@ -215,9 +218,9 @@ func (w *walkState) extraFileOf(absPath, name string) (extraFile, bool) {
 func (s *Scanner) dropTrailerRow(ctx context.Context, path string) {
 	if tag, err := s.st.Pool().Exec(ctx, `DELETE FROM com_nalet_katalog_playbackassets WHERE path = $1 AND kind = 'trailer'`,
 		path); err != nil {
-		log.Printf("scanner: the trailer row of %s could not be deleted: %v", path, err)
+		logf("scanner: the trailer row of %s could not be deleted: %v", path, err)
 	} else if tag.RowsAffected() > 0 {
-		log.Printf("scanner: deleted the trailer row the scanner once wrote for %s", path)
+		logf("scanner: deleted the trailer row the scanner once wrote for %s", path)
 	}
 }
 
@@ -384,7 +387,7 @@ func (s *Scanner) takeFound(ctx context.Context, xs *walkState, res *scanResult,
 	}
 	if rootWent {
 		s.takeExtras(ctx, root, inside[""], res)
-		s.reconcileIn(ctx, xs, root)
+		s.reconcileIn(ctx, xs, res, root)
 	}
 	for _, f := range xs.folders {
 		if walked, ok := went[f.dir]; ok {
@@ -392,22 +395,24 @@ func (s *Scanner) takeFound(ctx context.Context, xs *walkState, res *scanResult,
 			// which the library's folder itself may be.
 			s.takeExtras(ctx, filepath.Dir(f.dir), inside[f.dir], res)
 			if walked {
-				s.reconcileIn(ctx, xs, f.dir)
+				s.reconcileIn(ctx, xs, res, f.dir)
 			}
 		}
 	}
 }
 
 // reconcileIn is reconcileExtras of a folder the scan walked, when it is there
-// still: a disk that went away since hides none of its extras.
-func (s *Scanner) reconcileIn(ctx context.Context, xs *walkState, dir string) {
+// still once the extras' files were looked for: a disk that went away since hides
+// none of its extras, nor does a library's folder inside it that is away.
+func (s *Scanner) reconcileIn(ctx context.Context, xs *walkState, res *scanResult, dir string) {
 	for _, w := range xs.walked {
 		if w.dir != dir {
 			continue
 		}
-		if _, there := library.StillThere(dir, w.was, nil); there {
-			s.reconcileExtras(ctx, dir)
-		}
+		s.reconcileExtras(ctx, dir, func() bool {
+			s.askInner(ctx, xs, res)
+			return w.there()
+		}, xs.inUnread)
 	}
 }
 
@@ -420,11 +425,11 @@ func (s *Scanner) takeExtras(ctx context.Context, root string, found []extraFile
 	for _, x := range found {
 		itemID, season, why, err := s.titleOf(ctx, root, x)
 		if err != nil {
-			log.Printf("scanner: the title of the extra %s could not be found: %v", x.path, err)
+			logf("scanner: the title of the extra %s could not be found: %v", x.path, err)
 			continue
 		}
 		if why != "" {
-			log.Printf("scanner: %s is skipped, as no title's extra: %s", x.path, why)
+			logf("scanner: %s is skipped, as no title's extra: %s", x.path, why)
 			if strings.HasPrefix(why, severalTitles) {
 				res.passes(ctx, x.path, model.ScanExtraUnplaced, nil)
 			}
@@ -432,7 +437,7 @@ func (s *Scanner) takeExtras(ctx context.Context, root string, found []extraFile
 		}
 		ex, err := s.takeExtra(ctx, x, itemID, season)
 		if err != nil {
-			log.Printf("scanner: %s could not be taken in as an extra of item %s: %v", x.path, itemID, err)
+			logf("scanner: %s could not be taken in as an extra of item %s: %v", x.path, itemID, err)
 			continue
 		}
 		if ex == nil {
@@ -444,11 +449,11 @@ func (s *Scanner) takeExtras(ctx context.Context, root string, found []extraFile
 		}
 	}
 	if taken > 0 {
-		log.Printf("scanner: %d extras found, %d of them to be packaged", taken, len(queue))
+		logf("scanner: %d extras found, %d of them to be packaged", taken, len(queue))
 	}
 	if s.extras != nil && len(queue) > 0 {
 		if _, _, err := s.extras.Send(ctx, queue, model.ExtraByScanner); err != nil {
-			log.Printf("scanner: the triggers of %d extras could not be sent: %v; the sweep sends them", len(queue), err)
+			logf("scanner: the triggers of %d extras could not be sent: %v; the sweep sends them", len(queue), err)
 		}
 	}
 }
@@ -464,7 +469,7 @@ func (s *Scanner) takeExtra(ctx context.Context, x extraFile, itemID string, sea
 		return nil, err
 	}
 	if cur != nil && cur.ItemID != itemID {
-		log.Printf("scanner: %s is extra %s of item %s already, and stays so", x.path, cur.ID, cur.ItemID)
+		logf("scanner: %s is extra %s of item %s already, and stays so", x.path, cur.ID, cur.ItemID)
 		return nil, nil
 	}
 	// A file found again as it was is not read again: its size tells it.
@@ -490,7 +495,7 @@ func (s *Scanner) takeExtra(ctx context.Context, x extraFile, itemID string, sea
 			continue
 		}
 		if _, err := os.Stat(*m.SourcePath); errors.Is(err, os.ErrNotExist) {
-			log.Printf("scanner: extra %s moved from %s to %s", m.ID, *m.SourcePath, x.path)
+			logf("scanner: extra %s moved from %s to %s", m.ID, *m.SourcePath, x.path)
 			return s.st.UpdateExtraSource(ctx, m.ID, src, deletedByScanner)
 		}
 	}
@@ -498,7 +503,7 @@ func (s *Scanner) takeExtra(ctx context.Context, x extraFile, itemID string, sea
 		SourcePath: x.path, SourceSize: size, SourceQH1: qh1, RegisteredBy: model.ExtraByScanner, By: deletedByScanner})
 	var conflict *store.ExtraConflict
 	if errors.As(err, &conflict) {
-		log.Printf("scanner: %v", err)
+		logf("scanner: %v", err)
 		return nil, nil
 	}
 	return ex, err
@@ -506,28 +511,38 @@ func (s *Scanner) takeExtra(ctx context.Context, x extraFile, itemID string, sea
 
 // reconcileExtras marks the extras the scanner took in under root whose file
 // is gone: missing, and hidden. A file that cannot be told gone (an error
-// other than its absence) is left as it is.
-func (s *Scanner) reconcileExtras(ctx context.Context, root string) {
+// other than its absence, or a place away says is out of reach) is left as it is.
+// They are looked for twice, and there is asked after each look whether root is
+// there still: else none is marked.
+func (s *Scanner) reconcileExtras(ctx context.Context, root string, there func() bool, away func(path string) bool) {
 	xs, err := s.st.ScannerExtras(ctx)
 	if err != nil {
 		if !errors.Is(err, store.ErrNoExtras) {
-			log.Printf("scanner: the extras could not be reconciled: %v", err)
+			logf("scanner: the extras could not be reconciled: %v", err)
 		}
 		return
 	}
+	xs = slices.DeleteFunc(xs, func(x *model.Extra) bool { return !underScanRoot(root, *x.SourcePath) })
+	for range 2 {
+		xs = slices.DeleteFunc(xs, func(x *model.Extra) bool {
+			_, err := os.Stat(*x.SourcePath)
+			return !errors.Is(err, os.ErrNotExist)
+		})
+		if len(xs) == 0 || !there() {
+			return
+		}
+	}
 	var gone []string
 	for _, x := range xs {
-		if p := *x.SourcePath; underScanRoot(root, p) {
-			if _, err := os.Stat(p); errors.Is(err, os.ErrNotExist) {
-				gone = append(gone, x.ID)
-			}
+		if !away(*x.SourcePath) {
+			gone = append(gone, x.ID)
 		}
 	}
 	sort.Strings(gone)
 	if n, err := s.st.MarkExtrasMissing(ctx, gone, deletedByScanner); err != nil {
-		log.Printf("scanner: %d extras whose file is gone could not be marked missing: %v", len(gone), err)
+		logf("scanner: %d extras whose file is gone could not be marked missing: %v", len(gone), err)
 	} else if n > 0 {
-		log.Printf("scanner: %d extras' files are gone: missing, until they are back", n)
+		logf("scanner: %d extras' files are gone: missing, until they are back", n)
 	}
 }
 

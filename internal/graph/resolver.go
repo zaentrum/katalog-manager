@@ -370,7 +370,7 @@ func (r *Resolver) ScanJobs(ctx context.Context, args struct{ Limit *int32 }) ([
 	}
 	out := make([]*scanJobResolver, 0, len(js))
 	for _, j := range js {
-		out = append(out, &scanJobResolver{m: j, s: r.store})
+		out = append(out, &scanJobResolver{m: j, s: r.store, access: r.access})
 	}
 	return out, nil
 }

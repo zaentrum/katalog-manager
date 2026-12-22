@@ -606,8 +606,9 @@ the base schema in the order of their numbers, and each is idempotent:
   files (`com_nalet_katalog_scanfiles`); lets one scan of a library run at a time
   (`idx_scanjobs_running`); and gives a title's file, in its asset, when it was
   last modified (`filemodifiedat`) and since when it is gone (`missingsince`),
-  which a trigger takes away when the asset is given another file; see
-  [Scanning](#scanning). It writes no row. Building the index of the assets'
+  which triggers take away when the asset is given a file; see
+  [Scanning](#scanning). The roles that may read the titles may read the scans'
+  files. It writes no row. Building the index of the assets'
   paths reads the assets once, their readers and writers waiting meanwhile:
   0.2 seconds for 100,000 titles where it was measured, longer on a slow disk.
   Applied at startup after 061 like 065, with the same waits; without it one
@@ -2325,11 +2326,16 @@ them (`.srt`, `.vtt`, `.ass`, `.ssa`). Audio files (`.flac`, `.mp3`, `.ogg`,
 - **A scan removes no title.** One whose file a scan did not find is marked
   (`PlaybackAsset.missingSince`, `items(missing: true)`, `Library.missing`), and loses the mark
   once a scan finds the file again. It is marked only when the file is not there, on two
-  looks, and its folder is: nothing in a folder that is not there, can't be read, is
-  empty as one no disk is mounted at, or went away during the scan is gone. Such a folder is
-  listed as `folder-unavailable`; so is a title's own folder that is left empty, whose
-  title is not marked. A title whose file lies in another library's folder is marked by neither
-  library's scan.
+  looks, and its folder is: nothing in a folder that is not there, can't be read, holds no
+  file (hidden ones aside) as one no disk is mounted at, or went away during the scan is gone,
+  also in a library's folder inside the default folder. Such a folder is
+  listed as `folder-unavailable`; so is a title's own folder that is left without a file, whose
+  title is not marked. While a volume of the library's folders is not mounted, a file that may
+  have been on it is left as it is too. A disk mounted below a library's folder that takes its
+  folder with it can't be told from a folder someone deleted: its titles are marked until it is
+  back. A title whose file lies in another library's folder is marked by neither library's scan.
+  A title's file handed over again at its place (`POST /api/ingest`, `replaceSource`) loses the
+  mark at once.
 - **The files a scan lists** (`scanFiles`, and all of them as CSV from
   `GET /api/manage/scans/{id}/files.csv?show=&search=`, also at `/scans/{id}/files.csv`
   beside `/query`): each one it added, found changed (`changed`, `back`, `moved`), found

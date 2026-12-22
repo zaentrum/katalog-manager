@@ -10,6 +10,7 @@ import (
 
 	"github.com/zaentrum/katalog-manager/internal/auth"
 	"github.com/zaentrum/katalog-manager/internal/graph"
+	"github.com/zaentrum/katalog-manager/internal/model"
 	"github.com/zaentrum/katalog-manager/internal/processing"
 	"github.com/zaentrum/katalog-manager/internal/scanner"
 	"github.com/zaentrum/katalog-manager/internal/store"
@@ -189,6 +190,59 @@ func TestLC6TriggerScanAnswersAsBefore(t *testing.T) {
 				t.Errorf("%s asks %s: %s", who.Subject, q, got)
 			}
 		}
+	}
+}
+
+// The service account is answered the scan that runs, also one an admin started,
+// and not who that is.
+func TestLC6TheServiceAccountReadsNoAdminsName(t *testing.T) {
+	st, ask, _ := scansAPI(t)
+	for _, id := range []string{"films", "movies", "shows"} {
+		if _, _, err := st.StartLibraryScan(context.Background(), id, model.ScanByAdmin("Anna Example"), "elsewhere/1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const q = `mutation { triggerScan(source: "nfs") { trigger startedBy } }`
+	if got := ask(graph.Service, q); got != `{"triggerScan":{"trigger":"ADMIN","startedBy":null}}` {
+		t.Errorf("the service account: %s", got)
+	}
+	if got := ask(admin, q); got != `{"triggerScan":{"trigger":"ADMIN","startedBy":"Anna Example"}}` {
+		t.Errorf("an admin: %s", got)
+	}
+	storetest.Exec(t, st, `DELETE FROM com_nalet_katalog_scanjobs`)
+	if got := ask(graph.Service, q); got != `{"triggerScan":{"trigger":"SERVICE","startedBy":"the platform"}}` {
+		t.Errorf("the service account's own: %s", got)
+	}
+}
+
+// A first library is given a folder inside the default folder, and the folder's
+// disk goes away with its folder: no title in it is gone.
+func TestLC6AFolderOfTheFirstLibraryThatIsAway(t *testing.T) {
+	st, ask, films := scansAPI(t)
+	share := filepath.Dir(films)
+	put(t, share+"/media/Sintel (2010).mkv")
+	put(t, share+"/media/disk2/Big Buck Bunny (2008).mkv")
+	if got := ask(admin, `mutation { addLibraryFolder(library: "movies", volume: "media", path: "/media/disk2") { id folders { name } } }`); !strings.Contains(got, "disk2") {
+		t.Fatalf("addLibraryFolder: %s", got)
+	}
+	quiet(t, st)
+	scan := func() string {
+		ask(admin, `mutation { scanLibrary(id: "movies") { id } }`)
+		quiet(t, st)
+		return ask(admin, `{ library(id: "movies") { titles missing lastScan { gone passedOver changed } } }`)
+	}
+	scan()
+	if err := os.Rename(share+"/media/disk2", share+"/elsewhere"); err != nil {
+		t.Fatal(err)
+	}
+	if got := scan(); got != `{"library":{"titles":2,"missing":0,"lastScan":{"gone":0,"passedOver":1,"changed":0}}}` {
+		t.Errorf("with the folder away: %s", got)
+	}
+	if err := os.Rename(share+"/elsewhere", share+"/media/disk2"); err != nil {
+		t.Fatal(err)
+	}
+	if got := scan(); got != `{"library":{"titles":2,"missing":0,"lastScan":{"gone":0,"passedOver":0,"changed":0}}}` {
+		t.Errorf("with the folder back: %s", got)
 	}
 }
 

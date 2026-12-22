@@ -665,6 +665,10 @@ func (h *Handlers) discovered(ctx context.Context, made []madeItem) {
 // its file covers besides it (covered) when the body says where its file
 // ends.
 func (h *Handlers) answerHeld(ctx context.Context, w http.ResponseWriter, q store.Querier, req *ingestRequest, in identities, held string) {
+	// The title's file, put back where it was, is gone no more.
+	if err := h.d.Store.FileIsBack(ctx, held); err != nil {
+		log.Printf("ingest: that the file of item %s is back is not kept, the next scan does: %v", held, err)
+	}
 	answer := map[string]any{"itemId": held, "created": false}
 	if !in.byIdentity() && req.EpisodeEnd == nil {
 		writeJSON(w, http.StatusOK, answer)

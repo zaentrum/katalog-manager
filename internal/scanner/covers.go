@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"path/filepath"
 	"strings"
 
@@ -54,7 +53,7 @@ func (s *Scanner) coverEpisodes(ctx context.Context, xs *walkState, holder, path
 	}
 	if !xs.covers {
 		if span > 0 && !xs.coversSaid {
-			log.Printf("scanner: migration 045 (db/migrations/045_multi_episode_files.sql) is not applied: %s covers episodes "+
+			logf("scanner: migration 045 (db/migrations/045_multi_episode_files.sql) is not applied: %s covers episodes "+
 				"%d to %d of its season, and is the first one's alone, as every file of several episodes is until it is",
 				path, tok.first, tok.last)
 			xs.coversSaid = true
@@ -69,7 +68,7 @@ func (s *Scanner) coverEpisodes(ctx context.Context, xs *walkState, holder, path
 	if err := pool.QueryRow(ctx, `SELECT i.type, i.parent_id, i.seasonnumber, i.episodenumber,
 			EXISTS (SELECT 1 FROM com_nalet_katalog_items c WHERE c.coveredby = i.id)
 		FROM com_nalet_katalog_items i WHERE i.id = $1`, holder).Scan(&typ, &parent, &season, &episode, &did); err != nil {
-		log.Printf("scanner: the episodes %s covers could not be read: %v", path, err)
+		logf("scanner: the episodes %s covers could not be read: %v", path, err)
 		return
 	}
 	if typ != "episode" || (span == 0 && !did) {
@@ -79,14 +78,14 @@ func (s *Scanner) coverEpisodes(ctx context.Context, xs *walkState, holder, path
 		if err := pool.QueryRow(ctx, `UPDATE com_nalet_katalog_items SET seasonnumber = COALESCE(seasonnumber, $2),
 				episodenumber = COALESCE(episodenumber, $3) WHERE id = $1 RETURNING seasonnumber, episodenumber`,
 			holder, tok.season, tok.first).Scan(&season, &episode); err != nil {
-			log.Printf("scanner: episode %s could not be numbered as the name of %s numbers it: %v", holder, path, err)
+			logf("scanner: episode %s could not be numbered as the name of %s numbers it: %v", holder, path, err)
 			return
 		}
 	}
 	c := covering{holder: holder, path: path, span: span, title: title, year: year}
 	if parent == nil || season == nil || episode == nil {
 		if span > 0 {
-			log.Printf("scanner: %s covers episodes %d to %d, and episode %s has no series or numbers to find them by", path,
+			logf("scanner: %s covers episodes %d to %d, and episode %s has no series or numbers to find them by", path,
 				tok.first, tok.last, holder)
 		}
 		c.span = 0
@@ -117,7 +116,7 @@ func (s *Scanner) linkCovering(ctx context.Context, res *scanResult, c covering)
 	}
 	covered, err := library.CoveredOf(ctx, pool, c.holder)
 	if err != nil {
-		log.Printf("scanner: the episodes %s covers could not be read: %v", c.path, err)
+		logf("scanner: the episodes %s covers could not be read: %v", c.path, err)
 		return
 	}
 	var gone []string
@@ -128,9 +127,9 @@ func (s *Scanner) linkCovering(ctx context.Context, res *scanResult, c covering)
 	}
 	if len(gone) > 0 {
 		if _, err := library.Unlink(ctx, pool, gone, "covers it no more: its name numbers it no more"); err != nil {
-			log.Printf("scanner: the episodes %s covers no more could not be unlinked: %v", c.path, err)
+			logf("scanner: the episodes %s covers no more could not be unlinked: %v", c.path, err)
 		} else {
-			log.Printf("scanner: %s covers episodes %s no more", c.path, strings.Join(gone, ", "))
+			logf("scanner: %s covers episodes %s no more", c.path, strings.Join(gone, ", "))
 		}
 	}
 	if len(want) == 0 {
@@ -138,7 +137,7 @@ func (s *Scanner) linkCovering(ctx context.Context, res *scanResult, c covering)
 	}
 	series, err := library.ParentSeries(ctx, pool, c.parent)
 	if err != nil {
-		log.Printf("scanner: the series of episode %s could not be read: %v", c.holder, err)
+		logf("scanner: the series of episode %s could not be read: %v", c.holder, err)
 		return
 	}
 	for n := c.episode + 1; n <= c.episode+int32(c.span); n++ {
@@ -155,7 +154,7 @@ func (s *Scanner) coverEpisode(ctx context.Context, res *scanResult, holder, pat
 	code := fmt.Sprintf("S%02dE%02d", season, n)
 	eps, err := library.EpisodesNumbered(ctx, pool, series, season, n, holder)
 	if err != nil {
-		log.Printf("scanner: episode %s of the series of %s could not be read: %v", code, path, err)
+		logf("scanner: episode %s of the series of %s could not be read: %v", code, path, err)
 		return
 	}
 	if len(eps) == 0 {
@@ -181,14 +180,14 @@ func (s *Scanner) coverEpisode(ctx context.Context, res *scanResult, holder, pat
 			_, err = library.Link(ctx, tx, holder, id)
 			return err
 		}); err != nil {
-			log.Printf("scanner: episode %s, which %s covers, could not be made: %v", code, path, err)
+			logf("scanner: episode %s, which %s covers, could not be made: %v", code, path, err)
 			return
 		}
 		if id != "" {
 			res.itemsInserted++
 			_ = s.steps.Upsert(ctx, id, "scan", processing.StatusDone, nil, nil)
 			s.discovered(ctx, id, "episode")
-			log.Printf("scanner: %s covers episode %s too, made for it (item %s)", path, code, id)
+			logf("scanner: %s covers episode %s too, made for it (item %s)", path, code, id)
 			return
 		}
 	}
@@ -198,7 +197,7 @@ func (s *Scanner) coverEpisode(ctx context.Context, res *scanResult, holder, pat
 		}
 		if e.By != nil && *e.By == holder {
 			if _, err := library.Unlink(ctx, pool, []string{e.ID}, "covers it no more: it has a file of its own, which wins"); err != nil {
-				log.Printf("scanner: episode %s could not be unlinked from %s: %v", e.ID, path, err)
+				logf("scanner: episode %s could not be unlinked from %s: %v", e.ID, path, err)
 			}
 		}
 		id := e.ID
@@ -218,9 +217,9 @@ func (s *Scanner) coverEpisode(ctx context.Context, res *scanResult, holder, pat
 		return
 	}
 	if linked, err := library.Link(ctx, pool, holder, e.ID); err != nil {
-		log.Printf("scanner: episode %s could not be linked to %s: %v", e.ID, path, err)
+		logf("scanner: episode %s could not be linked to %s: %v", e.ID, path, err)
 	} else if linked {
-		log.Printf("scanner: %s covers episode %s (%s) too", path, code, e.ID)
+		logf("scanner: %s covers episode %s (%s) too", path, code, e.ID)
 	}
 }
 
@@ -241,10 +240,10 @@ func (s *Scanner) passOverDiscImage(ctx context.Context, path string, res *scanR
 	case err == nil:
 		n.ItemID = &item
 		if err := s.steps.FailDiscImage(ctx, item); err != nil {
-			log.Printf("scanner: the steps of item %s, whose file %s is a disc image, could not be failed: %v", item, path, err)
+			logf("scanner: the steps of item %s, whose file %s is a disc image, could not be failed: %v", item, path, err)
 		}
 	case !errors.Is(err, pgx.ErrNoRows):
-		log.Printf("scanner: the title of %s could not be read: %v", path, err)
+		logf("scanner: the title of %s could not be read: %v", path, err)
 	}
 	res.passes(ctx, path, model.ScanNoteUnsupported, n.ItemID)
 	res.note(n)

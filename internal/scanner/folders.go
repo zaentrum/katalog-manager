@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -56,10 +55,10 @@ const (
 )
 
 // ignoredFolder is an added folder of a library a scan does not read as its
-// library's, and why; unmounted: its volume is not there.
+// library's, and why; unmounted: its volume is not there, path its path in it.
 type ignoredFolder struct {
-	name, library, why string
-	unmounted          bool
+	name, library, why, path string
+	unmounted                bool
 }
 
 // addedFolders are the added folders a scan reads as their libraries', the
@@ -107,7 +106,7 @@ func (s *Scanner) addedFolders(ctx context.Context, root string, v2 bool) (out [
 			}
 		}
 		if why != "" {
-			ignored = append(ignored, ignoredFolder{f.Name(), f.LibraryID, why, dir == ""})
+			ignored = append(ignored, ignoredFolder{f.Name(), f.LibraryID, why, f.Path, dir == ""})
 			continue
 		}
 		trails = append(trails, trail)
@@ -143,7 +142,7 @@ func (s *Scanner) reach(ctx context.Context, root, only string) {
 			}
 		}
 		if err := s.st.FolderReached(ctx, f.ID, why); err != nil {
-			log.Printf("scanner: whether the folder %s could be reached is not kept: %v", f.Dir, err)
+			logf("scanner: whether the folder %s could be reached is not kept: %v", f.Dir, err)
 		}
 	}
 }
@@ -169,7 +168,7 @@ func (s *Scanner) movedAway(ctx context.Context, xs *walkState, path string) (bo
 	if was.id == is.id {
 		return false, nil
 	}
-	log.Printf("scanner: %s is left to the next scan: its folder was added to a library, or taken out of one, during this one", path)
+	logf("scanner: %s is left to the next scan: its folder was added to a library, or taken out of one, during this one", path)
 	return true, nil
 }
 
@@ -180,8 +179,9 @@ func (s *Scanner) movedAway(ctx context.Context, xs *walkState, path string) (bo
 // that is not mounted there is empty. went says that it was walked to its end.
 func (s *Scanner) walkFolder(ctx context.Context, f libraryFolder, xs *walkState, res *scanResult, visit fs.WalkDirFunc) (went bool, err error) {
 	if _, err := os.ReadDir(f.dir); err != nil {
-		log.Printf("scanner: the folder %s of the library %s is passed over, it can't be read: %v", f.name, f.library, err)
+		logf("scanner: the folder %s of the library %s is passed over, it can't be read: %v", f.name, f.library, err)
 		res.passesFolder(ctx, f.name)
+		xs.unread = append(xs.unread, f.dir)
 		return false, nil
 	}
 	return s.walkRoot(ctx, f.dir, f.name, xs, res, visit)

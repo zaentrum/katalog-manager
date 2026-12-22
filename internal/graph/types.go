@@ -5,6 +5,7 @@ import (
 	"sort"
 
 	graphql "github.com/graph-gophers/graphql-go"
+	"github.com/zaentrum/katalog-manager/internal/auth"
 	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/model"
 	"github.com/zaentrum/katalog-manager/internal/store"
@@ -304,8 +305,9 @@ func (r *diagnosticsResolver) Notes() *string             { return r.m.Notes }
 // ---- ScanJob ----
 
 type scanJobResolver struct {
-	m *model.ScanJob
-	s *store.Store
+	m      *model.ScanJob
+	s      *store.Store
+	access auth.Policy
 }
 
 func (r *scanJobResolver) ID() graphql.ID            { return gid(r.m.ID) }

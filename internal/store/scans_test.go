@@ -65,7 +65,7 @@ func TestLC6TheMigrationApplies(t *testing.T) {
 		t.Errorf("a scan from before: %+v, %v", old, err)
 	}
 	for _, part := range []string{`DROP INDEX idx_scanjobs_running`, `DROP INDEX idx_playbackassets_path`, `DROP TABLE com_nalet_katalog_scanfiles`,
-		`DROP TRIGGER file_replaced ON com_nalet_katalog_playbackassets`, `ALTER TABLE com_nalet_katalog_playbackassets DROP COLUMN missingsince`} {
+		`DROP TRIGGER file_replaced ON com_nalet_katalog_playbackassets`, `DROP TRIGGER file_given ON com_nalet_katalog_playbackassets`, `ALTER TABLE com_nalet_katalog_playbackassets DROP COLUMN missingsince`} {
 		storetest.Exec(t, st, part)
 		if err := st.EnsureLibraryScans(ctx); err != nil {
 			t.Fatal(err)
@@ -74,10 +74,10 @@ func TestLC6TheMigrationApplies(t *testing.T) {
 			t.Errorf("after %s it is not mended: %v", part, err)
 		}
 		if n := storetest.Count(t, st, `SELECT (to_regclass('idx_scanjobs_running') IS NOT NULL)::int + (to_regclass('idx_playbackassets_path') IS NOT NULL)::int
-			+ (to_regclass('com_nalet_katalog_scanfiles') IS NOT NULL)::int + (SELECT count(*) FROM pg_trigger WHERE tgname = 'file_replaced'
+			+ (to_regclass('com_nalet_katalog_scanfiles') IS NOT NULL)::int + (SELECT count(*) FROM pg_trigger WHERE tgname IN ('file_replaced', 'file_given')
 				AND tgrelid = 'com_nalet_katalog_playbackassets'::regclass)::int + (SELECT count(*) FROM pg_attribute WHERE attname = 'missingsince'
-				AND attrelid = 'com_nalet_katalog_playbackassets'::regclass)::int`); n != 5 {
-			t.Errorf("after %s %d of 5 parts are there", part, n)
+				AND attrelid = 'com_nalet_katalog_playbackassets'::regclass)::int`); n != 6 {
+			t.Errorf("after %s %d of 6 parts are there", part, n)
 		}
 	}
 }
@@ -107,13 +107,16 @@ func TestLC6TheMigrationGivesWayToReaders(t *testing.T) {
 }
 
 // A row that is given another file loses what the scans kept of the one before,
-// whoever writes it; a change of the size alone leaves it gone.
+// whoever writes it, and at the same path too; a change of the size alone leaves
+// it gone.
 func TestLC6WhatIsKeptOfAFileGoesWithIt(t *testing.T) {
 	st := storetest.Open(t)
 	storetest.AddItem(t, st, "m1", "movie", "Sintel", "")
 	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_playbackassets (id, item_id, path, sizebytes, isprimary) VALUES ('a', 'm1', '/a', 5, true)`)
 	for _, c := range []struct{ set, want string }{
-		{`codec = 'hevc', path = '/a', sizebytes = 5`, "time gone"},
+		{`codec = 'hevc', sizebytes = 5`, "time gone"},
+		{`path = '/a', sizebytes = 5`, " "},
+		{`path = '/a', sizebytes = 6`, " "},
 		{`sizebytes = 6`, " gone"},
 		{`path = '/b'`, " "},
 		{`path = '/b', sizebytes = 7, filemodifiedat = now() - interval '1 hour'`, "time "},

@@ -22,9 +22,9 @@
 -- com_nalet_katalog_playbackassets
 --   filemodifiedat   when the file was last modified as a scan read it; null before one did
 --   missingsince     since when the title's file is gone; null while it is there
--- They are of the file at path: a row given another path loses both, and one given another size
--- filemodifiedat, unless its writer sets them (the trigger file_replaced); a service from before this
--- migration is served by it too.
+-- They are of the file at path: a row whose path is written loses both, also when it is the path it had, as its
+-- writer gives it a file there (the trigger file_given), and one given another size loses filemodifiedat
+-- (file_replaced), unless the writer sets them; a service from before this migration is served by it too.
 -- idx_playbackassets_path finds a file by its path, which every scan does for every file it meets. It is a
 -- hash index: a path may be longer than a B-tree's entry.
 --
@@ -68,7 +68,7 @@ BEGIN
   IF NEW.filemodifiedat IS NOT DISTINCT FROM OLD.filemodifiedat THEN
     NEW.filemodifiedat := NULL;
   END IF;
-  IF NEW.path IS DISTINCT FROM OLD.path AND NEW.missingsince IS NOT DISTINCT FROM OLD.missingsince THEN
+  IF TG_NAME = 'file_given' AND NEW.missingsince IS NOT DISTINCT FROM OLD.missingsince THEN
     NEW.missingsince := NULL;
   END IF;
   RETURN NEW;
@@ -80,6 +80,22 @@ ALTER TABLE com_nalet_katalog_playbackassets
   ADD COLUMN IF NOT EXISTS missingsince TIMESTAMPTZ;
 CREATE INDEX IF NOT EXISTS idx_playbackassets_path ON com_nalet_katalog_playbackassets USING hash (path);
 DROP TRIGGER IF EXISTS file_replaced ON com_nalet_katalog_playbackassets;
-CREATE TRIGGER file_replaced BEFORE UPDATE OF path, sizebytes ON com_nalet_katalog_playbackassets
-  FOR EACH ROW WHEN (OLD.path IS DISTINCT FROM NEW.path OR OLD.sizebytes IS DISTINCT FROM NEW.sizebytes)
+CREATE TRIGGER file_replaced BEFORE UPDATE OF sizebytes ON com_nalet_katalog_playbackassets
+  FOR EACH ROW WHEN (OLD.sizebytes IS DISTINCT FROM NEW.sizebytes)
   EXECUTE FUNCTION com_nalet_katalog_file_replaced();
+DROP TRIGGER IF EXISTS file_given ON com_nalet_katalog_playbackassets;
+CREATE TRIGGER file_given BEFORE UPDATE OF path ON com_nalet_katalog_playbackassets
+  FOR EACH ROW EXECUTE FUNCTION com_nalet_katalog_file_replaced();
+
+-- Each role's rights on the items, on the scans' files too, as 061 gives them on the libraries.
+DO $$
+DECLARE r record;
+BEGIN
+  FOR r IN SELECT DISTINCT a.privilege_type AS may,
+      CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END AS who
+    FROM pg_class c, LATERAL aclexplode(COALESCE(c.relacl, acldefault('r', c.relowner))) a
+    WHERE c.oid = 'com_nalet_katalog_items'::regclass AND a.privilege_type IN ('SELECT', 'INSERT', 'UPDATE', 'DELETE')
+      AND a.grantee <> (SELECT t.relowner FROM pg_class t WHERE t.oid = 'com_nalet_katalog_scanfiles'::regclass) LOOP
+    EXECUTE format('GRANT %s ON com_nalet_katalog_scanfiles TO %s', r.may, r.who);
+  END LOOP;
+END $$;

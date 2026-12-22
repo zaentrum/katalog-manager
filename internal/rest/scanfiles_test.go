@@ -16,6 +16,21 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/store/storetest"
 )
 
+// Change L.C6 of the specification: a title's file handed over again at its place
+// is gone no more, in either layout; the title is made no second time.
+func TestLC6AFileHandedOverAgainIsBack(t *testing.T) {
+	for _, v2 := range []bool{false, true} {
+		f := newIngester(t, v2)
+		film := map[string]any{"path": f.file(t, "Sintel (2010)/Sintel (2010).mkv"), "type": "movie", "title": "Sintel"}
+		_, first := f.ingest(t, film)
+		storetest.Exec(t, f.st, `UPDATE com_nalet_katalog_playbackassets SET missingsince = now()`)
+		if code, again := f.ingest(t, film); code != http.StatusOK || again["itemId"] != first["itemId"] || again["created"] != false ||
+			storetest.Count(t, f.st, `SELECT count(*) FROM com_nalet_katalog_playbackassets WHERE missingsince IS NOT NULL`) != 0 {
+			t.Errorf("v2 %v: %d %v, first %v, or its file is gone still", v2, code, again, first)
+		}
+	}
+}
+
 // Change L.C6 of the specification: the files of a scan as CSV, a header row
 // and every file that matches, by path, also more than a page of them.
 func TestLC6TheFilesOfAScanAreACSV(t *testing.T) {

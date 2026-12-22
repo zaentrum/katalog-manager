@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"slices"
 	"strings"
 	"sync"
@@ -34,9 +33,10 @@ type scan struct {
 	// firsts: it makes the first libraries, and takes in only what belongs to none.
 	firsts bool
 	// added are the added folders as it began, and first says that its library
-	// had the default folder.
+	// had the default folder; both are known once it has read them.
 	added []store.AddedFolder
 	first bool
+	read  bool
 }
 
 // errLost ends a scan whose job runs no more, and errStopped those that run as
@@ -71,7 +71,7 @@ func (s *Scanner) Trigger(ctx context.Context, source string, by model.ScanBy) (
 	var failed error
 	start := func(id string) {
 		if job, err := s.start(ctx, id, by); err != nil {
-			log.Printf("scanner: no scan of the library %q could be started: %v", id, err)
+			logf("scanner: no scan of the library %q could be started: %v", id, err)
 			failed = err
 		} else {
 			answer = job
@@ -179,7 +179,7 @@ func (s *Scanner) runLibrary(jobID, id string, by model.ScanBy) {
 	cancel(nil)
 	<-flushed
 	if lost {
-		log.Printf("scanner: scan %s of the library %q stopped: it was taken for lost, and its job is failed", jobID, id)
+		logf("scanner: scan %s of the library %q stopped: it was taken for lost, and its job is failed", jobID, id)
 		return
 	}
 	end := context.WithoutCancel(ctx)
@@ -187,8 +187,9 @@ func (s *Scanner) runLibrary(jobID, id string, by model.ScanBy) {
 		err = errStopped
 	}
 	rec.flush(end)
+	rec.giveUp()
 	if err := s.st.EndScan(end, jobID, rec.total(), resultOf(jobID, res, err)); err != nil {
-		log.Printf("scanner: how scan %s ended could not be kept: %v", jobID, err)
+		logf("scanner: how scan %s ended could not be kept: %v", jobID, err)
 	}
 	if !stopped {
 		s.scanWhatCame(end, sc)
@@ -198,7 +199,7 @@ func (s *Scanner) runLibrary(jobID, id string, by model.ScanBy) {
 // resultOf is how a scan ended, as its job says it.
 func resultOf(jobID string, res scanResult, err error) store.ScanJobResult {
 	if res.unreported > 0 {
-		log.Printf("scanner: the report of scan %s holds %d entries; %d more are in the log above", jobID, len(res.report),
+		logf("scanner: the report of scan %s holds %d entries; %d more are in the log above", jobID, len(res.report),
 			res.unreported)
 	}
 	r := store.ScanJobResult{Status: "done", FilesSeen: res.filesSeen, ItemsInserted: res.itemsInserted,
@@ -213,6 +214,7 @@ func resultOf(jobID string, res scanResult, err error) store.ScanJobResult {
 		msg = fmt.Sprintf("%d files could not be taken in; the log names each", res.failed)
 	}
 	if msg != "" {
+		msg = valid(msg)
 		r.ErrorMessage = &msg
 	}
 	return r
@@ -221,8 +223,10 @@ func resultOf(jobID string, res scanResult, err error) store.ScanJobResult {
 // scanWhatCame scans the library again when it was given a folder while its
 // scan ran: the scan asked for it then was answered with that one, which does
 // not know the folder. It is asked once the job has ended, so that none is lost.
+// A scan that failed before it read the folders knows none that came: the next
+// would fail as it did, and start another.
 func (s *Scanner) scanWhatCame(ctx context.Context, sc *scan) {
-	if sc.library == "" {
+	if sc.library == "" || !sc.read {
 		return
 	}
 	now, err := store.AddedFolders(ctx, s.st.Pool())
@@ -238,7 +242,7 @@ func (s *Scanner) scanWhatCame(ctx context.Context, sc *scan) {
 	}
 	if came {
 		if _, err := s.TriggerLibrary(ctx, sc.library, model.ScanByFolder); err != nil {
-			log.Printf("scanner: the library %s was given a folder while it was scanned, and no scan of it could be started: %v", sc.library, err)
+			logf("scanner: the library %s was given a folder while it was scanned, and no scan of it could be started: %v", sc.library, err)
 		}
 	}
 }
@@ -257,7 +261,7 @@ func (s *Scanner) Stop(wait time.Duration) {
 	ctx, cancel := context.WithTimeout(context.Background(), wait)
 	defer cancel()
 	if _, err := s.st.FailScansOf(ctx, s.runner, InterruptedReason); err != nil {
-		log.Printf("scanner: the scans that ran as the service stopped could not be failed: %v", err)
+		logf("scanner: the scans that ran as the service stopped could not be failed: %v", err)
 	}
 }
 
@@ -274,9 +278,9 @@ const (
 func (s *Scanner) DropOldScans(ctx context.Context) {
 	for {
 		if n, err := s.st.DropOldScans(ctx, dropRows, dropPause); err != nil && ctx.Err() == nil {
-			log.Printf("scanner: the scans of more than 90 days ago could not be deleted: %v", err)
+			logf("scanner: the scans of more than 90 days ago could not be deleted: %v", err)
 		} else if n > 0 {
-			log.Printf("scanner: %d scans of more than 90 days ago are deleted", n)
+			logf("scanner: %d scans of more than 90 days ago are deleted", n)
 		}
 		select {
 		case <-ctx.Done():
@@ -312,8 +316,17 @@ type recorder struct {
 	said    store.ScanCounts // the counts as the job has them
 }
 
+// valid is s with what is no UTF-8 in it replaced: a disk holds names in other
+// encodings, and the database takes none.
+func valid(s string) string { return strings.ToValidUTF8(s, "\uFFFD") }
+
 // add counts the file f, and lists it unless there are too many.
 func (r *recorder) add(ctx context.Context, f store.ScanFile) {
+	f.Folder, f.Path = valid(f.Folder), valid(f.Path)
+	if f.Reason != nil {
+		why := valid(*f.Reason)
+		f.Reason = &why
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	switch f.Outcome {
@@ -355,6 +368,14 @@ func (r *recorder) flush(ctx context.Context) {
 	r.write(ctx)
 }
 
+// giveUp counts what could not be written by the scan's end as not listed.
+func (r *recorder) giveUp() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.counts.Unlisted += int32(len(r.files))
+	r.files = nil
+}
+
 func (r *recorder) write(ctx context.Context) {
 	if len(r.files) == 0 && r.counts == r.said {
 		return
@@ -362,7 +383,7 @@ func (r *recorder) write(ctx context.Context) {
 	switch runs, err := r.st.ListScanFiles(ctx, r.job, r.counts, r.written, r.files); {
 	case err != nil:
 		if ctx.Err() == nil {
-			log.Printf("scanner: %d files of scan %s could not be listed yet: %v", len(r.files), r.job, err)
+			logf("scanner: %d files of scan %s could not be listed yet: %v", len(r.files), r.job, err)
 		}
 	case !runs:
 		r.lost()

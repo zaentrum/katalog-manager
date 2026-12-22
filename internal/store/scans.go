@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -46,7 +47,7 @@ func libraryScansReady(ctx context.Context, q querier) (bool, error) {
 		AND to_regclass('idx_scanjobs_running') IS NOT NULL AND to_regclass('idx_playbackassets_path') IS NOT NULL
 		AND (SELECT count(*) = 2 FROM pg_attribute WHERE attrelid = to_regclass('com_nalet_katalog_playbackassets')
 			AND attname IN ('filemodifiedat', 'missingsince') AND NOT attisdropped)
-		AND EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'file_replaced'
+		AND (SELECT count(*) = 2 FROM pg_trigger WHERE tgname IN ('file_replaced', 'file_given')
 			AND tgrelid = to_regclass('com_nalet_katalog_playbackassets'))`).Scan(&ok)
 	return ok, err
 }
@@ -253,6 +254,36 @@ func (s *Store) MarkMissing(ctx context.Context, id string, files []KnownFile) (
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (f KnownFile, err error) {
 		return f, row.Scan(&f.AssetID, &f.ItemID, &f.Path)
 	})
+}
+
+// FileIsBack takes the mark of a file that is gone off the title item when its
+// file lies at its path again: whoever hands that file over need not wait for
+// the next scan. A file that is not there keeps the mark.
+func (s *Store) FileIsBack(ctx context.Context, item string) error {
+	if ok, err := s.LibraryScansReady(ctx); err != nil || !ok {
+		return err
+	}
+	rows, err := s.pool.Query(ctx, `SELECT id, item_id, path FROM com_nalet_katalog_playbackassets
+		WHERE item_id = $1 AND missingsince IS NOT NULL`, item)
+	if err != nil {
+		return err
+	}
+	files, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (f KnownFile, err error) {
+		return f, row.Scan(&f.AssetID, &f.ItemID, &f.Path)
+	})
+	if err != nil {
+		return err
+	}
+	for _, f := range files {
+		if fi, err := os.Stat(f.Path); err != nil || !fi.Mode().IsRegular() {
+			continue
+		}
+		if _, err := s.pool.Exec(ctx, `UPDATE com_nalet_katalog_playbackassets SET missingsince = NULL
+			WHERE id = $1 AND path = $2`, f.AssetID, f.Path); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // MissingSince is since when the files of the assets ids are gone, by asset;
