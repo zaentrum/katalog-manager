@@ -307,7 +307,7 @@ func TestAReplaceWhoseAnalysisCannotBeSent(t *testing.T) {
 	}
 	if n := storetest.Count(t, f.st, `SELECT count(*) FROM com_nalet_katalog_itemprocessingsteps WHERE item_id = $1
 		AND step = ANY($2) AND status = 'failed' AND error LIKE 'the analysis of the new file could not be sent%'`,
-		bunny, processing.AnalysisSteps); n != 5 {
+		bunny, processing.AnalyzerSteps); n != 5 {
 		t.Errorf("%d analysis steps are failed, want 5", n)
 	}
 }

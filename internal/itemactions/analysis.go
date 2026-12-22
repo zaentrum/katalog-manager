@@ -91,6 +91,6 @@ func forgetTheAnalysis(ctx context.Context, tx pgx.Tx, itemID string) error {
 		return err
 	}
 	_, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_itemprocessingsteps SET status = 'pending', startedat = NULL,
-		finishedat = NULL, error = NULL, modifiedat = now() WHERE item_id = $1 AND step = ANY($2)`, itemID, processing.AnalysisSteps)
+		finishedat = NULL, error = NULL, modifiedat = now() WHERE item_id = $1 AND step = ANY($2)`, itemID, processing.AnalyzerSteps)
 	return err
 }

@@ -105,5 +105,5 @@ func (s *Service) claimAnalysis(ctx context.Context, itemID, typ string) ([]clai
 	return s.claim(ctx, `UPDATE `+tbl+` s SET status = 'pending', startedat = NULL, finishedat = NULL, error = NULL,
 			modifiedat = now(), failures = 0, nextretryat = NULL, dispatchedat = now()
 		WHERE s.item_id = $1 AND s.step = ANY($2::text[])
-		RETURNING s.id, s.item_id, s.step, s.status, $3::text`, itemID, processing.AnalysisSteps, typ)
+		RETURNING s.id, s.item_id, s.step, s.status, $3::text`, itemID, processing.AnalyzerSteps, typ)
 }
