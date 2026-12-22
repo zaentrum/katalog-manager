@@ -11,7 +11,7 @@
       "path": "/query",
       "role": "admin",
       "body": {
-        "query": "query Rules($kind: ComplianceKind, $rules: [ComplianceRule!], $search: String, $sort: ComplianceSort, $descending: Boolean, $first: Int, $after: String) { libraryCompliance(kind: $kind, rules: $rules, search: $search, sort: $sort, descending: $descending, first: $first, after: $after) { notEvaluated evaluatedAt evaluating checkedTitles matching { titles } summary { rule titles packageBytes estimatedBytes evaluated } rows { itemId title year kind seriesTitle season episode findings { rule text } resolution videoCodec originalBytes packageBytes estimatedBytes outcome queue queueReason reworkBlocked } nextCursor } }",
+        "query": "query Rules($kind: ComplianceKind, $rules: [ComplianceRule!], $search: String, $sort: ComplianceSort, $descending: Boolean, $first: Int, $after: String) { libraryCompliance(kind: $kind, rules: $rules, search: $search, sort: $sort, descending: $descending, first: $first, after: $after) { notEvaluated evaluatedAt evaluating checkedTitles matching { titles } summary { rule titles packageBytes estimatedBytes evaluated } rows { itemId title year kind seriesTitle season episode findings { rule text } ruleTags resolution videoCodec originalBytes packageBytes estimatedBytes outcome queue queueReason reworkBlocked } nextCursor } }",
         "variables": {
           "kind": "{kind}",
           "rules": "{rule}",
@@ -228,6 +228,10 @@
                 "heading": "≈ after",
                 "path": "estimatedBytes",
                 "format": "bytes"
+              },
+              {
+                "heading": "rules",
+                "path": "ruleTags"
               },
               {
                 "heading": "outcome",

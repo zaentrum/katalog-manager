@@ -1668,6 +1668,9 @@ type ComplianceRow {
   season: Int
   episode: Int
   findings: [ComplianceFinding!]!
+  # The rules of findings by the names the view rules gives them, each once,
+  # in the view's order: "not packaged", "bit rate > cap".
+  ruleTags: [String!]!
   originalBytes: Float
   packageBytes: Float
   estimatedBytes: Float

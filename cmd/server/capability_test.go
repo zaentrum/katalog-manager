@@ -71,8 +71,9 @@ type declaredWhen struct{ Path string }
 type declaredOutput struct {
 	Items   *string
 	Columns []struct {
-		Path   string
-		Values map[string]string
+		Heading string
+		Path    string
+		Values  map[string]string
 	}
 	Fields   []struct{ Path, Label string }
 	Lines    []struct{ Text string }
@@ -277,6 +278,7 @@ func TestTheCatalogsCommandsForRulesProcessingAndActivity_K_C29(t *testing.T) {
 	}
 	report := in.run(t, d.Base, admin, rules.Body, rules.given(map[string]any{"first": 100}), nil)
 	shows(t, "rules", rules.Output, report)
+	rulesColumn(t, rules.Output, report)
 	if _, ok := member(report, rules.Page.Next); !ok {
 		t.Errorf("rules names %q as its next cursor: %v", rules.Page.Next, report)
 	}
@@ -388,4 +390,58 @@ func TestTheCatalogsCommandsForRulesProcessingAndActivity_K_C29(t *testing.T) {
 	}
 	all := commands["retry all"]
 	shows(t, "retry all", all.Output, in.run(t, d.Base, admin, all.Body, map[string]any{}, nil))
+}
+
+// rulesColumn holds the titles' table of rules to a column of the rules each
+// title breaks, as a list of texts, which zae prints in one cell: the names
+// the count by rule writes them as.
+func rulesColumn(t *testing.T, o *declaredOutput, report any) {
+	t.Helper()
+	var named map[string]string
+	at := ""
+	for _, part := range o.Sections {
+		if part.Items == nil {
+			continue
+		}
+		for _, c := range part.Columns {
+			if *part.Items == "summary" && c.Path == "rule" {
+				named = c.Values
+			}
+			if *part.Items == "rows" && c.Heading == "rules" {
+				at = c.Path
+			}
+		}
+	}
+	if at == "" {
+		t.Fatal("zae catalog rules shows no column of the rules each title breaks")
+	}
+	rows, _ := member(report, "rows")
+	broken := 0
+	for _, row := range rows.([]any) {
+		cell, _ := member(row, at)
+		tags, ok := cell.([]any)
+		if !ok {
+			t.Fatalf("the column rules is %v, want a list of texts", cell)
+		}
+		findings, _ := member(row, "findings")
+		var want []string
+		for _, f := range findings.([]any) {
+			rule, _ := member(f, "rule")
+			want = append(want, named[rule.(string)])
+		}
+		var got []string
+		for _, tag := range tags {
+			text, _ := tag.(string)
+			got = append(got, text)
+		}
+		slices.Sort(want)
+		slices.Sort(got)
+		if len(got) == 0 || !slices.Equal(got, slices.Compact(want)) {
+			t.Errorf("the column rules of %v: %q, want %q", row, got, want)
+		}
+		broken++
+	}
+	if broken < 2 {
+		t.Errorf("%d titles to hold the column rules to", broken)
+	}
 }
