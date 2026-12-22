@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/zaentrum/katalog-manager/internal/library"
+	"github.com/zaentrum/katalog-manager/internal/model"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
@@ -12,7 +13,9 @@ import (
 // a library with the scan mode schedule its interval after its last full scan
 // ended, of one with watch every night at scan.nightly, and of an install
 // without a library of the default folder, which makes the first ones. When one
-// is due says library.NextScan.
+// is due says library.NextScan. The same instance watches the folders of those
+// with watch (watch.go), and scans them in full once their watch began, and every
+// hour while they can't be watched.
 //
 // One instance of the service starts them, the one that holds the lock
 // (store.ScansLock). It asks what is due and starts it over the lock's own
@@ -36,6 +39,10 @@ type schedule struct {
 	// saidNight and saidLost are what the log said last, so that it says a thing
 	// once.
 	saidNight, saidLost string
+	// since is when it took the lock, and watches are those of the libraries it
+	// watches (watch.go), nil before it began.
+	since   time.Time
+	watches map[string]*libraryWatch
 }
 
 // RunSchedule starts the scans that are due, in one instance of the service at
@@ -67,8 +74,9 @@ func (s *Scanner) wake() {
 	}
 }
 
-// drop gives the lock back.
+// drop ends the watches and gives the lock back.
 func (d *schedule) drop() {
+	d.dropWatches()
 	if d.lock != nil {
 		d.lock.Close()
 	}
@@ -131,17 +139,23 @@ func (d *schedule) startDue(ctx context.Context) error {
 	}
 	d.saidNight = why
 	if !d.leads {
-		d.leads = true
+		d.leads, d.since = true, time.Now()
 		logf("scanner: this instance starts the scans the catalog starts by itself; the nightly ones at %s (%s)", night.At, time.Now().In(s.zone).Format("MST"))
 	}
 	times, err := s.st.ScanTimes(ctx, q)
-	if err != nil || times.Busy {
+	if err != nil {
+		return err
+	}
+	if err := d.watchFolders(ctx, q, times.Of); err != nil || times.Busy {
 		return err
 	}
 	now := s.clock(times.Now).In(s.zone)
 	var due *store.ScanTime
 	var since time.Time
 	for i, t := range times.Of {
+		if t.Watch == nil && d.watches[t.Library] != nil && time.Since(d.since) < watchKnown {
+			continue // the watch begins: a scan after it does for the night too
+		}
 		at, _, ok := library.NextScan(t, now, night)
 		if ok && !t.Runs && !at.After(now) && (due == nil || at.Before(since)) {
 			due, since = &times.Of[i], at
@@ -151,11 +165,18 @@ func (d *schedule) startDue(ctx context.Context) error {
 		return nil
 	}
 	_, by, _ := library.NextScan(*due, now, night)
-	id, started, err := s.st.StartScanOn(ctx, q, due.Library, by, s.runner)
+	l := d.watches[due.Library]
+	if l != nil && l.startup && by == model.ScanByWatch {
+		by = model.ScanByStartup
+	}
+	id, started, err := s.st.StartScanOn(ctx, q, due.Library, store.ScanOfAll, by, s.runner)
 	if err != nil || !started { // not started: someone's began meanwhile
 		return err
 	}
-	s.run(id, due.Library, by)
+	if l != nil {
+		l.startup = false
+	}
+	s.run(id, &scan{library: due.Library, by: by})
 	logf("scanner: scan %s of the library %q is started by %s, due since %s", id, due.Library, by.StartedBy, since.Format(time.RFC3339))
 	return nil
 }

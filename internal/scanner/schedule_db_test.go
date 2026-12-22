@@ -20,9 +20,12 @@ import (
 // Change L.C7 of the specification: scans on a schedule.
 
 // scheduleOf is the schedule of an instance, which looks when the test has it
-// look. The database's time is shifted by ahead.
+// look, on a catalog that keeps no watches (migration 068): then no folder is
+// watched, and the schedule is all there is. The database's time is shifted by
+// ahead.
 func scheduleOf(t *testing.T, s *Scanner, ahead time.Duration) *schedule {
 	t.Helper()
+	storetest.Exec(t, s.st, `DROP TABLE IF EXISTS com_nalet_katalog_librarywatches`)
 	s.zone, s.clock = time.UTC, func(now time.Time) time.Time { return now.Add(ahead) }
 	d := &schedule{s: s}
 	t.Cleanup(func() {
@@ -620,7 +623,7 @@ func TestLC7AStopGivesTheLockBack(t *testing.T) {
 	f, _ := films(t, sintel)
 	setMode(t, f.st, "films", "schedule", 60)
 	h := hold(f.s)
-	f.s.zone = time.UTC
+	scheduleOf(t, f.s, 0)
 	over := make(chan struct{})
 	go func() { f.s.RunSchedule(context.Background()); close(over) }()
 	h.wait(t)

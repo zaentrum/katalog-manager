@@ -72,7 +72,7 @@ func (s *Store) StartLibraryScan(ctx context.Context, library string, by model.S
 	// One that ends between the two questions is asked for again.
 	for range 10 {
 		var id string
-		err := insertScan(ctx, s.pool, library, by, runner).Scan(&id)
+		err := insertScan(ctx, s.pool, library, ScanOfAll, by, runner).Scan(&id)
 		started = err == nil
 		if errors.Is(err, pgx.ErrNoRows) {
 			err = s.pool.QueryRow(ctx, `SELECT id FROM com_nalet_katalog_scanjobs
@@ -90,15 +90,21 @@ func (s *Store) StartLibraryScan(ctx context.Context, library string, by model.S
 	return nil, false, fmt.Errorf("a scan of the library %q ended each time one was asked for", library)
 }
 
+// The scopes of a scan: every folder of the library, or the reported paths.
+const (
+	ScanOfAll     = "full"
+	ScanOfChanges = "changes"
+)
+
 // insertScan writes the job of a scan of library that starts now, and answers
 // its id; no row while one of it runs.
-func insertScan(ctx context.Context, q querier, library string, by model.ScanBy, runner string) pgx.Row {
+func insertScan(ctx context.Context, q querier, library, scope string, by model.ScanBy, runner string) pgx.Row {
 	return q.QueryRow(ctx, `INSERT INTO com_nalet_katalog_scanjobs
 			(id, source, status, startedat, filesseen, itemsinserted, itemsupdated, runner, heartbeatat,
 			 library_id, scope, trigger, startedby, added, changed, gone, passedover, unlisted)
 		VALUES (gen_random_uuid()::varchar, 'nfs', 'running', now(), 0, 0, 0, $1, now(),
-			NULLIF($2, ''), 'full', $3, left($4, 255), 0, 0, 0, 0, 0)
-		ON CONFLICT DO NOTHING RETURNING id`, runner, library, by.Trigger, by.StartedBy)
+			NULLIF($2, ''), $5, $3, left($4, 255), 0, 0, 0, 0, 0)
+		ON CONFLICT DO NOTHING RETURNING id`, runner, library, by.Trigger, by.StartedBy, scope)
 }
 
 // ScanRuns is a word of the scan job id's scanner, as BeatScanJob is one, and

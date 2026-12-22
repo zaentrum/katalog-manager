@@ -14,7 +14,8 @@ import (
 
 // When the catalog scans a library by itself (change L.C7 of the
 // specification): one with the scan mode schedule its interval after its last
-// full scan ended, one with watch every night at scan.nightly.
+// full scan ended, one with watch every night at scan.nightly, and when nothing
+// said what changed in it.
 
 // SettingScanNightly is when a library that is scanned as its files change is
 // scanned in full each night: a time of day, HH:MM, in the server's local time
@@ -106,7 +107,8 @@ func ReadNightly(ctx context.Context, q store.Querier) (n Nightly, why string, e
 // once. It is only the last one, and none from before the library was changed or
 // the setting was: a library that is given the mode watch at noon is not scanned
 // for the night before. A scan that failed counts as one, so none is repeated
-// at once.
+// at once. A watched library is scanned in full besides when nothing reported
+// what happened in it (unreported).
 func NextScan(t store.ScanTime, now time.Time, night Nightly) (at time.Time, by model.ScanBy, ok bool) {
 	if !t.Folders {
 		return time.Time{}, by, false
@@ -122,10 +124,53 @@ func NextScan(t store.ScanTime, now time.Time, night Nightly) (at time.Time, by 
 		return t.Ended.Add(time.Duration(t.Interval) * time.Minute).In(now.Location()), model.ScanBySchedule, true
 	case store.ScanModeWatch:
 		last := night.At.Last(now)
-		if !t.Runs && last.After(t.Changed) && (t.Ended == nil || last.After(*t.Ended)) && (night.Since == nil || last.After(*night.Since)) {
-			return last, model.ScanByNightly, true
+		if at, by = night.At.Next(now), model.ScanByNightly; t.Runs {
+			return at, by, true
 		}
-		return night.At.Next(now), model.ScanByNightly, true
+		if last.After(t.Changed) && (t.Ended == nil || last.After(*t.Ended)) && (night.Since == nil || last.After(*night.Since)) {
+			at = last
+		}
+		if other, why, ok := unreported(t); ok && other.Before(at) {
+			at, by = other.In(now.Location()), why
+		}
+		return at, by, true
 	}
 	return time.Time{}, by, false
+}
+
+// How long a library that is watched rests between two full scans besides the
+// nightly one (change L.C8 of the specification): unwatchedEvery one whose
+// folders can't be watched, which nothing says what changed in; and restAfter
+// one that is, whose watch began again, or failedAfter when its last scan
+// failed: a service that starts again and again, or a disk that reports more
+// than is read, does not have the disks read without an end.
+const (
+	unwatchedEvery = time.Hour
+	restAfter      = 10 * time.Minute
+	failedAfter    = time.Hour
+)
+
+// unreported is when a watched library is scanned in full for what nothing
+// reported: every hour while it can't be watched, and once after its watch
+// began, as the service started, its folders changed or reports were lost,
+// unless a full scan that began since read them all.
+func unreported(t store.ScanTime) (at time.Time, by model.ScanBy, ok bool) {
+	rest := restAfter
+	switch {
+	case t.Watch == nil:
+		return at, by, false
+	case t.Watch.State == store.WatchUnavailable:
+		rest, by = unwatchedEvery, model.ScanBySchedule
+	case t.Began != nil && !t.Began.Before(t.Watch.Since):
+		return at, by, false
+	default:
+		if by = model.ScanByWatch; t.Failed {
+			rest = failedAfter
+		}
+	}
+	at = t.Watch.Since
+	if t.Ended != nil && t.Ended.Add(rest).After(at) {
+		at = t.Ended.Add(rest)
+	}
+	return at, by, true
 }

@@ -376,6 +376,8 @@ var (
 	ScanByFolder   = ScanBy{"folder", "a new folder"}
 	ScanBySchedule = ScanBy{"schedule", "the schedule"}
 	ScanByNightly  = ScanBy{"nightly", "the nightly scan"}
+	ScanByWatch    = ScanBy{"watch", "a file change"}
+	ScanByStartup  = ScanBy{"startup", "the catalog, after it started"}
 )
 
 // ScanByAdmin is a scan the admin of that name started.

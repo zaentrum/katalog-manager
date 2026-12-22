@@ -43,6 +43,7 @@ import (
 
 	"github.com/zaentrum/katalog-manager/internal/config"
 	"github.com/zaentrum/katalog-manager/internal/events"
+	"github.com/zaentrum/katalog-manager/internal/folderwatch"
 	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/model"
 	"github.com/zaentrum/katalog-manager/internal/processing"
@@ -108,9 +109,12 @@ type Scanner struct {
 	woken         chan struct{}
 	zone          *time.Location
 	clock         func(now time.Time) time.Time
-
 	// saidSettle is the last value of scan.settle that the log said is none.
 	saidSettle atomic.Value
+	// openWatch watches folders, and watchAgain is how long those that can't be
+	// watched rest (watch.go).
+	openWatch  func(ctx context.Context, dirs, skip []string, takes func(string) bool) (*folderwatch.Watch, error)
+	watchAgain time.Duration
 }
 
 // settleMost is how long a scan waits at most for new files to settle.
@@ -122,7 +126,7 @@ func New(st *store.Store, cfg config.Config, steps *processing.Steps, prod *even
 	s := &Scanner{st: st, cfg: cfg, steps: steps, prod: prod, runner: Runner(),
 		beat: beatInterval(cfg.RetryPolicy().Timeout("scan")), listEvery: listEvery, settleMost: settleMost,
 		scheduleEvery: scheduleEvery, woken: make(chan struct{}, 1), zone: time.Local,
-		clock: func(now time.Time) time.Time { return now }}
+		clock: func(now time.Time) time.Time { return now }, openWatch: folderwatch.Open, watchAgain: watchAgain}
 	s.life, s.stop = context.WithCancel(context.Background())
 	return s
 }
@@ -284,6 +288,9 @@ func (s *Scanner) walkScan(ctx context.Context, sc *scan) (scanResult, error) {
 	if err != nil {
 		return res, err
 	}
+	if sc.paths != nil {
+		root = abs // the reported paths are absolute
+	}
 	rows, err := store.AddedFolders(ctx, s.st.Pool())
 	if err != nil {
 		return res, fmt.Errorf("the libraries' folders could not be read: %w", err)
@@ -342,7 +349,7 @@ func (s *Scanner) walkScan(ctx context.Context, sc *scan) (scanResult, error) {
 	}
 	xs := newWalkState(s.extrasOn(ctx))
 	xs.covers, xs.v2, xs.root, xs.folders, xs.added, xs.of = covers, lib != nil, abs, folders, rows, of
-	xs.scan, xs.settle, xs.volumes = sc, s.settleOf(ctx), volumes
+	xs.scan, xs.settle, xs.volumes = sc, s.settleOf(ctx, s.st.Pool()), volumes
 	for _, f := range ignored {
 		if of != nil && f.unmounted {
 			xs.unmounted = append(xs.unmounted, f.path)
@@ -412,16 +419,28 @@ func (s *Scanner) walkScan(ctx context.Context, sc *scan) (scanResult, error) {
 		return nil
 	}
 	rootWent := false
-	if rootThere {
+	went := map[string]bool{}
+	if sc.paths != nil {
+		if of == nil || of.First {
+			if rootWent, err = s.walkPaths(ctx, abs, abs, xs, &res, visit); err != nil {
+				return res, err
+			}
+		}
+	} else if rootThere {
 		if rootWent, err = s.walkRoot(ctx, root, abs, xs, &res, visit); err != nil {
 			return res, err
 		}
 	} else if of == nil || of.First {
 		res.passesFolder(ctx, abs)
 	}
-	went := map[string]bool{}
 	for _, f := range folders {
-		if apart(f) {
+		switch {
+		case !apart(f):
+		case sc.paths != nil:
+			if went[f.dir], err = s.walkPaths(ctx, f.dir, f.name, xs, &res, visit); err != nil {
+				return res, err
+			}
+		default:
 			if went[f.dir], err = s.walkFolder(ctx, f, xs, &res, visit); err != nil {
 				return res, err
 			}

@@ -24,12 +24,19 @@ const (
 // interval in minutes, since when these are so at the latest (Changed), whether
 // it has a folder, whether a scan of it runs, and when its last full scan ended,
 // also one that failed; nil before one did.
+//
+// Watch is whether its folders are watched, nil while that is not known, Began
+// when the last full scan that read them all began, and Failed says that the one
+// that ended last did not.
 type ScanTime struct {
 	Library, Mode string
 	Interval      int32
 	Changed       time.Time
 	Folders, Runs bool
 	Ended         *time.Time
+	Watch         *LibraryWatch
+	Began         *time.Time
+	Failed        bool
 }
 
 // ScanTimes are when each library was scanned, by the database's clock.
@@ -53,16 +60,35 @@ type ScanTimes struct {
 // ahead of the clock, from before the clock was set back, counts for nothing;
 // one less than a minute ahead counts, as a scan that ends while this is asked
 // ends after the now() of the question.
-// It needs the migrations 061 and 066.
+// The watches are those of the instance that has the lock of the scans; with
+// nobody there it is not known what is watched. It needs the migrations 061 and
+// 066.
 func (s *Store) ScanTimes(ctx context.Context, q Querier) (t ScanTimes, err error) {
 	if q == nil {
 		q = s.pool
 	}
+	watches := `SELECT NULL::text AS library_id, NULL::text AS state, NULL::text AS note, NULL::timestamptz AS since WHERE false`
+	ready := s.watches.Load()
+	if !ready {
+		if ready, err = libraryWatchesReady(ctx, q); err != nil {
+			return t, err
+		}
+		s.watches.Store(ready)
+	}
+	if ready {
+		watches = `SELECT library_id, state, COALESCE(note, ''), since FROM com_nalet_katalog_librarywatches
+			WHERE EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND granted AND objsubid = 1
+				AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+				AND ((classid::bigint << 32) | objid::bigint) = ` + scansLock + `::bigint)`
+	}
 	rows, err := q.Query(ctx, `WITH scans AS (
 			SELECT COALESCE(library_id, '') AS library, bool_or(status = 'running') AS runs,
 				max(finishedat) FILTER (WHERE scope = 'full' AND status <> 'running' AND finishedat <= now() + interval '1 minute') AS ended,
+				max(finishedat) FILTER (WHERE scope = 'full' AND status = 'done' AND finishedat <= now() + interval '1 minute') AS done,
+				max(startedat) FILTER (WHERE scope = 'full' AND status = 'done' AND startedat <= now() + interval '1 minute') AS began,
 				bool_or(status = 'running' AND scope = 'full' AND trigger = ANY($1)) AS busy
 			FROM com_nalet_katalog_scanjobs WHERE scope IS NOT NULL GROUP BY 1),
+		watches (library, state, note, since) AS (`+watches+`),
 		known AS (
 			SELECT id, scanmode, scaninterval, LEAST(modifiedat, now()) AS changed,
 				EXISTS (SELECT 1 FROM com_nalet_katalog_libraryfolders f WHERE f.library_id = l.id) AS folders
@@ -75,20 +101,27 @@ func (s *Store) ScanTimes(ctx context.Context, q Querier) (t ScanTimes, err erro
 				THEN 'watch' ELSE 'manual' END, 0, LEAST(COALESCE(max(deletedat), '-infinity'), now()), true
 			FROM com_nalet_katalog_libraries HAVING count(*) FILTER (WHERE deletedat IS NULL) = 0)
 		SELECT now(), (SELECT COALESCE(bool_or(busy), false) FROM scans), k.id, k.scanmode, k.scaninterval,
-			NULLIF(k.changed, '-infinity'), k.folders, COALESCE(s.runs, false), s.ended
-		FROM known k LEFT JOIN scans s ON s.library = k.id ORDER BY k.id`, startedByItself)
+			NULLIF(k.changed, '-infinity'), k.folders, COALESCE(s.runs, false), s.ended, s.began,
+			s.ended IS NOT NULL AND s.done IS DISTINCT FROM s.ended, w.state, w.note, w.since
+		FROM known k LEFT JOIN scans s ON s.library = k.id LEFT JOIN watches w ON w.library = k.id AND k.scanmode = 'watch'
+		ORDER BY k.id`, startedByItself)
 	if err != nil {
 		return t, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var x ScanTime
-		var changed *time.Time
-		if err := rows.Scan(&t.Now, &t.Busy, &x.Library, &x.Mode, &x.Interval, &changed, &x.Folders, &x.Runs, &x.Ended); err != nil {
+		var changed, since *time.Time
+		var state, note *string
+		if err := rows.Scan(&t.Now, &t.Busy, &x.Library, &x.Mode, &x.Interval, &changed, &x.Folders, &x.Runs, &x.Ended,
+			&x.Began, &x.Failed, &state, &note, &since); err != nil {
 			return t, err
 		}
 		if changed != nil {
 			x.Changed = *changed
+		}
+		if state != nil {
+			x.Watch = &LibraryWatch{State: *state, Note: *note, Since: *since}
 		}
 		t.Of = append(t.Of, x)
 	}
@@ -97,7 +130,7 @@ func (s *Store) ScanTimes(ctx context.Context, q Querier) (t ScanTimes, err erro
 
 // startedByItself are the triggers of the full scans the catalog starts by
 // itself.
-var startedByItself = []string{model.ScanBySchedule.Trigger, model.ScanByNightly.Trigger}
+var startedByItself = []string{model.ScanBySchedule.Trigger, model.ScanByNightly.Trigger, model.ScanByStartup.Trigger, model.ScanByWatch.Trigger}
 
 // scansLock is the advisory lock of the instance that starts the scans by
 // itself, the catalog's (its schema's).
@@ -183,10 +216,11 @@ func ScansReady(ctx context.Context, q Querier) (bool, error) {
 }
 
 // StartScanOn is StartLibraryScan over q, the connection that holds the lock: a
-// scan is started only as long as the lock is held. It answers the scan's id, or
-// "" and false while one of the library runs.
-func (s *Store) StartScanOn(ctx context.Context, q Querier, library string, by model.ScanBy, runner string) (id string, started bool, err error) {
-	err = insertScan(ctx, q, library, by, runner).Scan(&id)
+// scan, of all or of the changes alone (scope), is started only as long as the
+// lock is held. It answers the scan's id, or "" and false while one of the
+// library runs.
+func (s *Store) StartScanOn(ctx context.Context, q Querier, library, scope string, by model.ScanBy, runner string) (id string, started bool, err error) {
+	err = insertScan(ctx, q, library, scope, by, runner).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", false, nil
 	}

@@ -37,6 +37,10 @@ type scan struct {
 	added []store.AddedFolder
 	first bool
 	read  bool
+	// paths are those the scan looks at alone, as they were reported, nil for
+	// every folder of its library; failed is called when it did not end well.
+	paths  []string
+	failed func()
 }
 
 // errLost ends a scan whose job runs no more, and errStopped those that run as
@@ -137,23 +141,24 @@ func (s *Scanner) start(ctx context.Context, library string, by model.ScanBy) (s
 		return "", err
 	}
 	if started {
-		s.run(job.ID, library, by)
+		s.run(job.ID, &scan{library: library, by: by})
 	}
 	return job.ID, nil
 }
 
 // run sets the scan of the job, which has started, to work.
-func (s *Scanner) run(jobID, library string, by model.ScanBy) {
+func (s *Scanner) run(jobID string, sc *scan) {
 	s.running.Add(1)
 	go func() {
 		defer s.running.Done()
 		defer s.wake()
-		s.runLibrary(jobID, library, by)
+		s.runLibrary(jobID, sc)
 	}()
 }
 
-// runLibrary is the scan of the job, from its start to its end.
-func (s *Scanner) runLibrary(jobID, id string, by model.ScanBy) {
+// runLibrary is the scan sc of the job, from its start to its end.
+func (s *Scanner) runLibrary(jobID string, sc *scan) {
+	id := sc.library
 	ctx, cancel := context.WithCancelCause(s.life)
 	defer cancel(nil)
 	rec := &recorder{st: s.st, job: jobID, lost: func() { cancel(errLost) }}
@@ -170,7 +175,8 @@ func (s *Scanner) runLibrary(jobID, id string, by model.ScanBy) {
 		}
 	}()
 	last := time.Now()
-	sc := &scan{library: id, by: by, rec: rec, firsts: id == "", beat: func() {
+	sc.rec, sc.firsts = rec, id == ""
+	sc.beat = func() {
 		if time.Since(last) < s.beat {
 			return
 		}
@@ -178,8 +184,11 @@ func (s *Scanner) runLibrary(jobID, id string, by model.ScanBy) {
 		if runs, _ := s.st.ScanRuns(ctx, jobID); !runs {
 			cancel(errLost)
 		}
-	}}
+	}
 	res, err := s.walkScan(ctx, sc)
+	if err != nil && sc.failed != nil {
+		sc.failed()
+	}
 	lost := errors.Is(context.Cause(ctx), errLost)
 	stopped := s.life.Err() != nil
 	cancel(nil)

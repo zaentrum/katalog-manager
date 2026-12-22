@@ -154,6 +154,9 @@ type walkState struct {
 	unread    []string
 	unmounted []string
 	volumes   []string
+	// went are the reported paths at which nothing lies: of a scan of reported
+	// paths only what the catalog knows at them, or under them, may be gone.
+	went map[string]bool
 }
 
 func newWalkState(on bool) *walkState {
@@ -388,16 +391,20 @@ func (s *Scanner) takeFound(ctx context.Context, xs *walkState, res *scanResult,
 		}
 		inside[at] = append(inside[at], x)
 	}
+	// A scan of reported paths alone looks for no extra it did not meet.
+	all := xs.scan.paths == nil
 	if rootWent {
 		s.takeExtras(ctx, root, inside[""], res)
-		s.reconcileIn(ctx, xs, res, root)
+		if all {
+			s.reconcileIn(ctx, xs, res, root)
+		}
 	}
 	for _, f := range xs.folders {
 		if walked, ok := went[f.dir]; ok {
 			// A show's extras are told by the folder named series above the show's,
 			// which the library's folder itself may be.
 			s.takeExtras(ctx, filepath.Dir(f.dir), inside[f.dir], res)
-			if walked {
+			if walked && all {
 				s.reconcileIn(ctx, xs, res, f.dir)
 			}
 		}

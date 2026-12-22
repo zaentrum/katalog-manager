@@ -41,8 +41,8 @@ const clockApart = time.Minute
 
 // settleOf reads scan.settle: a duration from 0 to 1 hour, 60 seconds without
 // one or when it is none. The log says a value that is none once.
-func (s *Scanner) settleOf(ctx context.Context) time.Duration {
-	set, err := s.st.GetSettingByKey(ctx, library.SettingScanSettle)
+func (s *Scanner) settleOf(ctx context.Context, q store.Querier) time.Duration {
+	set, err := store.SettingByKey(ctx, q, library.SettingScanSettle)
 	if err != nil || set == nil || strings.TrimSpace(set.ValueText) == "" {
 		return library.DefaultScanSettle
 	}
@@ -428,12 +428,7 @@ func (w *walkState) hasMet(path string) bool {
 // went is false then, and nothing in it is gone.
 func (s *Scanner) walkRoot(ctx context.Context, dir, name string, xs *walkState, res *scanResult, visit fs.WalkDirFunc) (went bool, err error) {
 	was, there := library.StillThere(dir, nil, nil)
-	for _, f := range xs.folders {
-		if abs := absOf(dir); f.dir != abs && library.Within(abs, f.dir) {
-			in, _ := library.StillThere(f.dir, nil, nil)
-			xs.inner = append(xs.inner, innerFolder{walked{f.dir, f.name, in}, xs.of != nil && f.library == xs.of.ID})
-		}
-	}
+	xs.innerOf(absOf(dir))
 	files := xs.files
 	if there {
 		if err := filepath.WalkDir(dir, visit); err != nil {
@@ -453,6 +448,112 @@ func (s *Scanner) walkRoot(ctx context.Context, dir, name string, xs *walkState,
 	res.passesFolder(ctx, name)
 	xs.unread = append(xs.unread, absOf(dir))
 	return false, nil
+}
+
+// innerOf keeps the libraries' folders inside dir, as they are now.
+func (w *walkState) innerOf(dir string) {
+	for _, f := range w.folders {
+		if f.dir != dir && library.Within(dir, f.dir) {
+			in, _ := library.StillThere(f.dir, nil, nil)
+			w.inner = append(w.inner, innerFolder{walked{f.dir, f.name, in}, w.of != nil && f.library == w.of.ID})
+		}
+	}
+}
+
+// walkPaths looks at the reported paths in the folder dir of a library alone,
+// which the catalog writes as name: at a file, at every file of a folder, and
+// for a subtitle file at the videos it is named as. A path at which nothing lies
+// is kept for markGone. A folder that is away is passed over, as by walkRoot:
+// went is false then, and nothing in it is gone.
+func (s *Scanner) walkPaths(ctx context.Context, dir, name string, xs *walkState, res *scanResult, visit fs.WalkDirFunc) (went bool, err error) {
+	var paths []string
+	for _, p := range xs.scan.paths {
+		if in, _, ok := xs.folderOf(p); library.Within(dir, p) && (!ok || xs.of != nil && in.library == xs.of.ID) {
+			paths = append(paths, p)
+		}
+	}
+	if len(paths) == 0 {
+		return false, nil
+	}
+	was, there := library.StillThere(dir, nil, nil)
+	if !there || !holdsFile(dir) {
+		if _, err := os.ReadDir(dir); err == nil {
+			if known, err := s.knowsFilesIn(ctx, xs, dir); err != nil || !known {
+				return there, nil
+			}
+		}
+		res.passesFolder(ctx, name)
+		xs.unread = append(xs.unread, dir)
+		return false, nil
+	}
+	xs.innerOf(dir)
+	if xs.went == nil {
+		xs.went = map[string]bool{}
+	}
+	one := func(path string) error {
+		if xs.hasMet(path) {
+			return nil
+		}
+		info, err := os.Lstat(path)
+		if err != nil {
+			return nil // it went meanwhile, and that is reported too
+		}
+		return visit(path, fs.FileInfoToDirEntry(info), nil)
+	}
+	for _, p := range paths {
+		info, err := os.Lstat(p)
+		switch {
+		case library.NotThere(err):
+			xs.went[p] = true
+			continue
+		case err != nil:
+			continue
+		case info.IsDir():
+			err = filepath.WalkDir(p, func(path string, d fs.DirEntry, err error) error {
+				if err == nil && !d.IsDir() && xs.hasMet(path) {
+					return nil
+				}
+				return visit(path, d, err)
+			})
+		case subExts[strings.ToLower(filepath.Ext(p))]:
+			entries, _ := os.ReadDir(filepath.Dir(p))
+			for _, e := range entries {
+				video := filepath.Join(filepath.Dir(p), e.Name())
+				if videoExts[strings.ToLower(filepath.Ext(e.Name()))] && SidecarOf(video, p) {
+					if err := one(video); err != nil {
+						return false, err
+					}
+				}
+			}
+		default:
+			err = one(p)
+		}
+		if err != nil {
+			return false, err
+		}
+	}
+	xs.walked = append(xs.walked, walked{dir, name, was})
+	if len(xs.went) > 0 { // what went may have been one of them, its disk away
+		s.askInner(ctx, xs, res)
+	}
+	return true, nil
+}
+
+// mayHaveGone reports whether the scan looks for the file at path when it did
+// not meet it: a full walk does, one of reported paths when it, or a folder above
+// it, is one at which nothing lies.
+func (w *walkState) mayHaveGone(path string) bool {
+	if w.scan.paths == nil {
+		return true
+	}
+	for at := path; ; at = filepath.Dir(at) {
+		if w.went[at] {
+			return true
+		}
+		if at == filepath.Dir(at) {
+			return false
+		}
+	}
 }
 
 // knowsFilesIn reports whether the catalog knows files of the scan's library in
@@ -548,7 +649,7 @@ func (s *Scanner) markGone(ctx context.Context, xs *walkState, res *scanResult, 
 		err := s.eachFileOf(ctx, xs, w.dir, func(files []store.KnownFile) (bool, error) {
 			var unmet []store.KnownFile
 			for _, f := range files {
-				if !xs.hasMet(f.Path) {
+				if !xs.hasMet(f.Path) && xs.mayHaveGone(f.Path) {
 					unmet = append(unmet, f)
 				}
 			}

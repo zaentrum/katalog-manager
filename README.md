@@ -659,6 +659,11 @@ the base schema in the order of their numbers, and each is idempotent:
   0.2 seconds for 100,000 titles where it was measured, longer on a slow disk.
   Applied at startup after 061 like 065, with the same waits; without it one
   scan walks every folder and lists nothing, and no title is marked.
+- `068_library_watches.sql` makes one empty table, `com_nalet_katalog_librarywatches`:
+  whether the folders of a library are watched, since when, and why not; see
+  [As files arrive](#as-files-arrive). It touches no other table. Applied at startup after 066;
+  without it no folder is watched, and a library with the scan mode `watch` is scanned every
+  night alone.
 
 ## Track languages
 
@@ -2406,6 +2411,7 @@ The catalog starts a full scan of a library by itself as the library's `scanMode
 |---|---|---|
 | `schedule` | `scanInterval` minutes after its last full scan ended, whoever started that; at once when it was never scanned | `schedule` |
 | `watch` | every night at `scan.nightly` (a setting, a time of day; default `03:00`) | `nightly` |
+| `watch` | once after its watch began, and every hour while it can't be watched ([As files arrive](#as-files-arrive)) | `startup`, `watch`, `schedule` |
 | `manual` | never | |
 
 - **The nightly hour is the server's local time**: of the zone `TZ` names, UTC without one.
@@ -2433,6 +2439,36 @@ The catalog starts a full scan of a library by itself as the library's `scanMode
   pooler in **session** mode only. A lock that is lost all the same is noticed at the next look,
   every 15 seconds. A scan whose instance is gone is waited for until it is taken for lost, 15
   minutes after its last word.
+
+### As files arrive
+
+The instance that starts these scans watches the folders of each library with the mode `watch`
+too, and of an install without a library the default folder (`internal/folderwatch`, inotify):
+
+- **What is reported** is scanned once nothing was reported of it for `scan.settle`: a video, a
+  song, a disc image or a subtitle file that came, changed or went, and a folder with what lies
+  in it. All that is quiet then is one scan with the scope `changes` and the trigger `watch`,
+  which looks at these paths alone. It marks a title whose file went by the full scan's rules,
+  and waits while another scan of the library runs. Extras that went are left to the full scan.
+- **`Library.watching`** is `ON`, `UNAVAILABLE` with `watchingNote`, `OFF` by the scan mode, or
+  null while it is not known yet or no instance watches.
+- **`UNAVAILABLE`** is a library with a folder whose storage does not report every change, for
+  which the system has no watch left, or that is away. It is scanned in full every hour, and is
+  watched again once it can be: a folder that is away is looked for every 15 seconds, the others
+  every hour or when the library's folders change. Storage counts as reporting only when its
+  file system is one of a list of a machine's own (ext4, XFS, Btrfs, ZFS, tmpfs, overlay and the
+  like); a network share, a virtual machine's shared folder and a file system in user space are
+  not on it. What another machine writes to a disk that this one has as its own can't be told.
+- **A full scan follows whenever nothing was watching**: after the service started, after a
+  folder or a mode changed, after another disk was mounted at a folder or below it, after the
+  system lost reports (more than it keeps, or more than 10,000 paths at once), after a scan of
+  what was reported failed. It rests 10 minutes after the last full scan ended, an hour after
+  one that failed, so that a service that starts again and again does not read the disks each
+  time.
+- **A folder that can't be read** inside a library's folder, and one whose name begins with a
+  dot, is not watched and keeps no other from it.
+- **Limits**: one watch for each folder (`fs.inotify.max_user_watches`; 100,000 folders take 2
+  seconds and 23 MB) and one watcher for each library (`fs.inotify.max_user_instances`).
 
 ## Ingest
 
@@ -3104,9 +3140,8 @@ episodes to one of the kind `shows`; an item of another type to none.
   error, and counted in the scan job's `errorMessage`; its status is `done`
   all the same, and the next scan tries again. One line of the log a scan
   names the added folders it does not read, and why.
-- **The scan mode** says when the catalog scans the library by itself ([Scans by
-  themselves](#scans-by-themselves)). With `watch` that is every night: nothing scans a file as
-  it arrives yet.
+- **The scan mode** says when the catalog scans the library by itself: as its files change, on
+  a schedule, or never ([Scans by themselves](#scans-by-themselves)).
 
 ## One file, several episodes
 
@@ -4333,6 +4368,13 @@ The tests of a disk mounted twice need `KATALOG_TEST_MOUNTED_AGAIN`: where the
 root of the disk with the temporary folders is mounted once more, as GitHub's
 workflow does. Without it they run on macOS alone, which shows its data volume
 at two paths.
+
+The tests of a network share need `KATALOG_TEST_NETWORK_SHARE`: a folder on a
+mounted share, a colon, and the same folder as its server has it. GitHub's
+workflow mounts one from the runner itself. What Linux alone does with watched
+folders (the limits of inotify, a disk mounted while a folder is watched) is
+tested on Linux alone, so a change of `internal/folderwatch` counts as tested
+only once the workflow has run.
 
 They hold to no collation of the database's: a database of `C` and one of
 `en_US` sort the same for them. CI runs them against PostgreSQL 17: GitHub's

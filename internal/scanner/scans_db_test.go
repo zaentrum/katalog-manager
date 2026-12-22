@@ -863,7 +863,7 @@ func TestLC6ScanSettle(t *testing.T) {
 	for set, want := range map[string]time.Duration{"0": 0, "90s": 90 * time.Second, "1h": time.Hour, "": library.DefaultScanSettle,
 		"61m": library.DefaultScanSettle, "-1s": library.DefaultScanSettle} {
 		storetest.Exec(t, st, `UPDATE com_nalet_katalog_settings SET valuetext = $1 WHERE key = 'scan.settle'`, set)
-		if got := s.settleOf(context.Background()); got != want {
+		if got := s.settleOf(context.Background(), s.st.Pool()); got != want {
 			t.Errorf("scan.settle %q is %s, want %s", set, got, want)
 		}
 	}
