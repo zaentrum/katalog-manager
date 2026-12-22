@@ -1,12 +1,14 @@
 package graph
 
 import (
+	"context"
 	"strconv"
 	"strings"
 	"testing"
 
 	graphql "github.com/graph-gophers/graphql-go"
 
+	"github.com/zaentrum/katalog-manager/internal/model"
 	"github.com/zaentrum/katalog-manager/internal/store"
 	"github.com/zaentrum/katalog-manager/internal/store/storetest"
 )
@@ -93,7 +95,7 @@ func TestLC3TheAPIKeepsTheLibraries(t *testing.T) {
 		{`deleteLibrary(id: "kids-movies", moveTitlesTo: "shows")`, "LIBRARY_KIND Movies go into a movies library, and shows into a shows library."},
 		{`moveTitles(itemIds: ["s1e1"], library: "shows")`, "TITLE_NOT_MOVABLE An episode moves with its series. Move the series."},
 		{`moveTitles(itemIds: ["nothing"], library: "shows")`, "NOT_FOUND unknown item: nothing"},
-		{`moveTitles(itemIds: [` + strings.Join(ids, ",") + `], library: "movies")`, "TOO_MANY itemIds takes 500 at most"},
+		{`moveTitles(itemIds: [` + strings.Join(ids, ",") + `], library: "movies")`, "TOO_MANY Move 500 titles at most at a time."},
 	} {
 		if _, no := call(`mutation { ` + c.mutation + ` }`); no != c.no {
 			t.Errorf("%.80s is refused with %q, want %q", c.mutation, no, c.no)
@@ -133,7 +135,20 @@ func TestLC3ACatalogWithoutLibraries(t *testing.T) {
 		got != `{"libraries":[],"library":null,"item":{"inLibrary":null}}` {
 		t.Errorf("got %s %s", got, no)
 	}
-	if _, no := call(`mutation { createLibrary(name: "Kids", kind: SHOWS) { id } }`); !strings.HasPrefix(no, "UNAVAILABLE ") {
-		t.Errorf("made: %q", no)
+	for _, m := range []string{`createLibrary(name: "Kids", kind: SHOWS) { id }`, `updateLibrary(id: "shows", name: "Kids") { id }`,
+		`deleteLibrary(id: "shows")`, `moveTitles(itemIds: ["m1"], library: "movies")`} {
+		if _, no := call(`mutation { ` + m + ` }`); no != "UNAVAILABLE The catalog's libraries can't be changed until its database is updated." {
+			t.Errorf("%s: %q", m, no)
+		}
+	}
+}
+
+// An item answered without a page of its own has its library too.
+func TestLC3AnItemWithoutAPageHasItsLibrary(t *testing.T) {
+	st := storetest.Open(t)
+	storetest.AddItem(t, st, "m1", "movie", "A Film", "")
+	r := &itemResolver{m: &model.Item{ID: "m1"}, s: st}
+	if l, err := r.InLibrary(context.Background()); err != nil || l == nil || l.ID() != "movies" {
+		t.Errorf("its library is %v, %v", l, err)
 	}
 }

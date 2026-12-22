@@ -743,6 +743,8 @@ type ScanJob {
   status: String!
   startedAt: Time
   finishedAt: Time
+  # why it failed; of a scan that is done, how many files it could not take
+  # in for an error, null when there were none
   errorMessage: String
   filesSeen: Int
   itemsInserted: Int
@@ -2148,7 +2150,8 @@ extend type Query {
 # with their folders. A movie belongs to a movies library; a series, its
 # seasons and its episodes to one shows library. No operation on a library
 # deletes a title or a file. A refusal is a GraphQL error whose
-# extensions.code is named at each operation.
+# extensions.code is named at each operation; without migrations 061 and 063
+# every change is refused with UNAVAILABLE.
 # ---------------------------------------------------------------------------
 
 enum LibraryKind {
@@ -2221,8 +2224,9 @@ extend type Mutation {
   # Deletes a library that is empty, or with moveTitlesTo, a library of its
   # kind that its titles move to, all or nothing. It frees the library's
   # folders and deletes no title and no file. The catalog never gives its id
-  # again. A first library may be deleted too: the catalog makes another when
-  # it meets a file or a title of its kind that has no library.
+  # again. A first library may be deleted too: the one its titles move to gets
+  # the default folder; without one the catalog makes another first library
+  # when it meets a file or a title of its kind that has no library.
   # Refused: NOT_FOUND, LIBRARY_NOT_EMPTY, LIBRARY_KIND.
   deleteLibrary(id: ID!, moveTitlesTo: ID): Boolean!
   # Moves movies and series, 500 at most, into a library of their kind, a

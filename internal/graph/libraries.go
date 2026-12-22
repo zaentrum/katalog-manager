@@ -48,7 +48,8 @@ func libraryError(err error) error {
 		r := libraryRefusals[no.Code]
 		return Refused(r.status, no.Code, "%s", r.sentence)
 	case errors.Is(err, store.ErrNoLibraries):
-		return Refused(http.StatusServiceUnavailable, "UNAVAILABLE", "%s", err.Error())
+		log.Print(err)
+		return Refused(http.StatusServiceUnavailable, "UNAVAILABLE", "The catalog's libraries can't be changed until its database is updated.")
 	}
 	return err
 }
@@ -173,7 +174,7 @@ func (l *inLibraryResolver) Name() string   { return l.l.Name }
 // InLibrary is the library the title belongs to; null for an item that is no
 // movie, series, season or episode. A list's libraries are read at once.
 func (r *itemResolver) InLibrary(ctx context.Context) (*inLibraryResolver, error) {
-	l, ok, err := r.sizes.libraryOf(ctx, r.s, r.m.ID)
+	l, ok, err := r.page().libraryOf(ctx, r.s, r.m.ID)
 	if err != nil || !ok {
 		return nil, err
 	}
@@ -289,7 +290,7 @@ func (r *Resolver) MoveTitles(ctx context.Context, args struct {
 		return 0, err
 	}
 	if len(args.ItemIds) > store.MaxMovedTitles {
-		return 0, Refused(http.StatusBadRequest, "TOO_MANY", "itemIds takes %d at most", store.MaxMovedTitles)
+		return 0, Refused(http.StatusBadRequest, "TOO_MANY", "Move %d titles at most at a time.", store.MaxMovedTitles)
 	}
 	ids := make([]string, len(args.ItemIds))
 	for i, id := range args.ItemIds {
