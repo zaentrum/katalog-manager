@@ -499,6 +499,7 @@ var operations = []struct{ doc, calls string }{
 	{`{ activity { id } }`, ""},
 	{`{ settings { key valueText isSecret isSet updatedAt } }`, ""},
 	{`{ setting(id: "set-gone") { key } }`, ""},
+	{`{ extra(id: "extra-gone") { id } }`, ""},
 	{`{ genres { name } }`, ""},
 	{`{ people { id } }`, ""},
 	{`{ person(id: "p1") { id name } }`, ""},

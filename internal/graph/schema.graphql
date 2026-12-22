@@ -153,6 +153,10 @@ type ItemLibrary {
   # the events its folder records, in their order; none while its folder is
   # not on storage
   events: [LibraryEvent!]!
+  # the sentence shown in place of its originals and versions: of a series,
+  # which has no file of its own, and of a title the library records neither
+  # of; null where there is a table to show
+  note: String
 }
 
 # A package run of a title: building while the pipeline works on it, taken
@@ -171,6 +175,10 @@ type LibraryVersion {
   # full (every file's hash)
   verifiedAt: Time
   verifiedLevel: String
+  # its state in the console's words (being made, original only, not verified
+  # yet, verified, replaced, removed), and the line under it, if any
+  stateName: String!
+  stateLine: String
   supersededBy: ID
   supersededAt: Time
   # when its removal began
@@ -192,6 +200,11 @@ type LibrarySource {
   # is written, the one it arrived with before
   filename: String!
   state: String!
+  # its state in the console's words (kept, held, couldn't be deleted,
+  # replaced, waits for an admin, being deleted, deleted, removed), and the
+  # line under it, if any
+  stateName: String!
+  stateLine: String
   # where its original lies: where it arrived until it is in its version's
   # folder, there after; null once it is deleted
   arrivalPath: String
@@ -1274,6 +1287,8 @@ type Query {
   # The setting of that id; null where there is none.
   setting(id: ID!): Setting
   genres: [Genre!]!
+  # The extra of that id that is not removed; null where there is none.
+  extra(id: ID!): Extra
   people: [Person!]!
   person(id: ID!): Person
   enrichStatus: EnrichStatus!

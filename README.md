@@ -158,6 +158,12 @@ the admin's sign-in, each one a GraphQL operation or a route of this service:
 | `zae catalog settings add <key> <value>` | `createSetting` |
 | `zae catalog settings set <id> <value>`, `remove <id>` | `updateSetting`, `deleteSetting`; their plan `setting` |
 | `zae catalog keys set <key>`, `keys clear <key>` | `setSecretSetting`, `clearSecretSetting`; `keys clear`'s plan `settings` |
+| `zae catalog files <id>` | `item`, its `library` |
+| `zae catalog hold <id>`, `unhold <id>` | `holdOriginal`; `unhold`'s plan `item` |
+| `zae catalog extras <id>` | `item`, its `extras` |
+| `zae catalog extras add <id> <path>` | `addExtra` |
+| `zae catalog extras remove <extra>` | `removeExtra`; its plan `extra` |
+| `zae catalog extras package <extra>`, `extras package-all <id>` | `packageExtra`, `packageExtras` |
 | `zae catalog libraries`, `folders` | `libraries`, `libraryCount` and `defaultFolder`; `folderChoices` |
 | `zae catalog libraries add` | `createLibrary` |
 | `zae catalog libraries set <id>`, `remove <id>` | `updateLibrary`, `deleteLibrary`; their plan `library` |
@@ -193,6 +199,13 @@ stdin, never from the command line, and no command prints it. `settings remove`
 asks by the stored setting's key, and `keys clear` ends where the key is not
 set. The settings by name and `settings reset` come with `knownSettings`, which
 is not built.
+
+The other commands of a title's pages come with what they call, which is not
+built: `matches` and `describe` (`matchCandidates`, `describeByHand`), the
+`artwork` commands, the `subtitles` commands and `extras sources`; until the
+fields are kept by hand one by one, `edit` and `unlock` stay as they are.
+`files` prints the states and their lines as the answer says them
+(`stateName`, `stateLine`, `ItemLibrary.note`).
 
 `edit` and `match` say `needsOption`: without one `edit` would only lock the
 title's fields, and `match` would drop its match and search again, so a `zae`
