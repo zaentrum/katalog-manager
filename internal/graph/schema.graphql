@@ -2328,7 +2328,9 @@ type Library {
 # A folder of a library. name is the folder as the catalog writes it,
 # media:/media. The default folder is the one the service scans of itself,
 # which its configuration names; volume is null for one that lies outside the
-# media volume, and path is then its whole path. titles: the library's movies
+# media volume, and path is then its whole path. insideDefault: an added folder
+# that lies inside the default folder, whose files the first libraries take
+# once it is taken out of this one. titles: the library's movies
 # and series with a file in it. reachable: what the last scan of it found,
 # null before one said; when false, unreachableSince and unreachableReason say
 # since when and why, and its titles stay as they are.
@@ -2338,6 +2340,7 @@ type LibraryFolder {
   volume: String
   path: String!
   isDefault: Boolean!
+  insideDefault: Boolean!
   titles: Int!
   reachable: Boolean
   unreachableSince: Time
@@ -2405,8 +2408,10 @@ extend type Mutation {
   # out of its volume), FOLDER_ARRIVALS (with the v2 layout, outside the
   # arrivals), FOLDER_LIMIT (20).
   addLibraryFolder(library: ID!, volume: String!, path: String!, moveTitles: Boolean): Library!
-  # Takes a folder, by its id, out of a library: it is scanned no more. Its
-  # titles and its files stay as they are.
+  # Takes a folder, by its id, out of a library. Its titles and its files stay
+  # as they are. It is scanned no more, but for one inside the default folder
+  # (LibraryFolder.insideDefault): its files are the default folder's then, and
+  # the next scan makes the new ones titles of the first libraries.
   # Refused: NOT_FOUND, FOLDER_DEFAULT.
   removeLibraryFolder(library: ID!, folder: ID!): Library!
   # Changes what it is given of a library's name, scan mode and interval.

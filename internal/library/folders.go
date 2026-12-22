@@ -23,15 +23,16 @@ type Folder struct {
 }
 
 // AddedFolders are the folders the libraries have besides the default folder,
-// each with its directory as cfg says the volumes are mounted.
+// each with its directory as cfg says the volumes are mounted, and one inside
+// the default folder as a walk of that meets it (readsAs).
 func AddedFolders(ctx context.Context, q Querier, cfg config.Config) ([]Folder, error) {
 	added, err := store.AddedFolders(ctx, q)
-	if err != nil {
+	if err != nil || len(added) == 0 {
 		return nil, err
 	}
-	out := make([]Folder, 0, len(added))
+	out, reads := make([]Folder, 0, len(added)), readsAs(cfg)
 	for _, f := range added {
-		out = append(out, Folder{AddedFolder: f, Dir: cfg.VolumeFolder(f.Volume, f.Path)})
+		out = append(out, Folder{AddedFolder: f, Dir: reads(cfg.VolumeFolder(f.Volume, f.Path))})
 	}
 	// One inside another, which no operation makes, is asked first.
 	sort.SliceStable(out, func(i, j int) bool { return len(out[i].Dir) > len(out[j].Dir) })

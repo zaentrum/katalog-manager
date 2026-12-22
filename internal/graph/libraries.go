@@ -139,9 +139,23 @@ func (f *libraryFolderResolver) place(ctx context.Context) (volume *string, path
 	}
 	volume, path = f.f.Volume, strDeref(f.f.Path)
 	if volume != nil {
-		dir = f.l.r.cfg.VolumeFolder(*volume, path)
+		dir = library.FolderDir(f.l.r.cfg, *volume, path)
 	}
 	return volume, path, dir, nil
+}
+
+// InsideDefault reports whether the folder lies inside the default folder: a
+// scan of the first libraries takes its files once it is taken out.
+func (f *libraryFolderResolver) InsideDefault(ctx context.Context) (bool, error) {
+	if f.f.Default {
+		return false, nil
+	}
+	_, _, dir, err := f.place(ctx)
+	if err != nil || dir == "" {
+		return false, err
+	}
+	_, _, def, err := f.l.r.defaultFolder(ctx)
+	return library.Within(def, dir), err
 }
 
 func (f *libraryFolderResolver) ID() graphql.ID   { return gid(f.f.ID) }

@@ -126,6 +126,41 @@ func TestLC5AnAdminAddsAFolderAndTakesItOut(t *testing.T) {
 	}
 }
 
+// A folder inside the default folder says so before it is taken out: a scan of
+// the first libraries takes its files then. It says it by where it lies, also
+// where the default folder is reached by a link, and is named by the default
+// folder's path.
+func TestLC5AFolderInsideTheDefaultFolderSaysSo(t *testing.T) {
+	f := newFoldersAPI(t, "share/disk1/media/kids", "share/disk1/media/old", "archive/films")
+	if err := os.Symlink(f.top+"/share/disk1", f.top+"/share/data"); err != nil {
+		t.Fatal(err)
+	}
+	cfg := testConfig
+	cfg.Share, cfg.NFSRoot, cfg.PackagesRoot = f.top+"/share", f.top+"/share/data/media", f.top+"/share/packages"
+	cfg.LibraryVolumes = map[string]string{"archive": f.top + "/archive"}
+	schema := MustSchema(NewResolver(f.st, cfg, Services{Scanner: f.sc}))
+	f.ask = func(query string) string {
+		resp := schema.Exec(as(admin), query, "", nil)
+		if len(resp.Errors) > 0 {
+			t.Fatal(resp.Errors)
+		}
+		return string(resp.Data)
+	}
+	f.want(t, `mutation { createLibrary(name: "Kids", kind: MOVIES, volume: "media", path: "/disk1/media/kids") { id } }`,
+		`{"createLibrary":{"id":"kids"}}`)
+	f.want(t, `mutation { addLibraryFolder(library: "kids", volume: "archive", path: "/films") { id } }`, `{"addLibraryFolder":{"id":"kids"}}`)
+	storetest.Exec(t, f.st, `INSERT INTO com_nalet_katalog_libraryfolders (id, library_id, volume, path) VALUES ('old', 'kids', 'media', '/disk1/media/old')`)
+	storetest.AddItem(t, f.st, "m1", "movie", "A Film", "")
+	storetest.Exec(t, f.st, `UPDATE com_nalet_katalog_items SET library_id = 'kids' WHERE id = 'm1'`)
+	storetest.Exec(t, f.st, `INSERT INTO com_nalet_katalog_playbackassets (id, item_id, path, isprimary, kind)
+		VALUES ('a-m1', 'm1', $1, true, 'primary')`, f.top+"/share/data/media/old/A Film.mkv")
+	f.want(t, `{ library(id: "kids") { folders { name insideDefault titles } } }`,
+		`{"library":{"folders":[{"name":"archive:/films","insideDefault":false,"titles":0},{"name":"media:/data/media/kids","insideDefault":true,"titles":0},`+
+			`{"name":"media:/disk1/media/old","insideDefault":true,"titles":1}]}}`)
+	f.want(t, `{ library(id: "movies") { folders { isDefault insideDefault } } }`,
+		`{"library":{"folders":[{"isDefault":true,"insideDefault":false}]}}`)
+}
+
 // Each refusal has its code and its sentence, starts no scan and makes no
 // library.
 func TestLC5AFolderIsRefusedWithASentence(t *testing.T) {

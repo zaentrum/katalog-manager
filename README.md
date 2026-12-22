@@ -2839,10 +2839,17 @@ episodes to one of the kind `shows`; an item of another type to none.
   most. The default folder may be given to a library of a kind that has no
   first one. Nothing on disk changes, and no title, but with `moveTitles`: then
   the movies, or the series whole, already made from files in the folder move
-  into the library. A folder taken out is scanned no more; its titles stay.
+  into the library. Two paths are one folder when the disk says so, through a
+  link or in another spelling; a place that can't be read to compare it with
+  refuses the folder. A folder taken out keeps its titles and is scanned no
+  more, unless it lies inside the default folder (`insideDefault` of the
+  folder): its files are the default folder's then, and the next scan makes the
+  new ones titles of the first libraries.
 - **A scan of the library** starts once it was given a folder: of its added
   folders and, of a first library, the default folder, where it takes the files
-  of its kind. Two such scans walk one after the other. A file whose folder came
+  of its kind. Two such scans walk one after the other; one that waits for a
+  scan that has met no file for as long as a scan may be silent (the timeout of
+  the step `scan`) fails, saying so. A file whose folder came
   to a library, or left one, while a scan ran is left to the next scan. Each
   folder says whether the last scan of it could reach it, and why not.
 - **The folders and the layout**: a change of `library.layout` to `v2` is
@@ -2872,8 +2879,9 @@ episodes to one of the kind `shows`; an item of another type to none.
   another show, and is not taken (one apart is the same: enrichment often gives
   a series the year next to its folder's); the first library's of another year
   is, where no moved one fits. An episode whose original the v2 layout took
-  into the library counts by the folder that original keeps; where that is not
-  known it counts as one, unless its library has an added folder.
+  into the library counts by the folder that original keeps, also when that was
+  taken out of its library since; where it is not known it counts as one, unless
+  its library has an added folder.
 - **What a scan could not take in** for an error is named in the log with the
   error, and counted in the scan job's `errorMessage`; its status is `done`
   all the same, and the next scan tries again. One line of the log a scan
