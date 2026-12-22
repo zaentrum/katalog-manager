@@ -1,0 +1,73 @@
+package rest
+
+import (
+	"context"
+	"net/http"
+	"slices"
+	"testing"
+
+	"github.com/zaentrum/katalog-manager/internal/store"
+	"github.com/zaentrum/katalog-manager/internal/store/storetest"
+)
+
+// handAndFound are the item's marks, "kind start source", by start and kind.
+func handAndFound(t *testing.T, st *store.Store, item string) []string {
+	t.Helper()
+	rows, err := st.Pool().Query(context.Background(), `SELECT kind || ' ' || startms || ' ' || source
+		FROM com_nalet_katalog_mediasegments WHERE item_id = $1 ORDER BY startms, kind, source`, item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var s string
+		if err := rows.Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+// A mark set by hand is no analyzer's to replace: a set sent without one
+// keeps the title's hand-set marks, and of their kinds takes nothing else. A
+// set that holds a hand-set mark is the whole set, as it was, and deleting the
+// marks deletes them all.
+func TestMarksSetByHandOutliveTheAnalyzers(t *testing.T) {
+	st := storetest.Open(t)
+	h, iss := server(t, st, v2Config(t.TempDir()))
+	worker := iss.Service(t, "zaentrum-manager")
+	storetest.AddItem(t, st, "m1", "movie", "Sintel", "")
+	put := func(body string) {
+		t.Helper()
+		if w := do(h, http.MethodPut, "/api/segments/items/m1", body, worker); w.Code != http.StatusOK {
+			t.Fatalf("PUT: %d %s", w.Code, w.Body.String())
+		}
+	}
+	marks := func(what string, want ...string) {
+		t.Helper()
+		if got := handAndFound(t, st, "m1"); !slices.Equal(got, append([]string{}, want...)) {
+			t.Errorf("%s: %v, want %v", what, got, want)
+		}
+	}
+
+	put(`{"segments": [{"kind": "credits", "startMs": 500, "endMs": 900, "source": "manual"},
+		{"kind": "intro", "startMs": 10, "endMs": 40, "source": "chromaprint"}]}`)
+	marks("a set with a hand-set mark", "intro 10 chromaprint", "credits 500 manual")
+
+	put(`{"segments": [{"kind": "credits", "startMs": 700, "endMs": 900, "source": "blackframe"},
+		{"kind": "recap", "startMs": 100, "endMs": 200, "source": "subtitle"}]}`)
+	marks("the analyzer's set", "recap 100 subtitle", "credits 500 manual")
+
+	put(`{"segments": []}`)
+	marks("an empty set", "credits 500 manual")
+
+	put(`{"segments": [{"kind": "intro", "startMs": 20, "endMs": 30, "source": "manual"}]}`)
+	marks("a set with another hand-set mark", "intro 20 manual")
+
+	if w := do(h, http.MethodDelete, "/api/segments/items/m1", "", worker); w.Code != http.StatusOK {
+		t.Fatalf("DELETE: %d", w.Code)
+	}
+	marks("deleted")
+}

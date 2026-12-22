@@ -3,6 +3,7 @@ package rest
 import (
 	"context"
 	"net/http"
+	"slices"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
@@ -19,9 +20,40 @@ var segmentSources = map[string]bool{
 const segmentKindsMsg = "kind must be one of [intro, recap, credits, preview]"
 const segmentSourcesMsg = "source must be one of [tidb, chapter, subtitle, silence, blackframe, chromaprint, whisper, transnet, manual]"
 
+// sourceManual is the source of a mark set by hand.
+const sourceManual = "manual"
+
+// segRow is a mark of a PUT.
+type segRow struct {
+	kind, source string
+	start, end   int64
+	conf         *float64
+	label        *string
+}
+
+// handSetKinds are, in tx, the kinds of the item's marks set by hand.
+func handSetKinds(ctx context.Context, tx pgx.Tx, itemID string) (map[string]bool, error) {
+	rows, err := tx.Query(ctx, `SELECT DISTINCT kind FROM com_nalet_katalog_mediasegments
+		WHERE item_id = $1 AND source = $2`, itemID, sourceManual)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	kinds := map[string]bool{}
+	for rows.Next() {
+		var k string
+		if err := rows.Scan(&k); err != nil {
+			return nil, err
+		}
+		kinds[k] = true
+	}
+	return kinds, rows.Err()
+}
+
 // putSegments ports SegmentsController#replaceForItem: atomic DELETE + batch
-// INSERT of TIDB-aligned segments. Validates 0 <= start < end; does NOT touch
-// processing steps. 404 unknown item, 400 on validation failure.
+// INSERT of TIDB-aligned segments, keeping the marks set by hand unless the
+// set holds one. Validates 0 <= start < end; does NOT touch processing steps.
+// 404 unknown item, 400 on validation failure.
 func (h *Handlers) putSegments(w http.ResponseWriter, r *http.Request) {
 	itemID := chi.URLParam(r, "itemId")
 	ctx := reqCtx(r)
@@ -48,12 +80,6 @@ func (h *Handlers) putSegments(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	type segRow struct {
-		kind, source string
-		start, end   int64
-		conf         *float64
-		label        *string
-	}
 	rows := make([]segRow, 0, len(list))
 	for _, o := range list {
 		seg, isMap := o.(map[string]any)
@@ -94,8 +120,20 @@ func (h *Handlers) putSegments(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback(ctx)
 
-	if _, err := tx.Exec(ctx,
-		`DELETE FROM com_nalet_katalog_mediasegments WHERE item_id = $1`, itemID); err != nil {
+	// A mark set by hand (source manual) is no analyzer's to replace: a set
+	// that holds none keeps the title's, and nothing else of their kinds is
+	// written. A set that holds one is the whole set.
+	del := `DELETE FROM com_nalet_katalog_mediasegments WHERE item_id = $1`
+	if !slices.ContainsFunc(rows, func(s segRow) bool { return s.source == sourceManual }) {
+		kept, err := handSetKinds(ctx, tx, itemID)
+		if err != nil {
+			http.Error(w, "segments lookup failed", http.StatusInternalServerError)
+			return
+		}
+		rows = slices.DeleteFunc(rows, func(s segRow) bool { return kept[s.kind] })
+		del += ` AND source IS DISTINCT FROM '` + sourceManual + `'`
+	}
+	if _, err := tx.Exec(ctx, del, itemID); err != nil {
 		http.Error(w, "segments delete failed", http.StatusInternalServerError)
 		return
 	}
