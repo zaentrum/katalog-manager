@@ -84,8 +84,17 @@ func TestReplaceSourceThroughTheService(t *testing.T) {
 	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_itemprocessingsteps (id, createdat, modifiedat, item_id, step, status, attempts, failures) VALUES
 		('st-bbb-t', now(), now(), 'bbb', 'transcode', 'done', 1, 0), ('st-bbb-p', now(), now(), 'bbb', 'package', 'done', 1, 0),
 		('st-f2-t', now(), now(), 'f2', 'transcode', 'in_progress', 1, 0)`)
+	// The trailer lies where the catalog has it: with its folder not there, the
+	// small copy would be kept.
+	trailer := filepath.Join(in.cfg.ExtrasRoot, "big-buck-bunny", "trailer.mov")
+	if err := os.MkdirAll(filepath.Dir(trailer), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(trailer, []byte("a trailer"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_itemextras (id, item_id, kind, title, registeredby, sourcepath)
-		VALUES ('x-bbb', 'bbb', 'trailer', 'Trailer', 'api', $1)`, filepath.Join(in.cfg.ExtrasRoot, "big-buck-bunny", "trailer.mov"))
+		VALUES ('x-bbb', 'bbb', 'trailer', 'Trailer', 'api', $1)`, trailer)
 	viewer, service, admin := in.iss.Viewer(t), in.iss.Service(t, "zaentrum-manager"), in.iss.Admin(t)
 	gql := func(doc string) string {
 		t.Helper()
