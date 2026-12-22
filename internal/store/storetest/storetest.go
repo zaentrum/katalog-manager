@@ -65,6 +65,32 @@ func MountedTwice(t testing.TB, dir string) string {
 	return ""
 }
 
+// EnvNetworkShare names the variable that says where a folder is that another
+// machine's network share is mounted at, and after a colon the folder on that
+// machine, this one: "/srv/share:/srv/served", as in CI, where the tests may
+// mount with sudo too.
+const EnvNetworkShare = "KATALOG_TEST_NETWORK_SHARE"
+
+// NetworkShare is a new folder of a network share, by its path on the server
+// and by the path it is mounted at. It skips t where there is none.
+func NetworkShare(t testing.TB) (served, mounted string) {
+	t.Helper()
+	at, on, ok := strings.Cut(os.Getenv(EnvNetworkShare), ":")
+	if !ok {
+		t.Skipf("%s names no network share", EnvNetworkShare)
+	}
+	served, err := os.MkdirTemp(on, "share")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(served) })
+	mounted = filepath.Join(at, filepath.Base(served))
+	if _, err := os.ReadDir(mounted); err != nil {
+		t.Fatalf("the share does not show %s: %v", served, err)
+	}
+	return served, mounted
+}
+
 // Open returns a Store whose sessions work in a fresh schema, or skips t when
 // no test database is configured.
 func Open(t testing.TB) *store.Store {
@@ -86,6 +112,9 @@ func OpenInTimeZone(t testing.TB, tz string) *store.Store {
 	}
 	if err := st.EnsureLibraryScans(context.Background()); err != nil {
 		t.Fatalf("apply the library scans migration: %v", err)
+	}
+	if err := st.EnsureLibraryWatches(context.Background()); err != nil {
+		t.Fatalf("apply the library watches migration: %v", err)
 	}
 	return st
 }
