@@ -367,8 +367,11 @@ func TestLC6AnExtraIsAwayAsItsTitleIs(t *testing.T) {
 	f, dir := films(t, sintel)
 	on(f)
 	other := t.TempDir()
-	writeTo(t, other, "disk/trailer.mkv")
-	if err := os.Symlink(filepath.Join(other, "disk/trailer.mkv"), filepath.Join(dir, trailer)); err != nil {
+	writeTo(t, other, "disk/One.mkv")
+	if err := os.Mkdir(filepath.Join(dir, "Sintel (2010)/trailers"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(other, "disk/One.mkv"), filepath.Join(dir, "Sintel (2010)/trailers/One.mkv")); err != nil {
 		t.Fatal(err)
 	}
 	f.scanned(t, "films")
