@@ -108,6 +108,19 @@ type Packager interface {
 // caller and the reason (which may be empty). Implemented by itemactions.
 type Remover interface {
 	RemoveItem(ctx context.Context, id string, deleteFiles, deletePackages bool, reason string) (RemoveResult, error)
+	// PreviewRemoval says what RemoveItem would take now, and changes nothing.
+	PreviewRemoval(ctx context.Context, id string) (RemovalPreview, error)
+}
+
+// RemovalPreview is what removing an item would take now: the item with what
+// goes with it, the files that go with deleteFiles, the package folders that
+// go with deletePackages, and the titles of which such a package is the only
+// copy. Refused says why the removal would be refused, nil when it would not.
+type RemovalPreview struct {
+	Items, Seasons, Episodes int32
+	Files, Packages          int32
+	OnlyCopies               []string
+	Refused                  *string
 }
 
 // RemoveResult reports what a RemoveItem call actually did.
@@ -120,6 +133,9 @@ type RemoveResult struct {
 	// Unlinked are the episodes the file of an item removed covered besides
 	// it, kept with no file now.
 	Unlinked []string
+	// OnlyCopies are the titles whose package was deleted while no original
+	// of them was there.
+	OnlyCopies []string
 }
 
 type Validator interface {
@@ -787,6 +803,21 @@ func (r *Resolver) UpdateItem(ctx context.Context, args struct {
 		return nil, busyError(err)
 	}
 	return newItemResolver(it, r.store, r.lib), nil
+}
+
+// RemovalPreview is Query.removalPreview.
+func (r *Resolver) RemovalPreview(ctx context.Context, args struct{ ID graphql.ID }) (*removalPreviewResolver, error) {
+	if err := r.allow(ctx, "Query.removalPreview"); err != nil {
+		return nil, err
+	}
+	if r.svc.Remover == nil {
+		return nil, errNotConfigured
+	}
+	p, err := r.svc.Remover.PreviewRemoval(ctx, string(args.ID))
+	if err != nil {
+		return nil, err
+	}
+	return &removalPreviewResolver{m: p}, nil
 }
 
 func (r *Resolver) DeleteItem(ctx context.Context, args struct {

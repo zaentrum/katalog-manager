@@ -39,3 +39,13 @@ func EpisodesOfSQL(param string) string {
 func RemovedWithSQL(param string) string {
 	return EpisodesOfSQL(param) + ` UNION SELECT id FROM com_nalet_katalog_items WHERE parent_id = ` + param
 }
+
+// UnderSQL is, in SQL, a row (id) for each item that stands under the item
+// whose id is the parameter param ("$1"), at any depth: each once, the item
+// itself too when its parents lead back to it.
+func UnderSQL(param string) string {
+	return `WITH RECURSIVE under(id) AS (
+		SELECT id FROM com_nalet_katalog_items WHERE parent_id = ` + param + `
+		UNION SELECT c.id FROM com_nalet_katalog_items c JOIN under ON c.parent_id = under.id)
+		SELECT id FROM under`
+}

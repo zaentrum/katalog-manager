@@ -51,19 +51,40 @@ type removing struct {
 	original, pkg map[string]string
 }
 
-// runningReencoder tells which items run, and calls before first, once per
-// item asked about.
+// runningReencoder tells which items run. It calls before first each time it
+// is asked: of every item once as the removal is checked, and of each once
+// more as it is about to go. pid is the backend that asked.
 type runningReencoder struct {
 	fakeReencoder
 	runs   map[string]string
 	before func(id string)
+	pid    int
 }
 
-func (r *runningReencoder) RunningIn(_ context.Context, _ pgx.Tx, id string) (string, error) {
+func (r *runningReencoder) RunningIn(ctx context.Context, tx pgx.Tx, id string) (string, error) {
 	if r.before != nil {
+		if err := tx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&r.pid); err != nil {
+			return "", err
+		}
 		r.before(id)
 	}
 	return r.runs[id], nil
+}
+
+// asChecked runs do once as the removal checks the item id, asItGoes once as
+// that item is about to go.
+func (r *runningReencoder) asChecked(id string, do func()) { r.atThe(1, id, do) }
+func (r *runningReencoder) asItGoes(id string, do func())  { r.atThe(2, id, do) }
+
+func (r *runningReencoder) atThe(nth int, id string, do func()) {
+	asked := 0
+	r.before = func(of string) {
+		if of == id {
+			if asked++; asked == nth {
+				do()
+			}
+		}
+	}
 }
 
 // removals is a bus that notes the removals it is told of.
@@ -277,11 +298,7 @@ func TestRemovingASeriesKeepsTheOriginalsOfTheEpisodesUnderItsSeasons(t *testing
 	r = newRemoving(t, "v2")
 	moved = r.inVersion(t, rmSeasonal, r.original[rmSeasonal], r.pkg[rmSeasonal])
 	librarytest.Write(t, r.original[rmSeasonal], []byte("another file"))
-	r.re.before = func(id string) {
-		if id == series {
-			storetest.AddItem(t, r.st, "added", "episode", "Added", series)
-		}
-	}
+	r.re.asChecked(series, func() { storetest.AddItem(t, r.st, "added", "episode", "Added", series) })
 	_, err = r.svc.RemoveItem(context.Background(), series, false, true, "")
 	if err == nil || !strings.Contains(err.Error(), "added meanwhile") || !strings.Contains(err.Error(), "the original "+moved+" is kept") {
 		t.Errorf("RemoveItem stopped after an original was kept: %v", err)
@@ -520,11 +537,7 @@ func TestAnEpisodeAddedWhileItsSeriesIsRemovedIsKept(t *testing.T) {
 	both(t, func(t *testing.T, layout string) {
 		r := newRemoving(t, layout)
 		ctx := context.Background()
-		r.re.before = func(id string) {
-			if id == series { // the last one checked
-				r.episode(t, added, rmSeason, false)
-			}
-		}
+		r.re.asChecked(series, func() { r.episode(t, added, rmSeason, false) }) // the last one checked
 		_, err := r.svc.RemoveItem(ctx, series, true, true, "")
 		r.re.before = nil
 		if err == nil || !strings.Contains(err.Error(), "4 of 6 items were removed; stopped at") ||

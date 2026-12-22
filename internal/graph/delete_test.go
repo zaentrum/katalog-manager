@@ -39,7 +39,32 @@ type fakeRemover struct {
 
 func (f *fakeRemover) RemoveItem(_ context.Context, id string, deleteFiles, deletePackages bool, reason string) (RemoveResult, error) {
 	f.id, f.deleteFiles, f.deletePackages, f.reason = id, deleteFiles, deletePackages, reason
-	return RemoveResult{Deleted: true, ItemsRemoved: 1}, nil
+	return RemoveResult{Deleted: true, ItemsRemoved: 1, OnlyCopies: []string{"A Film (1991)"}}, nil
+}
+
+func (f *fakeRemover) PreviewRemoval(_ context.Context, id string) (RemovalPreview, error) {
+	f.id = id
+	why := "nothing was removed: its package is running"
+	return RemovalPreview{Items: 6, Seasons: 1, Episodes: 4, Files: 2, Packages: 5, OnlyCopies: []string{"A Show · S01E02"},
+		Refused: &why}, nil
+}
+
+// The console asks before a removal what it would take, and a removal says
+// which titles' only copy went.
+func TestTheRemovalPreviewAndTheOnlyCopies(t *testing.T) {
+	rm := &fakeRemover{}
+	schema := MustSchema(NewResolver(nil, testConfig, Services{Remover: rm}))
+	for _, c := range []struct{ query, want string }{
+		{`{ removalPreview(id: "x") { items seasons episodes files packages onlyCopies refused } }`,
+			`{"removalPreview":{"items":6,"seasons":1,"episodes":4,"files":2,"packages":5,"onlyCopies":["A Show · S01E02"],` +
+				`"refused":"nothing was removed: its package is running"}}`},
+		{`mutation { deleteItem(id: "x") { onlyCopies } }`, `{"deleteItem":{"onlyCopies":["A Film (1991)"]}}`},
+	} {
+		resp := schema.Exec(as(admin), c.query, "", nil)
+		if len(resp.Errors) > 0 || string(resp.Data) != c.want || rm.id != "x" {
+			t.Errorf("%s: %s, %v; want %s", c.query, resp.Data, resp.Errors, c.want)
+		}
+	}
 }
 
 // The reason an operator gives travels to the remover, which keeps it in the

@@ -106,6 +106,10 @@ func (f *fakes) RemoveItem(_ context.Context, id string, files, packages bool, _
 	f.called(fmt.Sprintf("remove %s, files %v, packages %v", id, files, packages))
 	return graph.RemoveResult{Deleted: true, ItemsRemoved: 1}, nil
 }
+func (f *fakes) PreviewRemoval(_ context.Context, id string) (graph.RemovalPreview, error) {
+	f.called("preview the removal of " + id)
+	return graph.RemovalPreview{Items: 1}, nil
+}
 func (f *fakes) RetryStep(_ context.Context, itemID, step string) (graph.RetryStepResult, error) {
 	f.called("retry " + itemID + " " + step)
 	return graph.RetryStepResult{ItemID: itemID, Step: step, Message: "left alone"}, nil
@@ -553,6 +557,7 @@ var operations = []struct{ doc, calls string }{
 	{`mutation { packageExtra(id: "x1") { queued busy notSent message extras { id state } } }`, "package extra x1"},
 	{`mutation { packageExtras(itemId: "m1") { queued message extras { id } } }`, "package extras m1"},
 	{`mutation { holdOriginal(id: "m1", hold: true) { hold versions { id } } }`, ""},
+	{`{ removalPreview(id: "m1") { items files packages onlyCopies refused } }`, "preview the removal of m1"},
 	{`{ supersededOriginals(held: true, first: 10) { itemId title source { id hold holdLosses decision } } }`, ""},
 	{`mutation { decideSupersededOriginal(sourceId: "s-held", decision: KEEP) { itemId source { decision } } }`, ""},
 	{`{ libraries { id name folders { name titles } } }`, ""},

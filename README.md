@@ -2663,7 +2663,18 @@ refused, as its record, written before the database, is retired by an
 `extra-removed` event of its own. Deleting a title deletes its extras;
 with `deleteFiles` their files under the media root or `EXTRAS_ROOT` go too
 (a library record's is written once and stays), with `deletePackages`
-their packages and handoffs.
+their packages and handoffs. An extra whose transcode or package runs
+refuses it (`ITEM_BUSY`), as the title's own do.
+
+`deleteItem` of a series takes its seasons and every episode, under it or
+under a season; of a season its episodes. All that can refuse is asked first.
+Then the items go one at a time, the episodes, the seasons, the series, each
+with its files and its row in one short transaction that holds the item's
+lock: whatever ends a removal on its way (`REMOVAL_UNFINISHED`), what is left
+is a smaller series, whole, and `deleteItem` asked again finishes it. A second
+removal of the series, or of one of its items, is refused meanwhile.
+`removalPreview(id)` says before what would go, and names the titles whose
+package is the only copy.
 
 ### The scanner's convention
 

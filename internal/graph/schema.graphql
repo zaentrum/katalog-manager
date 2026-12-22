@@ -1122,6 +1122,24 @@ type DeleteItemResult {
   # the episodes the file of an item removed covered besides it (see
   # Item.covers), which stay items of their own, unlinked, with no file now
   unlinked: [ID!]!
+  # the titles whose package was deleted while no original of them was there:
+  # it was the only copy
+  onlyCopies: [String!]!
+}
+
+# What deleteItem of an item would take now: the items (it, with a series'
+# seasons and episodes, or a season's episodes), the seasons and the episodes
+# among them, the files that go with deleteFiles, the package folders that go
+# with deletePackages, and the titles of which such a package is the only
+# copy. refused is why deleteItem would refuse it, null when it would not.
+type RemovalPreview {
+  items: Int!
+  seasons: Int!
+  episodes: Int!
+  files: Int!
+  packages: Int!
+  onlyCopies: [String!]!
+  refused: String
 }
 
 type PackageResult {
@@ -1165,6 +1183,8 @@ type Query {
   # ones superseded first first, at most first (50); none on a catalog older
   # than migration 057
   supersededOriginals(held: Boolean, first: Int): [SupersededOriginal!]!
+  # what deleteItem of the item would take now; it changes nothing
+  removalPreview(id: ID!): RemovalPreview!
   item(id: ID!): Item
   # The items, newest first, of type, genre and year, whose title holds
   # search, and with hasOriginal those whose Item.hasOriginal is that (never
@@ -1496,13 +1516,18 @@ type Mutation {
   # deleteFiles: true removes the SOURCE MEDIA (irreversible; left in place, a
   # rescan re-imports the item); deletePackages: true removes the packaged HLS
   # artifacts (regenerable while the original is there; once it was retired,
-  # the package is the only copy). Either omitted is false. Every item removed
+  # the package is the only copy: onlyCopies). Either omitted is false. A file
+  # the catalog has for another title too stays (errors). Every item removed
   # is recorded in the deletion log with the caller and the optional reason.
   # Refused, nothing deleted: ITEM_BUSY, naming each item whose transcode,
-  # package or take-in runs or whose original is being retired. Stopped on the
-  # way: REMOVAL_UNFINISHED, by a file that could not be deleted or an episode
-  # added meanwhile; what is left keeps its rows, and removing the item again
-  # finishes it.
+  # package or take-in runs, or an extra's of it, or whose original is being
+  # retired, and while another removal has the item; ITEM_HAS_OTHERS, naming
+  # what stands under a series or a season and is no episode or season of it.
+  # The items go one after the other, episodes, seasons, series. Stopped on
+  # the way: REMOVAL_UNFINISHED, by a file that could not be deleted, or an
+  # item put to work, moved or added meanwhile, saying what is gone and what is
+  # left; what is left is whole, and removing the item again finishes it.
+  # removalPreview says before what would go.
   deleteItem(id: ID!, deleteFiles: Boolean, deletePackages: Boolean, reason: String): DeleteItemResult!
   setItemGenres(id: ID!, genres: [String!]!): Item!
   setItemTags(id: ID!, tags: [String!]!): Item!

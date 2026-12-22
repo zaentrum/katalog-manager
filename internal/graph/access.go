@@ -54,6 +54,7 @@ var fieldAccess = map[string]auth.Access{
 	"Query.chapterReads":          auth.Admin,
 	"Query.captionReads":          auth.Admin,
 	"Query.supersededOriginals":   auth.Admin,
+	"Query.removalPreview":        auth.Admin,
 	"Query.replaceSourceDone":     auth.Ingest, // whom replaceSource is for (ReplaceSourceDone)
 	"Query.libraries":             auth.Admin,
 	"Query.library":               auth.Admin,

@@ -24,8 +24,8 @@ const (
 	operator  = "8f14e45f-ceea-467f-a8f6-2b3bd8f5b1a2" // a principal's subject
 )
 
-// Removing a series removes its episodes in the same transaction, and the log
-// records all of them, attributed to the principal who asked.
+// Removing a series removes its episodes before it, and the log records all of
+// them, attributed to the principal who asked.
 func TestRemoveItemRecordsTheSeriesAndItsEpisodes(t *testing.T) {
 	st := storetest.Open(t)
 	storetest.AddItem(t, st, series, "series", "A Series", "")
@@ -56,8 +56,8 @@ func TestRemoveItemRecordsTheSeriesAndItsEpisodes(t *testing.T) {
 		if d.Reason == nil || *d.Reason != reason {
 			t.Errorf("%s logged with reason %v, want %q", id, d.Reason, reason)
 		}
-		if !d.DeletedAt.Equal(s.DeletedAt) {
-			t.Errorf("%s deleted at %s, the series at %s: one removal, one transaction", id, d.DeletedAt, s.DeletedAt)
+		if d.DeletedAt.After(s.DeletedAt) {
+			t.Errorf("%s deleted at %s, the series at %s: the series goes last", id, d.DeletedAt, s.DeletedAt)
 		}
 	}
 	if left := storetest.FacetRows(t, st, episode1); left != 0 {

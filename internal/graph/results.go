@@ -184,6 +184,20 @@ func (r *deleteItemResultResolver) Unlinked() []graphql.ID {
 	return out
 }
 
+func (r *deleteItemResultResolver) OnlyCopies() []string {
+	return append([]string{}, r.m.OnlyCopies...)
+}
+
+type removalPreviewResolver struct{ m RemovalPreview }
+
+func (r *removalPreviewResolver) Items() int32         { return r.m.Items }
+func (r *removalPreviewResolver) Seasons() int32       { return r.m.Seasons }
+func (r *removalPreviewResolver) Episodes() int32      { return r.m.Episodes }
+func (r *removalPreviewResolver) Files() int32         { return r.m.Files }
+func (r *removalPreviewResolver) Packages() int32      { return r.m.Packages }
+func (r *removalPreviewResolver) OnlyCopies() []string { return append([]string{}, r.m.OnlyCopies...) }
+func (r *removalPreviewResolver) Refused() *string     { return r.m.Refused }
+
 type packageResultResolver struct{ m PackageResult }
 
 func (r *packageResultResolver) Status() *string          { return r.m.Status }
