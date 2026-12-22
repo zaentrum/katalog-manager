@@ -29,6 +29,9 @@ func TestTheAnalyzersMarksReachTheRecord(t *testing.T) {
 	storetest.AddItem(t, st, series, "series", "A Series", "")
 	storetest.AddItem(t, st, episode, "episode", "One", series)
 	storetest.Exec(t, st, `UPDATE com_nalet_katalog_items SET seasonnumber = 1, episodenumber = 1 WHERE id = $1`, episode)
+	// The series' reset takes the episodes that have a file.
+	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_playbackassets (id, item_id, path, isprimary)
+		VALUES ('p1', $1, '/media/e1.mkv', true)`, episode)
 	paths := library.PathsOf(cfg)
 	for _, id := range []string{series, episode} {
 		if _, err := paths.EnsureItemRecord(ctx, st.Pool(), id); err != nil {

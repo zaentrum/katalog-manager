@@ -81,6 +81,8 @@ func TestTheSiblingsOfAnEpisodeWithARetiredOne(t *testing.T) {
 func TestAResetOfASeriesLeavesARetiredEpisode(t *testing.T) {
 	st := storetest.Open(t)
 	aSeasonWithARetiredEpisode(t, st, t.TempDir())
+	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_playbackassets (id, item_id, path, isprimary)
+		VALUES ('p3', $1, '/media/e3.mkv', true)`, sibE3)
 	h, iss := server(t, st, testConfig(t.TempDir()))
 	w := do(h, http.MethodPost, "/api/analyze/series/"+sibSeries+"/reset", "", iss.Service(t, "zaentrum-manager"))
 	var body map[string]any
@@ -103,6 +105,8 @@ func TestAResetOfASeriesLeavesARetiredEpisode(t *testing.T) {
 	st2 := storetest.Open(t)
 	storetest.AddItem(t, st2, sibSeries, "series", "A Series", "")
 	storetest.AddItem(t, st2, sibE1, "episode", "Episode", sibSeries)
+	storetest.Exec(t, st2, `INSERT INTO com_nalet_katalog_playbackassets (id, item_id, path, isprimary)
+		VALUES ('p1', $1, '/media/e1.mkv', true)`, sibE1)
 	h2, iss2 := server(t, st2, testConfig(t.TempDir()))
 	w = do(h2, http.MethodPost, "/api/analyze/series/"+sibSeries+"/reset", "", iss2.Service(t, "zaentrum-manager"))
 	body = map[string]any{}

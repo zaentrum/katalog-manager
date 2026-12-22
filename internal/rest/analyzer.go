@@ -516,7 +516,9 @@ func packageAudio(dir string) *string {
 }
 
 // resetSeries ports AnalyzerController#resetSeries: bump episode createdat, reset
-// analyzer steps to pending (attempts preserved), purge chromaprint segments.
+// analyzer steps to pending (attempts preserved; one that does not apply stays
+// so), purge chromaprint segments. An episode without a file, or whose file is
+// a disc image, is left as it is: nothing would run its steps.
 // An episode whose original was deleted after packaging, or is being
 // deleted, is left as it is (the analyzer reads the original, and its marks
 // could not be found again): the answer counts those as originalsDeleted,
@@ -529,7 +531,8 @@ func (h *Handlers) resetSeries(w http.ResponseWriter, r *http.Request) {
 	pool := h.d.Store.Pool()
 
 	epRows, err := pool.Query(ctx,
-		`SELECT id FROM com_nalet_katalog_items i WHERE id IN (`+store.EpisodesOfSQL("$1")+`) AND to_jsonb(i)->>'coveredby' IS NULL`, id)
+		`SELECT id FROM com_nalet_katalog_items i WHERE id IN (`+store.EpisodesOfSQL("$1")+`) AND to_jsonb(i)->>'coveredby' IS NULL
+		 AND NOT `+processing.DiscImageOf("i.id"), id)
 	if err != nil {
 		http.Error(w, "series reset (episode list) failed", http.StatusInternalServerError)
 		return
@@ -564,7 +567,7 @@ func (h *Handlers) resetSeries(w http.ResponseWriter, r *http.Request) {
 				last = o
 			}
 		}
-		return o.Gone()
+		return o.State != library.OriginalPresent
 	})
 
 	tag, err := pool.Exec(ctx,

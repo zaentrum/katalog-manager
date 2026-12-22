@@ -2643,7 +2643,8 @@ model).
   episode is refused (`SOURCE_COVERED`, naming the holder), and of the holder
   too while its file covers others (`SOURCE_COVERS`: no replace of a file of
   several episodes is designed yet); the analyzer's reset of a series leaves
-  a covered episode alone.
+  a covered episode alone, as it does one without a file or whose file is a
+  [disc image](#disc-images), and a step that does not apply stays so.
 - **The library's records**: the worker record of the holder names the
   episodes its file covers in its `library.source` (`covers`: the holder
   first, then the others in episode order), which the packager writes in its
