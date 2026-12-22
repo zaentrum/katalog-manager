@@ -143,7 +143,7 @@ func (c claimItem) MarshalJSON() ([]byte, error) {
 // getAnalyzeItem is the single-item detail lookup the event-driven workers use.
 // Since the pipeline is now Kafka-triggered (no batch claim), a worker consumes
 // an item event and fetches the FULL per-item detail by id here: primary path,
-// season/episode coords, parent series title, and the TMDB ids the tidb pass and
+// season/episode coords, series title, and the TMDB ids the tidb pass and
 // output naming need. Returns the same rich shape the old batch claim returned
 // (claimItem with seriesTitle), so workers get everything in one call. 404 when
 // there is no primary asset. The record names the languages an admin set for
@@ -155,15 +155,17 @@ func (h *Handlers) getAnalyzeItem(w http.ResponseWriter, r *http.Request) {
 	err := h.d.Store.Pool().QueryRow(reqCtx(r), `
 		SELECT i.id, i.type, i.title, i.year, i.durationms, p.path,
 		       i.seasonnumber, i.episodenumber,
-		       parent_item.title     AS series_title,
-		       parent_ext.externalid AS series_tmdb_id,
+		       series_item.title     AS series_title,
+		       series_ext.externalid AS series_tmdb_id,
 		       self_ext.externalid   AS movie_tmdb_id,
 		       EXISTS(SELECT 1 FROM com_nalet_katalog_itemartworkdata a WHERE a.item_id = i.id AND a.kind = 'poster')   AS has_own_poster,
 		       EXISTS(SELECT 1 FROM com_nalet_katalog_itemartworkdata a WHERE a.item_id = i.id AND a.kind = 'backdrop') AS has_own_backdrop
 		FROM com_nalet_katalog_items i
 		JOIN com_nalet_katalog_playbackassets p ON p.item_id = i.id AND p.isprimary = true
 		LEFT JOIN com_nalet_katalog_items parent_item ON parent_item.id = i.parent_id
-		LEFT JOIN com_nalet_katalog_itemexternalids parent_ext ON parent_ext.item_id = i.parent_id AND parent_ext.source = 'tmdb'
+		LEFT JOIN com_nalet_katalog_items grand_item ON grand_item.id = parent_item.parent_id
+		LEFT JOIN com_nalet_katalog_items series_item ON series_item.id = `+store.SeriesOfSQL("parent_item", "grand_item")+`
+		LEFT JOIN com_nalet_katalog_itemexternalids series_ext ON series_ext.item_id = series_item.id AND series_ext.source = 'tmdb'
 		LEFT JOIN com_nalet_katalog_itemexternalids self_ext ON self_ext.item_id = i.id AND self_ext.source = 'tmdb'
 		WHERE i.id = $1 LIMIT 1`, id).Scan(
 		&it.ID, &it.Type, &it.Title, &it.Year, &it.DurationMs, &it.Path,
