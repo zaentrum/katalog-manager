@@ -60,6 +60,76 @@ func FolderAt(folders []Folder, path string) *Folder {
 	return nil
 }
 
+// FolderHolding is the added folder the file at path is of, nil for none: where
+// it is with every link followed decides, when that is a folder of a library,
+// the default folder def or an added one, and otherwise what path reads as. A
+// file handed over by a link's name is a title of the library that holds it.
+func FolderHolding(folders []Folder, def, path string) *Folder {
+	real := resolved(path)
+	for _, f := range resolvedFolders(folders) {
+		if Within(f.Dir, real) {
+			return FolderOfID(folders, f.ID)
+		}
+	}
+	if def != "" && Within(resolved(def), real) {
+		return nil
+	}
+	return FolderAt(folders, path)
+}
+
+// FolderOfID is the added folder of the id, nil for none.
+func FolderOfID(folders []Folder, id string) *Folder {
+	for i := range folders {
+		if folders[i].ID == id {
+			return &folders[i]
+		}
+	}
+	return nil
+}
+
+// resolvedFolders are the added folders whose volume is mounted, each at its
+// directory with the links followed, one inside another first.
+func resolvedFolders(folders []Folder) []Folder {
+	out := make([]Folder, 0, len(folders))
+	for _, f := range folders {
+		if f.Dir != "" {
+			f.Dir = resolved(f.Dir)
+			out = append(out, f)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return len(out[i].Dir) > len(out[j].Dir) })
+	return out
+}
+
+// resolved is path with its links followed, as far as it is there.
+func resolved(path string) string {
+	path = filepath.Clean(path)
+	if at, err := filepath.EvalSymlinks(path); err == nil {
+		return at
+	}
+	if up := filepath.Dir(path); up != path {
+		return filepath.Join(resolved(up), filepath.Base(path))
+	}
+	return path
+}
+
+// followed is p with the links of its places followed.
+func (p Paths) followed() Paths {
+	if p.cfg == nil {
+		return p
+	}
+	at := func(path string) string {
+		if path == "" {
+			return ""
+		}
+		return resolved(path)
+	}
+	cfg := *p.cfg
+	cfg.NFSRoot, cfg.PackagesRoot = at(cfg.NFSRoot), at(cfg.PackagesRoot)
+	p.Root, p.Work, p.Arrivals, p.Extras, p.cfg = at(p.Root), at(p.Work), at(p.Arrivals), at(p.Extras), &cfg
+	return p
+}
+
 // folderOf is the folder an original at path is of: the id of an added one,
 // store.DefaultFolder, or "" where path tells none: in no library's folder, or
 // in a place of the platform's own.
@@ -94,6 +164,25 @@ func (p Paths) folderOf(added []Folder, path string) string {
 	return ""
 }
 
+// holding answers folderOf of a place by where the file is with its links
+// followed, when that is in a library's folder (FolderHolding), and otherwise by
+// what the place reads as.
+func (p Paths) holding(added []Folder) func(place string) string {
+	followed, at := p.followed(), resolvedFolders(added)
+	return func(place string) string {
+		folder := p.folderOf(added, place)
+		if folder == "" {
+			return ""
+		}
+		if real := resolved(place); real != filepath.Clean(place) {
+			if holds := followed.folderOf(at, real); holds != "" {
+				return holds
+			}
+		}
+		return folder
+	}
+}
+
 // placesOf are where the original of the source s lies or lay among the
 // folders, as far as its row says.
 func (p Paths) placesOf(s *Source) []string {
@@ -122,8 +211,9 @@ func (p Paths) KeepFolder(ctx context.Context, q Querier, sourceID string, moved
 	if err != nil {
 		return err
 	}
+	holding := p.holding(added)
 	for _, place := range places {
-		if folder := p.folderOf(added, place); folder != "" {
+		if folder := holding(place); folder != "" {
 			_, err := q.Exec(ctx, `UPDATE com_nalet_katalog_itemsources SET folder_id = $2::varchar
 				WHERE id = $1 AND (folder_id IS NULL OR $3 AND folder_id <> $2::varchar)`, sourceID, folder, moved)
 			return err
@@ -158,7 +248,7 @@ func (p Paths) KnownFolders(ctx context.Context, pool *pgxpool.Pool) (int, error
 		if err != nil {
 			return kept, err
 		}
-		made := map[string]time.Time{}
+		holding, made := p.holding(added), map[string]time.Time{}
 		for _, f := range added {
 			made[f.ID] = f.CreatedAt
 		}
@@ -180,7 +270,7 @@ func (p Paths) KnownFolders(ctx context.Context, pool *pgxpool.Pool) (int, error
 			}
 			read, after = read+1, s.ID
 			for _, place := range p.placesOf(&s) {
-				folder := p.folderOf(added, place)
+				folder := holding(place)
 				if folder == "" {
 					continue
 				}

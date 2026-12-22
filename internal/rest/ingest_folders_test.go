@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zaentrum/katalog-manager/internal/store"
 	"github.com/zaentrum/katalog-manager/internal/store/storetest"
@@ -125,6 +126,120 @@ func TestLC5AnIngestIsHeldToTheLibrariesFolders(t *testing.T) {
 	song := map[string]any{"path": f.file(t, "kids/A Song.mp3"), "type": "track", "title": "A Song"}
 	if code, answer := f.ingest(t, song); code != http.StatusOK || answer["created"] != true {
 		t.Errorf("an audio file is a track everywhere: %d %v", code, answer)
+	}
+}
+
+// A file handed over by a path through a link is of the library whose folder
+// holds it, not of the one its path reads as: a link in the default folder into a
+// library's folder, one back, and one from a library's into another's. The
+// volume may be reached by a link itself.
+func TestLC5AFileHandedOverThroughALink(t *testing.T) {
+	f, archive := newVolumes(t)
+	away := t.TempDir()
+	if err := os.Symlink(archive, away+"/archive"); err != nil {
+		t.Fatal(err)
+	}
+	f.cfg.LibraryVolumes["archive"] = away + "/archive"
+	libraryFolder(t, f.st, "f-adults", "Adults", "movies", "archive", "/adults")
+	libraryFolder(t, f.st, "f-kids", "Kids", "movies", "media", "/media/kids")
+	f.file(t, "films/B.mkv")
+	f.file(t, "kids/C.mkv")
+	for from, to := range map[string]string{f.cfg.NFSRoot + "/grown": archive + "/adults", archive + "/adults/films": f.cfg.NFSRoot + "/films",
+		archive + "/adults/kids": f.cfg.NFSRoot + "/kids", archive + "/adults/far": away} {
+		writeAt(t, to+"/x")
+		if err := os.MkdirAll(filepath.Dir(from), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(to, from); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeAt(t, archive+"/adults/A.mkv")
+	writeAt(t, away+"/D.mkv")
+	for path, want := range map[string]string{
+		f.cfg.NFSRoot + "/grown/A.mkv":             "adults",
+		away + "/archive/adults/films/B.mkv":       "movies",
+		away + "/archive/adults/kids/C.mkv":        "kids",
+		away + "/archive/adults/far/D.mkv":         "adults", // it leads into no library's folder
+		f.cfg.NFSRoot + "/grown/not-yet-there.mkv": "adults",
+	} {
+		code, answer := f.ingest(t, map[string]any{"path": path, "type": "movie", "title": "A"})
+		if code != http.StatusOK {
+			t.Fatalf("%s: %d %v", path, code, answer)
+		}
+		if n := storetest.Count(t, f.st, `SELECT count(*) FROM com_nalet_katalog_items WHERE id = $1 AND library_id = $2`,
+			answer["itemId"], want); n != 1 {
+			t.Errorf("%s is no title of %s", path, want)
+		}
+	}
+}
+
+// The folders are read again once the ingest has its locks: one added to a
+// library, or taken out of it, while it waited counts as it is then.
+func TestLC5AFolderThatChangesWhileAnIngestWaits(t *testing.T) {
+	f, archive := newVolumes(t)
+	libraryFolder(t, f.st, "f-films", "Films", "movies", "archive", "/films")
+	storetest.Exec(t, f.st, `INSERT INTO com_nalet_katalog_libraries (id, name, kind) VALUES ('kids', 'Kids', 'movies')`)
+	for _, c := range []struct {
+		path, change string
+		code         int
+		in           string
+	}{
+		{f.file(t, "kids/A.mkv"), `INSERT INTO com_nalet_katalog_libraryfolders (id, library_id, volume, path) VALUES ('f-kids', 'kids', 'media', '/media/kids')`,
+			http.StatusOK, "kids"},
+		{writeAt(t, archive+"/films/B.mkv"), `DELETE FROM com_nalet_katalog_libraryfolders WHERE id = 'f-films'`, http.StatusBadRequest, ""},
+	} {
+		tx, err := f.st.Pool().Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(t.Context(), `SELECT pg_advisory_xact_lock(hashtext('com_nalet_katalog_ingest'))`); err != nil {
+			t.Fatal(err)
+		}
+		type said struct {
+			code   int
+			answer map[string]any
+		}
+		done := make(chan said, 1)
+		go func() {
+			code, answer := f.ingest(t, map[string]any{"path": c.path, "type": "movie", "title": "A"})
+			done <- said{code, answer}
+		}()
+		for deadline := time.Now().Add(time.Minute); storetest.Count(t, f.st, `SELECT count(*) FROM pg_locks WHERE NOT granted
+			AND locktype = 'advisory' AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`) == 0; {
+			if time.Now().After(deadline) {
+				t.Fatal("the ingest never waited")
+			}
+		}
+		storetest.Exec(t, f.st, c.change)
+		_ = tx.Rollback(t.Context())
+		got := <-done
+		if got.code != c.code || storetest.Count(t, f.st, `SELECT count(*) FROM com_nalet_katalog_items WHERE library_id = $1`, c.in) !=
+			map[bool]int{true: 1, false: 0}[c.in != ""] {
+			t.Errorf("%s: %d %v, want %d and the library %q", c.path, got.code, got.answer, c.code, c.in)
+		}
+	}
+}
+
+// With the v2 layout an original handed over by a link's path keeps the folder
+// that holds it.
+func TestLC5AnIngestThroughALinkKeepsTheFolderThatHoldsTheFile(t *testing.T) {
+	f := newIngester(t, true)
+	libraryFolder(t, f.st, "f-kids", "Kids", "movies", "media", "/.work/incoming/kids")
+	f.cfg.Share = filepath.Dir(f.cfg.NFSRoot)
+	h, iss := extrasServer(t, f.st, f.cfg, f.k)
+	f.h, f.tok = h, iss.Addon(t)
+	f.file(t, "kids/A.mkv")
+	if err := os.Symlink(filepath.Join(f.cfg.ArrivalsRoot, "kids"), filepath.Join(f.cfg.ArrivalsRoot, "small")); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(f.cfg.ArrivalsRoot, "small", "A.mkv")
+	if code, answer := f.ingest(t, map[string]any{"path": path, "type": "movie", "title": "A"}); code != http.StatusOK {
+		t.Fatalf("%d %v", code, answer)
+	}
+	if n := storetest.Count(t, f.st, `SELECT count(*) FROM com_nalet_katalog_itemsources s JOIN com_nalet_katalog_items i ON i.id = s.item_id
+		WHERE s.arrivalpath = $1 AND s.folder_id = 'f-kids' AND i.library_id = 'kids'`, path); n != 1 {
+		t.Error("the original does not keep the folder that holds it, or its title is not that library's")
 	}
 }
 

@@ -236,17 +236,47 @@ func (h *Handlers) ingest(w http.ResponseWriter, r *http.Request) {
 	} else {
 		// As the scan names the file, and so that no ".." leads out of a root.
 		req.Path = filepath.Clean(req.Path)
-		if !underRoot(h.d.Cfg.NFSRoot, req.Path) && !underRoot(h.d.Cfg.PackagesRoot, req.Path) &&
-			library.FolderAt(folders, req.Path) == nil {
-			why := "path must be under the media or packages root"
-			if len(folders) > 0 {
-				why += ", or in a folder of a library"
-			}
-			writeError(w, http.StatusBadRequest, why)
+		if !h.takesFrom(folders, req.Path) {
+			ref := outOfFolders(folders)
+			writeJSON(w, ref.status, ref.body)
 			return
 		}
 	}
-	h.ingestNew(r.Context(), w, &req, in, fix, library.FolderAt(folders, req.Path))
+	h.ingestNew(r.Context(), w, &req, in, fix, set.V2())
+}
+
+// outOfFolders refuses a path that lies in no root the legacy layout takes a
+// file from, nor in an added folder of a library (400).
+func outOfFolders(folders []library.Folder) *refusal {
+	why := "path must be under the media or packages root"
+	if len(folders) > 0 {
+		why += ", or in a folder of a library"
+	}
+	return &refusal{status: http.StatusBadRequest, body: map[string]any{"error": why}}
+}
+
+// folderNow is the added folder of a library that holds the file at path, nil
+// for none (library.FolderHolding), read in the ingest's transaction: one that
+// was taken out of its library since the path was let in holds it no more, and
+// a path that lies nowhere then is refused.
+func (h *Handlers) folderNow(ctx context.Context, tx pgx.Tx, path string, v2 bool) (*library.Folder, *refusal, error) {
+	folders, err := library.AddedFolders(ctx, tx, h.d.Cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	root := h.d.Cfg.NFSRoot
+	if v2 {
+		root = h.paths().Arrivals
+	} else if !h.takesFrom(folders, path) {
+		return nil, outOfFolders(folders), nil
+	}
+	return library.FolderHolding(folders, root, path), nil, nil
+}
+
+// takesFrom reports whether path lies where the legacy layout takes a file
+// from: under the media or packages root, or in an added folder of a library.
+func (h *Handlers) takesFrom(folders []library.Folder, path string) bool {
+	return underRoot(h.d.Cfg.NFSRoot, path) || underRoot(h.d.Cfg.PackagesRoot, path) || library.FolderAt(folders, path) != nil
 }
 
 // ofItsFolder refuses a title of another type than the files of the folder are
@@ -296,10 +326,9 @@ func heldAs(itemID, why string) *refusal {
 // found or made by its identity, and the episodes a file covers, are made
 // once. A path the catalog holds by then is answered as the title held
 // (answerHeld). Once committed, the items it made enter the pipeline
-// (discovered), whether or not the caller still waits. folder is the added
-// folder of a library that holds the file, nil for none.
-func (h *Handlers) ingestNew(ctx context.Context, w http.ResponseWriter, req *ingestRequest, in identities, fix *fixity,
-	folder *library.Folder) {
+// (discovered), whether or not the caller still waits. v2 says that the
+// library has the v2 layout.
+func (h *Handlers) ingestNew(ctx context.Context, w http.ResponseWriter, req *ingestRequest, in identities, fix *fixity, v2 bool) {
 	fail := func(err error) { writeError(w, http.StatusInternalServerError, "ingest failed: "+err.Error()) }
 	tx, err := h.d.Store.Pool().Begin(ctx)
 	if err != nil {
@@ -325,7 +354,11 @@ func (h *Handlers) ingestNew(ctx context.Context, w http.ResponseWriter, req *in
 		fail(err)
 		return
 	}
-	t, ref, err := h.writeNew(ctx, tx, req, in, fix, folder)
+	folder, ref, err := h.folderNow(ctx, tx, req.Path, v2)
+	var t *taken
+	if err == nil && ref == nil {
+		t, ref, err = h.writeNew(ctx, tx, req, in, fix, folder)
+	}
 	switch {
 	case err != nil:
 		fail(err)
