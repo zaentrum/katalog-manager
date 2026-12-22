@@ -40,6 +40,13 @@ const projectorBatch = 200
 // imageHead is how much of an image's bytes tell its type and size.
 const imageHead = 64 << 10
 
+// projectorLock is the advisory lock a projection holds, the catalog's (its
+// schema's). In the schema public, which a catalog has when none is chosen, it
+// is the one the release before holds in any schema: an instance of each runs
+// beside the other while a release rolls out, and two that projected one item
+// at once could leave the older projection marked current.
+const projectorLock = `hashtext('library-projector' || CASE current_schema() WHEN 'public' THEN '' ELSE '/' || current_schema() END)`
+
 // Projector writes the projections of a catalog.
 type Projector struct {
 	pool *pgxpool.Pool
@@ -101,11 +108,11 @@ func (p *Projector) Pass(ctx context.Context) (items, people int, err error) {
 	}
 	defer conn.Release()
 	var locked bool
-	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(hashtext('library-projector'))`).Scan(&locked); err != nil || !locked {
+	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(`+projectorLock+`)`).Scan(&locked); err != nil || !locked {
 		return 0, 0, err
 	}
 	defer func() {
-		_, _ = conn.Exec(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock(hashtext('library-projector'))`)
+		_, _ = conn.Exec(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock(`+projectorLock+`)`)
 	}()
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -673,7 +680,7 @@ func (p *Projector) Refresh(ctx context.Context, ids []string) (RefreshReport, e
 	deadline := time.Now().Add(refreshWait)
 	for {
 		var locked bool
-		if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(hashtext('library-projector'))`).Scan(&locked); err != nil {
+		if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(`+projectorLock+`)`).Scan(&locked); err != nil {
 			return rep, err
 		}
 		if locked {
@@ -689,7 +696,7 @@ func (p *Projector) Refresh(ctx context.Context, ids []string) (RefreshReport, e
 		}
 	}
 	defer func() {
-		_, _ = conn.Exec(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock(hashtext('library-projector'))`)
+		_, _ = conn.Exec(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock(`+projectorLock+`)`)
 	}()
 	p.mu.Lock()
 	defer p.mu.Unlock()
