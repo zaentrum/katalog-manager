@@ -18,7 +18,7 @@
 // store.EnsureSupersededSources, store.EnsureSupersededDecisions,
 // store.EnsureSourceCaptions, store.EnsureCaptionsWaiting, which applies
 // 059 after 058, store.EnsureCaptionsSpan, which applies 060 after 058, and
-// store.EnsureLibraries, which applies 061, then 062).
+// store.EnsureLibraries, which applies 061, then 062, then 063).
 // It applies 035, which drops what is left of a retired integration, at every
 // start when any of that is there (store.DropRetiredJobTables), and 049, the
 // catalog search, in the background after startup, one statement at a time:
@@ -241,3 +241,9 @@ var Libraries string
 //
 //go:embed 062_first_libraries.sql
 var FirstLibraries string
+
+// LibraryMoves is 063_library_moves.sql: what moves a title between libraries,
+// and what the catalog refuses of it.
+//
+//go:embed 063_library_moves.sql
+var LibraryMoves string

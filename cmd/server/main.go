@@ -227,10 +227,11 @@ func run() error {
 	if err := st.EnsureCaptionsSpan(bgCtx); err != nil {
 		log.Printf("catalog: migration db/migrations/060_captions_read_span.sql is missing and could not be applied: %v; the captions backfill hands out nothing until it is", err)
 	}
-	// The catalog's libraries (migration 061), and the first ones of a catalog
-	// that holds titles, with every title in the one of its kind (062).
+	// The catalog's libraries (migration 061), the first ones of a catalog
+	// that holds titles, with every title in the one of its kind (062), and
+	// the rules of a title moved between them (063).
 	if err := st.EnsureLibraries(bgCtx); err != nil {
-		log.Printf("catalog: migrations db/migrations/061_libraries.sql and 062_first_libraries.sql are not both in place and could not be applied: %v; titles have no library until they are", err)
+		log.Printf("catalog: migrations db/migrations/061_libraries.sql, 062_first_libraries.sql and 063_library_moves.sql are not all in place and could not be applied: %v; without 061 and 062 titles have no library, and without 063 no library can be changed", err)
 	}
 	// An item the scanner made before it wrote its own name into the row has
 	// it in its record alone: the row follows the record (bounded, in the

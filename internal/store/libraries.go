@@ -105,18 +105,38 @@ func (s *Store) LibrariesReady(ctx context.Context) (bool, error) {
 	return titlesPlaced(ctx, s.pool)
 }
 
+// libraryMovesReady reports whether migration 063 is in place: its triggers,
+// and its function that places a title, which 061 applied again replaces with
+// its own.
+func libraryMovesReady(ctx context.Context, q querier) (bool, error) {
+	var ok bool
+	err := q.QueryRow(ctx, `SELECT
+		EXISTS (SELECT 1 FROM pg_proc WHERE oid = to_regproc('com_nalet_katalog_item_placed')
+		        AND prosrc LIKE '%migration 063%')
+		AND EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = to_regclass('com_nalet_katalog_items')
+		            AND tgname = 'item_carried')
+		AND EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = to_regclass('com_nalet_katalog_libraryfolders')
+		            AND tgname = 'one_default_folder')`).Scan(&ok)
+	return ok, err
+}
+
 // EnsureLibraries applies db/migrations/061_libraries.sql when any of its
 // objects is missing, then 062_first_libraries.sql when a title has no
 // library: the first libraries of a catalog from before them, with every
-// title in the one of its kind. Each is one transaction under the
+// title in the one of its kind. Then 063_library_moves.sql, the rules a title
+// moved between libraries is held to. Each is one transaction under the
 // migrations' lock (applyLocked): of instances that start at once one applies
 // it, and one cut short leaves the catalog as it was, for the next start.
-// Without them no title has a library.
+// Without 061 and 062 no title has a library; without 063 no operation changes
+// a library.
 func (s *Store) EnsureLibraries(ctx context.Context) error {
 	if err := s.applyLocked(ctx, librariesReady, migrations.Libraries); err != nil {
 		return err
 	}
-	return s.applyLocked(ctx, titlesPlaced, migrations.FirstLibraries)
+	if err := s.applyLocked(ctx, titlesPlaced, migrations.FirstLibraries); err != nil {
+		return err
+	}
+	return s.applyLocked(ctx, libraryMovesReady, migrations.LibraryMoves)
 }
 
 // FirstLibrary is the id of the first library of the kind, the one that has
