@@ -186,9 +186,8 @@ func TestTheTitlesCSVKeepsItsCells(t *testing.T) {
 	}
 }
 
-// A response that takes no more ends the CSV and its reading, and is cut off:
-// while titles are still to be read, and at the last bytes of one that is
-// read.
+// A response that takes no more has its CSV cut off: while titles are still to
+// be written, and at the last bytes of one that is written.
 func TestTheTitlesCSVThatCannotBeWritten(t *testing.T) {
 	st := storetest.Open(t)
 	storetest.Exec(t, st, `CREATE VIEW katalogservice_itemoverallstatus AS SELECT id AS item_id,
@@ -218,13 +217,13 @@ func TestTheTitlesCSVThatCannotBeWritten(t *testing.T) {
 	if cut := write(10_000); cut != http.ErrAbortHandler {
 		t.Errorf("a failure midway: panic %v", cut)
 	}
-	// Some rows were written, and far from all were read.
+	// Some rows were written before it failed, and far from all.
 	m := regexp.MustCompile(`was cut off after (\d+) rows: ` + errFull.Error()).FindStringSubmatch(said.String())
 	if m == nil {
 		t.Fatalf("what was said: %q", said.String())
 	}
 	if rows, _ := strconv.Atoi(m[1]); rows == 0 || rows > 1000 {
-		t.Errorf("the reading went on for %d rows", rows)
+		t.Errorf("%d rows were written of 5001, cut off midway", rows)
 	}
 }
 
