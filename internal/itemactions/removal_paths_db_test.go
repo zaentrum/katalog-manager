@@ -183,14 +183,14 @@ func TestAFileReachedThroughALinkedFolderIsShared(t *testing.T) {
 			t.Error("the file of an episode that is kept is gone")
 		}
 
-		// One of which it cannot be told where it leads may lead to any file: each stays.
+		// One of which it cannot be told where it leads may lead to any file: nothing goes.
 		r = newRemoving(t, layout)
 		file = r.original[rmDirect]
 		link(t, filepath.Join(r.root(), "loop"), filepath.Join(r.root(), "loop"))
 		r.share(t, rmElsewhere, filepath.Join(r.root(), "loop", filepath.Base(file)))
-		if res, err := r.svc.RemoveItem(context.Background(), series, true, true, ""); err != nil || res.FilesRemoved != 0 || !there(file) {
-			t.Errorf("RemoveItem, a path that cannot be read: %+v, %v; the file is there: %v", res, err, there(file))
-		}
+		_, err = r.svc.RemoveItem(context.Background(), series, true, true, "")
+		refusal(t, err, codeFolderNotThere, "nothing was removed", file, "cannot be told")
+		r.untouched(t, "a path that cannot be read", rmAll()...)
 
 		r = linked(t, rmSeasonal)
 		file = r.original[rmDirect]

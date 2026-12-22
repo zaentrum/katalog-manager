@@ -629,6 +629,8 @@ type retirement struct {
 	// noRecord says a superseded original is held for want of a record, and
 	// unknown one whose records can't tell what its master carries of it.
 	noRecord, unknown bool
+	// look is what it saw of the catalog's files (lookFor)
+	look *Look
 }
 
 // back is the state the source of rt is in again when its retirement is
@@ -713,7 +715,7 @@ func (r *Retirer) retireOf(ctx context.Context, p Paths, set Settings, now time.
 		return false, err
 	}
 	if err := r.deleteFiles(ctx, p, set, rt); err != nil {
-		return false, r.fail(ctx, rt, err.Error())
+		return false, r.notGone(ctx, rt, err)
 	}
 	if err := r.deleted(ctx, now, rt); err != nil {
 		return false, r.fail(ctx, rt, fmt.Sprintf("the catalog could not note the deleted original: %v", err))
@@ -1588,6 +1590,22 @@ func (r *Retirer) originalRootOf(p Paths, rt *retirement, path string) (string, 
 	return r.rootOf(p, path)
 }
 
+// youngLook is how long a retirement goes on with what it saw of the catalog's
+// files: it may verify a version for hours between its two questions.
+const youngLook = time.Minute
+
+// lookFor is the look at the catalog's files the retirement rt has, another one
+// once it is old.
+func (r *Retirer) lookFor(ctx context.Context, rt *retirement) (*Look, error) {
+	if rt.look == nil || time.Since(rt.look.begun) > youngLook {
+		var err error
+		if rt.look, err = r.lookOf(ctx); err != nil {
+			return nil, err
+		}
+	}
+	return rt.look, nil
+}
+
 // lookOf is a look at the catalog's files (LookOf).
 func (r *Retirer) lookOf(ctx context.Context) (*Look, error) {
 	l, err := LookOf(ctx, r.pool, r.cfg)
@@ -1618,7 +1636,7 @@ func (rt *retirement) besides(path string) func(Holder) bool {
 // heldElsewhere says what of the catalog but its own rows has the original of
 // rt, at path, or what of it cannot be told, "" when nothing does.
 func (r *Retirer) heldElsewhere(ctx context.Context, rt *retirement, path string) (string, error) {
-	look, err := r.lookOf(ctx)
+	look, err := r.lookFor(ctx, rt)
 	if err != nil {
 		return "", err
 	}
@@ -1634,10 +1652,10 @@ func (r *Retirer) heldElsewhere(ctx context.Context, rt *retirement, path string
 // the catalog but the rows own tells reaches it, as look sees it: why says what,
 // or what cannot be told. The file at stays, which has its content after, has to
 // be there right before it goes.
-func (r *Retirer) takeAway(ctx context.Context, look *Look, path, stays string, own func(Holder) bool, remove func() error) (string, error) {
+func (r *Retirer) takeAway(ctx context.Context, look *Look, path, stays string, own func(Holder) bool, remove func() error) (Hold, error) {
 	g, err := GoingAt(path, own)
 	if err != nil {
-		return "", err
+		return Hold{}, err
 	}
 	g.Still = func() error {
 		if !statOK(stays) {
@@ -1647,16 +1665,41 @@ func (r *Retirer) takeAway(ctx context.Context, look *Look, path, stays string, 
 	}
 	hold, err := look.Delete(ctx, r.pool, g, remove)
 	if errors.Is(err, os.ErrNotExist) {
-		return "", nil // gone meanwhile
+		return Hold{}, nil // gone meanwhile
 	}
-	return hold.Why, err
+	return hold, err
+}
+
+// kept is an original that stays where it is once its event says that it goes:
+// something of the catalog holds it, or what it goes for is not there.
+type kept struct{ msg string }
+
+func (e *kept) Error() string { return e.msg }
+
+// notGone fails the retirement rt, whose files could not go for err. Of an
+// original that stays (kept) the record does not say that it was deleted: the
+// event is taken back first, by its checksums, so that a stop here leaves one
+// begun and not recorded, and the source is what it was before.
+func (r *Retirer) notGone(ctx context.Context, rt *retirement, err error) error {
+	var stays *kept
+	if errors.As(err, &stays) && ctx.Err() == nil {
+		recorded, _, found := r.eventOf(rt)
+		if found == nil && recorded != "" {
+			found = os.Remove(filepath.Join(recorded, SumsFile))
+		}
+		if found != nil {
+			return r.fail(ctx, rt, fmt.Sprintf("%v; and its event could not be taken back: %v", err, found))
+		}
+	}
+	return r.fail(ctx, rt, err.Error())
 }
 
 // deleteFiles moves the original of rt and its sidecars into its trash, or
 // unlinks them with a trash grace of 0, and prunes the folders it emptied
 // up to their root. A file not where it was is in the trash already, or was
 // unlinked. One something else of the catalog reaches stays (Look): the
-// original's retirement fails for it, a sidecar's does not.
+// original's retirement fails for it (kept), a sidecar's does not. The original
+// is the first to go: where it stays, all of it does.
 func (r *Retirer) deleteFiles(ctx context.Context, p Paths, set Settings, rt *retirement) error {
 	s := rt.src
 	original := deref(s.ArrivalPath)
@@ -1676,7 +1719,6 @@ func (r *Retirer) deleteFiles(ctx context.Context, p Paths, set Settings, rt *re
 		}
 	}
 	pruned := map[string]string{}
-	var look *Look
 	for _, f := range files {
 		root, err := r.originalRootOf(p, rt, f)
 		if err != nil {
@@ -1712,10 +1754,9 @@ func (r *Retirer) deleteFiles(ctx context.Context, p Paths, set Settings, rt *re
 		if f == original {
 			own = rt.owns(f)
 		}
-		if look == nil { // one for all of them, not the one before the version was verified
-			if look, err = r.lookOf(ctx); err != nil {
-				return err
-			}
+		look, err := r.lookFor(ctx, rt)
+		if err != nil {
+			return err
 		}
 		stays := copies[f]
 		if stays == "" { // the package of the title's version that plays
@@ -1724,11 +1765,15 @@ func (r *Retirer) deleteFiles(ctx context.Context, p Paths, set Settings, rt *re
 				return err
 			}
 			if ver == nil || deref(ver.Dir) == "" {
-				return fmt.Errorf("%s stays: the title has no complete version", f)
+				if why := f + " stays: the title has no complete version"; f == original {
+					return &kept{why}
+				} else {
+					return errors.New(why)
+				}
 			}
 			stays = filepath.Join(*ver.Dir, PackageFile)
 		}
-		why, err := r.takeAway(ctx, look, f, stays, own, func() error {
+		hold, err := r.takeAway(ctx, look, f, stays, own, func() error {
 			moved = true
 			if set.TrashGrace == 0 {
 				if err := os.Remove(f); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -1756,10 +1801,12 @@ func (r *Retirer) deleteFiles(ctx context.Context, p Paths, set Settings, rt *re
 		switch {
 		case err != nil:
 			return err
-		case why != "" && f == original:
-			return fmt.Errorf("the original %s stays: %s", f, why)
-		case why != "":
-			r.say("beside:"+f, fmt.Sprintf("%s, beside the original %s of item %s, stays: %s", f, s.ID, s.ItemID, why))
+		case hold.Unread != nil && f == original:
+			return fmt.Errorf("the original %s stays: %s", f, hold.Why) // asked again by the next pass
+		case hold.Why != "" && f == original:
+			return &kept{fmt.Sprintf("the original %s stays: %s", f, hold.Why)}
+		case hold.Why != "":
+			r.say("beside:"+f, fmt.Sprintf("%s, beside the original %s of item %s, stays: %s", f, s.ID, s.ItemID, hold.Why))
 		}
 		if !moved {
 			continue
@@ -1861,8 +1908,8 @@ func nonNil(s []string) []string {
 // fail says why the original of rt was not deleted, in its row and in the
 // item's retire step, which fails. A claimed source whose event is not
 // recorded is present again, its original kept (an event folder begun is
-// deleted); one whose event is recorded stays retiring, and the next pass
-// goes on with it. A superseded original's is superseded again, or retiring
+// deleted); one whose event is recorded, and not taken back (notGone), stays
+// retiring, and the next pass goes on with it. A superseded original's is superseded again, or retiring
 // still, its row alone saying why: its title's retire step is left alone. Once ctx ended (a shutdown) it says nothing, and answers
 // ctx's error: what failed may be the ending itself, and the source stays as
 // a stop leaves it, for the next pass to go on with.

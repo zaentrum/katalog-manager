@@ -1,6 +1,7 @@
 package library
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -143,6 +144,7 @@ func (w way) leadsBy(n name) (bool, error) {
 // wayOf follows path. leftEmpty tells a folder a removal emptied, which is there
 // though nothing lies in it.
 func wayOf(path string, leftEmpty func(os.FileInfo) bool) (w way) {
+	path = withoutEnd(path)
 	from := ""
 	for range linksAtMost {
 		slash := strings.LastIndexByte(path, filepath.Separator)
@@ -195,6 +197,14 @@ func wayOf(path string, leftEmpty func(os.FileInfo) bool) (w way) {
 	return w
 }
 
+// withoutEnd is path without a slash at its end, which names the same file.
+func withoutEnd(path string) string {
+	if short := strings.TrimRight(path, "/"); short != "" {
+		return short
+	}
+	return path
+}
+
 // Mount is a folder the catalog's files lie in, a root the service is
 // configured with or a folder added to a library: it may be a disk's. Was is
 // the folder as it was found first, and Emptied the one an earlier removal left
@@ -242,8 +252,18 @@ func (h Holder) String() string {
 	return "a file of item " + h.Item
 }
 
+// key tells a row from every other of the catalog's files.
+func (h Holder) key() string { return h.Kind + "/" + h.ID }
+
+// byKind puts a title's file before an extra's, an original and a subtitle.
+func byKind(a, b Holder) int {
+	return cmp.Or(strings.Compare(a.Kind, b.Kind), strings.Compare(a.Item, b.Item), strings.Compare(a.Path, b.Path),
+		strings.Compare(a.ID, b.ID))
+}
+
 // holderTables are the tables the holders are read from, which a deletion locks
-// (lock). A catalog may lack those of later migrations.
+// (lock). A catalog may lack those of later migrations, not the one of the
+// titles' files.
 var holderTables = []struct{ name, kind, sql string }{
 	{store.SourcesTable, HolderOriginal, `SELECT arrivalpath AS path, item_id, id, 'original' AS kind, false AS packaged
 		FROM ` + store.SourcesTable + ` WHERE arrivalpath IS NOT NULL AND state <> 'removed'`},
@@ -263,7 +283,10 @@ type outOfReach struct {
 }
 
 // Look is what a deletion saw of the catalog's files: each path followed once,
-// whatever is deleted after.
+// whatever is deleted after. An action looks once for all its files: what it
+// saw is kept by path and by file, and asked again it reads the rows written
+// since alone, which it knows by the transaction that wrote them. A row that
+// would keep a file is read again first, as it may be gone.
 type Look struct {
 	cfg    config.Config
 	p      Paths
@@ -275,11 +298,19 @@ type Look struct {
 	// since, nothing says that its disk is there.
 	known []string
 
-	tables []string // of holderTables, those the catalog has
-	sql    string
-	ways   map[string]way
-	seen   bool // every file was looked at once
-	away   func(ctx context.Context, q Querier) (outOfReach, error)
+	tables []string          // of holderTables, those the catalog has
+	reads  map[string]string // the rows of each kind of holder it has
+	// since is the oldest transaction that may have written rows not read yet, ""
+	// before the first look.
+	since string
+	rows  map[string]Holder   // by their key
+	at    map[string][]string // the keys of the rows of a path
+	ways  map[string]way      // by path
+	files map[uint64][]string // the paths that come by a file of this number
+	open  map[string]bool     // the paths that lead to nothing, or cannot be followed
+	ahead map[string]bool     // the paths to be followed
+	begun time.Time           // when it looked first
+	away  func(ctx context.Context, q Querier) (outOfReach, error)
 
 	// Wait is how long a deletion waits for who writes the catalog's files, and
 	// Tries how often it does so, letting them write between.
@@ -296,7 +327,9 @@ type Look struct {
 // mount is now has to be there still later; one that is away once stays away
 // for the look, as what was looked at in it was not there.
 func NewLook(cfg config.Config, mounts []*Mount) *Look {
-	l := &Look{cfg: cfg, p: PathsOf(cfg), lost: map[string]bool{}, ways: map[string]way{}, Wait: lookWait, Tries: 1}
+	l := &Look{cfg: cfg, p: PathsOf(cfg), lost: map[string]bool{}, rows: map[string]Holder{}, at: map[string][]string{},
+		ways: map[string]way{}, files: map[uint64][]string{}, open: map[string]bool{}, ahead: map[string]bool{},
+		Wait: lookWait, Tries: 1}
 	named := func(dirs ...string) []string {
 		return slices.DeleteFunc(dirs, func(dir string) bool { return dir == "" })
 	}
@@ -329,177 +362,6 @@ func (l *Look) outOfReach(ctx context.Context, q Querier) (away outOfReach, err 
 
 func (l *Look) leftEmpty(fi os.FileInfo) bool {
 	return slices.ContainsFunc(l.mounts, func(m *Mount) bool { return m.leftEmpty(fi) })
-}
-
-// Holders are the files the catalog has now, as q reads it.
-func (l *Look) Holders(ctx context.Context, q Querier) ([]Holder, error) {
-	if l.sql == "" {
-		var each []string
-		l.tables = nil
-		for _, t := range holderTables {
-			var there bool
-			if err := q.QueryRow(ctx, `SELECT to_regclass($1::text) IS NOT NULL`, t.name).Scan(&there); err != nil {
-				return nil, err
-			}
-			if there {
-				l.tables, each = append(l.tables, t.name), append(each, t.sql)
-			}
-		}
-		// a title's file is named before an original, and an extra's last
-		l.sql = `SELECT * FROM (` + strings.Join(each, " UNION ALL ") + `) h (path, item_id, id, kind, packaged) ORDER BY kind, item_id, path, id`
-	}
-	rows, err := q.Query(ctx, l.sql)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (h Holder, err error) {
-		err = row.Scan(&h.Path, &h.Item, &h.ID, &h.Kind, &h.packaged)
-		h.ours = l.ours(h.Path)
-		return h, err
-	})
-}
-
-// Going is a file that is to go.
-type Going struct {
-	// Path is where the catalog says it is, and Real where that is with the
-	// links of its folders followed, which is what is deleted.
-	Path, Real string
-	// Own tells the rows that keep nothing: those whose file it is, which go or
-	// change with it. nil for none.
-	Own func(Holder) bool
-	// Still is asked right before the file goes whether what it goes for is
-	// there still, the title's new file or its package: its error keeps the
-	// file. nil for none.
-	Still func() error
-}
-
-// Hold is why a file stays, "" when nothing keeps it: By is the row whose file
-// it is, nil when it cannot be told, and Unread the catalog's error when that
-// could not be asked.
-type Hold struct {
-	Why    string
-	By     *Holder
-	Unread error
-}
-
-func unread(err error) Hold {
-	return Hold{Why: "whether the catalog holds it still could not be read: " + err.Error(), Unread: err}
-}
-
-// ours reports whether the platform's own processes wrote the file at path: in
-// the record or the package store.
-func (l *Look) ours(path string) bool {
-	return l.p.InRecord(path) || l.cfg.PackagesRoot != "" && Within(l.cfg.PackagesRoot, path)
-}
-
-// counts reports whether h may hold g: not a row of its own, nor a manifest or,
-// unless g is one too, a subtitle the packager wrote, which leads to no other
-// file.
-func (l *Look) counts(h Holder, g Going) bool {
-	switch {
-	case g.Own != nil && g.Own(h):
-		return false
-	case h.Path == g.Path:
-		return true
-	case h.packaged:
-		return false
-	}
-	return h.Kind != HolderSubtitle || !h.ours || l.ours(g.Path)
-}
-
-// Ask says of each of files what of the catalog, as q reads it, holds it now,
-// or what of it cannot be told; nothing of one that is not there. A deletion
-// that follows looks at what the catalog got since alone.
-func (l *Look) Ask(ctx context.Context, q Querier, files ...Going) []Hold {
-	out := make([]Hold, len(files))
-	holders, err := l.Holders(ctx, q)
-	for i, g := range files {
-		if err != nil {
-			out[i] = unread(err)
-			continue
-		}
-		fi, err := os.Lstat(g.Real)
-		if NotThere(err) {
-			continue
-		}
-		var key fileKey
-		if err == nil {
-			key, err = keyOf(g.Real, fi)
-		}
-		if err != nil {
-			out[i] = Hold{Why: err.Error()}
-			continue
-		}
-		out[i] = l.ask(ctx, q, g, name{g.Real, key}, holders)
-		l.seen = l.seen || out[i].Why == ""
-	}
-	return out
-}
-
-func (l *Look) ask(ctx context.Context, q Querier, g Going, n name, holders []Holder) Hold {
-	holders = slices.DeleteFunc(slices.Clone(holders), func(h Holder) bool { return !l.counts(h, g) })
-	for _, h := range holders {
-		if h.Path != g.Path {
-			continue
-		}
-		why := "it is " + h.String()
-		if h.Kind == HolderAsset {
-			why += " still"
-		}
-		return Hold{Why: why, By: &h}
-	}
-	var paths []string
-	for _, h := range holders {
-		if _, ok := l.ways[h.Path]; !ok {
-			l.ways[h.Path] = way{}
-			paths = append(paths, h.Path)
-		}
-	}
-	if l.Looking != nil {
-		l.Looking("to look")
-	}
-	l.follow(paths)
-	if l.Looking != nil {
-		l.Looking("looked")
-	}
-	// What is away is asked after the files, so that a disk that went away
-	// while they were looked at is away; those not found are looked at once more
-	// after it, so that one that was back by then is seen.
-	away, err := l.away(ctx, q)
-	if err != nil {
-		for _, path := range paths {
-			delete(l.ways, path)
-		}
-		return Hold{Why: err.Error(), Unread: err}
-	}
-	l.follow(slices.DeleteFunc(paths, func(path string) bool { return l.ways[path].gone == "" || l.ways[path].err != nil }))
-	var unsure Hold
-	for _, h := range holders {
-		w := l.ways[h.Path]
-		held, err := w.leadsBy(n)
-		if held {
-			why := "it is " + h.String()
-			if h.Kind == HolderAsset {
-				why += " too"
-			}
-			return Hold{Why: why + ", by " + h.Path, By: &h}
-		}
-		if w.gone != "" {
-			if err == nil && !slices.ContainsFunc(l.known, func(dir string) bool { return Within(dir, h.Path) }) {
-				err = errors.New("it is not there, and it lies in no folder the catalog looks in: its disk may not be mounted")
-			}
-			if by := away.of(h.Path, w.gone); by != nil {
-				err = by
-			}
-		}
-		if err != nil && unsure.Why == "" {
-			unsure.Why = fmt.Sprintf("whether it is the file of item %s at %s cannot be told: %v", h.Item, h.Path, err)
-		}
-	}
-	if !l.lies(g.Path, away.folders) {
-		return Hold{Why: "its folder was taken out of its library meanwhile"}
-	}
-	return unsure
 }
 
 // lies reports whether path lies where the catalog keeps files: under a root of
@@ -558,7 +420,23 @@ func (l *Look) follow(paths []string) {
 	close(next)
 	all.Wait()
 	for i, path := range paths {
-		l.ways[path] = ways[i]
+		l.keep(path, ways[i])
+	}
+}
+
+// keep keeps the way of path, by the files it comes by.
+func (l *Look) keep(path string, w way) {
+	for _, n := range l.ways[path].names {
+		l.files[n.key.ino] = slices.DeleteFunc(l.files[n.key.ino], func(p string) bool { return p == path })
+	}
+	l.ways[path] = w
+	for _, n := range w.names {
+		if at := l.files[n.key.ino]; !slices.Contains(at, path) {
+			l.files[n.key.ino] = append(at, path)
+		}
+	}
+	if delete(l.open, path); w.gone != "" || w.err != nil {
+		l.open[path] = true
 	}
 }
 
@@ -582,15 +460,13 @@ func (l *Look) Delete(ctx context.Context, q Beginner, g Going, remove func() er
 		return Hold{Why: "it leads to a folder"}, nil // whose files are reached by it
 	}
 	n := name{g.Real, key}
-	if !l.seen {
-		holders, err := l.Holders(ctx, q)
-		if err != nil {
+	if l.since == "" {
+		if err := l.read(ctx, q); err != nil {
 			return unread(err), nil
 		}
-		if h := l.ask(ctx, q, g, n, holders); h.Why != "" {
+		if h := l.ask(ctx, q, g, n); h.Why != "" {
 			return h, nil
 		}
-		l.seen = true
 	}
 	for try := 1; ; try++ {
 		h, err := l.deleteNow(ctx, q, g, n, fi, remove)
@@ -617,11 +493,10 @@ func (l *Look) deleteNow(ctx context.Context, q Beginner, g Going, n name, fi os
 	if err := l.lock(ctx, tx); err != nil {
 		return unread(err), nil
 	}
-	now, err := l.Holders(ctx, tx)
-	if err != nil {
+	if err := l.read(ctx, tx); err != nil {
 		return unread(err), nil
 	}
-	if h := l.ask(ctx, tx, g, n, now); h.Why != "" {
+	if h := l.ask(ctx, tx, g, n); h.Why != "" {
 		return h, nil
 	}
 	switch is, err := os.Lstat(g.Real); {

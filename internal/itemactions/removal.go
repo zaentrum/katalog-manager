@@ -73,6 +73,11 @@ type removal struct {
 	// as something of the catalog reaches them, asked for once more at its end.
 	look  *library.Look
 	again []spot
+	// stay are the files it kept, each while it is there, whose folder stays
+	// with them, and later the package folders it kept for an item that goes
+	// after theirs, asked for once more at its end.
+	stay  []spot
+	later []laterPackage
 	// added are the libraries' added folders, which it never prunes, and
 	// folders those the catalog's files lie in.
 	added      []string
@@ -186,6 +191,13 @@ func (r *removal) away(f *footprint) string {
 	return f.unmounted
 }
 
+// laterPackage is a package folder dir of the item of f, and why it was kept.
+type laterPackage struct {
+	f   *footprint
+	dir spot
+	why string
+}
+
 // note says why what lies at path was kept.
 type note struct{ path, text string }
 
@@ -203,8 +215,10 @@ type note struct{ path, text string }
 //     files in it that would be deleted (FOLDER_NOT_THERE): its disk is not
 //     mounted, it seems, and they are not gone; not so one that a removal
 //     left empty since the service started. A held original (holdOriginal)
-//     refuses nothing: the hold stops the catalog's own deletions alone. The
-//     log then names the item, what was asked and how much goes.
+//     refuses nothing: the hold stops the catalog's own deletions alone. So
+//     does a file of another title of which it cannot be told where it is or
+//     leads (FOLDER_NOT_THERE too): it may be the one that would be deleted.
+//     The log then names the item, what was asked and how much goes.
 //  2. The items go one at a time (take), the episodes first, then the seasons,
 //     then the series, each in a transaction of its own that holds the item's
 //     lock (library.LockItem) and its row, and asks again what can refuse: its
@@ -212,7 +226,8 @@ type note struct{ path, text string }
 //     caller, then its files go (removeFiles), then the row is committed. A
 //     catalog that cannot delete the row deletes no file. A worker's report
 //     of the item meanwhile waits for the row, and is refused once it is gone
-//     (processing.ErrNoItem). One the catalog gives up as a deadlock before a
+//     (processing.ErrNoItem). With deleteFiles an item waits for that of
+//     another removal that goes. One the catalog gives up as a deadlock before a
 //     file of it went is taken again, three times in all: the first item given
 //     up so refuses the removal (store.ErrBusy), nothing changed. Whatever ends
 //     a removal on its way, what is left is a smaller series, whole, and
@@ -302,6 +317,9 @@ func (s *Service) remove(ctx context.Context, id string, deleteFiles, deletePack
 		release()
 		return graph.RemoveResult{}, r.stopped(ctx, it, begun, err)
 	}
+	// Its connection is let go first: as many removals as the pool has
+	// connections would each wait for another's else.
+	release()
 	r.settle(ctx)
 	r.res.Deleted = r.res.ItemsRemoved > 0
 	if len(r.res.Unlinked) > 0 {
@@ -536,15 +554,17 @@ func (r *removal) check(ctx context.Context) (graph.RemovalPreview, *graph.Extra
 	}
 	for from := 0; from < len(r.items); from += checkedAtOnce {
 		some := r.items[from:min(from+checkedAtOnce, len(r.items))]
-		plans, media, kept := plan, len(found.media), len(found.kept)
+		plans, media, packages, kept := plan, len(found.media), len(found.packages), len(found.kept)
 		if err := store.Again(func() error {
-			plan, found.media, found.kept = plans, found.media[:media], found.kept[:kept]
+			plan, found.media, found.packages, found.kept = plans, found.media[:media], found.packages[:packages], found.kept[:kept]
 			return r.checkSome(ctx, some, &found, &plan)
 		}); err != nil {
 			return plan, nil, err
 		}
 	}
 	files := map[string]bool{}
+	var untold []string
+	var held []spot
 	if len(found.media) > 0 {
 		going := make([]library.Going, len(found.media))
 		for i, f := range found.media {
@@ -555,13 +575,24 @@ func (r *removal) check(ctx context.Context) (graph.RemovalPreview, *graph.Extra
 			case hold.Unread != nil:
 				return plan, nil, hold.Unread
 			case hold.Why != "":
+				held = append(held, found.media[i])
 				found.kept = append(found.kept, heldNote(found.media[i], hold))
+				if hold.Untold != nil {
+					untold = append(untold, fmt.Sprintf("%s: %s", found.media[i].path, hold.Why))
+				}
 			default:
 				files[found.media[i].real] = true
 			}
 		}
 	}
 	plan.Files = int32(len(files))
+	for _, dir := range found.packages {
+		if why := staysWith(dir, held); why != "" {
+			found.kept = append(found.kept, note{dir.path, "package: " + why})
+			continue
+		}
+		plan.Packages++
+	}
 	for i, n := range found.kept {
 		if i == namedAtMost {
 			plan.Kept = append(plan.Kept, fmt.Sprintf("and %d more", len(found.kept)-i))
@@ -591,6 +622,10 @@ func (r *removal) check(ctx context.Context) (graph.RemovalPreview, *graph.Extra
 			"not mounted, it seems, and the catalog has files in it that would be deleted: %s; if its files are gone for good, remove "+
 			"without deleteFiles, or without deletePackages for a folder of packages: the rows go, and no file is looked for there",
 			atMost(away, "; ")), nil
+	case len(untold) > 0:
+		return plan, graph.Refused(http.StatusConflict, codeFolderNotThere, "nothing was removed: a file that would be deleted may be "+
+			"another title's too: %s; put that right, or remove without deleteFiles: the rows go, and the files stay",
+			atMost(untold, "; ")), nil
 	}
 	return plan, nil, nil
 }
@@ -618,12 +653,12 @@ func (r *removal) uncovered(ctx context.Context) ([]string, error) {
 }
 
 // findings are what a check finds of its items: why one is in work, the files
-// that are there, the folder with files of one that is not (away), and what
-// stays on disk though it was asked to go.
+// and the package folders that are there, the folder with files of one that is
+// not (away), and what stays on disk though it was asked to go.
 type findings struct {
-	why, away map[string]string
-	media     []spot
-	kept      []note
+	why, away       map[string]string
+	media, packages []spot
+	kept            []note
 }
 
 // checkSome is check of the items some, in one transaction.
@@ -675,7 +710,7 @@ func (r *removal) checkSome(ctx context.Context, some []removedItem, found *find
 		}
 		for _, dir := range f.packages {
 			if dir.there() || slices.ContainsFunc(f.asides, func(a leftAside) bool { return a.at.real == dir.real }) {
-				plan.Packages++
+				found.packages = append(found.packages, dir)
 			}
 		}
 		if f.onlyCopy != "" {
@@ -758,14 +793,18 @@ func (e *heldUp) Error() string { return e.why }
 // take is takeOnce, and once more while the catalog gives it up as a deadlock
 // with nothing of the item changed, three times in all (store.Again).
 func (r *removal) take(ctx context.Context, it removedItem) (begun bool, err error) {
-	notes, only, again := len(r.notes), len(r.res.OnlyCopies), len(r.again)
+	notes, only, stay, later, again := len(r.notes), len(r.res.OnlyCopies), len(r.stay), len(r.later), slices.Clone(r.again)
+	back := func() {
+		r.stay, r.later, r.again = r.stay[:stay], r.later[:later], slices.Clone(again)
+	}
 	defer func() {
 		if err != nil {
-			r.again = r.again[:again] // its row stands, and its file with it
+			back() // its row stands, and its file with it
 		}
 	}()
 	gaveUp := store.Again(func() error {
-		r.notes, r.res.OnlyCopies, r.again = r.notes[:notes], r.res.OnlyCopies[:only], r.again[:again]
+		back()
+		r.notes, r.res.OnlyCopies = r.notes[:notes], r.res.OnlyCopies[:only]
 		if begun, err = r.takeOnce(ctx, it); begun {
 			return nil
 		}
@@ -789,6 +828,14 @@ func (r *removal) takeOnce(ctx context.Context, it removedItem) (begun bool, err
 		return false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if r.deleteFiles {
+		// One item at a time, whichever removal's: each deletes its rows and then
+		// locks the tables of the catalog's files, for which two at once would wait
+		// for each other's rows. It comes before the item's lock.
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('katalog-removed-files/' || current_schema()))`); err != nil {
+			return false, err
+		}
+	}
 	if err := library.LockItem(ctx, tx, it.id); err != nil {
 		return false, err
 	}
@@ -874,15 +921,27 @@ func childrenOf(ctx context.Context, q library.Querier, id string) ([]string, er
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-// settle adds what is still kept on disk to the result's errors. A file kept
-// for an item that went after it is asked for once more first.
+// settle adds what is still kept on disk to the result's errors. A file, and
+// then a package folder, kept for an item that went after it is asked for once
+// more first. It takes a connection from the pool, for one at a time.
 func (r *removal) settle(ctx context.Context) {
+	pool := r.s.st.Pool()
 	for _, p := range r.again {
-		if err := r.removeFile(ctx, r.s.st.Pool(), p, nil); err != nil {
+		if err := r.removeFile(ctx, pool, p, nil); err != nil {
 			r.notes = append(r.notes, note{p.path, fmt.Sprintf("media: %s stays: %v", p.path, err)})
 		}
 	}
-	r.again = nil
+	later := r.later
+	r.again, r.later = nil, nil
+	for _, l := range later {
+		if err := r.removePackage(ctx, pool, l.f, l.dir); err != nil {
+			r.notes = append(r.notes, note{l.dir.path, fmt.Sprintf("%v: %s stays", err, l.dir.path)})
+		}
+	}
+	for _, l := range r.later { // of a removal that stopped before that item
+		r.notes = append(r.notes, note{l.dir.path, "package: " + l.why})
+	}
+	r.later = nil
 	for _, n := range r.notes {
 		if exists(n.path) {
 			r.res.Errors = append(r.res.Errors, n.text)

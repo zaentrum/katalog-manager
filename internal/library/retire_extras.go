@@ -183,7 +183,7 @@ func (r *Retirer) retireExtra(ctx context.Context, p Paths, set Settings, now ti
 			return err
 		}
 		own := func(h Holder) bool { return h.Kind == HolderExtra && h.ID == x.id }
-		why, err := r.takeAway(ctx, look, x.path, filepath.Join(x.dir, PackageFile), own, func() error {
+		hold, err := r.takeAway(ctx, look, x.path, filepath.Join(x.dir, PackageFile), own, func() error {
 			if set.TrashGrace == 0 {
 				if err := os.Remove(x.path); err != nil && !errors.Is(err, os.ErrNotExist) {
 					return fmt.Errorf("%s cannot be deleted: %v", x.path, err)
@@ -202,8 +202,8 @@ func (r *Retirer) retireExtra(ctx context.Context, p Paths, set Settings, now ti
 		if err != nil {
 			return err
 		}
-		if why != "" {
-			return fmt.Errorf("its original %s stays: %s", x.path, why)
+		if hold.Why != "" {
+			return fmt.Errorf("its original %s stays: %s", x.path, hold.Why)
 		}
 		pruneEmpty(filepath.Dir(x.path), root)
 	}

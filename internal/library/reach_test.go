@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/zaentrum/katalog-manager/internal/config"
+	"github.com/zaentrum/katalog-manager/internal/store/storetest"
 )
 
 // Two files tell each other apart by disk and number. One of the same number
@@ -40,18 +41,12 @@ func TestWhatIsAwayIsAskedAfterTheFiles(t *testing.T) {
 	if err := os.Symlink(old, by); err != nil {
 		t.Fatal(err)
 	}
-	fi, err := os.Lstat(old)
-	if err != nil {
-		t.Fatal(err)
-	}
-	key, err := keyOf(old, fi)
-	if err != nil {
-		t.Fatal(err)
-	}
+	st := storetest.Open(t)
+	storetest.AddItem(t, st, "other", "movie", "Other", "")
+	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_playbackassets (id, item_id, path) VALUES ('a', 'other', $1)`, by)
 	l := NewLook(config.Config{NFSRoot: dir}, nil)
 	l.away = func(context.Context, Querier) (outOfReach, error) { return outOfReach{}, os.Remove(by) }
-	h := l.ask(context.Background(), nil, Going{Path: old, Real: old}, name{old, key},
-		[]Holder{{Path: by, Item: "other", ID: "a", Kind: HolderAsset}})
+	h := l.Ask(context.Background(), st.Pool(), Going{Path: old, Real: old})[0]
 	if h.By == nil || h.By.Item != "other" || !strings.Contains(h.Why, "it is a file of item other too, by "+by) {
 		t.Errorf("%+v", h)
 	}

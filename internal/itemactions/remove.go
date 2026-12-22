@@ -746,6 +746,18 @@ func (r *removal) keptIn(ctx context.Context, q library.Querier, dir spot, names
 // transaction, its rows deleted in it.
 func (r *removal) removeFiles(ctx context.Context, tx pgx.Tx, f *footprint) error {
 	r.notes = append(r.notes, f.notes...)
+	if err := r.askFirst(ctx, tx, f); err != nil {
+		return err
+	}
+	if f.id == r.asked.id { // the last: what was kept for another of the items
+		again := r.again
+		r.again = nil
+		for _, p := range again {
+			if err := r.removeFile(ctx, tx, p, f); err != nil {
+				return err
+			}
+		}
+	}
 	for _, p := range f.media {
 		if p.real == "" {
 			continue // already gone — fine
@@ -755,45 +767,9 @@ func (r *removal) removeFiles(ctx context.Context, tx pgx.Tx, f *footprint) erro
 		}
 	}
 	for _, dir := range f.packages {
-		if dir.real == "" {
-			continue // never packaged / already gone
+		if err := r.removePackage(ctx, tx, f, dir); err != nil {
+			return err
 		}
-		if _, err := os.Stat(dir.real); errors.Is(err, os.ErrNotExist) {
-			continue
-		} else if err != nil {
-			return fmt.Errorf("package: %w", err)
-		}
-		why, err := r.staysFor(ctx, tx, dir, nil)
-		if err == nil && why == "" {
-			f.begun = true
-			why, err = putBack(dir.path, f.recorded, r.deleteFiles)
-		}
-		if err != nil {
-			return fmt.Errorf("package: %w", err)
-		}
-		if why == "" {
-			went, only := f.went, underRoot(dir.path, f.onlyCopy)
-			if only {
-				// said before it goes, for a service that ends meanwhile
-				f.went = true
-				log.Printf("remove: %s (%s): its package is the only copy, and is deleted: %s", f.id, r.titles[f.id], f.onlyCopy)
-			}
-			if why, err = r.clear(dir); err != nil {
-				return fmt.Errorf("package: %w", err)
-			}
-			if why != "" {
-				f.went = went
-				if only {
-					log.Printf("remove: %s (%s): its package, the only copy, stays: %s", f.id, r.titles[f.id], why)
-				}
-			}
-		}
-		if why != "" {
-			r.notes = append(r.notes, note{dir.path, "package: " + why})
-			continue
-		}
-		r.res.PackagesRemoved++
-		pruneAbove(dir, r.added)
 	}
 	if f.seriesDir == nil || f.seriesDir.real == "" {
 		return nil
@@ -808,6 +784,122 @@ func (r *removal) removeFiles(ctx context.Context, tx pgx.Tx, f *footprint) erro
 	return nil
 }
 
+// askFirst refuses the item of f before anything of it goes, its row back in
+// place with that, when it cannot be told of a file of it whether another title
+// has it, or that could not be asked.
+func (r *removal) askFirst(ctx context.Context, tx pgx.Tx, f *footprint) error {
+	var going []library.Going
+	for _, p := range f.media {
+		if p.there() {
+			going = append(going, library.Going{Path: p.path, Real: p.real})
+		}
+	}
+	if len(going) == 0 {
+		return nil
+	}
+	for i, hold := range r.look.Ask(ctx, tx, going...) {
+		if err := r.cannotTell(going[i].Path, hold); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// cannotTell is why the item of the file at path does not go, nothing of it
+// gone yet: hold says that the catalog could not be asked who has the file, or
+// that it cannot be told of an item this removal does not take whether it does.
+func (r *removal) cannotTell(path string, hold library.Hold) error {
+	switch {
+	case store.GaveUp(hold.Unread):
+		return hold.Unread
+	case hold.Unread != nil:
+		return &heldUp{codeItemBusy, fmt.Sprintf("whether another title has %s could not be asked: %v", path, hold.Unread)}
+	case hold.Untold != nil && !r.taken[hold.Untold.Item]:
+		return &heldUp{codeFolderNotThere, fmt.Sprintf("%s may be another title's file too: %s", path, hold.Why)}
+	}
+	return nil
+}
+
+// removePackage deletes the package folder dir of the item of f, counted in the
+// removal's result, or notes why it stays: one kept for an item this removal
+// takes after it is asked for once more when that is gone (settle). q is the
+// item's transaction, its rows deleted in it.
+func (r *removal) removePackage(ctx context.Context, q library.Beginner, f *footprint, dir spot) error {
+	if dir.real == "" {
+		return nil // never packaged / already gone
+	}
+	if _, err := os.Stat(dir.real); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("package: %w", err)
+	}
+	why, by, err := r.staysFor(ctx, q, dir, nil)
+	if err == nil && why == "" {
+		f.begun = true
+		why, err = putBack(dir.path, f.recorded, r.deleteFiles)
+	}
+	if err == nil && why == "" {
+		why, err = r.clearOriginals(ctx, q, dir)
+	}
+	if err != nil {
+		return fmt.Errorf("package: %w", err)
+	}
+	if why == "" {
+		went, only := f.went, underRoot(dir.path, f.onlyCopy)
+		if only {
+			// said before it goes, for a service that ends meanwhile
+			f.went = true
+			log.Printf("remove: %s (%s): its package is the only copy, and is deleted: %s", f.id, r.titles[f.id], f.onlyCopy)
+		}
+		if why, err = r.clear(dir); err != nil {
+			return fmt.Errorf("package: %w", err)
+		}
+		if why != "" {
+			f.went = went
+			if only {
+				log.Printf("remove: %s (%s): its package, the only copy, stays: %s", f.id, r.titles[f.id], why)
+			}
+		}
+	}
+	switch {
+	case why != "" && r.taken[by]:
+		r.later = append(r.later, laterPackage{f, dir, why})
+	case why != "":
+		r.notes = append(r.notes, note{dir.path, "package: " + why})
+	default:
+		r.res.PackagesRemoved++
+		pruneAbove(dir, r.added)
+	}
+	return nil
+}
+
+// clearOriginals deletes, with the v2 layout and of a removal that deletes the
+// files, every file in the folder dir that may be an original, also one the
+// catalog does not know, by the question every file of a title is asked
+// (library.Look), before the folder goes with all that is in it. why says which
+// is kept: dir stays with it then.
+func (r *removal) clearOriginals(ctx context.Context, q library.Beginner, dir spot) (why string, err error) {
+	if !r.deleteFiles || !r.v2 {
+		return "", nil
+	}
+	originals, unread, err := originalsIn(dir.real)
+	if err != nil {
+		return fmt.Sprintf("%s could not be read, and may hold an original: %s stays (%v)", dir.path+strings.TrimPrefix(unread, dir.real),
+			dir.path, err), nil
+	}
+	for _, real := range originals {
+		path := dir.path + strings.TrimPrefix(real, dir.real)
+		hold, err := r.look.Delete(ctx, q, library.Going{Path: path, Real: real}, func() error { return os.Remove(real) })
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+		if hold.Why != "" {
+			return fmt.Sprintf("the file %s in it stays (%s): %s stays", path, hold.Why, dir.path), nil
+		}
+	}
+	return "", nil
+}
+
 // fileTries is how often a removal waits for who writes the catalog's files
 // (library.Look) before the item stays: another removal does until its item's
 // packages are deleted.
@@ -817,7 +909,8 @@ const fileTries = 6
 // unless something of the catalog reaches it (library.Look): it stays then, and
 // is asked for once more when the removal's other items are gone (settle, for
 // which f is nil), which notes what still keeps it. A catalog that cannot be
-// asked before anything of the item went keeps the item. A folder in the file's
+// asked before anything of the item went keeps the item, and so does a file of
+// which it cannot be told (cannotTell). A folder in the file's
 // place is no one's file: it goes only when it is empty, and is an error else.
 func (r *removal) removeFile(ctx context.Context, q library.Beginner, p spot, f *footprint) error {
 	remove := func() error {
@@ -838,13 +931,11 @@ func (r *removal) removeFile(ctx context.Context, q library.Beginner, p spot, f 
 		return nil
 	case err != nil:
 		return fmt.Errorf("media: %w", err)
-	case hold.Unread != nil && f != nil && !f.begun:
-		if store.GaveUp(hold.Unread) {
-			return hold.Unread
-		}
-		return &heldUp{codeItemBusy, fmt.Sprintf("whether another title has %s could not be asked: %v", p.path, hold.Unread)}
 	case hold.Why != "" && f != nil:
-		r.again = append(r.again, p)
+		if err := r.cannotTell(p.path, hold); err != nil && !f.begun {
+			return err
+		}
+		r.again, r.stay = append(r.again, p), append(r.stay, p)
 	case hold.Why != "":
 		r.notes = append(r.notes, heldNote(p, hold))
 	default:
@@ -858,7 +949,7 @@ func (r *removal) removeFile(ctx context.Context, q library.Beginner, p spot, f 
 // be told.
 func heldNote(p spot, hold library.Hold) note {
 	if hold.By != nil {
-		return note{p.path, fmt.Sprintf("media: %s is a file of item %s too, which is kept: it stays (%s)", p.path, hold.By.Item, hold.Why)}
+		return note{p.path, fmt.Sprintf("media: %s is a file of item %s too: it stays (%s)", p.path, hold.By.Item, hold.Why)}
 	}
 	return note{p.path, fmt.Sprintf("media: %s stays: %s", p.path, hold.Why)}
 }
@@ -908,9 +999,31 @@ func (r *removal) clear(at spot) (why string, err error) {
 	return why, err
 }
 
+// staysWith says why the folder dir stays: one of files, which stay, lies in it,
+// however either is spelled. "" when none does.
+func staysWith(dir spot, files []spot) string {
+	at, err := os.Stat(dir.real)
+	if err != nil {
+		return ""
+	}
+	for _, f := range files {
+		for in := filepath.Dir(f.real); f.there(); in = filepath.Dir(in) {
+			if fi, err := os.Stat(in); err == nil && os.SameFile(at, fi) {
+				return fmt.Sprintf("the file %s, which stays, lies in it: %s stays", f.path, dir.path)
+			}
+			if in == filepath.Dir(in) {
+				break
+			}
+		}
+	}
+	return ""
+}
+
 // staysFor says why the folder dir stays, "" when it may go: it holds a file
-// the removal keeps (keepOwn), or one of an item that keeps its row (keptIn).
-func (r *removal) staysFor(ctx context.Context, tx pgx.Tx, dir spot, names []string) (string, error) {
+// the removal keeps (keepOwn), or one of an item that keeps its row, by, by the
+// folder's name (keptIn) or by whatever path (library.Look.In), or a file that
+// stays though nothing says whose it is (stay).
+func (r *removal) staysFor(ctx context.Context, q library.Querier, dir spot, names []string) (why, by string, err error) {
 	own := ""
 	for real, path := range r.keeps {
 		if underRoot(dir.real, real) && exists(real) && (own == "" || path < own) {
@@ -918,13 +1031,19 @@ func (r *removal) staysFor(ctx context.Context, tx pgx.Tx, dir spot, names []str
 		}
 	}
 	if own != "" {
-		return fmt.Sprintf("the file %s, which is kept, lies in it: %s stays", own, dir.path), nil
+		return fmt.Sprintf("the file %s, which is kept, lies in it: %s stays", own, dir.path), "", nil
 	}
-	kept, err := r.keptIn(ctx, tx, dir, names)
-	if err != nil || kept == "" {
-		return "", err
+	if by, err = r.keptIn(ctx, q, dir, names); err != nil || by != "" {
+		return fmt.Sprintf("%s holds files of item %s: %s stays", dir.path, by, dir.path), by, err
 	}
-	return fmt.Sprintf("%s holds files of item %s, which is kept: %s stays", dir.path, kept, dir.path), nil
+	file, hold := r.look.In(ctx, q, library.Going{Path: dir.path, Real: dir.real})
+	switch {
+	case hold.Unread != nil:
+		return "", "", hold.Unread
+	case hold.By != nil:
+		return fmt.Sprintf("the file %s in it is a file of item %s too (%s): %s stays", file, hold.By.Item, hold.Why, dir.path), hold.By.Item, nil
+	}
+	return staysWith(dir, r.stay), "", nil
 }
 
 // removeSeriesDir deletes the folder of f, a series, in the record once its
@@ -955,13 +1074,16 @@ func (r *removal) removeSeriesDir(ctx context.Context, tx pgx.Tx, f *footprint) 
 	for i, e := range inside {
 		names[i] = e.Name()
 	}
-	if why, err := r.staysFor(ctx, tx, at, names); err != nil || why != "" {
+	if why, _, err := r.staysFor(ctx, tx, at, names); err != nil || why != "" {
 		return why, err
 	}
 	if why, err := putBack(at.path, nil, r.deleteFiles); err != nil || why != "" {
 		return why, err
 	}
 	f.begun = true
+	if why, err := r.clearOriginals(ctx, tx, at); err != nil || why != "" {
+		return why, err
+	}
 	for _, name := range names {
 		if why, err := r.clear(spot{path: filepath.Join(at.path, "episodes", name), real: filepath.Join(episodes, name)}); err != nil || why != "" {
 			return why, err

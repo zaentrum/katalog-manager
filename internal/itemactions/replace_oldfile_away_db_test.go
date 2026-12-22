@@ -217,7 +217,11 @@ func TestADiskAwayDuringTheFirstLookKeepsTheFile(t *testing.T) {
 		t.Run(name+", a removal", func(t *testing.T) {
 			f := away(t)
 			res, err := f.svc.RemoveItem(asOperator, bunny, true, false, "")
-			if err != nil || !there(f.old) || !strings.Contains(strings.Join(res.Errors, "\n"), c.says) {
+			said := strings.Join(res.Errors, "\n")
+			if strings.Contains(c.says, "missing") { // refused before anything goes
+				said, err = refusal(t, err, codeFolderNotThere, "nothing was removed"), nil
+			}
+			if err != nil || !there(f.old) || !strings.Contains(said, c.says) {
 				t.Errorf("%+v, %v; the file is there: %v; want it kept, saying %q", res, err, there(f.old), c.says)
 			}
 		})

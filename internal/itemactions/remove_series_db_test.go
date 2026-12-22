@@ -436,7 +436,7 @@ func TestASeriesFolderStaysWithTheFilesOfAnItemThatIsKept(t *testing.T) {
 			}
 			res, err := r.svc.RemoveItem(context.Background(), series, true, true, "")
 			if err != nil || !res.Deleted || int(res.ItemsRemoved) != len(gone)+2 || len(res.Errors) != 1 ||
-				!strings.Contains(res.Errors[0], "holds files of item "+kept+", which is kept") {
+				!strings.Contains(res.Errors[0], "holds files of item "+kept+": ") {
 				t.Fatalf("RemoveItem: %+v, %v", res, err)
 			}
 			r.untouched(t, "kept", kept)

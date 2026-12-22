@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/zaentrum/katalog-manager/internal/config"
+	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
 // The ways an attached subtitle came to be (com_nalet_katalog_subtitleassets
@@ -294,36 +295,63 @@ func Detach(ctx context.Context, pool *pgxpool.Pool, cfg config.Config, id, sub,
 	if _, err := tx.Exec(ctx, `DELETE FROM com_nalet_katalog_subtitleassets WHERE id = $1`, sub); err != nil {
 		return err
 	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	// Its row gone, the file goes, in a transaction of its own that writes
+	// nothing: those of several titles whose subtitles go at once would wait for
+	// each other's rows else.
 	if !listedInChain(s.Path) {
-		if why, err := deleteAttached(ctx, tx, cfg, s.Path); err != nil {
-			return err
-		} else if why != "" {
+		if why := deleteAttached(context.WithoutCancel(ctx), pool, cfg, id, s.Path); why != "" {
 			log.Printf("subtitles: the file of the subtitle %s removed from %s stays: %s", sub, id, why)
-		} else if subs := filepath.Dir(s.Path); filepath.Base(subs) == "subs" {
-			_ = os.Remove(subs) // once empty: one that holds a file stays
 		}
 	}
-	return tx.Commit(ctx)
+	return nil
 }
 
-// deleteAttached deletes, in tx, the file of an attached subtitle whose row is
-// deleted, unless something of the catalog reaches it still (Look): why says
-// what keeps it.
-func deleteAttached(ctx context.Context, tx pgx.Tx, cfg config.Config, path string) (why string, err error) {
-	look, err := LookOf(ctx, tx, cfg)
-	if err != nil {
-		return "", err
+// deleteAttached deletes the file of a subtitle that was attached to the item
+// id, whose row is gone, unless something of the catalog reaches it still
+// (Look): why says what keeps it. The item's lock is held as it goes, so that
+// one attached again with the same content, which finds its file there, comes
+// before or after.
+func deleteAttached(ctx context.Context, pool *pgxpool.Pool, cfg config.Config, id, path string) (why string) {
+	remove := func() error {
+		look, err := LookOf(ctx, pool, cfg)
+		if err != nil {
+			return err
+		}
+		g, err := GoingAt(path, nil)
+		if err != nil {
+			return err
+		}
+		// the long look, before the item is locked
+		if why = look.Ask(ctx, pool, g)[0].Why; why != "" {
+			return nil
+		}
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if err := LockItem(ctx, tx, id); err != nil {
+			return err
+		}
+		hold, err := look.Delete(ctx, tx, g, func() error { return os.Remove(g.Real) })
+		if err != nil && !NotThere(err) {
+			return err
+		}
+		if why = hold.Why; why == "" && filepath.Base(filepath.Dir(path)) == "subs" {
+			_ = os.Remove(filepath.Dir(path)) // once empty: one that holds a file stays
+		}
+		if store.GaveUp(hold.Unread) {
+			return hold.Unread
+		}
+		return nil
 	}
-	g, err := GoingAt(path, nil)
-	if err == nil {
-		var hold Hold
-		hold, err = look.Delete(ctx, tx, g, func() error { return os.Remove(g.Real) })
-		why = hold.Why
+	if err := store.Again(remove); err != nil && !NotThere(err) {
+		return err.Error()
 	}
-	if err != nil && !NotThere(err) {
-		why = err.Error()
-	}
-	return why, nil
+	return why
 }
 
 // listedInChain reports whether the checksums of the version folder an

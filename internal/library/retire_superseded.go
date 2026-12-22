@@ -278,7 +278,7 @@ func (r *Retirer) retireSuperseded(ctx context.Context, p Paths, set Settings, n
 		return false, err
 	}
 	if err := r.deleteFiles(ctx, p, set, rt); err != nil {
-		return false, r.fail(ctx, rt, err.Error())
+		return false, r.notGone(ctx, rt, err)
 	}
 	if err := r.deleted(ctx, now, rt); err != nil {
 		return false, r.fail(ctx, rt, fmt.Sprintf("the catalog could not note the deleted original: %v", err))

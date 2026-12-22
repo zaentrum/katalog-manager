@@ -18,8 +18,8 @@ import (
 )
 
 // A file another title reaches, by whatever path, outlives the removal of the
-// title it lies with: the preview and the answer say which title has it. So
-// does one of which that cannot be told, which they say.
+// title it lies with: the preview and the answer say which title has it. One of
+// which that cannot be told refuses the removal, and nothing goes.
 func TestAFileAnotherTitleReachesOutlivesARemoval(t *testing.T) {
 	both(t, func(t *testing.T, layout string) {
 		for _, w := range librarytest.Ways() {
@@ -28,7 +28,7 @@ func TestAFileAnotherTitleReachesOutlivesARemoval(t *testing.T) {
 				file := r.original[rmDirect]
 				at := w.To(t, file)
 				r.share(t, rmElsewhere, at)
-				want := "media: " + file + " is a file of item " + rmElsewhere + " too, which is kept: it stays"
+				want := "media: " + file + " is a file of item " + rmElsewhere + " too: it stays"
 				if w.Untold {
 					want = "media: " + file + " stays: whether it is the file of item " + rmElsewhere + " at " + at + " cannot be told"
 				}
@@ -37,6 +37,14 @@ func TestAFileAnotherTitleReachesOutlivesARemoval(t *testing.T) {
 					t.Errorf("PreviewRemoval: %+v, %v; want no file, saying %q", plan, err, want)
 				}
 				res, err := r.svc.RemoveItem(context.Background(), rmDirect, true, false, "")
+				if w.Untold {
+					refusal(t, err, codeFolderNotThere, "nothing was removed", file, "at "+at+" cannot be told")
+					if plan.Refused == nil {
+						t.Error("the preview says no refusal")
+					}
+					r.untouched(t, "refused", rmDirect)
+					return
+				}
 				if err != nil || !res.Deleted || res.FilesRemoved != 0 || len(res.Errors) != 1 || !strings.HasPrefix(res.Errors[0], want) {
 					t.Errorf("RemoveItem: %+v, %v; want the file kept, saying %q", res, err, want)
 				}
@@ -211,7 +219,9 @@ func TestAnExtrasFileAnotherTitleReachesOutlivesARemoval(t *testing.T) {
 			at := w.To(t, file)
 			f.alsoAt(t, at)
 			res, err := f.svc.RemoveItem(asOperator, bunny, true, false, "")
-			if err != nil || !res.Deleted || !strings.Contains(strings.Join(res.Errors, "\n"), theOther) {
+			if w.Untold {
+				refusal(t, err, codeFolderNotThere, "nothing was removed", theOther)
+			} else if err != nil || !res.Deleted || !strings.Contains(strings.Join(res.Errors, "\n"), theOther) {
 				t.Errorf("RemoveItem: %+v, %v", res, err)
 			}
 			if _, err := os.Stat(file); err != nil {

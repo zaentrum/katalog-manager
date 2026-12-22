@@ -2527,6 +2527,8 @@ pipeline runs. It knows nothing of how the file got there.
   finds the series of that library alone, or has it made there.
 - **Idempotent on the path:** the same file again is its title, `created:
   false`, and nothing happens.
+- **A file that goes meanwhile**, deleted with the title that had it by another
+  path say, is made no title of (409).
 
 The answer is the catalog's ids. `seriesId` answers an episode handed over
 by its series' identity, `covered` one whose body says where its file ends:
@@ -2931,7 +2933,8 @@ Then the items go one at a time, the episodes, the seasons, the series, each
 with its files and its row in one short transaction that holds the item's
 lock: whatever ends a removal on its way (`REMOVAL_UNFINISHED`), what is left
 is a smaller series, whole, and `deleteItem` asked again finishes it. A second
-removal of the series, or of one of its items, is refused meanwhile.
+removal of the series, or of one of its items, is refused meanwhile; the items of
+other titles' removals with `deleteFiles` wait for each other's turn.
 `removalPreview(id)` says before what would go, and names the titles whose
 package is the only copy (`onlyCopies`), the episodes that stay and lose
 their file (`unlinked`) and what would stay on disk, and why (`kept`);
@@ -2945,12 +2948,17 @@ its folders followed, must lie in its root. A file something else of the catalog
 reaches (another title, an extra, an original, a subtitle), by whatever path,
 stays, asked for as `deleteOldFile` does (see
 [Replacing a title's file](#replacing-a-titles-file)), and once more as it
-goes: `errors` and `kept` name the item that has it, or the place because of which
-that cannot be told. One such place keeps every file `deleteFiles` asks for: the
-titles go, and the next scan takes their files in again. While others write the
+goes: `errors` and `kept` name the item that has it. A package folder stays with
+such a file in it, whoever's folder it is, as an original's own version folder,
+and is named too. Where it cannot be told of a file of the catalog what it leads
+to, it may be any file: a removal with `deleteFiles` is refused then before a row
+goes (`FOLDER_NOT_THERE`, naming the title and the place), and once such a place
+comes up on its way, before the next item goes. One place is enough, until it is
+put right or its title is removed without the files. An original the packager has
+moved into the folder it makes a version in is looked for there, and refuses
+nothing. While others write the
 catalog's files all the while, an item is refused (`ITEM_BUSY`) before a file of
-it goes. A folder another title reaches, by whatever linked folder, stays too. The
-empty folders it prunes end at a link, at the root and at a library's folder. A
+it goes. The empty folders it prunes end at a link, at the root and at a library's folder. A
 folder (`NFS_ROOT`,
 `PACKAGES_ROOT`, the library's roots, a library's added folder) that is missing
 or empty while the catalog has files in it that would be deleted counts as not
@@ -3422,7 +3430,9 @@ subtitle that reaches the original, by whatever path, or of which that cannot be
 told (as `deleteOldFile` asks it), before the event is recorded and once more as
 the file goes, and so does a package that is not there by then, or a catalog whose
 files are written all the while; a subtitle file beside it that another title reaches stays where it
-is. Where the packager makes 5.1 companions (the `surroundAudio` of the rules it
+is. An original kept once its event is recorded is what it was before: its
+source present (or superseded) again, saying why, and its event taken back, so that the
+record does not say that it was deleted. Where the packager makes 5.1 companions (the `surroundAudio` of the rules it
 reported last names a codec), no original is retired before its
 title's current package carries the surround it had: when the package's
 essence (which counts its 5.1 companions) lacks the `surround` of the

@@ -1605,7 +1605,7 @@ type Mutation {
   # artifacts (regenerable while the original is there; once it was retired,
   # the package is the only copy: onlyCopies). Either omitted is false. A file
   # another title of the catalog reaches too, by whatever path, stays (errors,
-  # which name it), and so does one of which that cannot be told. Every item
+  # which name it), and so does a package folder it lies in. Every item
   # removed is recorded in the deletion log with the caller and the optional
   # reason.
   # Refused, nothing deleted: ITEM_BUSY, naming each item whose transcode,
@@ -1614,7 +1614,9 @@ type Mutation {
   # what stands under a series or a season and is no episode or season of it;
   # FOLDER_NOT_THERE, a folder in which the catalog has files to delete being
   # missing or empty, as one whose disk is not mounted is, unless a removal left
-  # it empty since the service started; EPISODES_CHANGED, asked with
+  # it empty since the service started, and with deleteFiles also while it
+  # cannot be told whether another title has a file that would go, which names
+  # the title and the place because of which; EPISODES_CHANGED, asked with
   # expectedEpisodes (removalPreview's episodes) and another number of episodes
   # would go now.
   # The items go one after the other, episodes, seasons, series. Stopped on
