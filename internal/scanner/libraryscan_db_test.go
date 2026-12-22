@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zaentrum/katalog-manager/internal/library"
+	"github.com/zaentrum/katalog-manager/internal/store"
 	"github.com/zaentrum/katalog-manager/internal/store/storetest"
 )
 
@@ -228,6 +230,33 @@ func TestLC5AFileReachedByTwoPathsIsOneTitle(t *testing.T) {
 		if len(linesOf(said, why)) == 0 {
 			t.Errorf("the log does not say %q:\n%s", why, said)
 		}
+	}
+}
+
+// The disk of the media volume is mounted a second time, as the volume again:
+// no link joins the two paths. A folder inside the default folder, given by that
+// volume, has its file as its library's title, and once.
+func TestLC5AFolderInsideTheDefaultFolderByAnotherVolume(t *testing.T) {
+	st := storetest.Open(t)
+	f := newShare(t, st)
+	share, err := filepath.EvalSymlinks(filepath.Dir(f.root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	again := storetest.MountedTwice(t, share)
+	if again == "" {
+		t.Skip("no disk is mounted twice here: " + storetest.EnvMountedAgain + " says where one is, as in CI")
+	}
+	f.s.cfg.Share, f.s.cfg.NFSRoot = share, share+"/media"
+	f.s.cfg.LibraryVolumes = map[string]string{"again": again}
+	writeTo(t, share, "media/kids/A Film (2024).mkv")
+	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_libraries (id, name, kind) VALUES ('kids', 'Kids', 'movies')`)
+	if _, _, err := st.AddLibraryFolder(context.Background(), "kids",
+		store.NewFolder{Place: library.NewFolderRules(f.s.cfg).Place("again", "/media/kids")}, "a"); err != nil {
+		t.Fatal(err)
+	}
+	if res := f.scan(t); res.itemsInserted != 1 || f.titlesOf(t, "kids") != 1 {
+		t.Errorf("one file is %d titles, %d of Kids, whose folder it is in:\n%s", res.itemsInserted, f.titlesOf(t, "kids"), f.titles(t))
 	}
 }
 

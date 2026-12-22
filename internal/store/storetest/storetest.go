@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -30,6 +31,39 @@ import (
 
 // EnvURL names the variable that points the tests at a database.
 const EnvURL = "KATALOG_TEST_DATABASE_URL"
+
+// EnvMountedAgain names the variable that says where the root of the disk with
+// the temporary folders is mounted a second time (MountedTwice).
+const EnvMountedAgain = "KATALOG_TEST_MOUNTED_AGAIN"
+
+// MountedTwice is a second path of the folder dir, one that no link joins to
+// it: its disk is mounted twice. macOS shows its data volume so; elsewhere
+// EnvMountedAgain says where, as in CI, and then it has to be there. "" where
+// nothing is mounted twice.
+func MountedTwice(t testing.TB, dir string) string {
+	t.Helper()
+	real, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	top, named := os.LookupEnv(EnvMountedAgain)
+	if !named {
+		top = "/System/Volumes/Data"
+	}
+	again := filepath.Join(top, real)
+	a, err := os.Stat(real)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.Stat(again)
+	if err == nil && os.SameFile(a, b) {
+		return again
+	}
+	if named {
+		t.Fatalf("%s=%s: %s is not %s there: %v", EnvMountedAgain, top, again, real, err)
+	}
+	return ""
+}
 
 // Open returns a Store whose sessions work in a fresh schema, or skips t when
 // no test database is configured.

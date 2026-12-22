@@ -224,21 +224,28 @@ func (r FolderRules) judge(at *lookedAt, s *folderState, l *store.Library) (*sto
 	case at.hidden(s.def):
 		return nil, refusedFolder(store.RefusedFolderNotFound, "")
 	default:
+		var unread error
 		for i, f := range s.added {
 			switch t := s.trails[i]; {
 			case f.Dir == "":
 			case at.trail.In(t) == 0:
 				return nil, refusedFolder(store.RefusedFolderTaken, "")
-			case t.Err != nil || at.trail.In(t) > 0 || t.In(at.trail) > 0:
+			case at.trail.In(t) > 0 || t.In(at.trail) > 0:
 				return nil, refusedFolder(store.RefusedFolderNested, f.Library)
+			case t.Err != nil && unread == nil:
+				unread = &store.LibraryRefused{Code: store.RefusedFolderNested, What: f.Library, Unread: true}
 			}
 		}
+		if unread != nil {
+			return nil, unread
+		}
 		if inside > 0 {
-			// By the path the default folder's walk meets it at, whatever way
-			// it was found.
+			// By the volume and the path the default folder's walk meets it at,
+			// whatever way it was found: a scan would not know it by another
+			// volume's, and take its files as the default folder's.
 			place.Dir = filepath.Join(defaultRoot(r.cfg, s.v2), filepath.Join(lowest(at.real, inside)...))
-			if volume, path := r.volumeOf(place.Dir); volume == at.volume {
-				place.Path = path
+			if volume, path := r.volumeOf(place.Dir); volume != "" {
+				place.Volume, place.Path = volume, path
 			}
 		}
 	}

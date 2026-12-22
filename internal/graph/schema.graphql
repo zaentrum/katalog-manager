@@ -2403,7 +2403,8 @@ extend type Mutation {
   # the series, already made from files in it move into the library. The
   # default folder may be given to a library of a kind that has no first one.
   # Refused: NOT_FOUND, VOLUME_UNKNOWN, FOLDER_NOT_FOUND, FOLDER_TAKEN,
-  # FOLDER_NESTED (it holds or lies inside another library's folder),
+  # FOLDER_NESTED (it holds or lies inside another library's folder, or one of
+  # those can't be read to tell, which the sentence says then),
   # FOLDER_RESERVED (a place of the platform's own), FOLDER_OUTSIDE (it leads
   # out of its volume), FOLDER_ARRIVALS (with the v2 layout, outside the
   # arrivals), FOLDER_LIMIT (20).

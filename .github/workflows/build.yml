@@ -31,6 +31,7 @@ jobs:
           --health-retries 12
     env:
       KATALOG_TEST_DATABASE_URL: postgres://postgres@localhost:5432/postgres?sslmode=disable
+      KATALOG_TEST_MOUNTED_AGAIN: /srv/again
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -46,6 +47,9 @@ jobs:
       - run: python3 -m pip install "jsonschema[format-nongpl]>=4.23" referencing
       - run: go build ./...
       - run: go vet ./...
+      # The runner's disk a second time, as two volumes on one disk are: no
+      # link joins the two paths of a folder (storetest.MountedTwice).
+      - run: sudo mkdir -p "$KATALOG_TEST_MOUNTED_AGAIN" && sudo mount --bind / "$KATALOG_TEST_MOUNTED_AGAIN"
       # Each package's tests get 20 minutes, not go test's default 10: the
       # differential (internal/captions) takes about 6 minutes on this runner
       # and the library's tests about 4, and their full input sets stay.

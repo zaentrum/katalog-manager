@@ -53,6 +53,11 @@ var libraryRefusals = map[string]struct {
 		"The library layout takes files from the arrivals folder alone. Take these folders out of their libraries first: “{}”."},
 }
 
+// folderUnread is the sentence of FOLDER_NESTED where another library's folder
+// can't be read: whether the folder holds it or lies inside it is not known.
+const folderUnread = "A folder of the library “{}” can't be read, so this folder can't be compared with it. " +
+	"Try again once that folder can be read."
+
 // libraryError is err as the API answers it: a refusal with its code and
 // sentence.
 func libraryError(err error) error {
@@ -62,6 +67,9 @@ func libraryError(err error) error {
 		return Refused(http.StatusNotFound, no.Code, "%s", no.What)
 	case errors.As(err, &no):
 		r := libraryRefusals[no.Code]
+		if no.Unread {
+			r.sentence = folderUnread
+		}
 		return Refused(r.status, no.Code, "%s", strings.ReplaceAll(r.sentence, "{}", no.What))
 	case errors.Is(err, store.ErrNoLibraries):
 		log.Print(err)
@@ -145,7 +153,8 @@ func (f *libraryFolderResolver) place(ctx context.Context) (volume *string, path
 }
 
 // InsideDefault reports whether the folder lies inside the default folder: a
-// scan of the first libraries takes its files once it is taken out.
+// scan of the first libraries takes its files once it is taken out. The disk
+// says it, as a volume may lead there by a path of its own.
 func (f *libraryFolderResolver) InsideDefault(ctx context.Context) (bool, error) {
 	if f.f.Default {
 		return false, nil
@@ -155,7 +164,10 @@ func (f *libraryFolderResolver) InsideDefault(ctx context.Context) (bool, error)
 		return false, err
 	}
 	_, _, def, err := f.l.r.defaultFolder(ctx)
-	return library.Within(def, dir), err
+	if err != nil {
+		return false, err
+	}
+	return library.TrailOf(dir).In(library.TrailOf(def)) > 0, nil
 }
 
 func (f *libraryFolderResolver) ID() graphql.ID   { return gid(f.f.ID) }

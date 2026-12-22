@@ -43,10 +43,17 @@ const (
 )
 
 // LibraryRefused is an operation on libraries refused, nothing changed: its
-// code, and what was not found.
-type LibraryRefused struct{ Code, What string }
+// code, and what was not found. Unread says of a FOLDER_NESTED that a folder of
+// the library What can't be read: whether one holds the other is not known.
+type LibraryRefused struct {
+	Code, What string
+	Unread     bool
+}
 
 func (e *LibraryRefused) Error() string {
+	if e.Unread {
+		return e.Code + ": a folder of the library " + e.What + " can't be read"
+	}
 	if e.What != "" {
 		return e.Code + ": " + e.What
 	}

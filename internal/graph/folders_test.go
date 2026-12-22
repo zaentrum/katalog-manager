@@ -159,6 +159,50 @@ func TestLC5AFolderInsideTheDefaultFolderSaysSo(t *testing.T) {
 			`{"name":"media:/disk1/media/old","insideDefault":true,"titles":1}]}}`)
 	f.want(t, `{ library(id: "movies") { folders { isDefault insideDefault } } }`,
 		`{"library":{"folders":[{"isDefault":true,"insideDefault":false}]}}`)
+
+	// Another volume leads to the default folder too: a link does, and where
+	// this machine has the disk mounted twice a path no link joins to it. The
+	// folder is kept by the default folder's volume, and one kept by the other
+	// says that it lies inside all the same.
+	if err := os.Symlink(f.top+"/share", f.top+"/again"); err != nil {
+		t.Fatal(err)
+	}
+	again := []string{f.top + "/again"}
+	if twice := storetest.MountedTwice(t, f.top+"/share"); twice != "" {
+		again = append(again, twice)
+	}
+	for _, at := range again {
+		cfg.LibraryVolumes = map[string]string{"again": at}
+		schema = MustSchema(NewResolver(f.st, cfg, Services{Scanner: f.sc}))
+		storetest.Exec(t, f.st, `DELETE FROM com_nalet_katalog_libraryfolders WHERE library_id = 'kids'`)
+		f.want(t, `mutation { addLibraryFolder(library: "kids", volume: "again", path: "/disk1/media/kids") { folders { name insideDefault } } }`,
+			`{"addLibraryFolder":{"folders":[{"name":"media:/data/media/kids","insideDefault":true}]}}`)
+		storetest.Exec(t, f.st, `UPDATE com_nalet_katalog_libraryfolders SET volume = 'again', path = '/disk1/media/kids' WHERE library_id = 'kids'`)
+		f.want(t, `{ library(id: "kids") { folders { name insideDefault } } }`,
+			`{"library":{"folders":[{"name":"again:/disk1/media/kids","insideDefault":true}]}}`)
+	}
+}
+
+// Where another library's folder can't be read the sentence says that, and not
+// that one lies inside the other, which nobody knows.
+func TestLC5AFolderIsRefusedAsAnotherCantBeRead(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every folder")
+	}
+	f := newFoldersAPI(t, "archive/shut/films", "archive/free")
+	f.want(t, `mutation { createLibrary(name: "Kids", kind: MOVIES, volume: "archive", path: "/shut/films") { id } }`, `{"createLibrary":{"id":"kids"}}`)
+	shut := f.top + "/archive/shut"
+	t.Cleanup(func() { _ = os.Chmod(shut, 0o755) })
+	if err := os.Chmod(shut, 0); err != nil {
+		t.Fatal(err)
+	}
+	const says = "A folder of the library “Kids” can't be read, so this folder can't be compared with it. Try again once that folder can be read."
+	f.want(t, `mutation { addLibraryFolder(library: "movies", volume: "archive", path: "/free") { id } }`, "FOLDER_NESTED "+says)
+	f.want(t, `{ folderChoices(volume: "archive", path: "/free") { above { name reason } } }`,
+		`{"folderChoices":{"above":[{"name":"archive","reason":"This folder holds, or lies inside, a folder of the library “Kids”. Choose a folder beside it."}]}}`)
+	f.want(t, `{ folderChoices(volume: "archive", forLibrary: "movies") { folders { name code reason } } }`,
+		`{"folderChoices":{"folders":[{"name":"free","code":"FOLDER_NESTED","reason":"`+says+`"},`+
+			`{"name":"shut","code":"FOLDER_NOT_FOUND","reason":"This folder isn't there. Choose another one."}]}}`)
 }
 
 // Each refusal has its code and its sentence, starts no scan and makes no

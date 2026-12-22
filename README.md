@@ -2811,7 +2811,9 @@ episodes to one of the kind `shows`; an item of another type to none.
   no episode is passed over (`no-episode-number`). A series is found by its
   name within its library. The folder may lie inside the default folder or
   outside it, on the `media` volume (`/var/lib/katalog`) or on a further one
-  (`LIBRARY_VOLUMES`); with the v2 layout only inside the arrivals. One that is
+  (`LIBRARY_VOLUMES`); with the v2 layout only inside the arrivals. No volume may
+  mount a part of another one: the folders above that part are not seen there, so
+  a folder in it is not known to lie in the other volume's folder. One that is
   or holds the default folder says nothing. A file the catalog knows keeps its
   kind, its series and its library. A folder that is not there, or is empty as
   one nothing is mounted at, changes nothing of what the catalog knows of it.
@@ -2840,8 +2842,10 @@ episodes to one of the kind `shows`; an item of another type to none.
   first one. Nothing on disk changes, and no title, but with `moveTitles`: then
   the movies, or the series whole, already made from files in the folder move
   into the library. Two paths are one folder when the disk says so, through a
-  link or in another spelling; a place that can't be read to compare it with
-  refuses the folder. A folder taken out keeps its titles and is scanned no
+  link, by another volume or in another spelling; one inside the default folder
+  is kept by the volume and the path it has there. A place that can't be read to
+  compare it with refuses the folder, and the refusal names the library when
+  that is another's folder. A folder taken out keeps its titles and is scanned no
   more, unless it lies inside the default folder (`insideDefault` of the
   folder): its files are the default folder's then, and the next scan makes the
   new ones titles of the first libraries.
@@ -4034,7 +4038,8 @@ environment sets wins in either layout, and the layout is read where a root
 is used, so switching it needs no restart. `LIBRARY_VOLUMES` names the
 further volumes the libraries' folders may lie on, each with the folder it is
 mounted at (`archive=/var/lib/katalog-volumes/archive,films=/var/lib/katalog-volumes/films`;
-none when unset); the volume `media` is the share. The extras' topics are `<KAFKA_TOPIC_PREFIX>catalog.extra.queued`,
+none when unset); the volume `media` is the share, and none may mount a part
+of another ([Libraries](#libraries)). The extras' topics are `<KAFKA_TOPIC_PREFIX>catalog.extra.queued`,
 `.transcoded` and `.packaged`; where the broker creates no topic by itself
 they must be provisioned.
 The enricher reads `<KAFKA_TOPIC_PREFIX>catalog.item.discovered` in the
@@ -4106,6 +4111,11 @@ create databases:
 ```bash
 KATALOG_TEST_DATABASE_URL='postgres://postgres@127.0.0.1:5432/postgres?sslmode=disable' go test ./...
 ```
+
+The tests of a disk mounted twice need `KATALOG_TEST_MOUNTED_AGAIN`: where the
+root of the disk with the temporary folders is mounted once more, as GitHub's
+workflow does. Without it they run on macOS alone, which shows its data volume
+at two paths.
 
 They hold to no collation of the database's: a database of `C` and one of
 `en_US` sort the same for them. CI runs them against PostgreSQL 17: GitHub's

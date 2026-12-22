@@ -65,6 +65,9 @@ func (f *rulesFixture) placed(t *testing.T, library, volume, path string) string
 	var no *store.LibraryRefused
 	switch {
 	case errors.As(err, &no):
+		if no.Unread {
+			return no.Code + " " + no.What + " can't be read"
+		}
 		if no.Code == store.RefusedFolderNested {
 			return no.Code + " " + no.What
 		}
@@ -159,7 +162,8 @@ func TestLC5TheRulesOfAFolder(t *testing.T) {
 // One folder is one, whatever path leads to it: the same disk mounted as two
 // volumes, a default folder and places of the platform's own reached by links,
 // and another library's folder a link was put in the way of. Inside the default
-// folder it is kept by the path a walk of that meets it at.
+// folder it is kept by the volume and the path a walk of that meets it at, also
+// when it was given by the other volume.
 func TestLC5AFolderIsTheOneOnTheDisk(t *testing.T) {
 	f := newRules(t, "legacy", "share/disk1/media/kids", "share/disk1/media/.tmp", "share/disk1/packed", "share/disk1/shows/new", "share/free")
 	link2(t, f.share+"/disk1", f.share+"/data")
@@ -171,7 +175,7 @@ func TestLC5AFolderIsTheOneOnTheDisk(t *testing.T) {
 		{"media", "/disk1/media", "FOLDER_TAKEN"},
 		{"media", "/disk1/media/kids", "media:/data/media/kids"},
 		{"media", "/data/media/kids", "media:/data/media/kids"},
-		{"again", "/disk1/media/kids", "again:/disk1/media/kids"},
+		{"again", "/disk1/media/kids", "media:/data/media/kids"},
 		{"media", "/disk1/media/.tmp", "FOLDER_NOT_FOUND"},
 		{"media", "/disk1", "FOLDER_RESERVED"},
 		{"media", "/disk1/packed", "FOLDER_RESERVED"},
@@ -265,7 +269,10 @@ func TestLC5AFolderIsRefusedWhileAnotherCantBeRead(t *testing.T) {
 	}
 	place("media:/free")
 	f.add(t, "series", "media", "/shut/films")
-	place("FOLDER_NESTED Series")
+	place("FOLDER_NESTED Series can't be read")
+	// What is known is said first, whichever folder is read first.
+	f.add(t, "movies", "media", "/free")
+	place("FOLDER_TAKEN")
 	storetest.Exec(t, f.st, `DELETE FROM com_nalet_katalog_libraryfolders WHERE NOT isdefault`)
 	was := f.cfg
 	f.cfg.PackagesRoot = shut + "/packages"
