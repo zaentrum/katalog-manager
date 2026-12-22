@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 
 	graphql "github.com/graph-gophers/graphql-go"
 
@@ -61,6 +63,21 @@ func (r *scanJobResolver) Changed() *int32    { return r.m.Changed }
 func (r *scanJobResolver) Gone() *int32       { return r.m.Gone }
 func (r *scanJobResolver) PassedOver() *int32 { return r.m.PassedOver }
 func (r *scanJobResolver) Unlisted() *int32   { return r.m.Unlisted }
+
+// Took is how long the scan ran, as the column took of the scans has it: whole
+// seconds, "42 s", and from a minute on whole minutes, "3 min". Nil while it
+// runs.
+func (r *scanJobResolver) Took() *string {
+	if r.m.StartedAt == nil || r.m.FinishedAt == nil {
+		return nil
+	}
+	d := max(r.m.FinishedAt.Sub(*r.m.StartedAt), 0)
+	took := strconv.Itoa(int(d/time.Second)) + " s"
+	if d >= time.Minute {
+		took = strconv.Itoa(int(d/time.Minute)) + " min"
+	}
+	return &took
+}
 
 // Library is the library scanned, by its name also once it is deleted.
 func (r *scanJobResolver) Library(ctx context.Context) (*inLibraryResolver, error) {
@@ -241,6 +258,7 @@ func (f *scanFileResolver) Folder() *string {
 	return &f.m.Folder
 }
 func (f *scanFileResolver) Path() string        { return f.m.Path }
+func (f *scanFileResolver) File() string        { return f.m.File() }
 func (f *scanFileResolver) What() string        { return strings.ToUpper(f.m.Outcome) }
 func (f *scanFileResolver) Kind() string        { return f.m.Kind }
 func (f *scanFileResolver) Reason() *string     { return f.m.Reason }

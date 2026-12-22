@@ -784,6 +784,9 @@ type ScanJob {
   gone: Int
   passedOver: Int
   unlisted: Int
+  # how long it ran, as the column took of the scans has it: whole seconds,
+  # "42 s", and from a minute on whole minutes, "3 min"; null while it runs
+  took: String
 }
 
 # One entry of a scan's report. kind is unsupported, a file the scan takes in
@@ -2558,6 +2561,9 @@ enum ScanOutcome {
 type ScanFile {
   folder: String
   path: String!
+  # path, after the folder for a file of an added folder (archive:/films/…), as
+  # the CSV's column file has it
+  file: String!
   what: ScanOutcome!
   kind: String!
   reason: String

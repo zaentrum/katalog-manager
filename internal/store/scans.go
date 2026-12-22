@@ -125,6 +125,15 @@ type ScanFile struct {
 	n                           int32
 }
 
+// File is the file as the column file of a scan's files has it: Path, and
+// after its folder for a file of an added folder (archive:/films/…).
+func (f ScanFile) File() string {
+	if f.Folder == "" {
+		return f.Path
+	}
+	return strings.TrimSuffix(f.Folder, "/") + "/" + f.Path
+}
+
 // ScanCounts are how many files a scan met, added, found changed, found gone
 // and passed over, and how many of these its list does not hold.
 type ScanCounts struct {

@@ -94,11 +94,7 @@ func writeScanFiles(ctx context.Context, w io.Writer, f store.ScanFileFilter,
 			return err
 		}
 		for _, x := range files {
-			file := x.Path
-			if x.Folder != "" {
-				file = strings.TrimSuffix(x.Folder, "/") + "/" + x.Path
-			}
-			row := []string{file, scanFileWords[x.Outcome], x.Kind, textOf(x.Reason), textOf(x.Title), textOf(x.ItemID)}
+			row := []string{x.File(),scanFileWords[x.Outcome], x.Kind, textOf(x.Reason), textOf(x.Title), textOf(x.ItemID)}
 			for i := range row {
 				row[i] = csvtext.Cell(row[i])
 			}
