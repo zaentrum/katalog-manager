@@ -34,6 +34,9 @@ const (
 var StepOrder = []string{"scan", "tmdb", "tidb", "chapter", "chromaprint", "blackframe", "silence", "subtitle", "transcode", "package",
 	"takein", "retire"}
 
+// AnalyzerSteps are the analyzer's passes, which a series' reset runs again.
+var AnalyzerSteps = []string{"chapter", "chromaprint", "blackframe", "silence", "subtitle", "tidb"}
+
 // StepRetire is the step that deletes a title's original after packaging.
 const StepRetire = "retire"
 

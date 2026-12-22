@@ -870,6 +870,12 @@ done.
   sends it again a backoff later. Every `KATALOG_RETRY_INTERVAL` (30s) the
   sweep reaps and sends what is due; without an event bus or migration 033
   nothing is retried, and the overview says why.
+- **A series' reset.** The analyzer's reset of a series sends each episode
+  it reset to the analyzer (`enriched`, marked as a retry), and notes its
+  steps as sent once the event is. The sweep sends what was left unsent: an
+  analyzer step of an episode that ran before (`attempts`), waiting and never
+  sent for 6 hours, 200 steps a pass; that takes in the series reset by a
+  version that sent nothing. Without a sweep, reset such a series again.
 - **Extras.** The sweep heals a title's extras by the same policy, each a
   chain of its own (see [Extras](#extras)); migration 033 is the steps', so
   it does whatever the steps' retries can.

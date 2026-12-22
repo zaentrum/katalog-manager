@@ -23,10 +23,6 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
-// analyzerSteps are the per-file analyzer-owned steps (ANALYZER_STEPS in the
-// Java controller). Ordered list (membership only matters for ANY()/reset).
-var analyzerSteps = []string{"chapter", "chromaprint", "blackframe", "silence", "subtitle", "tidb"}
-
 // claimItem is one per-item analyzer detail row (returned by getAnalyzeItem).
 // The JSON is hand-marshalled to reproduce the Java LinkedHashMap field order
 // and the conditional presence of seriesTitle.
@@ -518,7 +514,8 @@ func packageAudio(dir string) *string {
 // resetSeries ports AnalyzerController#resetSeries: bump episode createdat, reset
 // analyzer steps to pending (attempts preserved), purge chromaprint segments.
 // An episode without a file, or whose file is a disc image, is left as it is:
-// nothing would run its steps.
+// nothing would run its steps. The steps reset are sent to the analyzer
+// (Analyses).
 // An episode whose original was deleted after packaging, or is being
 // deleted, is left as it is (the analyzer reads the original, and its marks
 // could not be found again): the answer counts those as originalsDeleted,
@@ -570,6 +567,10 @@ func (h *Handlers) resetSeries(w http.ResponseWriter, r *http.Request) {
 		return o.State != library.OriginalPresent
 	})
 
+	// A reset once begun is finished, and its events sent, whether or not the
+	// caller still waits.
+	ctx = context.WithoutCancel(ctx)
+
 	tag, err := pool.Exec(ctx,
 		`UPDATE com_nalet_katalog_items SET createdat = now()
 		 WHERE id = ANY($1)`, episodeIDs)
@@ -579,7 +580,7 @@ func (h *Handlers) resetSeries(w http.ResponseWriter, r *http.Request) {
 	}
 	episodes := tag.RowsAffected()
 
-	stepsReset, err := h.d.Steps.ResetForItems(ctx, episodeIDs, analyzerSteps)
+	stepsReset, err := h.d.Steps.ResetForItems(ctx, episodeIDs, processing.AnalyzerSteps)
 	if err != nil {
 		http.Error(w, "series reset (steps) failed", http.StatusInternalServerError)
 		return
@@ -591,6 +592,14 @@ func (h *Handlers) resetSeries(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		http.Error(w, "series reset (segments) failed", http.StatusInternalServerError)
 		return
+	}
+
+	// Nothing else starts a waiting step: the analyzer is sent each episode,
+	// as a retry sends it. The reset stands when that fails.
+	if h.d.Analyses != nil {
+		if _, err := h.d.Analyses.SendReset(ctx, episodeIDs); err != nil {
+			log.Printf("resetSeries: the episodes of %s: %v", id, err)
+		}
 	}
 
 	body := map[string]any{
@@ -641,7 +650,7 @@ func (h *Handlers) failItem(w http.ResponseWriter, r *http.Request) {
 		UPDATE com_nalet_katalog_itemprocessingsteps
 		SET status = 'skipped', finishedat = COALESCE(finishedat, now()), modifiedat = now()
 		WHERE item_id = $1 AND status IN ('pending','in_progress') AND step = ANY($2)`,
-		id, analyzerSteps)
+		id, processing.AnalyzerSteps)
 	if err != nil {
 		http.Error(w, "fail (skip steps) failed", http.StatusInternalServerError)
 		return

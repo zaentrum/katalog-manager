@@ -276,6 +276,11 @@ func (s *Service) Sweep(ctx context.Context) (reaped, sent int, err error) {
 	if err := s.settleTakeIns(ctx, nil); err != nil {
 		return reaped, 0, err
 	}
+	// The steps a reset left unsent (unsent.go). One that fails here leaves
+	// the retries to go on.
+	if sent, err = s.sendLost(ctx); err != nil {
+		log.Printf("retry: the steps never sent: %v", err)
+	}
 	for {
 		rows, err := s.claimDue(ctx)
 		if err != nil {
@@ -414,6 +419,15 @@ var (
 // it), left for the admin otherwise. It returns the steps sent, the items
 // their events went to, the steps not sent and the first error.
 func (s *Service) dispatch(ctx context.Context, rows []claimed, automatic bool, how send) (sent, items int, notSent []claimed, first error) {
+	sent, items, notSent, first = s.publish(ctx, rows, how)
+	if err := s.putBack(context.WithoutCancel(ctx), s.st.Pool(), notSent, true, automatic, how, first); err != nil {
+		log.Printf("retry: %d steps could not be put back either after %s could not be sent: %v", len(notSent), how.what, err)
+	}
+	return sent, items, notSent, first
+}
+
+// publish sends the events of dispatch, and returns what it sent and what not.
+func (s *Service) publish(ctx context.Context, rows []claimed, how send) (sent, items int, notSent []claimed, first error) {
 	if len(rows) == 0 {
 		return 0, 0, nil, nil
 	}
@@ -438,16 +452,12 @@ func (s *Service) dispatch(ctx context.Context, rows []claimed, automatic bool, 
 	s.identify(ctx, msgs)
 	errs := s.pub.Publish(ctx, msgs)
 	seen := map[string]bool{}
-	var back []string
 	for i, err := range errs {
 		if err != nil {
 			if first == nil {
 				first = err
 			}
 			notSent = append(notSent, of[i]...)
-			for _, c := range of[i] {
-				back = append(back, c.id)
-			}
 			continue
 		}
 		sent += len(of[i])
@@ -456,23 +466,32 @@ func (s *Service) dispatch(ctx context.Context, rows []claimed, automatic bool, 
 			items++
 		}
 	}
-	if len(back) > 0 {
-		again := 0.0
-		if automatic {
-			again = s.pol.Backoff.Seconds()
-		}
-		// Only the steps still waiting on this dispatch: a worker's report
-		// clears dispatchedat.
-		if _, err := s.st.Pool().Exec(context.WithoutCancel(ctx), `UPDATE `+tbl+` SET
-				status = 'failed', finishedat = now(), modifiedat = now(), error = $2,
-				nextretryat = CASE WHEN $3::float8 > 0 THEN now() + make_interval(secs => $3::float8) END,
-				dispatchedat = NULL
-			WHERE id = ANY($1) AND dispatchedat IS NOT NULL`,
-			back, *processing.CleanError(how.what + " could not be sent: " + first.Error()), again); err != nil {
-			log.Printf("retry: %d steps could not be put back either after %s could not be sent: %v", len(back), how.what, err)
-		}
-	}
 	return sent, items, notSent, first
+}
+
+// putBack puts the steps of rows, whose event could not be sent, back:
+// failed, saying so, and retried a backoff later when automatic. marked says
+// whether they were noted as sent before the event went: only those still so
+// are put back, as a worker's report clears the note.
+func (s *Service) putBack(ctx context.Context, q processing.Execer, rows []claimed, marked, automatic bool, how send, why error) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	ids := make([]string, len(rows))
+	for i, c := range rows {
+		ids[i] = c.id
+	}
+	again := 0.0
+	if automatic {
+		again = s.pol.Backoff.Seconds()
+	}
+	_, err := q.Exec(ctx, `UPDATE `+tbl+` SET
+			status = 'failed', finishedat = now(), modifiedat = now(), error = $2,
+			nextretryat = CASE WHEN $3::float8 > 0 THEN now() + make_interval(secs => $3::float8) END,
+			dispatchedat = NULL
+		WHERE id = ANY($1) AND (dispatchedat IS NOT NULL) = $4`,
+		ids, *processing.CleanError(how.what + " could not be sent: " + why.Error()), again, marked)
+	return err
 }
 
 // identify has each discovered event of msgs name its item's identities, as

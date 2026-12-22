@@ -449,7 +449,7 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store) (*service, er
 	// Authenticated surface.
 	routes(r, authMW.Handler, cfg.Policy(), schema, broker.Handler,
 		rest.New(rest.Deps{Store: st, Cfg: cfg, Steps: steps, Events: eventProducer, Packager: actions, Extras: extrasSvc,
-			Reencode: retries, TakeIn: retries, Compliance: check, Picture: pictures, Chapters: chapterReads,
+			Reencode: retries, TakeIn: retries, Analyses: retries, Compliance: check, Picture: pictures, Chapters: chapterReads,
 			Captions: closedCaptions}))
 
 	start := func(ctx context.Context) {

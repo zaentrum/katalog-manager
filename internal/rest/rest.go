@@ -4,6 +4,8 @@
 package rest
 
 import (
+	"context"
+
 	"github.com/go-chi/chi/v5"
 	"github.com/zaentrum/katalog-manager/internal/auth"
 	"github.com/zaentrum/katalog-manager/internal/config"
@@ -22,10 +24,17 @@ type Deps struct {
 	Extras     ExtraTaker       // nil: POST /api/extras answers 503
 	Reencode   Reencoder        // nil: /api/library/reencode answers 503
 	TakeIn     TakeIn           // nil: a title that gets no package is taken in by the sweep alone; POST /api/items/{id}/takein answers 503
+	Analyses   Analyses         // nil: the steps a series' reset leaves waiting are sent by the sweep alone
 	Compliance Compliance       // nil: PUT /api/analyze/rules/{worker} and GET /api/manage/compliance.csv answer 503, and only the nightly pass checks a title packaged again
 	Picture    PictureAreas     // nil: /api/picture/* answers 503
 	Chapters   ChapterReads     // nil: a chapters PUT keeps no read, GET /api/chapters/items/{id} and /api/chapters/claim answer 503
 	Captions   ClosedCaptions   // nil: /api/captions/* answers 503
+}
+
+// Analyses sends the analyzer the steps a series' reset left waiting
+// (retry.Service).
+type Analyses interface {
+	SendReset(ctx context.Context, ids []string) (int, error)
 }
 
 // Handlers groups the REST handlers.
