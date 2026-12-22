@@ -516,9 +516,9 @@ func packageAudio(dir string) *string {
 }
 
 // resetSeries ports AnalyzerController#resetSeries: bump episode createdat, reset
-// analyzer steps to pending (attempts preserved; one that does not apply stays
-// so), purge chromaprint segments. An episode without a file, or whose file is
-// a disc image, is left as it is: nothing would run its steps.
+// analyzer steps to pending (attempts preserved), purge chromaprint segments.
+// An episode without a file, or whose file is a disc image, is left as it is:
+// nothing would run its steps.
 // An episode whose original was deleted after packaging, or is being
 // deleted, is left as it is (the analyzer reads the original, and its marks
 // could not be found again): the answer counts those as originalsDeleted,

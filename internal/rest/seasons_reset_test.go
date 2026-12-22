@@ -8,8 +8,9 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/store/storetest"
 )
 
-// A series' reset leaves out a disc image and an episode without a file, and
-// of the others it leaves the steps that do not apply as they are.
+// A series' reset leaves out a disc image and an episode without a file. Of an
+// episode with a file it brings back a step that did not apply too: nothing
+// else does.
 func TestAResetOfASeriesLeavesWhatCannotRun(t *testing.T) {
 	st := storetest.Open(t)
 	storetest.AddItem(t, st, "s1", "series", "A Series", "")
@@ -34,7 +35,7 @@ func TestAResetOfASeriesLeavesWhatCannotRun(t *testing.T) {
 	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &body) != nil {
 		t.Fatalf("reset: %d %s", w.Code, w.Body.String())
 	}
-	if body["episodes"] != 1.0 || body["stepsReset"] != 1.0 || body["segmentsPurged"] != 1.0 || body["originalsDeleted"] != nil {
+	if body["episodes"] != 1.0 || body["stepsReset"] != 2.0 || body["segmentsPurged"] != 1.0 || body["originalsDeleted"] != nil {
 		t.Errorf("the reset: %v", body)
 	}
 	for _, id := range all {
@@ -46,12 +47,12 @@ func TestAResetOfASeriesLeavesWhatCannotRun(t *testing.T) {
 			(SELECT count(*) FROM com_nalet_katalog_mediasegments WHERE item_id = $1)`, id).Scan(&chromaprint, &silence, &marks); err != nil {
 			t.Fatal(err)
 		}
-		want, left := "failed", 1
+		want, wantSilence, left := "failed", "not_applicable", 1
 		if id == "file" {
-			want, left = "pending", 0
+			want, wantSilence, left = "pending", "pending", 0
 		}
-		if chromaprint != want || silence != "not_applicable" || marks != left {
-			t.Errorf("%s: chromaprint %s, silence %s, %d marks; want %s, not_applicable, %d", id, chromaprint, silence, marks, want, left)
+		if chromaprint != want || silence != wantSilence || marks != left {
+			t.Errorf("%s: chromaprint %s, silence %s, %d marks; want %s, %s, %d", id, chromaprint, silence, marks, want, wantSilence, left)
 		}
 	}
 }

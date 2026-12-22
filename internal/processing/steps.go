@@ -269,8 +269,7 @@ const upsertSQL = `INSERT INTO ` + tbl + `
 
 // ResetForItems sets the given steps back to pending for the given items
 // (startedat/finishedat/error = NULL, modifiedat = now; attempts preserved).
-// A step that does not apply is left as it is: nothing would start it. A step
-// reset is waiting for its worker afresh: no failures in a row, no
+// A step reset is waiting for its worker afresh: no failures in a row, no
 // retry scheduled (its last error stays, as the record of what it met).
 func (s *Steps) ResetForItems(ctx context.Context, itemIDs, steps []string) (int64, error) {
 	if len(itemIDs) == 0 || len(steps) == 0 {
@@ -280,7 +279,7 @@ func (s *Steps) ResetForItems(ctx context.Context, itemIDs, steps []string) (int
 		tag, err := s.pool.Exec(ctx, `UPDATE `+tbl+` SET
 			status = 'pending', startedat = NULL, finishedat = NULL, error = NULL, modifiedat = now(),
 			failures = 0, nextretryat = NULL, dispatchedat = NULL
-			WHERE item_id = ANY($1) AND step = ANY($2) AND status <> 'not_applicable'`, itemIDs, steps)
+			WHERE item_id = ANY($1) AND step = ANY($2)`, itemIDs, steps)
 		if !missingRetryColumns(err) {
 			if err != nil {
 				return 0, err
@@ -291,7 +290,7 @@ func (s *Steps) ResetForItems(ctx context.Context, itemIDs, steps []string) (int
 	}
 	tag, err := s.pool.Exec(ctx, `UPDATE `+tbl+` SET
 		status = 'pending', startedat = NULL, finishedat = NULL, error = NULL, modifiedat = now()
-		WHERE item_id = ANY($1) AND step = ANY($2) AND status <> 'not_applicable'`, itemIDs, steps)
+		WHERE item_id = ANY($1) AND step = ANY($2)`, itemIDs, steps)
 	if err != nil {
 		return 0, err
 	}
