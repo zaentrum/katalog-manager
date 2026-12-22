@@ -51,6 +51,10 @@ var libraryRefusals = map[string]struct {
 		"A first library keeps the default folder. Delete the library instead, once it is empty."},
 	store.RefusedLibraryChanged: {http.StatusConflict,
 		"This library was changed meanwhile. Nothing was changed now. Look at it again."},
+	store.RefusedTitlesChanged: {http.StatusConflict,
+		"These titles were moved meanwhile. Nothing was changed now. Look at them again."},
+	store.RefusedLibraryItself: {http.StatusBadRequest,
+		"A library's titles can't move to the library itself. Choose another one of its kind."},
 	store.RefusedLayoutFolders: {http.StatusConflict,
 		"The library layout takes files from the arrivals folder alone. Take these folders out of their libraries first: “{}”."},
 }
@@ -151,6 +155,51 @@ func (l *libraryOpResolver) Fingerprint() string { return l.m.Fingerprint() }
 // UnchangedSince reports whether the library still has the fingerprint.
 func (l *libraryOpResolver) UnchangedSince(args struct{ Fingerprint *string }) bool {
 	return args.Fingerprint != nil && *args.Fingerprint == l.m.Fingerprint()
+}
+
+// AddedFolder is the folder addLibraryFolder gave it, in its answer alone.
+func (l *libraryOpResolver) AddedFolder() *libraryFolderResolver {
+	for _, f := range l.Folders() {
+		if f.f.ID == l.m.Added {
+			return f
+		}
+	}
+	return nil
+}
+
+// Deletion is what deleteLibrary would do with moveTitlesTo.
+func (l *libraryOpResolver) Deletion(ctx context.Context, args struct{ MoveTitlesTo *graphql.ID }) (*libraryDeletionResolver, error) {
+	d := &libraryDeletionResolver{l: l}
+	moveTo := idStr(args.MoveTitlesTo)
+	var to *store.Library
+	if moveTo != nil && *moveTo != "" {
+		all, err := l.r.store.Libraries(ctx, *moveTo)
+		if err != nil {
+			return nil, err
+		}
+		if len(all) > 0 {
+			to = all[0]
+		}
+	}
+	var no *ExtraRefused
+	if errors.As(libraryError(l.m.WhyNotDeleted(moveTo, to)), &no) {
+		d.reason = &no.Message
+	} else if to != nil {
+		d.to = &libraryOpResolver{m: to, r: l.r}
+	}
+	return d, nil
+}
+
+type libraryDeletionResolver struct {
+	l, to  *libraryOpResolver
+	reason *string
+}
+
+func (d *libraryDeletionResolver) CanDelete() bool        { return d.reason == nil }
+func (d *libraryDeletionResolver) Reason() *string        { return d.reason }
+func (d *libraryDeletionResolver) To() *libraryOpResolver { return d.to }
+func (d *libraryDeletionResolver) FreesDefaultFolder() bool {
+	return d.reason == nil && d.to == nil && d.l.m.First
 }
 
 type libraryFolderResolver struct {
@@ -332,6 +381,18 @@ func (r *Resolver) DefaultFolder(ctx context.Context) (string, error) {
 	}
 	volume, path, _, err := r.defaultFolder(ctx)
 	return folderName(volume, path), err
+}
+
+// TitlesFingerprint names in which library each of the titles is.
+func (r *Resolver) TitlesFingerprint(ctx context.Context, args struct{ ItemIds []graphql.ID }) (string, error) {
+	if err := r.allow(ctx, "Query.titlesFingerprint"); err != nil {
+		return "", err
+	}
+	ids := make([]string, len(args.ItemIds))
+	for i, id := range args.ItemIds {
+		ids[i] = string(id)
+	}
+	return r.store.TitlePlaces(ctx, ids)
 }
 
 // ---- folderChoices ----
@@ -544,9 +605,10 @@ func (r *Resolver) DeleteLibrary(ctx context.Context, args struct {
 }
 
 func (r *Resolver) MoveTitles(ctx context.Context, args struct {
-	ItemIds     []graphql.ID
-	Library     graphql.ID
-	Fingerprint *string
+	ItemIds           []graphql.ID
+	Library           graphql.ID
+	Fingerprint       *string
+	TitlesFingerprint *string
 }) (int32, error) {
 	if err := r.allow(ctx, "Mutation.moveTitles"); err != nil {
 		return 0, err
@@ -559,7 +621,8 @@ func (r *Resolver) MoveTitles(ctx context.Context, args struct {
 		ids[i] = string(id)
 	}
 	by := auth.Actor(ctx, "katalog-manager")
-	moved, err := r.store.MoveTitles(ctx, ids, string(args.Library), store.Seen{Fingerprint: args.Fingerprint})
+	moved, err := r.store.MoveTitles(ctx, ids, string(args.Library),
+		store.Seen{Fingerprint: args.Fingerprint, Places: args.TitlesFingerprint})
 	if err != nil {
 		return 0, libraryError(err)
 	}

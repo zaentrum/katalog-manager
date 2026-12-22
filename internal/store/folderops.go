@@ -132,8 +132,15 @@ func (s *Store) AddLibraryFolder(ctx context.Context, id string, f NewFolder, by
 		if err := touchLibrary(ctx, tx, id, by); err != nil {
 			return err
 		}
-		out, err = oneLibrary(ctx, tx, id)
-		return err
+		if out, err = oneLibrary(ctx, tx, id); err != nil {
+			return err
+		}
+		for _, f := range out.Folders {
+			if !slices.ContainsFunc(l.Folders, func(was LibraryFolder) bool { return was.ID == f.ID }) {
+				out.Added = f.ID
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, 0, err

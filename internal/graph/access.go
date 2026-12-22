@@ -61,6 +61,7 @@ var fieldAccess = map[string]auth.Access{
 	"Query.folderChoices":         auth.Admin,
 	"Query.libraryCount":          auth.Admin,
 	"Query.defaultFolder":         auth.Admin,
+	"Query.titlesFingerprint":     auth.Admin,
 
 	"Mutation.triggerScan":              auth.Worker, // the scan Job's
 	"Mutation.acceptChapterReads":       auth.Admin,

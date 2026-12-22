@@ -575,6 +575,7 @@ var operations = []struct{ doc, calls string }{
 	{`{ library(id: "movies") { id kind isFirst titles } }`, ""},
 	{`{ libraryCount }`, ""},
 	{`{ defaultFolder }`, ""},
+	{`{ titlesFingerprint(itemIds: ["m1"]) }`, ""},
 	{`mutation { createLibrary(name: "Kids", kind: SHOWS) { id } }`, ""},
 	{`mutation { updateLibrary(id: "movies", scanMode: MANUAL) { id scanMode } }`, ""},
 	{`mutation { moveTitles(itemIds: ["m1"], library: "movies") }`, ""},

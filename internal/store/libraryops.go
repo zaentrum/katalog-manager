@@ -37,6 +37,7 @@ const (
 	RefusedLibraryIDTaken   = "LIBRARY_ID_TAKEN"
 	RefusedLibraryLimit     = "LIBRARY_LIMIT"
 	RefusedLibraryNotEmpty  = "LIBRARY_NOT_EMPTY"
+	RefusedLibraryItself    = "LIBRARY_ITSELF"
 	RefusedLibraryKind      = "LIBRARY_KIND"
 	RefusedTitleNotMovable  = "TITLE_NOT_MOVABLE"
 	RefusedScanInterval     = "SCAN_INTERVAL"
@@ -74,6 +75,9 @@ type Library struct {
 	First                    bool
 	Titles                   int32
 	Folders                  []LibraryFolder
+	// Added is the id of the folder AddLibraryFolder gave it, in its answer
+	// alone.
+	Added string
 }
 
 // LibraryFolder is a folder of a library. The default folder holds no volume
@@ -484,6 +488,9 @@ func (s *Store) DeleteLibrary(ctx context.Context, id string, moveTo *string, by
 		if holds {
 			return refused(RefusedLibraryNotEmpty)
 		}
+		if moveTo != nil && *moveTo == id {
+			return refused(RefusedLibraryItself)
+		}
 		if _, err := tx.Exec(ctx, `DELETE FROM com_nalet_katalog_libraryfolders WHERE library_id = $1`, id); err != nil {
 			return err
 		}
@@ -501,25 +508,26 @@ func (s *Store) DeleteLibrary(ctx context.Context, id string, moveTo *string, by
 // nothing: a movie into a movies library, a series with its seasons and
 // episodes into a shows library. It answers how many moved, a series with
 // what is in it counted once, and one that is there already not at all. It is
-// done while the library is as seen.
+// done while the library is as seen, and each title in the library it was seen
+// in.
 func (s *Store) MoveTitles(ctx context.Context, ids []string, to string, seen ...Seen) (moved int32, err error) {
 	ids = slices.Clone(ids)
 	slices.Sort(ids)
 	ids = slices.Compact(ids)
 	err = s.onLibraries(ctx, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT id, lower(btrim(type)) FROM com_nalet_katalog_items WHERE id = ANY($1)
-			ORDER BY id FOR UPDATE`, ids)
+		rows, err := tx.Query(ctx, `SELECT id, lower(btrim(type)), COALESCE(library_id, '') FROM com_nalet_katalog_items
+			WHERE id = ANY($1) ORDER BY id FOR UPDATE`, ids)
 		if err != nil {
 			return err
 		}
-		types := map[string]string{}
+		types, in := map[string]string{}, map[string]string{}
 		for rows.Next() {
-			var id, typ string
-			if err := rows.Scan(&id, &typ); err != nil {
+			var id, typ, library string
+			if err := rows.Scan(&id, &typ, &library); err != nil {
 				rows.Close()
 				return err
 			}
-			types[id] = typ
+			types[id], in[id] = typ, library
 		}
 		rows.Close()
 		if err := rows.Err(); err != nil {
@@ -529,8 +537,12 @@ func (s *Store) MoveTitles(ctx context.Context, ids []string, to string, seen ..
 		if err != nil {
 			return err
 		}
-		if err := asSeen(ctx, tx, to, whatWasSeen(seen).Fingerprint, nil); err != nil {
+		saw := whatWasSeen(seen)
+		if err := asSeen(ctx, tx, to, saw.Fingerprint, nil); err != nil {
 			return err
+		}
+		if saw.Places != nil && *saw.Places != fingerprint(in) {
+			return refused(RefusedTitlesChanged)
 		}
 		for _, id := range ids {
 			typ, ok := types[id]

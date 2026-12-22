@@ -2333,6 +2333,21 @@ type Library {
   fingerprint: String!
   # whether it still has this fingerprint; false without one
   unchangedSince(fingerprint: String): Boolean!
+  # the folder addLibraryFolder gave it, in that answer alone; else null
+  addedFolder: LibraryFolder
+  # what deleteLibrary would do with this moveTitlesTo
+  deletion(moveTitlesTo: ID): LibraryDeletion!
+}
+
+# Whether deleteLibrary would delete the library; when not, reason is the
+# sentence it would be refused with. to: the library its titles move to, null
+# without one and when it can't be deleted. freesDefaultFolder: the default
+# folder is no library's then.
+type LibraryDeletion {
+  canDelete: Boolean!
+  reason: String
+  to: Library
+  freesDefaultFolder: Boolean!
 }
 
 # A folder of a library. name is the folder as the catalog writes it,
@@ -2390,6 +2405,9 @@ extend type Query {
   library(id: ID!): Library
   # the name of the default folder, also while no library has it
   defaultFolder: String!
+  # Names in which library each of these items is: it is another once one of
+  # them is in another library, or is gone.
+  titlesFingerprint(itemIds: [ID!]!): String!
   # The folders to choose a library's from: without volume the volumes, with it
   # the folders in the one at path (its top without path). canAdd is said for
   # the library forLibrary, without it for a new one. A hidden folder and a
@@ -2445,13 +2463,16 @@ extend type Mutation {
   # toFingerprint is the fingerprint of moveTitlesTo, expectedTitles the titles
   # the caller was shown of the library: where one is another by now, that is
   # refused with LIBRARY_CHANGED too.
-  # Refused: NOT_FOUND, LIBRARY_NOT_EMPTY, LIBRARY_KIND.
+  # Refused: NOT_FOUND, LIBRARY_NOT_EMPTY, LIBRARY_KIND, LIBRARY_ITSELF
+  # (moveTitlesTo is the library itself, which is empty).
   deleteLibrary(id: ID!, moveTitlesTo: ID, fingerprint: String, toFingerprint: String, expectedTitles: Int): Boolean!
   # Moves movies and series, 500 at most, into a library of their kind, a
   # series with its seasons and episodes, all or nothing. No file moves.
   # Answers how many movies and series moved; one that is there already is
-  # not counted.
+  # not counted. titlesFingerprint is what Query.titlesFingerprint said of
+  # these items: when one of them is in another library by now, that is refused
+  # with TITLES_CHANGED, nothing changed.
   # Refused: NOT_FOUND, LIBRARY_KIND, TITLE_NOT_MOVABLE (a season or an
   # episode), TOO_MANY.
-  moveTitles(itemIds: [ID!]!, library: ID!, fingerprint: String): Int!
+  moveTitles(itemIds: [ID!]!, library: ID!, fingerprint: String, titlesFingerprint: String): Int!
 }

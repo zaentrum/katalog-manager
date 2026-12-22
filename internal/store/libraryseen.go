@@ -11,19 +11,31 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// RefusedLibraryChanged is the code of a change of a library that is not any
+// The codes of a change of a library, or of where titles are, that is not any
 // more what the caller was shown of it (Seen).
-const RefusedLibraryChanged = "LIBRARY_CHANGED"
+const (
+	RefusedLibraryChanged = "LIBRARY_CHANGED"
+	RefusedTitlesChanged  = "TITLES_CHANGED"
+)
 
-// Seen is what a caller was shown of a library before it asked for a change of
-// it: the change is made only while that holds, and else refused with
-// LIBRARY_CHANGED. What is nil is not compared.
+// Seen is what a caller was shown before it asked for a change: the change is
+// made only while that holds, and else refused with LIBRARY_CHANGED or
+// TITLES_CHANGED. What is nil is not compared.
 type Seen struct {
 	// Fingerprint is the library's own (Library.Fingerprint); ToFingerprint
 	// that of the library a deleted one's titles move to.
 	Fingerprint, ToFingerprint *string
 	// Titles is how many movies or series a library to delete held.
 	Titles *int32
+	// Places is in which library each title to move was (Store.TitlePlaces).
+	Places *string
+}
+
+// fingerprint names a value that has a form in JSON.
+func fingerprint(v any) string {
+	b, _ := json.Marshal(v)
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:16])
 }
 
 // Fingerprint names what an admin set of the library: its name, its kind, when
@@ -40,10 +52,29 @@ func (l *Library) Fingerprint() string {
 		folders = append(folders, folder{f.ID, f.Volume, f.Path, f.Default})
 	}
 	slices.SortFunc(folders, func(a, b folder) int { return strings.Compare(a.ID, b.ID) })
-	// Strings, numbers and booleans always have a form in JSON.
-	b, _ := json.Marshal([]any{l.ID, l.Name, l.Kind, l.ScanMode, l.ScanInterval, folders})
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:16])
+	return fingerprint([]any{l.ID, l.Name, l.Kind, l.ScanMode, l.ScanInterval, folders})
+}
+
+// TitlePlaces names in which library each of the items ids is: it is another
+// once one of them is in another library, or is gone.
+func (s *Store) TitlePlaces(ctx context.Context, ids []string) (string, error) {
+	in := map[string]string{}
+	if ok, err := librariesReady(ctx, s.pool); err != nil || !ok {
+		return fingerprint(in), err
+	}
+	rows, err := s.pool.Query(ctx, `SELECT id, COALESCE(library_id, '') FROM com_nalet_katalog_items WHERE id = ANY($1)`, ids)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, library string
+		if err := rows.Scan(&id, &library); err != nil {
+			return "", err
+		}
+		in[id] = library
+	}
+	return fingerprint(in), rows.Err()
 }
 
 // changed refuses a change of the library l, as the transaction that makes it
@@ -77,4 +108,22 @@ func whatWasSeen(seen []Seen) Seen {
 		return Seen{}
 	}
 	return seen[0]
+}
+
+// WhyNotDeleted is what DeleteLibrary would refuse l with, given moveTo; to is
+// the library of that id, nil when there is none.
+func (l *Library) WhyNotDeleted(moveTo *string, to *Library) error {
+	switch {
+	case (moveTo == nil || *moveTo == l.ID) && l.Titles > 0:
+		return refused(RefusedLibraryNotEmpty)
+	case moveTo == nil:
+		return nil
+	case *moveTo == l.ID:
+		return refused(RefusedLibraryItself)
+	case to == nil:
+		return &LibraryRefused{Code: RefusedNotFound, What: "unknown library: " + *moveTo}
+	case to.Kind != l.Kind:
+		return refused(RefusedLibraryKind)
+	}
+	return nil
 }
