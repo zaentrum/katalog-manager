@@ -127,7 +127,7 @@ func TestLC7OneScanANightWhereMidnightIsLeftOut(t *testing.T) {
 			x := store.ScanTime{Mode: "watch", Changed: from.AddDate(0, 0, -9), Folders: true, Ended: &ended}
 			scans := 0
 			for now, end := from.In(zone(t, name)), from.AddDate(0, 0, 6); now.Before(end); now = now.Add(time.Minute) {
-				if next, last := night.Next(now), night.Last(now); !next.After(now) || last.After(now) {
+				if next, last := night.Next(now), night.Last(now); !next.After(now) || last.After(now) || !night.Last(next).Equal(next) {
 					t.Fatalf("%s, %s: at %s the next is %s and the last %s", name, night, now, next, last)
 				}
 				if due, _, _ := NextScan(x, now, Nightly{At: night}); due.After(now) {
