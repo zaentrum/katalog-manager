@@ -425,6 +425,25 @@ func TestWhichFoldersMayBeADisk(t *testing.T) {
 	}
 }
 
+// A folder a removal left empty is no disk that is away: what is recorded in it
+// and is not there is gone. Another folder without a file may be one.
+func TestAFolderARemovalLeftEmptyIsNoDiskThatIsAway(t *testing.T) {
+	l := newLooking(t)
+	l.mkdir("films")
+	l.has("a", l.dir+"/films/x.mkv")
+	file := l.file("m/a/x.mkv")
+	left, err := os.Stat(l.dir + "/films")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for want, emptied := range map[string]os.FileInfo{"goes": left, "untold": nil} {
+		look := NewLook(l.cfg, append(l.look().mounts, &Mount{Path: l.dir + "/films", Emptied: emptied}))
+		if got, h := l.deletes(look, file); got != want {
+			t.Errorf("%s (%s); want %s", got, h.Why, want)
+		}
+	}
+}
+
 // An original the packager moved into a version's folder the catalog does not
 // know yet holds the file there, and no other: the folder it arrived in, which it
 // left empty, is no disk that is away.

@@ -75,6 +75,36 @@ func TestASupersededOriginalAnotherTitleReachesIsNotRetired(t *testing.T) {
 	}
 }
 
+// It is asked before the event is recorded: none is that would be taken back.
+func TestNoEventIsRecordedOfAnOriginalAnotherTitleReaches(t *testing.T) {
+	ctx, now := context.Background(), time.Now().UTC()
+	for what, prepare := range map[string]func(t *testing.T) (*retireFixture, error){
+		"an original": func(t *testing.T) (*retireFixture, error) {
+			f := newRetireFixture(t)
+			f.otherAt(t, f.original)
+			return f, f.r.prepare(ctx, f.p, f.settings(t), now, &retirement{src: f.source(t, rtSource), itemDir: f.itemDir, auth: byPolicy})
+		},
+		"a superseded one": func(t *testing.T) (*retireFixture, error) {
+			f := newRetireFixtureOf(t, sevenOne, withFiveOne)
+			f.supersede(t, true, withFiveOne)
+			by := filepath.Join(filepath.Dir(f.original), "by another name.mkv")
+			if err := os.Symlink(f.original, by); err != nil {
+				t.Fatal(err)
+			}
+			f.otherAt(t, by)
+			rt := &retirement{src: f.source(t, rtSource), itemDir: f.itemDir, auth: Authority{By: SupersededRetiredBy}}
+			if rt.superseded, _ = SupersededBy(ctx, f.st.Pool(), rtSource); rt.superseded == "" {
+				t.Fatal("it is not superseded")
+			}
+			return f, f.r.prepareSuperseded(ctx, f.p, f.settings(t), now, rt)
+		},
+	} {
+		if f, err := prepare(t); err == nil || !strings.Contains(err.Error(), "is a file of item "+rtOther) || !exists(f.original) {
+			t.Errorf("%s: %v; it is there: %v", what, err, exists(f.original))
+		}
+	}
+}
+
 // The question is asked once more as the original goes, whatever was found
 // before its event was recorded, with the trash and without: a title that took
 // the file meanwhile keeps it, and the retirement goes on once it does not.
