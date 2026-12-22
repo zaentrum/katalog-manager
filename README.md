@@ -2695,9 +2695,15 @@ a title that is gone is answered 404.
 With the `v2` layout a removal that keeps the files puts an original back where
 it arrived, out of its version's folder or out of the packager's staging folder,
 where a run had just moved it (by the packager's note). A folder with a file in
-it that may be an original stays, said in `errors`. Before such a folder is
+it that may be an original stays, said in `errors`. The original is put back by
+a hard link, which fails on a name there already, then loses its name in the
+folder: it takes no file's place, and where the file system makes no such link
+it stays in its folder, named in `errors`. Before such a folder is
 deleted it is renamed `.<name>.removing` beside its place and looked at once
-more; one left so by a service that ended is deleted by the removal asked again.
+more. One left so by a service that ended is counted by `removalPreview` as the
+package it is, an original in it as a file; the next removal deletes it, and one
+without `deletePackages` puts it back in its place and says so. A title whose
+package is the only copy is logged, by id and name, before the package goes.
 
 ### The scanner's convention
 

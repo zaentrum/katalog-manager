@@ -79,10 +79,15 @@ type removal struct {
 	res        graph.RemoveResult
 	// notes are what it kept on disk, each said while it is there.
 	notes []note
+	// back are the folders it put back in their place, which an earlier removal
+	// had left aside (findAsides).
+	back map[string]bool
 }
 
 // leftBehind is what the service's removals left that a later one has to know,
 // as long as the service runs: what the disk and the catalog do not tell it.
+// After a restart the log has each title whose only copy went, written before it
+// did (removeFiles).
 type leftBehind struct {
 	mu sync.Mutex
 	// emptied are the folders (mount) they left empty, by path. onlyCopies
@@ -387,7 +392,7 @@ func (s *Service) newRemoval(ctx context.Context, id string, deleteFiles, delete
 		})
 	}
 	r := &removal{s: s, conn: conn, v2: set.V2(), deleteFiles: deleteFiles, deletePackages: deletePackages,
-		alone: alone, identities: map[string]store.Identity{}, same: map[string][]string{}, added: added,
+		alone: alone, identities: map[string]store.Identity{}, same: map[string][]string{}, added: added, back: map[string]bool{},
 		folders: s.mountsOf(set.V2(), added)}
 	if err = r.aloneIn(ctx, id); err == nil {
 		r.fileTables, err = fileTablesOf(ctx, conn)
@@ -669,7 +674,7 @@ func (r *removal) checkSome(ctx context.Context, some []removedItem, found *find
 		found.why[id] = w
 	}
 	for _, it := range some {
-		f, err := r.footprint(ctx, tx, it)
+		f, err := r.footprint(ctx, tx, it, false)
 		if err != nil {
 			return err
 		}
@@ -688,7 +693,7 @@ func (r *removal) checkSome(ctx context.Context, some []removedItem, found *find
 			f.packages = append(f.packages, *f.seriesDir)
 		}
 		for _, dir := range f.packages {
-			if dir.there() {
+			if dir.there() || slices.ContainsFunc(f.asides, func(a leftAside) bool { return a.at.real == dir.real }) {
 				plan.Packages++
 			}
 		}
@@ -827,7 +832,7 @@ func (r *removal) takeOnce(ctx context.Context, it removedItem) (begun bool, err
 			return false, &heldUp{codeItemBusy, "added meanwhile: item " + atMost(added, ", item ")}
 		}
 	}
-	f, err := r.footprint(ctx, tx, it)
+	f, err := r.footprint(ctx, tx, it, true)
 	if err != nil {
 		return false, err
 	}
