@@ -15,6 +15,7 @@ import (
 
 	"github.com/zaentrum/katalog-manager/internal/events"
 	"github.com/zaentrum/katalog-manager/internal/graph"
+	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/model"
 	"github.com/zaentrum/katalog-manager/internal/processing"
 	"github.com/zaentrum/katalog-manager/internal/store"
@@ -146,7 +147,10 @@ func (h *Handlers) getAnalyzeExtra(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if set.V2() {
-		if rec.Library, err = h.extraLibraryOf(reqCtx(r), x.ID, x.ItemID); err != nil {
+		if rec.Library, err = h.extraLibraryOf(reqCtx(r), x.ID, x.ItemID); errors.Is(err, library.ErrNoItem) {
+			writeError(w, http.StatusNotFound, "no such extra: "+id) // removed with its title since it was read
+			return
+		} else if err != nil {
 			log.Printf("getAnalyzeExtra: the library of %s: %v", id, err)
 			writeError(w, http.StatusInternalServerError, "extra lookup failed")
 			return

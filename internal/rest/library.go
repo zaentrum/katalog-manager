@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/zaentrum/katalog-manager/internal/chapters"
 	"github.com/zaentrum/katalog-manager/internal/library"
 )
@@ -115,16 +117,41 @@ var recordSegmentKinds = map[string]bool{"intro": true, "recap": true, "credits"
 // alone (taken), that one, which the run adds its package to. The run's mode
 // is the source's (library.RunOf): it takes the title in while its step
 // takein waits or runs. An item that cannot be recorded says why in blocked.
+//
+// It is made with the item's lock held, in one transaction: a removal of the
+// item has it while its files go, and the item it removed is
+// library.ErrNoItem here, so that no worker gets a folder to work in, or to
+// move the original into, of a title that is gone.
 func (h *Handlers) itemLibraryOf(ctx context.Context, itemID string) (*itemLibrary, error) {
+	var lib *itemLibrary
+	err := h.withItem(ctx, itemID, func(tx pgx.Tx) (err error) {
+		lib, err = h.itemLibraryIn(ctx, tx, itemID)
+		return err
+	})
+	return lib, err
+}
+
+// withItem runs do in a transaction that holds the lock of the item itemID;
+// do reads the item again (EnsureItemRecord), which may be gone by then.
+func (h *Handlers) withItem(ctx context.Context, itemID string, do func(tx pgx.Tx) error) error {
+	return pgx.BeginFunc(ctx, h.d.Store.Pool(), func(tx pgx.Tx) error {
+		if err := library.LockItem(ctx, tx, itemID); err != nil {
+			return err
+		}
+		return do(tx)
+	})
+}
+
+// itemLibraryIn is itemLibraryOf in tx, which holds the item's lock.
+func (h *Handlers) itemLibraryIn(ctx context.Context, tx pgx.Tx, itemID string) (*itemLibrary, error) {
 	p := h.paths()
-	pool := h.d.Store.Pool()
 	lib := &itemLibrary{Contract: recordContract, Root: p.Root, InboxDir: p.InboxDir(itemID)}
 	block := func(why string) {
 		if lib.Blocked == nil {
 			lib.Blocked = &why
 		}
 	}
-	dir, err := p.EnsureItemRecord(ctx, pool, itemID)
+	dir, err := p.EnsureItemRecord(ctx, tx, itemID)
 	var blocked *library.Blocked
 	switch {
 	case errors.As(err, &blocked):
@@ -135,7 +162,7 @@ func (h *Handlers) itemLibraryOf(ctx context.Context, itemID string) (*itemLibra
 	if dir != "" {
 		lib.ItemDir = &dir
 	}
-	src, err := p.EnsureSource(ctx, pool, itemID)
+	src, err := p.EnsureSource(ctx, tx, itemID)
 	if err != nil {
 		log.Printf("the worker record of %s: %v", itemID, err)
 		block(err.Error())
@@ -149,11 +176,11 @@ func (h *Handlers) itemLibraryOf(ctx context.Context, itemID string) (*itemLibra
 			rd := library.SourceDir(dir, src.ID)
 			lib.Source.RecordDir = &rd
 		}
-		if lib.Source.Covers, err = library.CoversOf(ctx, pool, itemID); err != nil {
+		if lib.Source.Covers, err = library.CoversOf(ctx, tx, itemID); err != nil {
 			return nil, err
 		}
 	}
-	cur, err := library.Current(ctx, pool, itemID)
+	cur, err := library.Current(ctx, tx, itemID)
 	if err != nil {
 		return nil, err
 	}
@@ -165,11 +192,11 @@ func (h *Handlers) itemLibraryOf(ctx context.Context, itemID string) (*itemLibra
 	}
 	mode, taken := library.ModeEstablish, (*library.Version)(nil)
 	if src != nil {
-		takeIn, err := takingIn(ctx, pool, itemID)
+		takeIn, err := takingIn(ctx, tx, itemID)
 		if err != nil {
 			return nil, err
 		}
-		if mode, taken, err = library.RunOf(ctx, pool, src, takeIn); err != nil {
+		if mode, taken, err = library.RunOf(ctx, tx, src, takeIn); err != nil {
 			return nil, err
 		}
 	}
@@ -182,13 +209,13 @@ func (h *Handlers) itemLibraryOf(ctx context.Context, itemID string) (*itemLibra
 		b = &recordBuild{VersionID: taken.ID, StagingDir: p.StagingDir(taken.ID), VersionDir: vdir}
 	} else {
 		var placed *errPlacedElsewhere
-		if err := placedFor(ctx, pool, itemID, dir, sourceIDs); errors.As(err, &placed) {
+		if err := placedFor(ctx, tx, itemID, dir, sourceIDs); errors.As(err, &placed) {
 			block(placed.Error())
 			return lib, nil
 		} else if err != nil {
 			return nil, err
 		}
-		v, err := library.EnsureBuilding(ctx, pool, itemID, sourceIDs)
+		v, err := library.EnsureBuilding(ctx, tx, itemID, sourceIDs)
 		if err != nil {
 			return nil, err
 		}
@@ -204,7 +231,7 @@ func (h *Handlers) itemLibraryOf(ctx context.Context, itemID string) (*itemLibra
 	// the chapters its file holds, which the packager reads of it.
 	ours := true
 	if src != nil {
-		if ours, err = chapters.OfSource(ctx, pool, itemID, src.ID); err != nil {
+		if ours, err = chapters.OfSource(ctx, tx, itemID, src.ID); err != nil {
 			return nil, err
 		}
 		if !ours {
@@ -212,7 +239,7 @@ func (h *Handlers) itemLibraryOf(ctx context.Context, itemID string) (*itemLibra
 				"those of its file", itemID, src.ID, b.VersionID)
 		}
 	}
-	rows, err := pool.Query(ctx, `SELECT startms, COALESCE(NULLIF(endms, 0), startms), title FROM com_nalet_katalog_itemchapters
+	rows, err := tx.Query(ctx, `SELECT startms, COALESCE(NULLIF(endms, 0), startms), title FROM com_nalet_katalog_itemchapters
 		WHERE item_id = $1 AND $2::boolean ORDER BY COALESCE(ordinal, 0), startms, id`, itemID, ours)
 	if err != nil {
 		return nil, err
@@ -234,7 +261,7 @@ func (h *Handlers) itemLibraryOf(ctx context.Context, itemID string) (*itemLibra
 		from := "original-file"
 		b.ChaptersFrom = &from
 	}
-	rows, err = pool.Query(ctx, `SELECT kind, startms, COALESCE(NULLIF(endms, 0), startms), source, confidence::float8, label
+	rows, err = tx.Query(ctx, `SELECT kind, startms, COALESCE(NULLIF(endms, 0), startms), source, confidence::float8, label
 		FROM com_nalet_katalog_mediasegments WHERE item_id = $1 ORDER BY startms, id`, itemID)
 	if err != nil {
 		return nil, err
@@ -457,12 +484,22 @@ type extraOriginal struct {
 }
 
 // extraLibraryOf is the library key of the extra id's worker record, its
-// title recorded first when it is not.
+// title recorded first when it is not; library.ErrNoItem when it went with its
+// title meanwhile (as itemLibraryOf).
 func (h *Handlers) extraLibraryOf(ctx context.Context, id, itemID string) (*extraLibrary, error) {
+	var lib *extraLibrary
+	err := h.withItem(ctx, itemID, func(tx pgx.Tx) (err error) {
+		lib, err = h.extraLibraryIn(ctx, tx, id, itemID)
+		return err
+	})
+	return lib, err
+}
+
+// extraLibraryIn is extraLibraryOf in tx, which holds the title's lock.
+func (h *Handlers) extraLibraryIn(ctx context.Context, tx pgx.Tx, id, itemID string) (*extraLibrary, error) {
 	p := h.paths()
-	pool := h.d.Store.Pool()
 	lib := &extraLibrary{Contract: recordContract, InboxDir: p.ExtraInboxDir(id), StagingDir: p.ExtraStagingDir(id)}
-	dir, err := p.EnsureItemRecord(ctx, pool, itemID)
+	dir, err := p.EnsureItemRecord(ctx, tx, itemID)
 	var blocked *library.Blocked
 	if errors.As(err, &blocked) {
 		log.Printf("the worker record of extra %s: its title %s cannot be recorded: %s", id, itemID, blocked.Reason)
@@ -480,7 +517,7 @@ func (h *Handlers) extraLibraryOf(ctx context.Context, id, itemID string) (*extr
 	var sourcePath *string
 	var size *int64
 	var qh1 *string
-	if err := pool.QueryRow(ctx, `SELECT kind, title, localizedtitles, language, seasonnumber, origin, createdat, registeredby,
+	if err := tx.QueryRow(ctx, `SELECT kind, title, localizedtitles, language, seasonnumber, origin, createdat, registeredby,
 			recordedat IS NOT NULL, sourcepath, sourcesize, sourceqh1
 		FROM com_nalet_katalog_itemextras WHERE id = $1`, id).Scan(&lib.Record.Kind, &lib.Record.Title, &localized,
 		&lib.Record.Language, &lib.Record.SeasonNumber, &origin, &createdAt, &registeredBy, &lib.Recorded, &sourcePath,

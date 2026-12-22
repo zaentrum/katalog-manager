@@ -199,7 +199,10 @@ func (h *Handlers) getAnalyzeItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if set.V2() {
-		if it.Library, err = h.itemLibraryOf(reqCtx(r), it.ID); err != nil {
+		if it.Library, err = h.itemLibraryOf(reqCtx(r), it.ID); errors.Is(err, library.ErrNoItem) {
+			http.NotFound(w, r) // removed since it was read
+			return
+		} else if err != nil {
 			log.Printf("getAnalyzeItem: the library of %s: %v", it.ID, err)
 			http.Error(w, "item lookup failed", http.StatusInternalServerError)
 			return
