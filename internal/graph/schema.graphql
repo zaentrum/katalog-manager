@@ -1344,16 +1344,19 @@ type Mutation {
   # everyone's progress and ratings, kept by its id. What described the old
   # file goes: its size, hash and probe, the tracks a package reported of it,
   # its diagnostics; the new file earns them again. So does what was read of
-  # the old file, unless the new one holds what the old one held (the same size
-  # and quick hash, a hash of the first and last 64 KiB and the size: the same
-  # file at another place): the title's marks (intro, recap, credits, preview)
-  # and chapters go, and its analysis steps wait for the analyzer, which is
-  # told to read the new file (enriched), whether or not the title is encoded
-  # again. A mark an admin set by hand stays as it is, whether or not it fits
-  # the new file. An analysis running at the replace may still report what it
-  # read of the old file; ifIdle keeps a replace from meeting one. A path that
-  # is the title's file already changes nothing, so a file overwritten where it
-  # lies is not read again.
+  # the old file, unless the new one holds what the old one held: the title's
+  # marks (intro, recap, credits, preview) and chapters go, and its analysis
+  # steps wait for the analyzer, which is told to read the new file (enriched),
+  # whether or not the title is encoded again. The same file at another place
+  # is told, with the library's v2 layout, by size and quick hash (a hash of
+  # the first and last 64 KiB and the size) against what the library keeps of
+  # the old original's source; with the legacy layout the two files are
+  # compared where they lie, so a file that was moved, the old one gone, counts
+  # as another file. A mark an admin set by hand stays as it is, whether or not
+  # it fits the new file. An analysis running at the replace may still report
+  # what it read of the old file; ifIdle keeps a replace from meeting one. A
+  # path that is the title's file already changes nothing, so a file
+  # overwritten where it lies is not read again.
   # deleteOldFile: true deletes the old file once the title has the new one,
   # when it is under the media root, outside the package store, and no
   # title's file or extra is it any more; one kept under the media root is
@@ -1373,7 +1376,10 @@ type Mutation {
   # reencode (true when omitted) encodes the title again from the new
   # file, as reencodeItem does, once the analyzer has read it (at once where it
   # holds what the old one held): a title whose transcode or package is running
-  # is left alone (busy), and that run is the old file's. ifIdle (false when
+  # is left alone (busy), and that run is the old file's. false asks for no
+  # finished encode again, but the analyzer passes a title on once it has read
+  # it: a transcode that had failed, was waiting or had never run then runs, on
+  # the new file. ifIdle (false when
   # omitted) gives the title no file while one of its steps that read an
   # original (chapter, chromaprint, blackframe, silence, subtitle, transcode,
   # package, takein) runs or waits for its worker within its timeout: the

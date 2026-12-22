@@ -674,14 +674,28 @@ mutation {
   `chromaprint`, `blackframe`, `silence`, `subtitle`) wait, and the analyzer is
   told to read the new file (`catalog.item.enriched`, not as a retry),
   whether or not the title is encoded again. Until the analyzer reports, the
-  title shows nothing that was read of the old file. A `PUT` of segments keeps
-  the marks set by hand: a set that holds no `manual` entry replaces the
-  others only, and what it sends of a kind set by hand is dropped.
-- **The same file at another place** is told by its size and quick hash (a
-  hash of its first and last 64 KiB and its size), read once, at the replace:
-  its marks, chapters and analysis steps stay. Only a replace looks: a scan
-  starts no analysis of a title again, whether its file was touched,
-  restored, remounted or followed to another path.
+  title shows nothing that was read of the old file. A `PUT` of segments by
+  the workers' service account keeps the marks set by hand: a set of it that
+  holds no `manual` entry replaces the others only, and what it sends of a
+  kind set by hand is dropped. An administrator's `PUT` is the whole set, so
+  a set without a mark set by hand removes it, as `DELETE` does.
+- **An analysis that fails holds nothing back.** When the analyzer gives up on
+  the new file (`POST /api/analyze/items/{id}/fail`), its analysis steps that
+  were still waiting or running fail, and are retried as any failed step is
+  (not `skipped`), and a transcode that waits for the analyzer is sent to the
+  transcoder at once (`analyzed`). The sweep sends it too, once the analysis
+  has ended with a step failed for good. The analysis is noted as sent with
+  the replace itself, so one whose event never went (the service stopped in
+  between) is taken for failed after its step's timeout, and retried.
+- **The same file at another place** keeps its marks, chapters and analysis
+  steps. With the library's v2 layout it is told by size and quick hash (a
+  hash of the first and last 64 KiB and the size) against what the library
+  keeps of the old original's source, the last one once it was retired, also
+  when the old file is gone from its place. With the legacy layout the two
+  files are compared where they lie, read once, at the replace: a file that
+  was moved, the old one gone, counts as another file and is analysed again.
+  Only a replace looks: a scan starts no analysis of a title again, whether
+  its file was touched, restored, remounted or followed to another path.
 - **The subtitle files** beside the old file and named after it stay the
   title's as they are, and the answer counts them (`oldSidecars`). Beside a
   new file of the same name they pair with it as they did; otherwise the next
@@ -726,9 +740,12 @@ mutation {
   file's, and what it reports (the probe, the tracks) describes the old file
   until the title is encoded again, which an admin asks once it is done. An
   analysis running at the replace may likewise still report what it read of
-  the old file; `ifIdle` keeps a replace from meeting one. Without an event
-  bus or migration 033 nothing is encoded again, and `reencode.message` says
-  why.
+  the old file; `ifIdle` keeps a replace from meeting one. `false` asks for
+  no finished encode again, but does not keep the new file from the
+  transcoder: the analyzer passes a title on once it has read it, so a
+  transcode that had failed, was waiting or had never run then runs, on the
+  new file. Without an event bus or migration 033 nothing is encoded again,
+  and `reencode.message` says why.
 - **`ifIdle`** (false when omitted) gives the title no file while one of its
   steps that read an original — `chapter`, `chromaprint`, `blackframe`,
   `silence`, `subtitle`, `transcode`, `package`, `takein` — runs or waits
@@ -924,6 +941,11 @@ done.
   analyzer step of an episode that ran before (`attempts`), waiting and never
   sent for 6 hours, 200 steps a pass; that takes in the series reset by a
   version that sent nothing. Without a sweep, reset such a series again.
+- **A transcode that waits for the analyzer.** A title given another file has
+  its transcode and package wait until the analyzer has read it. They do not
+  wait for that to succeed: the transcode is sent when the analyzer gives up,
+  and by the sweep when the analysis has ended with a step failed and no
+  attempt left (see [Replacing a title's file](#replacing-a-titles-file)).
 - **Extras.** The sweep heals a title's extras by the same policy, each a
   chain of its own (see [Extras](#extras)); migration 033 is the steps', so
   it does whatever the steps' retries can.
