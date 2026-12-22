@@ -228,6 +228,7 @@ func (s *Scanner) heartbeat(ctx context.Context, jobID string) func() {
 // (library.go).
 func (s *Scanner) walk(ctx context.Context, beat func()) (scanResult, error) {
 	var res scanResult
+	links := s.linkRecorder()
 	root := s.cfg.NFSRoot
 	var lib *library.Paths
 	if set, err := library.ReadSettings(ctx, s.st.Pool()); err != nil {
@@ -274,6 +275,7 @@ func (s *Scanner) walk(ctx context.Context, beat func()) (scanResult, error) {
 		// Per-file processing is best-effort; a failure on one file must not
 		// abort the whole walk.
 		s.processFile(ctx, root, path, d, &res, xs, lib)
+		links.see(ctx, path, d)
 		return nil
 	})
 	// The extras once every title's file is in: a trailer is walked before
