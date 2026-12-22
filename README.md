@@ -132,7 +132,7 @@ the admin's sign-in, each one a GraphQL operation or a route of this service:
 | `zae catalog title <id>`, `person <id>` | `item`, `person` |
 | `zae catalog match <id>`, `enrich <id>` | `identify`, `enrichOne` |
 | `zae catalog edit <id>`, `unlock <id>` | `updateItem` |
-| `zae catalog remove <id>` (`--files`) | `deleteItem`; its plan `item` |
+| `zae catalog remove <id>` (`--files`) | `deleteItem`, with the plan's number of episodes as `expectedEpisodes`; its plan `removalPreview` and `item` |
 | `zae catalog track-language <id> <kind> <ordinal> <language>` | `setTrackLanguage` |
 | `zae catalog check <id>`, `package <id>` | `validateItem`, `packageItem` |
 | `zae catalog reencode <id>` | `reencodeItem`; its plan `item` |

@@ -713,11 +713,12 @@
       "path": "/query",
       "role": "admin",
       "body": {
-        "query": "mutation Delete($id: ID!, $files: Boolean!, $packages: Boolean!) { deleteItem(id: $id, deleteFiles: $files, deletePackages: $packages) { deleted left: deleted @skip(if: $files) itemsRemoved filesRemoved packagesRemoved errors } }",
+        "query": "mutation Delete($id: ID!, $files: Boolean!, $packages: Boolean!, $episodes: Int) { deleteItem(id: $id, deleteFiles: $files, deletePackages: $packages, expectedEpisodes: $episodes) { deleted left: deleted @skip(if: $files) itemsRemoved filesRemoved packagesRemoved onlyCopies unlinked errors } }",
         "variables": {
           "id": "{id}",
           "files": "{files}",
-          "packages": "{files}"
+          "packages": "{files}",
+          "episodes": "{plan.preview.episodes}"
         },
         "result": "deleteItem"
       },
@@ -741,44 +742,28 @@
       "confirm": {
         "plan": {
           "body": {
-            "query": "query Item($id: ID!) { item(id: $id) { id type title assets { path kind } } }",
+            "query": "query Removal($id: ID!) { preview: removalPreview(id: $id) { seasons episodes files packages onlyCopies unlinked kept refused } item(id: $id) { id type title assets { path kind } } }",
             "variables": {
               "id": "{id}"
-            },
-            "result": "item"
+            }
           },
           "output": {
             "sections": [
               {
-                "when": {
-                  "path": "id",
-                  "set": false
-                },
                 "lines": [
                   {
-                    "text": "not in catalog"
-                  }
-                ]
-              },
-              {
-                "when": {
-                  "path": "id",
-                  "set": true
-                },
-                "lines": [
-                  {
-                    "text": "removes “{title}” from the catalog. this cannot be undone.",
+                    "text": "removes “{item.title}” from the catalog. this cannot be undone.",
                     "when": {
-                      "path": "type",
+                      "path": "item.type",
                       "not": [
                         "series"
                       ]
                     }
                   },
                   {
-                    "text": "removes “{title}” from the catalog — including ALL of its episodes. this cannot be undone.",
+                    "text": "removes “{item.title}” from the catalog — including ALL of its episodes. this cannot be undone.",
                     "when": {
-                      "path": "type",
+                      "path": "item.type",
                       "is": [
                         "series"
                       ]
@@ -788,11 +773,38 @@
               },
               {
                 "when": {
-                  "path": "assets",
+                  "path": "item.type",
+                  "is": [
+                    "series",
+                    "season"
+                  ]
+                },
+                "fields": [
+                  {
+                    "label": "seasons",
+                    "path": "preview.seasons",
+                    "format": "count",
+                    "when": {
+                      "path": "item.type",
+                      "is": [
+                        "series"
+                      ]
+                    }
+                  },
+                  {
+                    "label": "episodes",
+                    "path": "preview.episodes",
+                    "format": "count"
+                  }
+                ]
+              },
+              {
+                "when": {
+                  "path": "item.assets",
                   "set": true
                 },
                 "title": "files",
-                "items": "assets",
+                "items": "item.assets",
                 "columns": [
                   {
                     "heading": "kind",
@@ -808,16 +820,70 @@
                 ]
               },
               {
+                "title": "goes for good with --files",
+                "fields": [
+                  {
+                    "label": "media files",
+                    "path": "preview.files",
+                    "format": "count"
+                  },
+                  {
+                    "label": "packages",
+                    "path": "preview.packages",
+                    "format": "count"
+                  }
+                ]
+              },
+              {
                 "when": {
-                  "path": "id",
+                  "path": "preview.onlyCopies",
+                  "set": true
+                },
+                "title": "only copy, goes for good with --files",
+                "items": "preview.onlyCopies"
+              },
+              {
+                "when": {
+                  "path": "preview.kept",
+                  "set": true
+                },
+                "title": "kept with --files",
+                "items": "preview.kept"
+              },
+              {
+                "when": {
+                  "path": "preview.unlinked",
+                  "set": true
+                },
+                "title": "episodes that stay, with no file",
+                "items": "preview.unlinked"
+              },
+              {
+                "when": {
+                  "path": "preview.refused",
                   "set": true
                 },
                 "lines": [
                   {
-                    "text": "with --files: delete media file(s) from disk — irreversible; delete packaged (HLS) files, regenerable by re-packaging"
+                    "text": "refused: {preview.refused}"
+                  }
+                ]
+              },
+              {
+                "lines": [
+                  {
+                    "text": "without --files: left on disk, the next scan re-imports this item",
+                    "when": {
+                      "path": "preview.files",
+                      "set": true
+                    }
                   },
                   {
-                    "text": "without --files: left on disk, the next scan re-imports this item"
+                    "text": "without --files: left on disk",
+                    "when": {
+                      "path": "preview.files",
+                      "set": false
+                    }
                   }
                 ]
               }
@@ -825,7 +891,7 @@
           }
         },
         "type": {
-          "plan": "title"
+          "plan": "item.title"
         },
         "typeWhen": "files"
       },
@@ -876,6 +942,22 @@
             },
             "title": "errors",
             "items": "errors"
+          },
+          {
+            "when": {
+              "path": "onlyCopies",
+              "set": true
+            },
+            "title": "only copy, gone for good",
+            "items": "onlyCopies"
+          },
+          {
+            "when": {
+              "path": "unlinked",
+              "set": true
+            },
+            "title": "episodes that stay, with no file",
+            "items": "unlinked"
           },
           {
             "when": {

@@ -295,7 +295,7 @@ func TestTheCatalogsCommandsForATitle_K_C28(t *testing.T) {
 			}
 		}
 		if c.Name == "remove" {
-			if f := c.Confirm; f == nil || f.Type == nil || f.Type.Plan != "title" || f.TypeWhen != "files" {
+			if f := c.Confirm; f == nil || f.Type == nil || f.Type.Plan != "item.title" || f.TypeWhen != "files" {
 				t.Errorf("remove does not ask for the title to be typed with --files: %+v", f)
 			}
 		}
@@ -569,7 +569,7 @@ func TestTheCatalogsCommandsForATitle_K_C28(t *testing.T) {
 		"removes “Sintel, restored” from the catalog. this cannot be undone.", "kind primary", "path "+kept)
 	has(t, "the plan of remove", plan("remove", "s1"),
 		"removes “Pioneer One” from the catalog — including ALL of its episodes. this cannot be undone.")
-	if p := in.run(t, d.Base, admin, plans["remove"].Body, map[string]any{"id": "m2"}, nil); p.(map[string]any)["title"] != "Sintel, restored" {
+	if p := in.run(t, d.Base, admin, plans["remove"].Body, map[string]any{"id": "m2"}, nil); p.(map[string]any)["item"].(map[string]any)["title"] != "Sintel, restored" {
 		t.Errorf("what --files has typed: %v", p)
 	}
 	items := func(id string) int {
