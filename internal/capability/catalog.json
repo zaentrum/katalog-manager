@@ -1734,7 +1734,7 @@
           "name": "{name}",
           "scans": "{scans}",
           "every": "{every}",
-          "fingerprint": "{plan.library.fingerprint}"
+          "fingerprint": "{plan.library.seen}"
         },
         "result": "updateLibrary"
       },
@@ -1774,7 +1774,7 @@
       "confirm": {
         "plan": {
           "body": {
-            "query": "query Library($id: ID!) { library(id: $id) { name scanMode scanInterval fingerprint } }",
+            "query": "query Library($id: ID!) { library(id: $id) { name scanMode scanInterval seen: fingerprint } }",
             "variables": {
               "id": "{id}"
             }
@@ -1885,8 +1885,8 @@
         "variables": {
           "id": "{id}",
           "to": "{moveTitlesTo}",
-          "fingerprint": "{plan.library.fingerprint}",
-          "toFingerprint": "{plan.to.fingerprint}",
+          "fingerprint": "{plan.library.seen}",
+          "toFingerprint": "{plan.library.deletion.to.seen}",
           "titles": "{plan.library.titles}"
         }
       },
@@ -1909,7 +1909,7 @@
       "confirm": {
         "plan": {
           "body": {
-            "query": "query Removal($id: ID!, $to: ID = \"\") { library(id: $id) { name kind titles isFirst folderNames fingerprint } to: library(id: $to) { name kind fingerprint } }",
+            "query": "query Removal($id: ID!, $to: ID) { library(id: $id) { name kind titles isFirst folderNames seen: fingerprint deletion(moveTitlesTo: $to) { canDelete reason freesDefaultFolder to { name kind seen: fingerprint } } } }",
             "variables": {
               "id": "{id}",
               "to": "{moveTitlesTo}"
@@ -1960,21 +1960,21 @@
                   },
                   {
                     "label": "titles move to",
-                    "path": "to.name",
+                    "path": "library.deletion.to.name",
                     "when": {
-                      "path": "to",
+                      "path": "library.deletion.to",
                       "set": true
                     }
                   },
                   {
                     "label": "its kind",
-                    "path": "to.kind",
+                    "path": "library.deletion.to.kind",
                     "values": {
                       "MOVIES": "movies",
                       "SHOWS": "shows"
                     },
                     "when": {
-                      "path": "to",
+                      "path": "library.deletion.to",
                       "set": true
                     }
                   }
@@ -1982,56 +1982,60 @@
               },
               {
                 "when": {
-                  "path": "to",
-                  "set": true
+                  "path": "library.deletion.canDelete",
+                  "is": [
+                    false
+                  ]
                 },
                 "lines": [
                   {
-                    "text": "The library goes. Its folders are free again, and no file is deleted.",
-                    "when": {
-                      "path": "library",
-                      "set": true
-                    }
-                  },
-                  {
-                    "text": "The default folder goes to “{to.name}”, with its titles.",
-                    "when": {
-                      "path": "library.isFirst",
-                      "is": [
-                        true
-                      ]
-                    }
+                    "text": "refused: {library.deletion.reason}"
                   }
                 ]
               },
               {
                 "when": {
-                  "path": "to",
-                  "set": false
+                  "path": "library.deletion.canDelete",
+                  "is": [
+                    true
+                  ]
                 },
                 "lines": [
                   {
-                    "text": "The library goes. Its folders are free again, and no file is deleted.",
-                    "when": {
-                      "path": "library.titles",
-                      "is": [
-                        0
-                      ]
-                    }
-                  },
-                  {
-                    "text": "refused: its titles move to no library there is. Name one of its kind with --move-titles-to.",
-                    "when": {
-                      "path": "library.titles",
-                      "set": true
-                    }
+                    "text": "The library goes. Its folders are free again, and no file is deleted."
                   },
                   {
                     "text": "It has the default folder: the catalog makes another first library when it meets a file of this kind there.",
                     "when": {
+                      "path": "library.deletion.freesDefaultFolder",
+                      "is": [
+                        true
+                      ]
+                    }
+                  }
+                ]
+              },
+              {
+                "when": {
+                  "path": "library.deletion.to",
+                  "set": true
+                },
+                "lines": [
+                  {
+                    "text": "The default folder goes to “{library.deletion.to.name}”, with its titles.",
+                    "when": {
                       "path": "library.isFirst",
                       "is": [
                         true
+                      ]
+                    }
+                  },
+                  {
+                    "text": "People limited to the old library no longer see these titles; people with the new one do.",
+                    "when": {
+                      "path": "library.titles",
+                      "not": [
+                        0
                       ]
                     }
                   }
@@ -2044,7 +2048,7 @@
           "input": "id"
         },
         "stop": {
-          "path": "library",
+          "path": "library.deletion.canDelete",
           "set": false
         }
       },
@@ -2063,13 +2067,13 @@
       "path": "/query",
       "role": "admin",
       "body": {
-        "query": "mutation AddFolder($library: ID!, $volume: String!, $path: String!, $moveTitles: Boolean, $fingerprint: String) { addLibraryFolder(library: $library, volume: $volume, path: $path, moveTitles: $moveTitles, fingerprint: $fingerprint) { name } }",
+        "query": "mutation AddFolder($library: ID!, $volume: String!, $path: String!, $moveTitles: Boolean, $fingerprint: String) { addLibraryFolder(library: $library, volume: $volume, path: $path, moveTitles: $moveTitles, fingerprint: $fingerprint) { name addedFolder { name } } }",
         "variables": {
           "library": "{library}",
           "volume": "{volume}",
           "path": "{path}",
           "moveTitles": "{moveTitles}",
-          "fingerprint": "{plan.library.fingerprint}"
+          "fingerprint": "{plan.library.seen}"
         },
         "result": "addLibraryFolder"
       },
@@ -2108,7 +2112,7 @@
       "confirm": {
         "plan": {
           "body": {
-            "query": "query Library($library: ID!) { library(id: $library) { name kind fingerprint } }",
+            "query": "query Library($library: ID!) { library(id: $library) { name kind seen: fingerprint } }",
             "variables": {
               "library": "{library}"
             }
@@ -2145,6 +2149,17 @@
                     }
                   }
                 ]
+              },
+              {
+                "when": {
+                  "path": "library",
+                  "set": true
+                },
+                "lines": [
+                  {
+                    "text": "With --move-titles, titles already taken in from this folder leave their library for this one."
+                  }
+                ]
               }
             ]
           }
@@ -2158,7 +2173,7 @@
         "refusal": "full",
         "lines": [
           {
-            "text": "added {input.volume}:{input.path} to {name}; a scan has started"
+            "text": "added {addedFolder.name} to {name}"
           }
         ]
       }
@@ -2174,7 +2189,7 @@
         "variables": {
           "library": "{id}",
           "folder": "{plan.library.folder.id}",
-          "fingerprint": "{plan.library.fingerprint}"
+          "fingerprint": "{plan.library.seen}"
         },
         "result": "removeLibraryFolder"
       },
@@ -2199,7 +2214,7 @@
       "confirm": {
         "plan": {
           "body": {
-            "query": "query Folder($id: ID!, $folder: String!) { library(id: $id) { name fingerprint folder(folder: $folder) { id name titles isDefault insideDefault } } }",
+            "query": "query Folder($id: ID!, $folder: String!) { library(id: $id) { name seen: fingerprint folder(folder: $folder) { id name titles isDefault insideDefault } } }",
             "variables": {
               "id": "{id}",
               "folder": "{folder}"
@@ -2431,11 +2446,12 @@
       "path": "/query",
       "role": "admin",
       "body": {
-        "query": "mutation Move($titles: [ID!]!, $library: ID!, $fingerprint: String) { moved: moveTitles(itemIds: $titles, library: $library, fingerprint: $fingerprint) }",
+        "query": "mutation Move($titles: [ID!]!, $library: ID!, $fingerprint: String, $titlesFingerprint: String) { moved: moveTitles(itemIds: $titles, library: $library, fingerprint: $fingerprint, titlesFingerprint: $titlesFingerprint) }",
         "variables": {
           "titles": "{titles}",
           "library": "{library}",
-          "fingerprint": "{plan.library.fingerprint}"
+          "fingerprint": "{plan.library.seen}",
+          "titlesFingerprint": "{plan.titlesSeen}"
         }
       },
       "params": [
@@ -2458,7 +2474,7 @@
       "confirm": {
         "plan": {
           "body": {
-            "query": "query Move($titles: [ID!]!, $library: ID!) { library(id: $library) { name kind fingerprint } items(ids: $titles) { id title type year inLibrary { name } } }",
+            "query": "query Move($titles: [ID!]!, $library: ID!) { library(id: $library) { name kind seen: fingerprint } titlesSeen: titlesFingerprint(itemIds: $titles) items(ids: $titles) { id title type year inLibrary { name } } }",
             "variables": {
               "titles": "{titles}",
               "library": "{library}"
@@ -2523,6 +2539,17 @@
                   {
                     "heading": "library",
                     "path": "inLibrary.name"
+                  }
+                ]
+              },
+              {
+                "when": {
+                  "path": "library",
+                  "set": true
+                },
+                "lines": [
+                  {
+                    "text": "People limited to the old library no longer see these titles; people with the new one do."
                   }
                 ]
               }

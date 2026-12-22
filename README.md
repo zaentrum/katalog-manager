@@ -156,14 +156,18 @@ the admin's sign-in, each one a GraphQL operation or a route of this service:
 | `zae catalog libraries add` | `createLibrary` |
 | `zae catalog libraries set <id>`, `remove <id>` | `updateLibrary`, `deleteLibrary`; their plan `library` |
 | `zae catalog libraries add-folder <library> …`, `remove-folder <library> <folder>` | `addLibraryFolder`, `removeLibraryFolder`; their plan `library` |
-| `zae catalog move <title>… --library <id>` | `moveTitles`; its plan `library` and `items` |
+| `zae catalog move <title>… --library <id>` | `moveTitles`; its plan `library`, `titlesFingerprint` and `items` |
 | `zae catalog find <words>` | `items` |
 
 The commands that change a library or move titles send the `fingerprint` of the
 library their plan showed, so a library changed since is not touched
-(`LIBRARY_CHANGED`; see [Libraries](#libraries)). Where the plan finds no such
-library or folder it says so and `stop` ends the command; a `zae` that does not
-know `stop` makes the call, and the service refuses it.
+(`LIBRARY_CHANGED`; see [Libraries](#libraries)); `move` sends the
+`titlesFingerprint` too, so a title moved since is not touched
+(`TITLES_CHANGED`). Where the plan finds no such library or folder, or that the
+library can't be deleted so (`Library.deletion`), it says so and `stop` ends
+the command; a `zae` that does not know `stop` makes the call, and the service
+refuses it. The plans read a fingerprint as `seen`, as `zae … --json` prints
+their answer.
 
 `edit` and `match` say `needsOption`: without one `edit` would only lock the
 title's fields, and `match` would drop its match and search again, so a `zae`
@@ -2898,8 +2902,14 @@ episodes to one of the kind `shows`; an item of another type to none.
   `deleteLibrary`, `moveTitles`, `addLibraryFolder` and `removeLibraryFolder`
   take it, and `deleteLibrary` also the `toFingerprint` of the library its
   titles move to and the `expectedTitles` it holds. Where one no longer fits,
-  nothing changes (`LIBRARY_CHANGED`). Each is optional; without it the change
-  is made to the library as it is.
+  nothing changes (`LIBRARY_CHANGED`). `moveTitles` also takes what
+  `titlesFingerprint(itemIds)` said of its titles, which changes once one of
+  them is in another library or gone (`TITLES_CHANGED`). Each is optional;
+  without it the change is made to what is there.
+- **Whether a library can be deleted** is `Library.deletion(moveTitlesTo)`, with
+  the sentence of the refusal where it can't. A library is never the one its
+  own titles move to (`LIBRARY_ITSELF`, or `LIBRARY_NOT_EMPTY` while it holds
+  any).
 - **The next episode of a moved series** in the default folder goes to that
   series: where the first shows library has none of the name, the scan takes
   the one in another shows library that has an episode from the default folder,

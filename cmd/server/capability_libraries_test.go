@@ -31,6 +31,10 @@ type libraryCommand struct {
 
 type given = map[string]any
 
+// whoSees is what a plan that moves titles says of the people limited to
+// libraries.
+const whoSees = "People limited to the old library no longer see these titles; people with the new one do."
+
 // libraryRun is what a command printed of its plan and of its answer, and how
 // it ended otherwise: stopped by its plan, or refused by the server.
 type libraryRun struct {
@@ -146,6 +150,10 @@ func (c *libraryCLI) run(t *testing.T, name string, typed given) (r libraryRun) 
 		if plan, r.refused = c.call(t, q.Plan.Body, sent, nil); r.refused != "" {
 			return r
 		}
+		// zae prints the plan's answer as it is with --json.
+		if b, _ := json.Marshal(plan); strings.Contains(strings.ToLower(string(b)), "fingerprint") {
+			t.Errorf("the plan of %s names a fingerprint: %s", name, b)
+		}
 		r.plan = c.said(t, "the plan of "+name, q.Plan.Output, typed, plan)
 		if r.stopped = q.Stop != nil && !c.older && holds(q.Stop, plan); r.stopped {
 			return r
@@ -258,8 +266,9 @@ func TestTheLibrariesCommandsDoWhatTheySay_K_C32_L_C18(t *testing.T) {
 
 	c.in.f.take()
 	folder := c.does(t, "libraries add-folder", given{"library": "kids", "volume": "archive", "path": "/films"})
-	has(t, "the plan of libraries add-folder", folder.plan, "library: Children", "kind: movies")
-	has(t, "libraries add-folder", folder.out, "added archive:/films to Children; a scan has started")
+	has(t, "the plan of libraries add-folder", folder.plan, "library: Children", "kind: movies",
+		"With --move-titles, titles already taken in from this folder leave their library for this one.")
+	has(t, "libraries add-folder", folder.out, "added archive:/films to Children")
 	if calls := c.in.f.take(); !slices.Equal(calls, []string{"scan library kids"}) {
 		t.Errorf("the folder added starts %q", calls)
 	}
@@ -280,7 +289,9 @@ func TestTheLibrariesCommandsDoWhatTheySay_K_C32_L_C18(t *testing.T) {
 			t.Errorf("%d of %q are in %s", n, ids, library)
 		}
 	}
-	c.does(t, "libraries add-folder", given{"library": "kids", "volume": "archive", "path": "/more", "moveTitles": true})
+	// The folder is named as it is kept, and as remove-folder takes it.
+	more := c.does(t, "libraries add-folder", given{"library": "kids", "volume": "archive", "path": "more", "moveTitles": true})
+	has(t, "libraries add-folder", more.out, "added archive:/more to Children")
 	in("kids", "m2")
 	in("movies", "m1")
 
@@ -294,7 +305,7 @@ func TestTheLibrariesCommandsDoWhatTheySay_K_C32_L_C18(t *testing.T) {
 
 	moved := c.does(t, "move", given{"titles": []string{"m1", "m2"}, "library": "kids"})
 	has(t, "the plan of move", moved.plan, "move to: Children", "kind: movies", "id m1", "title A Film", "library Movies",
-		"title Another Film", "library Children")
+		"title Another Film", "library Children", whoSees)
 	has(t, "move", moved.out, "1 title moved to kids")
 	in("kids", "m1", "m2")
 	has(t, "move of what is there", c.does(t, "move", given{"titles": []string{"m1", "m2"}, "library": "kids"}).out, "nothing to change")
@@ -303,15 +314,21 @@ func TestTheLibrariesCommandsDoWhatTheySay_K_C32_L_C18(t *testing.T) {
 
 	gone := c.does(t, "libraries remove", given{"id": "kids", "moveTitlesTo": "movies"})
 	has(t, "the plan of libraries remove", gone.plan, "library: Children", "kind: movies", "titles: 1", "folders: archive:/films",
-		"titles move to: Movies", "its kind: movies", "The library goes. Its folders are free again, and no file is deleted.")
-	if len(gone.plan) != 7 {
+		"titles move to: Movies", "its kind: movies", "The library goes. Its folders are free again, and no file is deleted.", whoSees)
+	if len(gone.plan) != 8 {
 		t.Errorf("the plan of libraries remove says more: %q", gone.plan)
 	}
 	has(t, "libraries remove", gone.out, "Library deleted")
 	in("movies", "m1", "m2")
-	empty := c.does(t, "libraries remove", given{"id": "old-shows"}).plan
-	if want := []string{"library: Old", "kind: shows", "titles: 0", "folders: —",
-		"The library goes. Its folders are free again, and no file is deleted."}; !slices.Equal(empty, want) {
+	c.does(t, "libraries add", given{"name": "Older", "kind": "shows"})
+	want := []string{"library: Older", "kind: shows", "titles: 0", "folders: —", "titles move to: Old", "its kind: shows",
+		"The library goes. Its folders are free again, and no file is deleted."}
+	if empty := c.does(t, "libraries remove", given{"id": "older", "moveTitlesTo": "old-shows"}).plan; !slices.Equal(empty, want) {
+		t.Errorf("the plan of an empty library's removal into another: %q, want %q", empty, want)
+	}
+	want = []string{"library: Old", "kind: shows", "titles: 0", "folders: —",
+		"The library goes. Its folders are free again, and no file is deleted."}
+	if empty := c.does(t, "libraries remove", given{"id": "old-shows"}).plan; !slices.Equal(empty, want) {
 		t.Errorf("the plan of an empty library's removal: %q, want %q", empty, want)
 	}
 
@@ -320,6 +337,8 @@ func TestTheLibrariesCommandsDoWhatTheySay_K_C32_L_C18(t *testing.T) {
 	c.does(t, "libraries add", given{"name": "Films", "kind": "movies"})
 	first := c.does(t, "libraries remove", given{"id": "movies", "moveTitlesTo": "films"}).plan
 	has(t, "the plan of a first library's removal", first, "The default folder goes to “Films”, with its titles.")
+	hasNot(t, "the plan of a first library's removal", first,
+		"It has the default folder: the catalog makes another first library when it meets a file of this kind there.")
 	if n := storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_libraryfolders WHERE library_id = 'films' AND isdefault`); n != 1 {
 		t.Error("the default folder did not go there")
 	}
@@ -366,9 +385,9 @@ func TestTheRemovalOfAFolderSaysWhatFollows_K_C32(t *testing.T) {
 }
 
 // What is refused is said, and nothing changes: by the plan, which ends the
-// command, where the library or its folder is not there, and else in the
-// server's sentence. A zae that does not know that a plan may end a command
-// gets the server's refusal.
+// command, where the library or its folder is not there or the library can't be
+// deleted so, and else in the server's sentence. A zae that does not know that
+// a plan may end a command gets the server's refusal.
 func TestTheLibrariesCommandsRefuse_K_C32_L_C18(t *testing.T) {
 	c := newLibraryCLI(t)
 	storetest.AddItem(t, c.in.st, "s1", "series", "A Coastal Show", "")
@@ -383,6 +402,11 @@ func TestTheLibrariesCommandsRefuse_K_C32_L_C18(t *testing.T) {
 	}{
 		{"libraries set", given{"id": "nothing", "name": "X"}, "unknown library: nothing"},
 		{"libraries remove", given{"id": "nothing"}, "unknown library: nothing"},
+		{"libraries remove", given{"id": "movies"}, "refused: This library still holds titles. Move them to another library of its kind first."},
+		{"libraries remove", given{"id": "movies", "moveTitlesTo": "movies"}, "refused: This library still holds titles. Move them to another library of its kind first."},
+		{"libraries remove", given{"id": "kids", "moveTitlesTo": "kids"}, "refused: A library's titles can't move to the library itself. Choose another one of its kind."},
+		{"libraries remove", given{"id": "movies", "moveTitlesTo": "shows"}, "refused: Movies go into a movies library, and shows into a shows library."},
+		{"libraries remove", given{"id": "movies", "moveTitlesTo": "nothing"}, "refused: unknown library: nothing"},
 		{"libraries add-folder", given{"library": "nothing", "volume": "archive", "path": "/films"}, "unknown library: nothing"},
 		{"libraries remove-folder", given{"id": "nothing", "folder": "archive:/films"}, "unknown library: nothing"},
 		{"libraries remove-folder", given{"id": "kids", "folder": "archive:/films"}, "unknown folder of the library kids: archive:/films"},
@@ -394,6 +418,8 @@ func TestTheLibrariesCommandsRefuse_K_C32_L_C18(t *testing.T) {
 			t.Errorf("%s %v is not ended by its plan", w.name, w.typed)
 		}
 		has(t, "the plan of "+w.name, r.plan, w.says)
+		hasNot(t, "the plan of "+w.name, r.plan, "The library goes. Its folders are free again, and no file is deleted.", whoSees)
+		w.says = strings.TrimPrefix(w.says, "refused: ")
 		c.older = true
 		if r = c.run(t, w.name, w.typed); r.refused == "" {
 			t.Errorf("%s %v by an older zae is not refused", w.name, w.typed)
@@ -412,9 +438,6 @@ func TestTheLibrariesCommandsRefuse_K_C32_L_C18(t *testing.T) {
 		{"libraries add", given{"name": "Kids 2", "kind": "movies", "id": "kids"}, "This id is in use, or was a deleted library's. Choose another id."},
 		{"libraries add", given{"name": "X", "kind": "movies", "every": 0}, "Use an interval from 1 minute to 7 days."},
 		{"libraries set", given{"id": "kids", "name": " "}, "Give the library a name of 1 to 60 characters."},
-		{"libraries remove", given{"id": "movies"}, "This library still holds titles. Move them to another library of its kind first."},
-		{"libraries remove", given{"id": "movies", "moveTitlesTo": "shows"}, "Movies go into a movies library, and shows into a shows library."},
-		{"libraries remove", given{"id": "movies", "moveTitlesTo": "nothing"}, "unknown library: nothing"},
 		{"libraries add-folder", given{"library": "kids", "volume": "attic", "path": "/films"}, "No volume with this name is mounted."},
 		{"libraries add-folder", given{"library": "kids", "volume": "archive", "path": "/nothing"}, "This folder isn't there. Choose another one."},
 		{"move", given{"titles": []string{"m1", "nothing"}, "library": "kids"}, "unknown item: nothing"},
@@ -426,10 +449,6 @@ func TestTheLibrariesCommandsRefuse_K_C32_L_C18(t *testing.T) {
 		if r := c.run(t, w.name, w.typed); r.refused != w.says {
 			t.Errorf("%s %v is refused with %q, want %q", w.name, w.typed, r.refused, w.says)
 		}
-	}
-	for _, typed := range []given{{"id": "movies"}, {"id": "movies", "moveTitlesTo": "nothing"}} {
-		has(t, "the plan of libraries remove", c.run(t, "libraries remove", typed).plan,
-			"refused: its titles move to no library there is. Name one of its kind with --move-titles-to.")
 	}
 	if now := c.libraries(t); now != before {
 		t.Errorf("a refused command changed something:\n%s\nwas\n%s", now, before)
@@ -478,5 +497,18 @@ func TestTheLibrariesCommandsAreHeldToTheirPlan_K_C32(t *testing.T) {
 		if now := c.libraries(t); now != before {
 			t.Errorf("%s changed something:\n%s\nwas\n%s", w.name, now, before)
 		}
+	}
+
+	// So is a title that is in another library by then than the plan said.
+	c.does(t, "libraries add", given{"name": "Third", "kind": "movies"})
+	c.between = func() {
+		storetest.Exec(t, c.in.st, `UPDATE com_nalet_katalog_items SET library_id = 'third' WHERE id = 'm1'`)
+	}
+	r := c.run(t, "move", given{"titles": []string{"m1", "m3"}, "library": "kids"})
+	if want := "These titles were moved meanwhile. Nothing was changed now. Look at them again."; r.refused != want {
+		t.Errorf("move of a title moved meanwhile: %q %q", r.refused, r.out)
+	}
+	if n := storetest.Count(t, c.in.st, `SELECT count(*) FROM com_nalet_katalog_items WHERE library_id = 'third' AND id = 'm1'`); n != 1 {
+		t.Error("move took a title moved meanwhile")
 	}
 }
