@@ -69,9 +69,12 @@ type declaredBody struct {
 type declaredWhen struct{ Path string }
 
 type declaredOutput struct {
-	Items    *string
-	Columns  []struct{ Path string }
-	Fields   []struct{ Path string }
+	Items   *string
+	Columns []struct {
+		Path   string
+		Values map[string]string
+	}
+	Fields   []struct{ Path, Label string }
 	Lines    []struct{ Text string }
 	Sections []declaredOutput
 	When     *declaredWhen
@@ -217,6 +220,27 @@ func TestTheCatalogsCommandsForRulesProcessingAndActivity_K_C29(t *testing.T) {
 			t.Errorf("%s is %q's, want admin's", c.Name, c.Role)
 		}
 	}
+	// these three change something and ask first; the others don't ask
+	for _, c := range d.Commands {
+		asks := c.Name == "rework" || c.Name == "rework matching" || c.Name == "retry all"
+		if (c.Confirm != nil) != asks {
+			t.Errorf("%s asks before it runs: %v, want %v", c.Name, c.Confirm != nil, asks)
+		}
+	}
+	// A step is printed by the name the step inputs take.
+	for _, n := range []string{"processing", "failed", "activity"} {
+		out := commands[n].Output
+		if out == nil {
+			continue
+		}
+		for _, part := range append([]declaredOutput{*out}, out.Sections...) {
+			for _, col := range part.Columns {
+				if col.Path == "step" && col.Values != nil {
+					t.Errorf("%s renames a step: %v", n, col.Values)
+				}
+			}
+		}
+	}
 	want := []string{"rules", "rules check", "rules csv", "rework", "rework matching", "reencode-queue", "processing",
 		"failed", "retry", "retry all", "activity"}
 	for _, n := range want {
@@ -293,12 +317,18 @@ func TestTheCatalogsCommandsForRulesProcessingAndActivity_K_C29(t *testing.T) {
 	if all := download(url.Values{}); !strings.Contains(all, "An Episode") || !strings.Contains(all, "A Film") {
 		t.Errorf("the whole report: %s", all)
 	}
-	for q, want := range map[string]string{"rule=PACKAGING_FAILED": "A Film", "rule=NOT_PACKAGED": "An Episode",
-		"kind=EPISODE": "An Episode", "search=coastal": "An Episode"} {
+	for q, want := range map[string][]string{
+		"rule=PACKAGING_FAILED": {"A Film"},
+		"rule=NOT_PACKAGED":     {"An Episode"},
+		// the flag given once for each rule
+		"rule=PACKAGING_FAILED&rule=NOT_PACKAGED": {"A Film", "An Episode"},
+		"kind=EPISODE":   {"An Episode"},
+		"search=coastal": {"An Episode"},
+	} {
 		values, _ := url.ParseQuery(q)
 		got := download(values)
 		for _, title := range []string{"A Film", "An Episode"} {
-			if strings.Contains(got, title) != (title == want) {
+			if strings.Contains(got, title) != slices.Contains(want, title) {
 				t.Errorf("rules csv %s: %s", q, got)
 			}
 		}
@@ -311,6 +341,12 @@ func TestTheCatalogsCommandsForRulesProcessingAndActivity_K_C29(t *testing.T) {
 	matching := commands["rework matching"]
 	plan := in.run(t, d.Base, admin, matching.Confirm.Plan.Body, map[string]any{}, nil)
 	shows(t, "the plan of rework matching", matching.Confirm.Plan.Output, plan)
+	said, _ := json.Marshal(matching.Confirm.Plan.Output)
+	for _, w := range []string{"{processing.inflight|count} at a time", "processing.window", "packages after ≈"} {
+		if !strings.Contains(string(said), w) {
+			t.Errorf("the plan of rework matching says no %q", w)
+		}
+	}
 	done := in.run(t, d.Base, admin, matching.Body, map[string]any{}, plan)
 	if n, _ := member(done, "queued"); n != float64(1) {
 		t.Errorf("rework matching, with the plan's count and fingerprint: %v", done)
