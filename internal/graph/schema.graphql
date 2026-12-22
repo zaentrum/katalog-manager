@@ -88,6 +88,10 @@ type Item {
   # movie, series, season or episode, and on a catalog older than migration
   # 061.
   inLibrary: InLibrary
+  # whether it is matched: MATCHED when it has the metadata service's id, else
+  # NOT_MATCHED; an episode's is its series'. null for an item that is no
+  # movie, series or episode, and for an episode of no series.
+  match: TitleMatch
   # One file of several episodes (a double-length finale, named S05E15-E16)
   # belongs to the first of them, its holder: its source, versions, package,
   # pipeline run and retire are the holder's. coveredBy is the episode whose
@@ -1230,6 +1234,19 @@ type Query {
   # of these ids alone, 500 at most whatever limit says; an id that is no
   # item's is left out.
   items(type: String, genre: String, year: Int, search: String, hasOriginal: Boolean, missing: Boolean, ids: [ID!], limit: Int, offset: Int): [Item!]!
+  # A page of the catalog's items, for the list of titles: filtered, sorted and
+  # read after a cursor, with how many the filters match in all. search is held
+  # by the title or the sort title, whatever its case, every character taken as
+  # it is; type, genre, year and hasOriginal as items takes them; library, a
+  # library's id; match as Item.match (none is BY_HAND yet). A filter left out,
+  # or empty, picks all. sort: ADDED, when it was first listed, the default;
+  # TITLE, its sort title, else its title; YEAR; ORIGINAL_SIZE; PACKAGE_SIZE.
+  # descending, left out, puts the newest, the largest and A first. An item
+  # without the value comes last either way, and items that tie keep the order
+  # they were added in. first: 1 to 200 rows, else 50. after: the nextCursor
+  # of a page of the same filters and order; any other is refused.
+  titles(search: String, type: String, genre: String, year: Int, hasOriginal: Boolean, library: ID, match: TitleMatch,
+    sort: TitleSort, descending: Boolean, first: Int, after: String): TitlePage!
   movies(genre: String, year: Int, search: String, limit: Int, offset: Int): [Item!]!
   series(genre: String, year: Int, search: String, limit: Int, offset: Int): [Item!]!
   episodes(seriesId: ID, seasonId: ID, limit: Int, offset: Int): [Item!]!
@@ -2343,6 +2360,30 @@ enum ScanMode {
   WATCH
   SCHEDULE
   MANUAL
+}
+
+# A title's match: with the metadata service's id, without it, or described by
+# hand.
+enum TitleMatch {
+  MATCHED
+  NOT_MATCHED
+  BY_HAND
+}
+
+enum TitleSort {
+  ADDED
+  TITLE
+  YEAR
+  ORIGINAL_SIZE
+  PACKAGE_SIZE
+}
+
+# A page of titles. total: how many the filters match. nextCursor: what to pass
+# as after for the next page; null on the last.
+type TitlePage {
+  rows: [Item!]!
+  total: Int!
+  nextCursor: String
 }
 
 # A library. Its id is what a token names: it is given when the library is

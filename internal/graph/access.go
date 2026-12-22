@@ -27,6 +27,7 @@ import (
 var fieldAccess = map[string]auth.Access{
 	"Query.item":                  auth.Admin,
 	"Query.items":                 auth.Admin,
+	"Query.titles":                auth.Admin,
 	"Query.movies":                auth.Admin,
 	"Query.series":                auth.Admin,
 	"Query.episodes":              auth.Admin,

@@ -75,6 +75,28 @@ func (s *Store) ChildrenByParent(ctx context.Context, parentID string) ([]*model
 	return out, rows.Err()
 }
 
+// hevcOf is the SQL condition that the item item has an hev1/hvc1 playback
+// asset.
+func hevcOf(item string) string {
+	return `EXISTS (SELECT 1 FROM com_nalet_katalog_playbackassets a
+		WHERE a.item_id = ` + item + ` AND (a.codec LIKE 'hev1%' OR a.codec LIKE 'hvc1%'))`
+}
+
+// seriesPackagedSQL is the SQL condition that the series of the id series has
+// an episode and every one of them is packaged.
+func seriesPackagedSQL(series string) string {
+	episodes := EpisodesOfSQL(series)
+	return `(EXISTS (` + episodes + `)
+		AND NOT EXISTS (SELECT 1 FROM (` + episodes + `) c WHERE NOT ` + hevcOf("c.id") + `))`
+}
+
+// packagedSQL is ItemIsPackaged in SQL, of the item whose type is typ and
+// whose id is item, for a query of many.
+func packagedSQL(typ, item string) string {
+	return `CASE ` + typ + ` WHEN 'series' THEN ` + seriesPackagedSQL(item) + `
+		WHEN 'movie' THEN ` + hevcOf(item) + ` WHEN 'episode' THEN ` + hevcOf(item) + ` ELSE false END`
+}
+
 // ItemIsPackaged reproduces the view formula: a movie/episode is packaged when
 // it has an hev1/hvc1 playback asset; a series is packaged when every episode
 // is packaged (and it has at least one episode).
@@ -82,16 +104,10 @@ func (s *Store) ItemIsPackaged(ctx context.Context, id, typ string) (bool, error
 	var ok bool
 	switch typ {
 	case "series":
-		episodes := EpisodesOfSQL("$1")
-		err := s.pool.QueryRow(ctx, `SELECT
-			EXISTS (`+episodes+`)
-			AND NOT EXISTS (SELECT 1 FROM (`+episodes+`) c
-				WHERE NOT EXISTS (SELECT 1 FROM com_nalet_katalog_playbackassets a
-					WHERE a.item_id = c.id AND (a.codec LIKE 'hev1%' OR a.codec LIKE 'hvc1%')))`, id).Scan(&ok)
+		err := s.pool.QueryRow(ctx, `SELECT `+seriesPackagedSQL("$1"), id).Scan(&ok)
 		return ok, err
 	case "movie", "episode":
-		err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM com_nalet_katalog_playbackassets a
-			WHERE a.item_id = $1 AND (a.codec LIKE 'hev1%' OR a.codec LIKE 'hvc1%'))`, id).Scan(&ok)
+		err := s.pool.QueryRow(ctx, `SELECT `+hevcOf("$1"), id).Scan(&ok)
 		return ok, err
 	default:
 		return false, nil

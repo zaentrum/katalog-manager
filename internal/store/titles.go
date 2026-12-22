@@ -1,0 +1,588 @@
+package store
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/zaentrum/katalog-manager/internal/model"
+)
+
+// The list of the catalog's titles: filtered, counted, sorted and read a page
+// at a time after a cursor (GraphQL titles), or whole, row by row
+// (GET /api/manage/titles.csv). Both are one WHERE and one ORDER BY over
+// com_nalet_katalog_items i, so that the CSV holds what the pages show.
+
+// The orders of the list.
+const (
+	TitlesByAdded        = "ADDED"         // when the catalog first listed it
+	TitlesByTitle        = "TITLE"         // its sort title, else its title
+	TitlesByYear         = "YEAR"          // its year
+	TitlesByOriginalSize = "ORIGINAL_SIZE" // Item.originalBytes
+	TitlesByPackageSize  = "PACKAGE_SIZE"  // Item.packageBytes
+)
+
+// A title's match. A movie and a series have one, an episode its series'.
+const (
+	MatchMatched    = "MATCHED"     // it has the metadata service's id
+	MatchNotMatched = "NOT_MATCHED" // it has none
+	// MatchByHand is an admin's description of it, which nothing records yet
+	// (K.C8): no title has it, and the filter by it picks none.
+	MatchByHand = "BY_HAND"
+)
+
+// The number of titles of a page: what is asked, 1 to 200, else 50.
+const (
+	titlePageDefault = 50
+	titlePageMax     = 200
+)
+
+// TitleCollation is the collation the list orders titles by and folds their
+// case with for a search: ICU's root order, the same whatever the database's
+// own locale, in which "Über" stands beside "U" and not after "Z". It is
+// deterministic, so two titles are equal only when they are byte for byte.
+const TitleCollation = `pg_catalog."und-x-icu"`
+
+// TitleFilter picks titles of the list. A field left empty picks all. The
+// cursor holds the filter it was made for (its JSON): a field added here has
+// to be omitted when empty, or every cursor made before is refused.
+//
+// Not built: the titles whose file is gone (`missing`), which waits for the
+// mark a scan sets (missingSince, L.C6). It becomes a field here and one
+// condition in titleQuery.
+type TitleFilter struct {
+	// Search is held by the title or the sort title, whatever the case.
+	Search string `json:"q,omitempty"`
+	Type   string `json:"t,omitempty"`
+	Genre  string `json:"g,omitempty"` // a genre's name
+	Year   *int32 `json:"y,omitempty"`
+	// HasOriginal as ItemFilter's: of the items that may have a file.
+	HasOriginal *bool  `json:"o,omitempty"`
+	Library     string `json:"l,omitempty"` // a library's id
+	Match       string `json:"m,omitempty"` // MatchMatched, …
+}
+
+// TitleOrder is the list's order. Sort "" is TitlesByAdded. Without
+// Descending the newest, the largest and A come first.
+type TitleOrder struct {
+	Sort       string
+	Descending *bool
+}
+
+// TitleRefused is a filter, an order or a cursor the list does not take, with
+// why, in a sentence.
+type TitleRefused struct{ Reason string }
+
+func (e *TitleRefused) Error() string { return e.Reason }
+
+func refusedTitles(format string, args ...any) error {
+	return &TitleRefused{Reason: fmt.Sprintf(format, args...)}
+}
+
+// titleSearchColumns are what a search reads. The catalog keeps no original
+// title yet (K.C6): its column joins these.
+var titleSearchColumns = []string{"i.title", "i.sorttitle"}
+
+// titleSortKey is what a sort orders by: its SQL over the item i, the type a
+// cursor's value of it is read as, and what stands for a title without a
+// value when the order ascends and when it descends, so that it comes last
+// either way ("" for a key that every title has). summed is a key read from
+// other tables, which a query works out once a title, however often it
+// compares it.
+type titleSortKey struct {
+	expr, typ, last, lastDescending string
+	summed                          bool
+}
+
+// titleKey is the SQL a title is ordered by: its sort title, else its title,
+// in TitleCollation. idx_items_title_order (migration 067) indexes it as it
+// is written here.
+const titleKey = `(COALESCE(NULLIF(i.sorttitle, ''), i.title) COLLATE ` + TitleCollation + `)`
+
+// titleSortKeyOf is the key of the sort; sources says whether the catalog
+// keeps sources (migration 040).
+func titleSortKeyOf(sort string, sources bool) (titleSortKey, bool) {
+	size := func(of string) titleSortKey {
+		// -1 is below every size.
+		return titleSortKey{"CASE WHEN " + mayHaveFile("i") + " THEN " + of + " END", "bigint",
+			"'9223372036854775807'::bigint", "'-1'::bigint", true}
+	}
+	switch sort {
+	case TitlesByAdded:
+		return titleSortKey{"i.createdat", "timestamp", "'infinity'::timestamp", "'-infinity'::timestamp", false}, true
+	case TitlesByTitle:
+		return titleSortKey{expr: titleKey, typ: "text"}, true
+	case TitlesByYear:
+		return titleSortKey{"i.year", "integer", "'2147483647'::integer", "'-2147483648'::integer", false}, true
+	case TitlesByOriginalSize:
+		return size(originalBytesOf("i.id", sources)), true
+	case TitlesByPackageSize:
+		return size(packageBytesOf("i.id")), true
+	}
+	return titleSortKey{}, false
+}
+
+// The match of the item i is that of the title matchOwner names: its own for
+// a movie and a series, its series' for an episode; null for anything else,
+// and for an episode of no series. titleMatchJoins joins the episode's parent
+// (mp) and that one's (mg), which matchOwner reads.
+const (
+	titleMatchJoins = ` LEFT JOIN com_nalet_katalog_items mp ON mp.id = i.parent_id AND i.type = 'episode'
+		LEFT JOIN com_nalet_katalog_items mg ON mg.id = mp.parent_id`
+	matchOwner = `(CASE i.type WHEN 'movie' THEN i.id WHEN 'series' THEN i.id WHEN 'episode' THEN
+		CASE WHEN mp.type = 'series' THEN mp.id WHEN mp.type = 'season' AND mg.type = 'series' THEN mg.id END END)`
+	// hasMetadataID is that the owner has the metadata service's id.
+	hasMetadataID = `EXISTS (SELECT 1 FROM com_nalet_katalog_itemexternalids x
+		WHERE x.item_id = ` + matchOwner + ` AND x.source = 'tmdb')`
+	// matchValue is the match of i, null where it has none. K.C8 answers
+	// MatchByHand here, after MATCHED and before NOT_MATCHED, and in the
+	// filter below.
+	matchValue = `CASE WHEN ` + matchOwner + ` IS NULL THEN NULL WHEN ` + hasMetadataID + ` THEN '` + MatchMatched +
+		`' ELSE '` + MatchNotMatched + `' END`
+)
+
+// titleQuery is a filter and an order of the list as SQL over the item i.
+type titleQuery struct {
+	sources, covers, libraries bool
+
+	sort       string
+	descending bool
+	filter     TitleFilter
+
+	from  string
+	where []string
+	args  []any
+
+	// key orders the list, never null; tie orders the titles equal by it,
+	// the one added first first, "" where the key is when it was added.
+	key, keyType, tie string
+	// once is the join a summed key is worked out in, which key then names.
+	// The count does without it.
+	once string
+}
+
+// arg adds v to the query's arguments and answers its parameter.
+func (q *titleQuery) arg(v any) string {
+	q.args = append(q.args, v)
+	return "$" + strconv.Itoa(len(q.args))
+}
+
+// whereSQL is the WHERE clause of the conditions, "" for none.
+func (q *titleQuery) whereSQL() string {
+	if len(q.where) == 0 {
+		return ""
+	}
+	return " WHERE " + strings.Join(q.where, " AND ")
+}
+
+// orderSQL is the ORDER BY clause over key, tie and id as they are named.
+func (q *titleQuery) orderSQL(key, tie, id string) string {
+	dir := "ASC"
+	if q.descending {
+		dir = "DESC"
+	}
+	by := key + " " + dir
+	if q.tie != "" {
+		by += ", " + tie + " ASC"
+	}
+	return " ORDER BY " + by + ", " + id + " ASC"
+}
+
+// titleText checks a filter's words: what the database can't hold, no title
+// can.
+func titleText(name, v string) error {
+	if !utf8.ValidString(v) || strings.ContainsRune(v, 0) {
+		return refusedTitles("%s holds a character that no title can hold", name)
+	}
+	return nil
+}
+
+// titleQueryOf is the query of the filter f in the order o.
+func (s *Store) titleQueryOf(ctx context.Context, f TitleFilter, o TitleOrder) (*titleQuery, error) {
+	f.Search = strings.TrimSpace(f.Search)
+	for _, t := range []struct{ name, v string }{
+		{"search", f.Search}, {"type", f.Type}, {"genre", f.Genre}, {"library", f.Library},
+	} {
+		if err := titleText(t.name, t.v); err != nil {
+			return nil, err
+		}
+	}
+	q := &titleQuery{sort: o.Sort, filter: f, from: " FROM com_nalet_katalog_items i"}
+	if q.sort == "" {
+		q.sort = TitlesByAdded
+	}
+	// Left out: A first by title, else the newest and the largest first.
+	q.descending = q.sort != TitlesByTitle
+	if o.Descending != nil {
+		q.descending = *o.Descending
+	}
+	var err error
+	if q.sources, q.covers, err = s.originalsReady(ctx); err != nil {
+		return nil, err
+	}
+	if q.libraries, err = librariesReady(ctx, s.pool); err != nil {
+		return nil, err
+	}
+
+	key, ok := titleSortKeyOf(q.sort, q.sources)
+	if !ok {
+		return nil, refusedTitles("sort is %q: ADDED, TITLE, YEAR, ORIGINAL_SIZE or PACKAGE_SIZE", q.sort)
+	}
+	q.key, q.keyType = key.expr, key.typ
+	last := key.last
+	if q.descending {
+		last = key.lastDescending
+	}
+	if last != "" {
+		q.key = "COALESCE(" + key.expr + ", " + last + ")"
+	}
+	if key.summed {
+		// OFFSET 0 keeps the planner from writing the sum out again wherever
+		// the key is named: a page after a cursor would sum three times.
+		q.once, q.key = " CROSS JOIN LATERAL (SELECT "+q.key+" AS k OFFSET 0) sk", "sk.k"
+	}
+	if q.sort != TitlesByAdded {
+		q.tie = "COALESCE(i.createdat, 'infinity'::timestamp)"
+	}
+
+	if f.Search != "" {
+		// strpos, not LIKE: every character is taken as it is.
+		p := q.arg(f.Search)
+		held := make([]string, len(titleSearchColumns))
+		for i, col := range titleSearchColumns {
+			held[i] = "strpos(lower(" + col + " COLLATE " + TitleCollation + "), lower(" + p + "::text COLLATE " +
+				TitleCollation + ")) > 0"
+		}
+		q.where = append(q.where, "("+strings.Join(held, " OR ")+")")
+	}
+	if f.Type != "" {
+		q.where = append(q.where, "i.type = "+q.arg(f.Type))
+	}
+	if f.Year != nil {
+		q.where = append(q.where, "i.year = "+q.arg(*f.Year))
+	}
+	if f.Genre != "" {
+		q.where = append(q.where, `i.id IN (SELECT ig.item_id FROM com_nalet_katalog_itemgenres ig
+			JOIN com_nalet_katalog_genres g ON g.id = ig.genre_id WHERE g.name = `+q.arg(f.Genre)+`)`)
+	}
+	if f.HasOriginal != nil {
+		has := hasOriginalOf("i", q.sources, q.covers)
+		if !*f.HasOriginal {
+			has = "NOT " + has
+		}
+		q.where = append(q.where, mayHaveFile("i"), has)
+	}
+	if f.Library != "" {
+		if !q.libraries {
+			return nil, refusedTitles("the catalog has no libraries yet, so no title can be picked by one")
+		}
+		q.where = append(q.where, "i.library_id = "+q.arg(f.Library))
+	}
+	switch f.Match {
+	case "":
+	case MatchMatched:
+		q.from += titleMatchJoins
+		q.where = append(q.where, matchOwner+" IS NOT NULL", hasMetadataID)
+	case MatchNotMatched:
+		q.from += titleMatchJoins
+		q.where = append(q.where, matchOwner+" IS NOT NULL", "NOT "+hasMetadataID)
+	case MatchByHand:
+		q.where = append(q.where, "false") // K.C8
+	default:
+		return nil, refusedTitles("match is %q: MATCHED, NOT_MATCHED or BY_HAND", f.Match)
+	}
+	return q, nil
+}
+
+// ---- the cursor ----
+
+// titleCursor is where a page ended: the list and the form of the cursor,
+// the filter and the order it was made for, and of the last title its key,
+// when it was added (tie) and its id.
+type titleCursor struct {
+	List string `json:"l"`
+	V    int    `json:"v"`
+	Of   string `json:"f"`
+	Key  string `json:"k"`
+	Tie  string `json:"a,omitempty"`
+	ID   string `json:"i"`
+}
+
+const (
+	titleCursorList = "titles"
+	titleCursorV    = 1
+)
+
+// of names the filter and the order a cursor belongs to.
+func (q *titleQuery) of() string {
+	b, _ := json.Marshal(struct {
+		F TitleFilter `json:"f"`
+		S string      `json:"s"`
+		D bool        `json:"d"`
+	}{q.filter, q.sort, q.descending})
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:12])
+}
+
+func (q *titleQuery) cursor(key, tie, id string) string {
+	c := titleCursor{List: titleCursorList, V: titleCursorV, Of: q.of(), Key: key, ID: id}
+	if q.tie != "" {
+		c.Tie = tie
+	}
+	b, _ := json.Marshal(c)
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+// cursorTime is how a time is written in a cursor, as to_json writes one.
+const cursorTime = "2006-01-02T15:04:05.999999999"
+
+// cursorValue reports whether v is a value of the type typ, as a cursor
+// holds it.
+func cursorValue(v, typ string) bool {
+	switch typ {
+	case "text":
+		return !strings.ContainsRune(v, 0)
+	case "integer":
+		_, err := strconv.ParseInt(v, 10, 32)
+		return err == nil
+	case "bigint":
+		_, err := strconv.ParseInt(v, 10, 64)
+		return err == nil
+	case "timestamp":
+		if v == "infinity" || v == "-infinity" {
+			return true
+		}
+		_, err := time.Parse(cursorTime, v)
+		return err == nil
+	}
+	return false
+}
+
+// after adds the condition that a title comes after the cursor's: none for
+// "". A cursor that is none of this list's, of another form, or of another
+// filter or order is refused.
+func (q *titleQuery) after(cursor string) error {
+	if cursor == "" {
+		return nil
+	}
+	foreign := refusedTitles("after is no cursor of the list of titles: pass the nextCursor of a page")
+	var c titleCursor
+	b, err := base64.RawURLEncoding.DecodeString(cursor)
+	if err != nil || json.Unmarshal(b, &c) != nil || c.List != titleCursorList {
+		return foreign
+	}
+	if c.V != titleCursorV {
+		return refusedTitles("after is a cursor of another version of the list of titles: start from the first page again")
+	}
+	if c.Of != q.of() {
+		return refusedTitles("after is a cursor of other filters or another order: pass the nextCursor of a page of these")
+	}
+	if c.ID == "" || !cursorValue(c.ID, "text") || !cursorValue(c.Key, q.keyType) || q.tie != "" && !cursorValue(c.Tie, "timestamp") {
+		return foreign
+	}
+	// The key's bound first, which an index reads the page from.
+	past, bound := ">", ">="
+	if q.descending {
+		past, bound = "<", "<="
+	}
+	key := q.arg(c.Key) + "::text::" + q.keyType
+	rest := ""
+	if q.tie != "" {
+		rest = "(" + q.tie + ", i.id) > (" + q.arg(c.Tie) + "::text::timestamp, " + q.arg(c.ID) + "::text)"
+	} else {
+		rest = "i.id > " + q.arg(c.ID) + "::text"
+	}
+	q.where = append(q.where, q.key+" "+bound+" "+key, "("+q.key+" "+past+" "+key+" OR "+rest+")")
+	return nil
+}
+
+// ---- a page ----
+
+// TitlePage is a page of the list: its titles, how many the filter matches in
+// all, and the cursor of the next page, nil on the last.
+type TitlePage struct {
+	Rows       []*model.ItemRow
+	Total      int32
+	NextCursor *string
+}
+
+// pageSQL is the query of a page of at most limit titles: the ids are chosen
+// and ordered first, their rows read after.
+func (q *titleQuery) pageSQL(limit int) string {
+	tie := q.tie
+	if tie == "" {
+		tie = "NULL::timestamp"
+	}
+	return `SELECT i.id, i.createdat, i.createdby, i.modifiedat, i.modifiedby, i.type, i.title, i.sorttitle,
+			i.year, i.description, i.rating, i.durationms, i.parent_id, i.seasonnumber, i.episodenumber, i.tagline,
+			to_json(p.k) #>> '{}', to_json(p.a) #>> '{}'
+		FROM (SELECT i.id, ` + q.key + ` AS k, ` + tie + ` AS a` + q.from + q.once + q.whereSQL() +
+		q.orderSQL(q.key, q.tie, "i.id") + ` LIMIT ` + strconv.Itoa(limit) + `) p
+		JOIN com_nalet_katalog_items i ON i.id = p.id` + q.orderSQL("p.k", "p.a", "p.id")
+}
+
+// Titles is a page of the titles f picks, in the order o: at most first (1 to
+// 200, else 50) after the cursor after ("" for the first page), and how many
+// f picks in all, counted in the same view of the catalog.
+func (s *Store) Titles(ctx context.Context, f TitleFilter, o TitleOrder, first int32, after string) (TitlePage, error) {
+	var out TitlePage
+	q, err := s.titleQueryOf(ctx, f, o)
+	if err != nil {
+		return out, err
+	}
+	countSQL, counted := `SELECT count(*)`+q.from+q.whereSQL(), len(q.args)
+	if err := q.after(after); err != nil {
+		return out, err
+	}
+	n := int(first)
+	if n <= 0 || n > titlePageMax {
+		n = titlePageDefault
+	}
+
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return out, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	var total int64
+	if err := tx.QueryRow(ctx, countSQL, q.args[:counted]...).Scan(&total); err != nil {
+		return out, err
+	}
+	out.Total = int32(min(total, math.MaxInt32))
+
+	// One more than the page, to know whether another follows.
+	rows, err := tx.Query(ctx, q.pageSQL(n+1), q.args...)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	var key, tie string
+	for rows.Next() {
+		var r model.ItemRow
+		var k string
+		var a *string
+		if err := rows.Scan(&r.ID, &r.CreatedAt, &r.CreatedBy, &r.ModifiedAt, &r.ModifiedBy, &r.Type, &r.Title,
+			&r.SortTitle, &r.Year, &r.Description, &r.Rating, &r.DurationMs, &r.ParentID, &r.SeasonNumber,
+			&r.EpisodeNumber, &r.Tagline, &k, &a); err != nil {
+			return out, err
+		}
+		if len(out.Rows) == n {
+			last := out.Rows[n-1]
+			next := q.cursor(key, tie, last.ID)
+			out.NextCursor = &next
+			break
+		}
+		key, tie = k, ""
+		if a != nil {
+			tie = *a
+		}
+		out.Rows = append(out.Rows, &r)
+	}
+	rows.Close()
+	return out, rows.Err()
+}
+
+// ---- every title ----
+
+// TitleRecord is a title as the CSV has it. A nil field is a fact the title
+// does not have.
+type TitleRecord struct {
+	ID, Type, Title             string
+	Year                        *int32
+	Library                     *string // its library's name
+	Match                       *string // MatchMatched, …
+	HasOriginal                 *bool
+	OriginalBytes, PackageBytes *int64
+	Packaged                    bool
+	Status                      *string // the pipeline's status of it
+	Added                       *time.Time
+}
+
+// recordsSQL is the query of every title of q, in its order.
+func (q *titleQuery) recordsSQL() string {
+	from := q.from
+	if !strings.Contains(from, titleMatchJoins) {
+		from += titleMatchJoins
+	}
+	library := "NULL::text"
+	if q.libraries {
+		library = "l.name"
+		from += ` LEFT JOIN ` + LibrariesTable + ` l ON l.id = i.library_id AND l.deletedat IS NULL`
+	}
+	from += ` LEFT JOIN katalogservice_itemoverallstatus st ON st.item_id = i.id` + q.once
+	file := func(of string) string { return `CASE WHEN ` + mayHaveFile("i") + ` THEN ` + of + ` END` }
+	return `SELECT i.id, i.type, i.title, i.year, ` + library + `, ` + matchValue + `, ` +
+		file(hasOriginalOf("i", q.sources, q.covers)) + `, ` + file(originalBytesOf("i.id", q.sources)) + `, ` +
+		file(packageBytesOf("i.id")) + `, ` + packagedSQL("i.type", "i.id") + `, st.overallstatus, i.createdat` +
+		from + q.whereSQL() + q.orderSQL(q.key, q.tie, "i.id")
+}
+
+// EachTitle reads every title f picks, in the order o, one at a time and all
+// of one view of the catalog: start is called once, when the query has
+// answered, then row for each. An error of either ends the read.
+func (s *Store) EachTitle(ctx context.Context, f TitleFilter, o TitleOrder, start func(), row func(TitleRecord) error) error {
+	q, err := s.titleQueryOf(ctx, f, o)
+	if err != nil {
+		return err
+	}
+	rows, err := s.pool.Query(ctx, q.recordsSQL(), q.args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	started := false
+	for rows.Next() {
+		var t TitleRecord
+		if err := rows.Scan(&t.ID, &t.Type, &t.Title, &t.Year, &t.Library, &t.Match, &t.HasOriginal, &t.OriginalBytes,
+			&t.PackageBytes, &t.Packaged, &t.Status, &t.Added); err != nil {
+			return err
+		}
+		if !started {
+			start()
+			started = true
+		}
+		if err := row(t); err != nil {
+			return err
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if !started {
+		start()
+	}
+	return nil
+}
+
+// MatchesOf is the match of each of the items ids, read for a page of items
+// at once. An item that has none is not in the map.
+func (s *Store) MatchesOf(ctx context.Context, ids []string) (map[string]string, error) {
+	rows, err := s.pool.Query(ctx, `SELECT i.id, `+matchValue+` FROM com_nalet_katalog_items i`+titleMatchJoins+`
+		WHERE i.id = ANY($1)`, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string]string, len(ids))
+	for rows.Next() {
+		var id string
+		var match *string
+		if err := rows.Scan(&id, &match); err != nil {
+			return nil, err
+		}
+		if match != nil {
+			out[id] = *match
+		}
+	}
+	return out, rows.Err()
+}

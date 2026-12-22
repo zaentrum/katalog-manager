@@ -479,6 +479,7 @@ var operations = []struct{ doc, calls string }{
 		extras(removed: true) { id kind title state playable sourcePath removedAt }
 		library { recorded hold dir versions { id state } sources { id state } events { id kind } } } }`, ""},
 	{`{ items(limit: 5) { id } }`, ""},
+	{`{ titles(first: 5) { total nextCursor rows { id match } } }`, ""},
 	{`{ movies { id } }`, ""},
 	{`{ series { id } }`, ""},
 	{`{ episodes { id } }`, ""},
