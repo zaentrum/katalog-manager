@@ -284,6 +284,9 @@ func run() error {
 	// all there, so they are built in the background, with the service up:
 	// a build CONCURRENTLY waits for the transactions that began before it.
 	go ensureCatalogSearch(bgCtx, st)
+	// The indexes the list of titles reads its pages from (migration 067),
+	// built in the background too.
+	go ensureTitleIndexes(bgCtx, st)
 
 	svc, err := wire(bgCtx, cfg, st)
 	if err != nil {
@@ -573,6 +576,25 @@ func dropRetiredJobTables(ctx context.Context, st *store.Store) {
 // catalogSearchRetry is how long a build of migration 049 that failed waits
 // before it is tried again.
 const catalogSearchRetry = 10 * time.Minute
+
+// ensureTitleIndexes applies migration 067 (store.EnsureTitleIndexes) and,
+// when it fails, tries again as ensureCatalogSearch does. Until then a page of
+// titles is sorted anew each time.
+func ensureTitleIndexes(ctx context.Context, st *store.Store) {
+	for {
+		err := st.EnsureTitleIndexes(ctx, log.Printf)
+		if err == nil || ctx.Err() != nil {
+			return
+		}
+		log.Printf("catalog: migration db/migrations/067_title_pages.sql could not be applied: %v; "+
+			"a page of titles is sorted anew until it is, tried again in %s", err, catalogSearchRetry)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(catalogSearchRetry):
+		}
+	}
+}
 
 // ensureCatalogSearch applies migration 049 (store.EnsureCatalogSearch) and,
 // when it fails, tries again every catalogSearchRetry until it is in place or

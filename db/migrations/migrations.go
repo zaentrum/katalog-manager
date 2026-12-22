@@ -24,7 +24,8 @@
 // start when any of that is there (store.DropRetiredJobTables), and 049, the
 // catalog search, in the background after startup, one statement at a time:
 // its indexes are built CONCURRENTLY, which no transaction may hold
-// (store.EnsureCatalogSearch).
+// (store.EnsureCatalogSearch). 067, the indexes of the list of titles, is
+// built in the background the same way (store.EnsureTitleIndexes).
 package migrations
 
 import _ "embed"
