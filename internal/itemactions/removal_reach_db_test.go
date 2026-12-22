@@ -149,6 +149,21 @@ func TestARemovalThatCannotAskLeavesTheTitle(t *testing.T) {
 	})
 }
 
+// A removal waits more than once for who writes the catalog's files: one that
+// ends after the first wait ran out refuses nothing.
+func TestARemovalThatCannotAskAtOnceAsksAgain(t *testing.T) {
+	r := newRemoving(t, "legacy")
+	r.svc.fileWait = 500 * time.Millisecond
+	tx, done, failed := r.taking(t)
+	time.Sleep(1200 * time.Millisecond)
+	if err := tx.Rollback(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := <-done, <-failed; err != nil || res.FilesRemoved != 1 || there(r.original[rmDirect]) {
+		t.Errorf("RemoveItem: %+v, %v; the file is there: %v", res, err, there(r.original[rmDirect]))
+	}
+}
+
 // A removal and a replace with the library's v2 layout, which writes the asset of
 // its title before the source, never wait for each other: both are done, and
 // the removal, whose wait runs out first, leaves its title whole.

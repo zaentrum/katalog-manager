@@ -257,6 +257,32 @@ func TestARetirementAndATakeInWaitForEachOtherInNoCircle(t *testing.T) {
 	}
 }
 
+// No one writes the catalog's files, nor takes a folder out of its library, while
+// a file goes: their locks are held until then, and let go after.
+func TestTheLocksAreHeldAsTheFileGoes(t *testing.T) {
+	ctx := context.Background()
+	f := newRetireFixture(t)
+	look, err := LookOf(ctx, f.st.Pool(), f.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := func() int {
+		return countOf(t, f, `SELECT count(*) FROM pg_locks WHERE granted AND mode = 'ShareLock' AND (relation IN (
+				to_regclass('com_nalet_katalog_itemsources'), to_regclass('com_nalet_katalog_playbackassets'),
+				to_regclass('com_nalet_katalog_itemextras'), to_regclass('com_nalet_katalog_subtitleassets'))
+			OR locktype = 'advisory' AND objsubid = 1 AND classid::bigint << 32 | objid::bigint =
+				hashtext('katalog-libraries/' || current_schema())::bigint)`)
+	}
+	during := 0
+	g := Going{Path: f.nfo, Real: f.nfo}
+	if hold, err := look.Delete(ctx, f.st.Pool(), g, func() error { during = held(); return nil }); err != nil || hold.Why != "" {
+		t.Fatalf("%+v, %v", hold, err)
+	}
+	if after := held(); during != 5 || after != 0 {
+		t.Errorf("%d locks are held as the file goes, want 5; %d after", during, after)
+	}
+}
+
 // What stays of an original once it is gone, the package of its title, is
 // looked for right before it goes: nothing goes for a package that is not there,
 // nor a subtitle file whose rendition is not.
@@ -308,6 +334,31 @@ func TestNothingGoesForWhatIsNotThere(t *testing.T) {
 			t.Errorf("the pass: %+v, %v; the extra's original is there: %v", rep, err, exists(src))
 		}
 	})
+}
+
+// The rows of a retirement's own title that name its original keep nothing: its
+// source's, and the title's asset of it. A superseded original is no file of
+// its title: a title that has it as its file keeps it.
+func TestTheOwnRowsOfARetirement(t *testing.T) {
+	const path = "/lib/.work/incoming/a.mkv"
+	for name, c := range map[string]struct {
+		superseded string
+		h          Holder
+		want       bool
+	}{
+		"its source":                         {"", Holder{Kind: HolderOriginal, Item: "i", ID: "s", Path: path}, true},
+		"another source":                     {"", Holder{Kind: HolderOriginal, Item: "i", ID: "t", Path: path}, false},
+		"its title's asset":                  {"", Holder{Kind: HolderAsset, Item: "i", ID: "a", Path: path}, true},
+		"its title's asset by another path":  {"", Holder{Kind: HolderAsset, Item: "i", ID: "a", Path: "/m/b"}, false},
+		"another title's asset":              {"", Holder{Kind: HolderAsset, Item: "j", ID: "a", Path: path}, false},
+		"a superseded one's source":          {"new", Holder{Kind: HolderOriginal, Item: "i", ID: "s", Path: path}, true},
+		"the asset of a superseded original": {"new", Holder{Kind: HolderAsset, Item: "i", ID: "a", Path: path}, false},
+	} {
+		rt := &retirement{src: &Source{ID: "s", ItemID: "i"}, superseded: c.superseded}
+		if got := rt.owns(path)(c.h); got != c.want {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
 }
 
 // What keeps the original is only what is another's: the title's own rows of
