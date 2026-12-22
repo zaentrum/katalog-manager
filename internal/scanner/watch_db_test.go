@@ -390,8 +390,9 @@ func TestLC8AScanAskedForDuringAScanOfPathsFollowsIt(t *testing.T) {
 	}
 	f.s.run(job, &scan{library: "films", by: model.ScanByWatch, paths: []string{filepath.Join(dir, sintel)}})
 	h.wait(t)
-	other := f.another() // and one that asks another instance
-	other.scheduleEvery = 10 * time.Millisecond
+	// Another instance is asked too, which looks once the full scan has ended.
+	other := f.another()
+	other.scheduleEvery = 700 * time.Millisecond
 	t.Cleanup(func() { other.Stop(10 * time.Second) })
 	for _, ask := range []struct {
 		who string
