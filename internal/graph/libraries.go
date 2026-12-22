@@ -19,7 +19,8 @@ import (
 // an admin's, and none deletes a title or a file.
 
 // libraryRefusals are the sentences of the refusals (the specification's
-// section Words), and the status a REST route would answer them with.
+// section Words), "{}" for what the refusal names, and the status a REST route
+// would answer them with.
 var libraryRefusals = map[string]struct {
 	status   int
 	sentence string
@@ -35,6 +36,21 @@ var libraryRefusals = map[string]struct {
 	store.RefusedLibraryKind:     {http.StatusBadRequest, "Movies go into a movies library, and shows into a shows library."},
 	store.RefusedTitleNotMovable: {http.StatusBadRequest, "An episode moves with its series. Move the series."},
 	store.RefusedScanInterval:    {http.StatusBadRequest, "Use an interval from 1 minute to 7 days."},
+	store.RefusedVolumeUnknown:   {http.StatusBadRequest, "No volume with this name is mounted."},
+	store.RefusedFolderNotFound:  {http.StatusBadRequest, "This folder isn't there. Choose another one."},
+	store.RefusedFolderTaken:     {http.StatusConflict, "This folder is already in a library."},
+	store.RefusedFolderNested: {http.StatusConflict,
+		"This folder holds, or lies inside, a folder of the library “{}”. Choose a folder beside it."},
+	store.RefusedFolderReserved: {http.StatusBadRequest,
+		"The platform keeps its own files here. Choose a folder that holds only movies or shows."},
+	store.RefusedFolderOutside: {http.StatusBadRequest, "This folder leads out of its volume. Choose a folder inside the volume."},
+	store.RefusedFolderArrivals: {http.StatusBadRequest,
+		"With the library layout, files arrive in one folder. Choose a folder inside it."},
+	store.RefusedFolderLimit: {http.StatusConflict, "A library has 20 folders at most."},
+	store.RefusedFolderDefault: {http.StatusConflict,
+		"A first library keeps the default folder. Delete the library instead, once it is empty."},
+	store.RefusedLayoutFolders: {http.StatusConflict,
+		"The library layout takes files from the arrivals folder alone. Take these folders out of their libraries first: “{}”."},
 }
 
 // libraryError is err as the API answers it: a refusal with its code and
@@ -46,7 +62,7 @@ func libraryError(err error) error {
 		return Refused(http.StatusNotFound, no.Code, "%s", no.What)
 	case errors.As(err, &no):
 		r := libraryRefusals[no.Code]
-		return Refused(r.status, no.Code, "%s", r.sentence)
+		return Refused(r.status, no.Code, "%s", strings.ReplaceAll(r.sentence, "{}", no.What))
 	case errors.Is(err, store.ErrNoLibraries):
 		log.Print(err)
 		return Refused(http.StatusServiceUnavailable, "UNAVAILABLE", "The catalog's libraries can't be changed until its database is updated.")
@@ -131,6 +147,9 @@ func (f *libraryFolderResolver) place(ctx context.Context) (volume *string, path
 func (f *libraryFolderResolver) ID() graphql.ID   { return gid(f.f.ID) }
 func (f *libraryFolderResolver) IsDefault() bool  { return f.f.Default }
 func (f *libraryFolderResolver) Reachable() *bool { return f.f.Reachable }
+
+func (f *libraryFolderResolver) UnreachableSince() *graphql.Time { return gtime(f.f.UnreachableSince) }
+func (f *libraryFolderResolver) UnreachableReason() *string      { return f.f.UnreachableReason }
 
 // Name is the folder as the catalog writes it: media:/media.
 func (f *libraryFolderResolver) Name(ctx context.Context) (string, error) {
@@ -222,7 +241,127 @@ func (r *Resolver) Library(ctx context.Context, args struct{ ID graphql.ID }) (*
 	return &libraryOpResolver{m: all[0], r: r}, nil
 }
 
+// ---- folderChoices ----
+
+type folderChoicesResolver struct{ m *library.FolderChoices }
+
+func (c *folderChoicesResolver) Folders() []*folderChoiceResolver { return folderChoices(c.m.Folders) }
+func (c *folderChoicesResolver) Above() []*folderChoiceResolver   { return folderChoices(c.m.Above) }
+func (c *folderChoicesResolver) More() int32                      { return int32(c.m.More) }
+
+func folderChoices(all []library.FolderChoice) []*folderChoiceResolver {
+	out := make([]*folderChoiceResolver, 0, len(all))
+	for _, f := range all {
+		c := &folderChoiceResolver{m: f}
+		var no *ExtraRefused
+		if errors.As(libraryError(f.Refused), &no) {
+			c.code, c.reason = &no.Code, &no.Message
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+type folderChoiceResolver struct {
+	m            library.FolderChoice
+	code, reason *string
+}
+
+func (c *folderChoiceResolver) Name() string    { return c.m.Name }
+func (c *folderChoiceResolver) Volume() string  { return c.m.Volume }
+func (c *folderChoiceResolver) Path() string    { return c.m.Path }
+func (c *folderChoiceResolver) CanAdd() bool    { return c.m.Refused == nil }
+func (c *folderChoiceResolver) Code() *string   { return c.code }
+func (c *folderChoiceResolver) Reason() *string { return c.reason }
+
+// FolderChoices are the volumes, or the folders in one folder of a volume, and
+// whether the library forLibrary, or without it a new one, may be given each.
+func (r *Resolver) FolderChoices(ctx context.Context, args struct {
+	Volume     *string
+	Path       *string
+	ForLibrary *graphql.ID
+}) (*folderChoicesResolver, error) {
+	if err := r.allow(ctx, "Query.folderChoices"); err != nil {
+		return nil, err
+	}
+	var l *store.Library
+	if args.ForLibrary != nil {
+		all, err := r.store.Libraries(ctx, string(*args.ForLibrary))
+		if err != nil {
+			return nil, err
+		}
+		if len(all) == 0 || *args.ForLibrary == "" {
+			return nil, libraryError(&store.LibraryRefused{Code: store.RefusedNotFound,
+				What: "unknown library: " + string(*args.ForLibrary)})
+		}
+		l = all[0]
+	}
+	out, err := library.NewFolderRules(r.cfg).Choices(ctx, r.store.Pool(), l, strDeref(args.Volume), strDeref(args.Path))
+	if err != nil {
+		return nil, libraryError(err)
+	}
+	return &folderChoicesResolver{out}, nil
+}
+
 // ---- mutations ----
+
+// newFolder is the folder at path on the volume, to be added to a library.
+func (r *Resolver) newFolder(volume, path string, moveTitles bool) store.NewFolder {
+	return store.NewFolder{Place: library.NewFolderRules(r.cfg).Place(volume, path), MoveTitles: moveTitles}
+}
+
+// scanLibrary starts a scan of the library l, which a folder was added to. The
+// folder is added whether or not it starts: the next scan reads it.
+func (r *Resolver) scanLibrary(ctx context.Context, l *store.Library) {
+	if r.svc.Scanner == nil {
+		return
+	}
+	if job, err := r.svc.Scanner.TriggerLibrary(ctx, l.ID); err != nil {
+		log.Printf("libraries: %s was given a folder, and no scan of it could be started: %v", l.ID, err)
+	} else {
+		log.Printf("libraries: %s was given a folder: scan %s of it started", l.ID, job)
+	}
+}
+
+// AddLibraryFolder adds the folder at path on the volume to the library, and
+// starts a scan of it. It changes no title, but with moveTitles.
+func (r *Resolver) AddLibraryFolder(ctx context.Context, args struct {
+	Library    graphql.ID
+	Volume     string
+	Path       string
+	MoveTitles *bool
+}) (*libraryOpResolver, error) {
+	if err := r.allow(ctx, "Mutation.addLibraryFolder"); err != nil {
+		return nil, err
+	}
+	by := auth.Actor(ctx, "katalog-manager")
+	l, moved, err := r.store.AddLibraryFolder(ctx, string(args.Library),
+		r.newFolder(args.Volume, args.Path, derefBool(args.MoveTitles)), by)
+	if err != nil {
+		return nil, libraryError(err)
+	}
+	log.Printf("libraries: %s was given the folder %s:%s by %s, %d titles moved with it", l.ID, args.Volume, args.Path, by, moved)
+	r.scanLibrary(ctx, l)
+	return &libraryOpResolver{m: l, r: r}, nil
+}
+
+// RemoveLibraryFolder takes the folder out of the library. No title and no
+// file changes.
+func (r *Resolver) RemoveLibraryFolder(ctx context.Context, args struct {
+	Library graphql.ID
+	Folder  graphql.ID
+}) (*libraryOpResolver, error) {
+	if err := r.allow(ctx, "Mutation.removeLibraryFolder"); err != nil {
+		return nil, err
+	}
+	by := auth.Actor(ctx, "katalog-manager")
+	l, was, err := r.store.RemoveLibraryFolder(ctx, string(args.Library), string(args.Folder), by)
+	if err != nil {
+		return nil, libraryError(err)
+	}
+	log.Printf("libraries: the folder %s:%s (%s) was taken out of %s by %s", strDeref(was.Volume), strDeref(was.Path), was.ID, l.ID, by)
+	return &libraryOpResolver{m: l, r: r}, nil
+}
 
 // lower is an enum's value as the database holds it.
 func lower(v *string) *string {
@@ -239,17 +378,27 @@ func (r *Resolver) CreateLibrary(ctx context.Context, args struct {
 	ID           *graphql.ID
 	ScanMode     *string
 	ScanInterval *int32
+	Volume       *string
+	Path         *string
 }) (*libraryOpResolver, error) {
 	if err := r.allow(ctx, "Mutation.createLibrary"); err != nil {
 		return nil, err
 	}
 	by := auth.Actor(ctx, "katalog-manager")
-	l, err := r.store.CreateLibrary(ctx, store.NewLibrary{Name: args.Name, Kind: strings.ToLower(args.Kind),
-		ID: idStr(args.ID), ScanMode: lower(args.ScanMode), ScanInterval: args.ScanInterval}, by)
+	n := store.NewLibrary{Name: args.Name, Kind: strings.ToLower(args.Kind),
+		ID: idStr(args.ID), ScanMode: lower(args.ScanMode), ScanInterval: args.ScanInterval}
+	if args.Volume != nil || args.Path != nil {
+		f := r.newFolder(strDeref(args.Volume), strDeref(args.Path), false)
+		n.Folder = &f
+	}
+	l, err := r.store.CreateLibrary(ctx, n, by)
 	if err != nil {
 		return nil, libraryError(err)
 	}
 	log.Printf("libraries: %s (%s, %s) made by %s", l.ID, l.Name, l.Kind, by)
+	if n.Folder != nil {
+		r.scanLibrary(ctx, l)
+	}
 	return &libraryOpResolver{m: l, r: r}, nil
 }
 

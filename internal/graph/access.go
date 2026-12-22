@@ -58,6 +58,7 @@ var fieldAccess = map[string]auth.Access{
 	"Query.replaceSourceDone":     auth.Ingest, // whom replaceSource is for (ReplaceSourceDone)
 	"Query.libraries":             auth.Admin,
 	"Query.library":               auth.Admin,
+	"Query.folderChoices":         auth.Admin,
 
 	"Mutation.triggerScan":              auth.Worker, // the scan Job's
 	"Mutation.acceptChapterReads":       auth.Admin,
@@ -106,6 +107,8 @@ var fieldAccess = map[string]auth.Access{
 	"Mutation.updateLibrary":            auth.Admin,
 	"Mutation.deleteLibrary":            auth.Admin,
 	"Mutation.moveTitles":               auth.Admin,
+	"Mutation.addLibraryFolder":         auth.Admin,
+	"Mutation.removeLibraryFolder":      auth.Admin,
 }
 
 // allow returns nil when the caller in ctx may call field ("Query.items",

@@ -2329,8 +2329,9 @@ type Library {
 # media:/media. The default folder is the one the service scans of itself,
 # which its configuration names; volume is null for one that lies outside the
 # media volume, and path is then its whole path. titles: the library's movies
-# and series with a file in it. reachable: what the last scan found, null
-# before one said.
+# and series with a file in it. reachable: what the last scan of it found,
+# null before one said; when false, unreachableSince and unreachableReason say
+# since when and why, and its titles stay as they are.
 type LibraryFolder {
   id: ID!
   name: String!
@@ -2339,6 +2340,28 @@ type LibraryFolder {
   isDefault: Boolean!
   titles: Int!
   reachable: Boolean
+  unreachableSince: Time
+  unreachableReason: String
+}
+
+# A folder of a volume. name is the volume's for its top. canAdd: whether
+# addLibraryFolder would take it for the library asked about; when not, code
+# and reason are what it would be refused with.
+type FolderChoice {
+  name: String!
+  volume: String!
+  path: String!
+  canAdd: Boolean!
+  code: String
+  reason: String
+}
+
+# folders: 500 at most, by name, and more: how many more there are. above: the
+# folders above them, from the volume's top down.
+type FolderChoices {
+  folders: [FolderChoice!]!
+  more: Int!
+  above: [FolderChoice!]!
 }
 
 # A title's library.
@@ -2351,18 +2374,41 @@ extend type Query {
   # every library, by name; none on a catalog older than migration 061
   libraries: [Library!]!
   library(id: ID!): Library
+  # The folders to choose a library's from: without volume the volumes, with it
+  # the folders in the one at path (its top without path). canAdd is said for
+  # the library forLibrary, without it for a new one. A hidden folder and a
+  # link that leads out of the volume are left out.
+  # Refused: NOT_FOUND (forLibrary), VOLUME_UNKNOWN, FOLDER_NOT_FOUND.
+  folderChoices(volume: String, path: String, forLibrary: ID): FolderChoices!
 }
 
 extend type Mutation {
   # Each of these is refused with CATALOG_BUSY too, nothing changed, when other
   # writers held the same titles three times in a row.
   #
-  # Makes a library, without a folder. Without id it is made of the name
-  # ("Kids movies" gives kids-movies, with a number added when that is
-  # taken); without scanMode it is WATCH, without scanInterval 60 minutes.
+  # Makes a library. Without id it is made of the name ("Kids movies" gives
+  # kids-movies, with a number added when that is taken); without scanMode it
+  # is WATCH, without scanInterval 60 minutes. With volume and path it gets
+  # that folder and a scan of it starts; a folder that is refused makes no
+  # library.
   # Refused: LIBRARY_NAME, LIBRARY_NAME_TAKEN, LIBRARY_ID, LIBRARY_ID_TAKEN,
-  # LIBRARY_LIMIT (50), SCAN_INTERVAL (1 minute to 7 days).
-  createLibrary(name: String!, kind: LibraryKind!, id: ID, scanMode: ScanMode, scanInterval: Int): Library!
+  # LIBRARY_LIMIT (50), SCAN_INTERVAL (1 minute to 7 days), and as
+  # addLibraryFolder.
+  createLibrary(name: String!, kind: LibraryKind!, id: ID, scanMode: ScanMode, scanInterval: Int, volume: String, path: String): Library!
+  # Adds a folder that is there to a library, and starts a scan of the library.
+  # No file moves, and no title changes, but with moveTitles: the movies, or
+  # the series, already made from files in it move into the library. The
+  # default folder may be given to a library of a kind that has no first one.
+  # Refused: NOT_FOUND, VOLUME_UNKNOWN, FOLDER_NOT_FOUND, FOLDER_TAKEN,
+  # FOLDER_NESTED (it holds or lies inside another library's folder),
+  # FOLDER_RESERVED (a place of the platform's own), FOLDER_OUTSIDE (it leads
+  # out of its volume), FOLDER_ARRIVALS (with the v2 layout, outside the
+  # arrivals), FOLDER_LIMIT (20).
+  addLibraryFolder(library: ID!, volume: String!, path: String!, moveTitles: Boolean): Library!
+  # Takes a folder, by its id, out of a library: it is scanned no more. Its
+  # titles and its files stay as they are.
+  # Refused: NOT_FOUND, FOLDER_DEFAULT.
+  removeLibraryFolder(library: ID!, folder: ID!): Library!
   # Changes what it is given of a library's name, scan mode and interval.
   # Refused: NOT_FOUND, LIBRARY_NAME, LIBRARY_NAME_TAKEN, SCAN_INTERVAL.
   updateLibrary(id: ID!, name: String, scanMode: ScanMode, scanInterval: Int): Library!

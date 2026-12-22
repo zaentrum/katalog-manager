@@ -131,8 +131,8 @@ func LayoutOf(value string) string {
 
 // LayoutRows are the rows of LayoutSetting, by id: the first is the one the
 // library reads.
-func (s *Store) LayoutRows(ctx context.Context) ([]*model.Setting, error) {
-	rows, err := s.pool.Query(ctx, `SELECT `+settingCols+` FROM com_nalet_katalog_settings
+func LayoutRows(ctx context.Context, q Querier) ([]*model.Setting, error) {
+	rows, err := q.Query(ctx, `SELECT `+settingCols+` FROM com_nalet_katalog_settings
 		WHERE btrim(key) = $1 ORDER BY id`, LayoutSetting)
 	if err != nil {
 		return nil, err

@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	graphql "github.com/graph-gophers/graphql-go"
+	"github.com/jackc/pgx/v5"
+	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/model"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
@@ -87,23 +89,54 @@ func (r *Resolver) checkLayout(ctx context.Context, key string, next func(rows [
 	if strings.TrimSpace(key) != store.LayoutSetting {
 		return nil
 	}
-	rows, err := r.store.LayoutRows(ctx)
-	if err != nil {
+	from, to, err := layoutChange(ctx, r.store.Pool(), next)
+	if err != nil || to == from {
 		return err
-	}
-	from := store.LayoutOf("")
-	if len(rows) > 0 {
-		from = store.LayoutOf(rows[0].ValueText)
-	}
-	to := store.LayoutOf(next(rows))
-	if to == from {
-		return nil
 	}
 	titles, extras, err := r.store.LayoutWaits(ctx)
 	if err != nil || titles+extras == 0 {
 		return err
 	}
 	return &layoutBusy{from: from, to: to, titles: titles, extras: extras}
+}
+
+// layoutChange is the library's layout, and what it is once its rows are as
+// next has them.
+func layoutChange(ctx context.Context, q store.Querier, next func(rows []*model.Setting) string) (from, to string, err error) {
+	rows, err := store.LayoutRows(ctx, q)
+	if err != nil {
+		return "", "", err
+	}
+	from = store.LayoutOf("")
+	if len(rows) > 0 {
+		from = store.LayoutOf(rows[0].ValueText)
+	}
+	return from, store.LayoutOf(next(rows)), nil
+}
+
+// writeSetting runs write, a write of the setting key that leaves the rows of
+// library.layout as next has them. One that changes the layout gives the
+// default folder another place, and the libraries' folders inside it with it,
+// in the same transaction; to v2 it is refused with LAYOUT_FOLDERS while a
+// library has a folder outside the default folder (library.MoveFolders).
+func (r *Resolver) writeSetting(ctx context.Context, key string, next func(rows []*model.Setting) string,
+	write func(q store.Querier) error) error {
+	if strings.TrimSpace(key) != store.LayoutSetting {
+		return write(r.store.Pool())
+	}
+	rules := library.NewFolderRules(r.cfg)
+	return libraryError(r.store.UnderLibrariesLock(ctx, func(tx pgx.Tx) error {
+		from, to, err := layoutChange(ctx, tx, next)
+		if err != nil {
+			return err
+		}
+		if to != from {
+			if err := rules.MoveFolders(ctx, tx, to == "v2"); err != nil {
+				return err
+			}
+		}
+		return write(tx)
+	}))
 }
 
 // layoutWith is the layout's value once the row id holds value (nil: once it

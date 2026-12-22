@@ -90,9 +90,9 @@ func (s *Store) GetSettingByKey(ctx context.Context, key string) (*model.Setting
 }
 
 // CreateSetting inserts a new setting (id via gen_random_uuid()).
-func (s *Store) CreateSetting(ctx context.Context, key, valueText, valueType string, description *string) (*model.Setting, error) {
+func CreateSetting(ctx context.Context, q Querier, key, valueText, valueType string, description *string) (*model.Setting, error) {
 	var x model.Setting
-	err := scanSetting(s.pool.QueryRow(ctx, `INSERT INTO com_nalet_katalog_settings
+	err := scanSetting(q.QueryRow(ctx, `INSERT INTO com_nalet_katalog_settings
 		(id, createdat, modifiedat, key, valuetext, valuetype, description)
 		VALUES (gen_random_uuid()::varchar, now(), now(), $1, $2, $3, $4)
 		RETURNING `+settingCols, key, valueText, valueType, description), &x)
@@ -103,9 +103,9 @@ func (s *Store) CreateSetting(ctx context.Context, key, valueText, valueType str
 }
 
 // UpdateSetting updates value/type/description (key is read-only after create).
-func (s *Store) UpdateSetting(ctx context.Context, id string, valueText, valueType, description *string) (*model.Setting, error) {
+func UpdateSetting(ctx context.Context, q Querier, id string, valueText, valueType, description *string) (*model.Setting, error) {
 	var x model.Setting
-	err := scanSetting(s.pool.QueryRow(ctx, `UPDATE com_nalet_katalog_settings SET
+	err := scanSetting(q.QueryRow(ctx, `UPDATE com_nalet_katalog_settings SET
 		valuetext = COALESCE($2, valuetext),
 		valuetype = COALESCE($3, valuetype),
 		description = COALESCE($4, description),
@@ -175,8 +175,8 @@ func (s *Store) DeleteSettingsByKey(ctx context.Context, key string) (bool, erro
 	return ct.RowsAffected() > 0, nil
 }
 
-func (s *Store) DeleteSetting(ctx context.Context, id string) (bool, error) {
-	ct, err := s.pool.Exec(ctx, `DELETE FROM com_nalet_katalog_settings WHERE id = $1`, id)
+func DeleteSetting(ctx context.Context, q Querier, id string) (bool, error) {
+	ct, err := q.Exec(ctx, `DELETE FROM com_nalet_katalog_settings WHERE id = $1`, id)
 	if err != nil {
 		return false, err
 	}

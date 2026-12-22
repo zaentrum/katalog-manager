@@ -234,6 +234,10 @@ func (f *fakeScanner) Trigger(_ context.Context, source string) (string, error) 
 	return "", fmt.Errorf("no store to record the scan in")
 }
 
+func (f *fakeScanner) TriggerLibrary(ctx context.Context, library string) (string, error) {
+	return f.Trigger(ctx, "library "+library)
+}
+
 // The scan Job runs triggerScan with the platform's service account, and an
 // admin may too; the service account may do nothing else.
 func TestTriggerScanIsTheServiceAccountsToo(t *testing.T) {

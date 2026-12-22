@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"regexp"
 	"slices"
 	"sort"
@@ -65,6 +66,9 @@ func (f *fakes) Trigger(ctx context.Context, source string) (string, error) {
 		return "", err
 	}
 	return j.ID, nil
+}
+func (f *fakes) TriggerLibrary(ctx context.Context, library string) (string, error) {
+	return f.Trigger(ctx, "library "+library)
 }
 func (f *fakes) EnrichOne(_ context.Context, id string) (string, string, error) {
 	f.called("enrich " + id)
@@ -330,7 +334,10 @@ func newInstanceWired(t *testing.T, w wiring) *instance {
 	dir := t.TempDir()
 	cfg := config.Config{AdminRole: "zaentrum-admin", AddonRole: "zaentrum-addon", RolesClaim: auth.DefaultRolesClaim,
 		ServiceClients: []string{"zaentrum-manager"}, NFSRoot: dir + "/media", PackagesRoot: dir + "/packages",
-		LibraryRoot: dir + "/library", ExtrasRoot: dir + "/extras"}
+		LibraryRoot: dir + "/library", ExtrasRoot: dir + "/extras", LibraryVolumes: map[string]string{"archive": dir + "/archive"}}
+	if err := os.MkdirAll(dir+"/archive/films", 0o755); err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	jwt, err := auth.NewJWTVerifier(ctx, iss.URL, cfg.Audience, false, false)
@@ -570,6 +577,9 @@ var operations = []struct{ doc, calls string }{
 	{`mutation { updateLibrary(id: "movies", scanMode: MANUAL) { id scanMode } }`, ""},
 	{`mutation { moveTitles(itemIds: ["m1"], library: "movies") }`, ""},
 	{`mutation { deleteLibrary(id: "spare") }`, ""},
+	{`{ folderChoices(volume: "archive", forLibrary: "movies") { folders { name path canAdd code reason } more above { name } } }`, ""},
+	{`mutation { addLibraryFolder(library: "movies", volume: "archive", path: "/films") { id folders { name } } }`, "scan library movies"},
+	{`mutation { removeLibraryFolder(library: "movies", folder: "added") { id folders { name } } }`, ""},
 }
 
 // anew makes again, before each caller of an operation, what it makes or
@@ -578,6 +588,9 @@ var anew = map[string]string{
 	"createLibrary": `DELETE FROM com_nalet_katalog_libraries WHERE id = 'kids'`,
 	"deleteLibrary": `INSERT INTO com_nalet_katalog_libraries (id, name, kind) VALUES ('spare', 'Spare', 'shows')
 		ON CONFLICT (id) DO UPDATE SET deletedat = NULL`,
+	"addLibraryFolder": `DELETE FROM com_nalet_katalog_libraryfolders WHERE volume = 'archive'`,
+	"removeLibraryFolder": `WITH others AS (DELETE FROM com_nalet_katalog_libraryfolders WHERE volume = 'archive' AND id <> 'added')
+		INSERT INTO com_nalet_katalog_libraryfolders (id, library_id, volume, path) VALUES ('added', 'movies', 'archive', '/other')`,
 }
 
 var rootField = regexp.MustCompile(`^(?:mutation )?\{ (\w+)`)

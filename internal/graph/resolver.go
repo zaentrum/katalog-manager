@@ -90,6 +90,8 @@ type PeopleRefreshResult struct {
 // packages; structural — no import cycle).
 type ScanRunner interface {
 	Trigger(ctx context.Context, source string) (jobID string, err error)
+	// TriggerLibrary starts a scan of one library's folders.
+	TriggerLibrary(ctx context.Context, library string) (jobID string, err error)
 }
 type Enricher interface {
 	EnrichOne(ctx context.Context, id string) (status string, message string, err error)
@@ -904,7 +906,8 @@ func (r *Resolver) CreateSetting(ctx context.Context, args struct {
 	if isSecretSetting(args.Key) {
 		return nil, errSecretSetting(args.Key)
 	}
-	if err := r.checkLayout(ctx, args.Key, func([]*model.Setting) string { return args.ValueText }); err != nil {
+	next := func([]*model.Setting) string { return args.ValueText }
+	if err := r.checkLayout(ctx, args.Key, next); err != nil {
 		return nil, err
 	}
 	if err := library.CheckSetting(args.Key, args.ValueText); err != nil {
@@ -914,8 +917,11 @@ func (r *Resolver) CreateSetting(ctx context.Context, args struct {
 	if args.ValueType != nil && *args.ValueType != "" {
 		valueType = *args.ValueType
 	}
-	s, err := r.store.CreateSetting(ctx, args.Key, args.ValueText, valueType, args.Description)
-	if err != nil {
+	var s *model.Setting
+	if err := r.writeSetting(ctx, args.Key, next, func(q store.Querier) (err error) {
+		s, err = store.CreateSetting(ctx, q, args.Key, args.ValueText, valueType, args.Description)
+		return err
+	}); err != nil {
 		return nil, err
 	}
 	return &settingResolver{m: s}, nil
@@ -930,20 +936,26 @@ func (r *Resolver) UpdateSetting(ctx context.Context, args struct {
 	if err := r.allow(ctx, "Mutation.updateSetting"); err != nil {
 		return nil, err
 	}
-	if cur, err := r.store.GetSetting(ctx, string(args.ID)); err != nil {
+	cur, err := r.store.GetSetting(ctx, string(args.ID))
+	key := "" // of a write that changes no value
+	if err != nil {
 		return nil, err
 	} else if cur != nil && isSecretSetting(cur.Key) {
 		return nil, errSecretSetting(cur.Key)
 	} else if cur != nil && args.ValueText != nil {
-		if err := r.checkLayout(ctx, cur.Key, layoutWith(cur.ID, args.ValueText)); err != nil {
+		key = cur.Key
+		if err := r.checkLayout(ctx, key, layoutWith(cur.ID, args.ValueText)); err != nil {
 			return nil, err
 		}
-		if err := library.CheckSetting(cur.Key, *args.ValueText); err != nil {
+		if err := library.CheckSetting(key, *args.ValueText); err != nil {
 			return nil, err
 		}
 	}
-	s, err := r.store.UpdateSetting(ctx, string(args.ID), args.ValueText, args.ValueType, args.Description)
-	if err != nil || s == nil {
+	var s *model.Setting
+	if err := r.writeSetting(ctx, key, layoutWith(string(args.ID), args.ValueText), func(q store.Querier) (err error) {
+		s, err = store.UpdateSetting(ctx, q, string(args.ID), args.ValueText, args.ValueType, args.Description)
+		return err
+	}); err != nil || s == nil {
 		return nil, err
 	}
 	return &settingResolver{m: s}, nil
@@ -953,12 +965,18 @@ func (r *Resolver) DeleteSetting(ctx context.Context, args struct{ ID graphql.ID
 	if err := r.allow(ctx, "Mutation.deleteSetting"); err != nil {
 		return false, err
 	}
-	if cur, err := r.store.GetSetting(ctx, string(args.ID)); err != nil {
+	cur, err := r.store.GetSetting(ctx, string(args.ID))
+	if err != nil || cur == nil {
 		return false, err
-	} else if cur != nil {
-		if err := r.checkLayout(ctx, cur.Key, layoutWith(cur.ID, nil)); err != nil {
-			return false, err
-		}
 	}
-	return r.store.DeleteSetting(ctx, string(args.ID))
+	next := layoutWith(cur.ID, nil)
+	if err := r.checkLayout(ctx, cur.Key, next); err != nil {
+		return false, err
+	}
+	var deleted bool
+	err = r.writeSetting(ctx, cur.Key, next, func(q store.Querier) (err error) {
+		deleted, err = store.DeleteSetting(ctx, q, cur.ID)
+		return err
+	})
+	return deleted, err
 }
