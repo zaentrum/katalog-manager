@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/zaentrum/katalog-manager/internal/csvtext"
 	"github.com/zaentrum/katalog-manager/internal/graph"
 )
 
@@ -168,16 +169,9 @@ func csvRecord(r graph.ComplianceRow) []string {
 		cellOf(r.ReworkBlocked), queue, r.EvaluatedAt.UTC().Format(time.RFC3339)}
 }
 
-// cell is a text as the CSV writes it (plainText), with a ' before one that
-// begins as a spreadsheet's formula does (=, +, -, @, a tab, a carriage
-// return), so that a spreadsheet takes it for the text it is.
-func cell(s string) string {
-	s = plainText(s)
-	if s != "" && strings.ContainsRune("=+-@\t\r", rune(s[0])) {
-		return "'" + s
-	}
-	return s
-}
+// cell is a text as the CSV writes it (plainText), safe for a spreadsheet to
+// open (csvtext.Cell).
+func cell(s string) string { return csvtext.Cell(plainText(s)) }
 
 func cellOf(s *string) string {
 	if s == nil {
