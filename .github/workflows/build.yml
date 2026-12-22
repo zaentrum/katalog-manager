@@ -62,6 +62,8 @@ jobs:
           sudo exportfs -ra
           sudo systemctl restart nfs-kernel-server
           sudo mount -t nfs -o vers=4.2 127.0.0.1:/srv/served /srv/share
+      # A test makes a user namespace, in which it sets the limits of inotify.
+      - run: sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0
       # Each package's tests get 20 minutes, not go test's default 10: the
       # differential (internal/captions) takes about 6 minutes on this runner
       # and the library's tests about 4, and their full input sets stay.

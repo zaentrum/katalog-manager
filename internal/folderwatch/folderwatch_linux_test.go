@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -51,11 +52,14 @@ func TestLC8TheKernelsLimitsAreReached(t *testing.T) {
 		}
 		return
 	}
-	storetest.NetworkShare(t) // where one is, sudo is allowed
+	storetest.NetworkShare(t) // where one is, a user namespace may be made
 	for limit, most := range map[string]string{"max_inotify_watches": "3", "max_inotify_instances": "0"} {
-		run := exec.Command("sudo", "-n", "unshare", "--user", "--map-root-user", "sh", "-c",
+		run := exec.Command("sh", "-c",
 			`echo "$1" > "/proc/sys/user/$2" && KATALOG_TEST_LIMITED="$3" exec "$0" -test.v -test.run '^TestLC8TheKernelsLimitsAreReached$'`,
 			os.Args[0], most, limit, t.TempDir())
+		run.SysProcAttr = &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWUSER,
+			UidMappings: []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getuid(), Size: 1}},
+			GidMappings: []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getgid(), Size: 1}}}
 		if out, err := run.CombinedOutput(); err != nil || !strings.Contains(string(out), "--- PASS") {
 			t.Errorf("%s: %v\n%s", limit, err, out)
 		}
