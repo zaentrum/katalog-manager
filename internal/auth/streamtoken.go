@@ -45,8 +45,8 @@ func (v *StreamVerifier) Configured() bool { return v != nil && v.key != nil }
 
 // Verify returns the embedded userID when the signature is valid and the token
 // has not expired, else ("", false). Never panics for malformed/expired input.
-// The userID is the subject, without the rating cap a capped viewer's token
-// carries (VerifyCapped).
+// The userID is the subject, without the rating cap and the libraries the
+// token of a limited viewer carries (Principal).
 func (v *StreamVerifier) Verify(token string) (string, bool) {
 	sub, _, ok := v.VerifyCapped(token)
 	return sub, ok
@@ -57,12 +57,36 @@ func (v *StreamVerifier) Verify(token string) (string, bool) {
 // user part), nil for a token that carries none (an uncapped viewer's, and
 // every token older than the caps).
 func (v *StreamVerifier) VerifyCapped(token string) (subject string, maxRating *int, ok bool) {
-	if v == nil || v.key == nil || token == "" {
+	p, ok := v.Principal(token)
+	if !ok {
 		return "", nil, false
+	}
+	return p.Subject, p.streamCap, true
+}
+
+// Principal is the caller a valid token stands for: its subject, with the
+// rating cap and the libraries the token carries (Principal.MaxRating,
+// Principal.Libraries). ok is false for a token Verify refuses.
+func (v *StreamVerifier) Principal(token string) (p *Principal, ok bool) {
+	user, ok := v.user(token)
+	if !ok {
+		return nil, false
+	}
+	p = &Principal{Stream: true}
+	_, p.streamLibraries, p.streamLimited = splitLibraries(user) // wherever the mark stands
+	user, p.streamCap = splitCap(user)
+	p.Subject, _, _ = splitLibraries(user)
+	return p, true
+}
+
+// user is the user part of a valid token, its marks included.
+func (v *StreamVerifier) user(token string) (string, bool) {
+	if v == nil || v.key == nil || token == "" {
+		return "", false
 	}
 	dot := strings.IndexByte(token, '.')
 	if dot < 1 || dot == len(token)-1 {
-		return "", nil, false
+		return "", false
 	}
 	payload := token[:dot]
 	sig := token[dot+1:]
@@ -73,31 +97,30 @@ func (v *StreamVerifier) VerifyCapped(token string) (subject string, maxRating *
 
 	got, err := urlDecode(sig)
 	if err != nil {
-		return "", nil, false
+		return "", false
 	}
 	body, err := urlDecode(payload)
 	if err != nil {
-		return "", nil, false
+		return "", false
 	}
 	if !hmac.Equal(expected, got) {
-		return "", nil, false
+		return "", false
 	}
 
 	decoded := string(body)
 	pipe := strings.IndexByte(decoded, '|')
 	if pipe < 1 {
-		return "", nil, false
+		return "", false
 	}
 	userID := decoded[:pipe]
 	expUnix, err := strconv.ParseInt(decoded[pipe+1:], 10, 64)
 	if err != nil {
-		return "", nil, false
+		return "", false
 	}
 	if time.Now().Unix() > expUnix {
-		return "", nil, false
+		return "", false
 	}
-	subject, maxRating = splitCap(userID)
-	return subject, maxRating, true
+	return userID, true
 }
 
 // urlDecode accepts URL-safe base64 with or without padding (Java's

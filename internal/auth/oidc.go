@@ -38,6 +38,11 @@ type Principal struct {
 	// streamCap is the rating cap a stream token carries (MaxRating); nil
 	// for one that carries none, and for a bearer, whose claims say.
 	streamCap *int
+	// streamLibraries are the libraries a stream token carries (Libraries);
+	// streamLimited is false for one that carries none, and for a bearer,
+	// whose claims say.
+	streamLibraries []string
+	streamLimited   bool
 }
 
 type ctxKey int

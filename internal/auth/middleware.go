@@ -55,9 +55,8 @@ func (m *Middleware) Handler(next http.Handler) http.Handler {
 		if read && (strings.HasPrefix(path, "/api/artwork/") ||
 			strings.HasPrefix(path, "/api/manage/artwork/")) && m.stream.Configured() {
 			if tok := r.URL.Query().Get("stream"); tok != "" {
-				if sub, maxRating, ok := m.stream.VerifyCapped(tok); ok {
-					ctx := WithPrincipal(r.Context(), &Principal{Subject: sub, Stream: true, streamCap: maxRating})
-					next.ServeHTTP(w, r.WithContext(ctx))
+				if p, ok := m.stream.Principal(tok); ok {
+					next.ServeHTTP(w, r.WithContext(WithPrincipal(r.Context(), p)))
 					return
 				}
 			}
