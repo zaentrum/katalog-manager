@@ -220,19 +220,27 @@ func AddExternalIDs(ctx context.Context, q Querier, id string, ids map[string]st
 // its texts and images. The caller seeds its scan step and sends its
 // discovered event, which has enrichment match it. It answers its id.
 func MakeSeries(ctx context.Context, q Querier, title string, year *int32, createdBy *string) (string, error) {
+	return MakeSeriesIn(ctx, q, title, year, createdBy, "")
+}
+
+// MakeSeriesIn is MakeSeries in the library of shows libraryID, the one whose
+// folder holds the file the series is made for; "": the catalog places it.
+func MakeSeriesIn(ctx context.Context, q Querier, title string, year *int32, createdBy *string, libraryID string) (string, error) {
 	byScanTitle, err := seriesScanTitleReady(ctx, q)
 	if err != nil {
 		return "", err
 	}
-	insert := `INSERT INTO com_nalet_katalog_items (id, type, title, sorttitle, year, createdby, createdat, modifiedat)
-		VALUES (gen_random_uuid()::varchar, 'series', $1, $2, $3, $4, now(), now())
-		RETURNING id`
+	cols, values := "id, type, title, sorttitle, year, createdby, createdat, modifiedat",
+		"gen_random_uuid()::varchar, 'series', $1, $2, $3, $4, now(), now()"
 	if byScanTitle {
-		insert = `INSERT INTO com_nalet_katalog_items (id, type, title, sorttitle, scantitle, year, createdby, createdat, modifiedat)
-		VALUES (gen_random_uuid()::varchar, 'series', $1, $2, $2, $3, $4, now(), now())
-		RETURNING id`
+		cols, values = cols+", scantitle", values+", $2"
+	}
+	args := []any{title, strings.ToLower(title), year, createdBy}
+	if libraryID != "" {
+		cols, values = cols+", library_id", values+", $5"
+		args = append(args, libraryID)
 	}
 	var id string
-	err = q.QueryRow(ctx, insert, title, strings.ToLower(title), year, createdBy).Scan(&id)
+	err = q.QueryRow(ctx, `INSERT INTO com_nalet_katalog_items (`+cols+`) VALUES (`+values+`) RETURNING id`, args...).Scan(&id)
 	return id, err
 }

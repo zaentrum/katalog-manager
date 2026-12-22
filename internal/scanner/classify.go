@@ -168,48 +168,45 @@ func hasSeriesFolder(rel string) bool {
 // "series/<Show>/<file>" layout); failing that it strips the SxxEyy token and
 // everything after it from the filename. The result is normalised like a title so
 // it matches the series parent's TMDB search.
-func seriesTitleFor(rel, filename string) string {
-	parts := strings.Split(rel, "/")
-	for i := 0; i+1 < len(parts); i++ {
-		if seriesFolderNames[strings.ToLower(parts[i])] {
-			if t := showTitle(parts[i+1]); t != "" {
-				return t
-			}
-		}
-	}
-	base := stripExt(filename)
-	if tok, ok := firstEpisodeToken(base); ok {
-		base = base[:tok.start]
-	}
-	return showTitle(base)
-}
+func seriesTitleFor(rel, filename string) string { return showTitle(showName(rel, filename)) }
 
 // seriesYearFor is the year the show's folder carries in brackets ("Example
 // Show (2005)"), or, without such a folder, the file's name before its first
 // episode token; 0 when neither says one. The series is made with it, so the
 // reference database is asked for the show of that year and not a namesake.
-func seriesYearFor(rel, filename string) int {
-	year := func(raw string) int {
-		m := parenYearPattern.FindStringSubmatch(raw)
-		if m == nil {
-			return 0
-		}
-		y, _ := strconv.Atoi(m[1])
-		return y
-	}
+func seriesYearFor(rel, filename string) int { return showYear(showName(rel, filename)) }
+
+// showName is what names the show of an episode's file in the default folder,
+// as its folder or its file spells it: the folder after a series/tv/shows
+// parent, else the file's name before its first episode token.
+func showName(rel, filename string) string {
 	parts := strings.Split(rel, "/")
 	for i := 0; i+1 < len(parts); i++ {
-		if seriesFolderNames[strings.ToLower(parts[i])] {
-			if showTitle(parts[i+1]) != "" {
-				return year(parts[i+1])
-			}
+		if seriesFolderNames[strings.ToLower(parts[i])] && showTitle(parts[i+1]) != "" {
+			return parts[i+1]
 		}
 	}
+	return beforeNumber(filename)
+}
+
+// beforeNumber is a file's name before its first episode token.
+func beforeNumber(filename string) string {
 	base := stripExt(filename)
 	if tok, ok := firstEpisodeToken(base); ok {
 		base = base[:tok.start]
 	}
-	return year(base)
+	return base
+}
+
+// showYear is the year raw, a show's name as it is spelled, carries in
+// brackets; 0 without one.
+func showYear(raw string) int {
+	m := parenYearPattern.FindStringSubmatch(raw)
+	if m == nil {
+		return 0
+	}
+	y, _ := strconv.Atoi(m[1])
+	return y
 }
 
 // showTitle normalises a raw folder/filename fragment into a clean show title:

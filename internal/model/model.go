@@ -369,6 +369,9 @@ const (
 	// alone, itemId it (it has a file of its own, which wins, or another
 	// file covers it already).
 	ScanNoteNotLinked = "not-linked"
+	// ScanNoteNoEpisodeNumber: a video in a shows library's folder whose
+	// name numbers no episode: no title is made of it.
+	ScanNoteNoEpisodeNumber = "no-episode-number"
 )
 
 // ScanNote is one entry of a scan's report: what it is, the file, the item

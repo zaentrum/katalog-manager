@@ -752,9 +752,10 @@ type ScanJob {
 # One entry of a scan's report. kind is unsupported, a file the scan takes in
 # as nothing (a disc image, its reason "disc image: convert it to a single
 # file"; itemId the title whose file it was already, whose steps that read it
-# fail with that reason), or not-linked, an episode a file's name covers that
+# fail with that reason), not-linked, an episode a file's name covers that
 # the scan left alone (itemId it: it has a file of its own, which wins, or
-# another file covers it already). path is the file.
+# another file covers it already), or no-episode-number, a video in a folder
+# of a shows library whose name numbers no episode. path is the file.
 type ScanNote {
   kind: String!
   path: String!

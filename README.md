@@ -2142,8 +2142,9 @@ once. It takes in video files (`.mkv`, `.mp4`, `.avi`, `.mov`, `.m4v`, `.webm`) 
 subtitle files beside them (`.srt`, `.vtt`, `.ass`, `.ssa`). Audio files (`.flac`, `.mp3`,
 `.ogg`, `.m4a`, `.opus`, `.wav`) become items of type `track`, which nothing plays yet.
 
-- A file under a `series/`, `tv/`, `shows/` or `tvshows/` folder, or whose name numbers an
-  episode (`S01E02`), is an episode; any other video is a movie.
+- In the default folder, a file under a `series/`, `tv/`, `shows/` or `tvshows/` folder, or
+  whose name numbers an episode (`S01E02`), is an episode; any other video is a movie. In a
+  folder added to a library the library's kind says it ([Libraries](#libraries)).
 - The title is the file name with dots and underscores as spaces and the year taken out; the
   year is the one in brackets, else the first from 1900 to 2099.
 - An item is keyed on its file's absolute path, so a later scan finds the same item and only
@@ -2627,6 +2628,15 @@ episodes to one of the kind `shows`; an item of another type to none.
   (`item_placed`), whoever makes it — the scanner, `POST /api/ingest`,
   `createItem`, a service from before 061 that runs beside this one: a season
   or an episode its parent's, any other the first of its kind.
+- **In a folder added to a library** the library's kind says what a video file
+  is: in a `movies` library's a movie, whatever its name; in a `shows`
+  library's an episode of the show its path names, and one whose name numbers
+  no episode is passed over (`no-episode-number`). A series is found by its
+  name within its library. This counts for a folder of the `media` volume
+  (`/var/lib/katalog`) that the scan walks, one inside the default folder: the
+  scan walks no other. A folder that is or holds the default folder says
+  nothing. A file the catalog knows keeps its kind, its series and its
+  library.
 - Nothing scans by a library's scan mode yet, and no operation changes a
   library.
 

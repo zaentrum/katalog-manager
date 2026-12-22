@@ -112,6 +112,9 @@ type walkState struct {
 	covering           []covering
 	// libraries are the kinds of library whose first the walk asked for.
 	libraries map[string]bool
+	// folders are the added folders of the libraries, whose files' kind the
+	// library says (folders.go).
+	folders []libraryFolder
 }
 
 func newWalkState(on bool) *walkState {

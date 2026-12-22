@@ -230,6 +230,9 @@ func (s *Scanner) walk(ctx context.Context, beat func()) (scanResult, error) {
 	}
 	xs := newWalkState(s.extrasOn(ctx))
 	xs.covers = covers
+	if xs.folders, err = s.addedFolders(ctx, root); err != nil {
+		return res, fmt.Errorf("the libraries' folders could not be read: %w", err)
+	}
 	walkErr := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		beat()
 		if err != nil {
@@ -277,9 +280,11 @@ func (s *Scanner) walk(ctx context.Context, beat func()) (scanResult, error) {
 // the library has as an original now or of another size than the scan met
 // (size), is no title the scan made: the next scan sees what is there.
 // It answers the item made, "" when the path is a title's file or no file
-// the scan met.
+// the scan met. libraryID is the library of the added folder that holds the
+// file; "": the catalog places the title, in its series' library or in the
+// first of its kind.
 func (s *Scanner) newItem(ctx context.Context, path, typ, title string, year *int32, parentID *string,
-	seasonNumber, episodeNumber *int32, size int64, v2 bool) (string, error) {
+	seasonNumber, episodeNumber *int32, size int64, v2 bool, libraryID string) (string, error) {
 	tx, err := s.st.Pool().Begin(ctx)
 	if err != nil {
 		return "", err
@@ -322,12 +327,15 @@ func (s *Scanner) newItem(ctx context.Context, path, typ, title string, year *in
 		}
 	}
 	var itemID string
-	if err := tx.QueryRow(ctx,
-		`INSERT INTO com_nalet_katalog_items
-		   (id, type, title, sorttitle, year, parent_id, seasonnumber, episodenumber, createdby, createdat, modifiedat)
-		 VALUES (gen_random_uuid()::varchar, $1, $2, $3, $4, $5, $6, $7, '`+createdByScanner+`', now(), now())
-		 RETURNING id`,
-		typ, title, strings.ToLower(title), year, parentID, seasonNumber, episodeNumber).Scan(&itemID); err != nil {
+	cols, values := "id, type, title, sorttitle, year, parent_id, seasonnumber, episodenumber, createdby, createdat, modifiedat",
+		"gen_random_uuid()::varchar, $1, $2, $3, $4, $5, $6, $7, '"+createdByScanner+"', now(), now()"
+	args := []any{typ, title, strings.ToLower(title), year, parentID, seasonNumber, episodeNumber}
+	if libraryID != "" {
+		cols, values = cols+", library_id", values+", $8"
+		args = append(args, libraryID)
+	}
+	if err := tx.QueryRow(ctx, `INSERT INTO com_nalet_katalog_items (`+cols+`) VALUES (`+values+`) RETURNING id`, args...).
+		Scan(&itemID); err != nil {
 		return "", err
 	}
 	if _, err := tx.Exec(ctx,
@@ -390,8 +398,21 @@ func (s *Scanner) processFile(ctx context.Context, root, path string, d fs.DirEn
 		}
 	}
 
-	typ := classify(rel, isVideo, isAudio)
-	s.firstLibrary(ctx, xs, typ)
+	// What the file is: in an added folder of a library what that library's
+	// kind says, and in the default folder what its name and path say.
+	folder, inFolder, added := xs.folderOf(absPath)
+	var typ, libraryID, show string
+	if added {
+		typ = folder.fileType(isAudio)
+		if store.LibraryKind(typ) != "" {
+			libraryID = folder.library
+		}
+		show = showInFolder(inFolder, name)
+	} else {
+		typ = classify(rel, isVideo, isAudio)
+		s.firstLibrary(ctx, xs, typ)
+		show = showName(rel, name)
+	}
 	title := extractTitle(name, typ)
 	year := extractYear(name)
 	var seasonNumber, episodeNumber *int32
@@ -400,15 +421,6 @@ func (s *Scanner) processFile(ctx context.Context, root, path string, d fs.DirEn
 	// The episodes the file covers: its first, which it belongs to, and the
 	// others of a range its name numbers (covers.go).
 	numbers, numbered := firstEpisodeToken(name)
-	if typ == "episode" {
-		seasonNumber, episodeNumber = episodeCoords(name)
-		if sid, created := s.resolveSeriesParent(ctx, pool, rel, name); sid != "" {
-			parentID = &sid
-			if created {
-				newSeriesID = sid
-			}
-		}
-	}
 
 	size := fileSize(d)
 
@@ -436,10 +448,27 @@ func (s *Scanner) processFile(ctx context.Context, root, path string, d fs.DirEn
 		if fixity != nil {
 			size = fixity.size
 		}
+		// A new episode: its series, found by its name within the library it
+		// goes into, or made. A file the catalog knows gets none: a scan
+		// moves no title, and makes no series for a file that has its own.
+		if typ == "episode" {
+			if added && !numbered {
+				res.note(model.ScanNote{Kind: model.ScanNoteNoEpisodeNumber, Path: absPath, Reason: noEpisodeNumber})
+				return
+			}
+			seasonNumber, episodeNumber = episodeCoords(name)
+			if sid, created := s.resolveSeriesParent(ctx, pool, show, libraryID); sid != "" {
+				parentID = &sid
+				if created {
+					newSeriesID = sid
+				}
+			}
+		}
 		// New item: INSERT items + primary asset (newItem) + seed the 'scan'
 		// step. A file an ingest or a replace made a title's file meanwhile
 		// is no new title: the next scan finds it that title's.
-		id, err := s.newItem(ctx, absPath, typ, title, year, parentID, seasonNumber, episodeNumber, size, lib != nil)
+		id, err := s.newItem(ctx, absPath, typ, title, year, parentID, seasonNumber, episodeNumber, size, lib != nil,
+			libraryID)
 		if err != nil || id == "" {
 			return
 		}
@@ -533,8 +562,11 @@ func (s *Scanner) discovered(ctx context.Context, id, typ string) {
 
 // resolveSeriesParent finds (or creates) the series parent item for an episode
 // file, returning its id and whether it was newly created (so the caller emits a
-// single discovered event for a new series). Match is on the normalised show
-// title (sorttitle). The series row is metadata-only — it has NO playback asset,
+// single discovered event for a new series). show is what names the show, as the
+// file's folder or name spells it, and libraryID the library of the added folder
+// that holds the file ("": the default folder, whose episodes are the first
+// shows library's). A series is found by its name within that library: on the
+// normalised show title (sorttitle). The series row is metadata-only — it has NO playback asset,
 // so it never enters analyze/transcode/package (gated in the enrich consumer);
 // TMDB fills its title/year/artwork via enrichSeries. Best-effort: any DB error
 // yields ("", false) and the episode is ingested without a parent.
@@ -545,12 +577,25 @@ func (s *Scanner) discovered(ctx context.Context, id, typ string) {
 // SELECT-miss and INSERT, duplicating the series. Hardening follow-up: a partial
 // unique index on (sorttitle) WHERE type='series' + ON CONFLICT upsert, or
 // serialize Trigger against an existing 'running' scanjob.
-func (s *Scanner) resolveSeriesParent(ctx context.Context, pool *pgxpool.Pool, rel, filename string) (string, bool) {
-	title := seriesTitleFor(rel, filename)
+func (s *Scanner) resolveSeriesParent(ctx context.Context, pool *pgxpool.Pool, show, libraryID string) (string, bool) {
+	title := showTitle(show)
 	if strings.TrimSpace(title) == "" {
 		return "", false
 	}
 	sort := strings.ToLower(title)
+
+	// The library the name is looked up in. On a catalog without libraries
+	// (migration 061 not applied) there is none, and the whole catalog is.
+	within := libraryID
+	if within == "" {
+		if id, err := s.st.FirstLibrary(ctx, store.LibraryOfShows); err == nil {
+			within = id
+		}
+	}
+	in, args := "", []any{sort}
+	if within != "" {
+		in, args = " AND (library_id = $2 OR library_id IS NULL)", append(args, within)
+	}
 
 	// A series is found by the name the scanner made it under (scantitle,
 	// migration 046) before its sort title: enrichment gives a series the
@@ -558,13 +603,13 @@ func (s *Scanner) resolveSeriesParent(ctx context.Context, pool *pgxpool.Pool, r
 	// after that would otherwise make the show another series. The series
 	// made under the name comes first; without 046, the sort title alone.
 	byScanTitle, _ := s.st.SeriesScanTitleReady(ctx)
-	find := `SELECT id FROM com_nalet_katalog_items WHERE type = 'series' AND sorttitle = $1 LIMIT 1`
+	find := `SELECT id FROM com_nalet_katalog_items WHERE type = 'series' AND sorttitle = $1` + in + ` LIMIT 1`
 	if byScanTitle {
-		find = `SELECT id FROM com_nalet_katalog_items WHERE type = 'series' AND (scantitle = $1 OR sorttitle = $1)
+		find = `SELECT id FROM com_nalet_katalog_items WHERE type = 'series' AND (scantitle = $1 OR sorttitle = $1)` + in + `
 			ORDER BY (scantitle = $1) DESC NULLS LAST, createdat, id LIMIT 1`
 	}
 	var id string
-	err := pool.QueryRow(ctx, find, sort).Scan(&id)
+	err := pool.QueryRow(ctx, find, args...).Scan(&id)
 	if err == nil {
 		return id, false
 	}
@@ -577,12 +622,12 @@ func (s *Scanner) resolveSeriesParent(ctx context.Context, pool *pgxpool.Pool, r
 	// series is made as POST /api/ingest makes one it is handed by its
 	// identity (store.MakeSeries).
 	var year *int32
-	if y := seriesYearFor(rel, filename); y > 0 {
+	if y := showYear(show); y > 0 {
 		v := int32(y)
 		year = &v
 	}
 	by := createdByScanner
-	id, err = store.MakeSeries(ctx, pool, title, year, &by)
+	id, err = store.MakeSeriesIn(ctx, pool, title, year, &by, libraryID)
 	if err != nil {
 		return "", false
 	}

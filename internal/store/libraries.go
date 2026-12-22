@@ -35,6 +35,40 @@ func LibraryKind(typ string) string {
 	return ""
 }
 
+// MediaVolume is the name of the volume the media claim is, on which the
+// default folder lies.
+const MediaVolume = "media"
+
+// AddedFolder is a folder of a library besides the default folder: a volume
+// and a path inside it, with its library and that library's kind.
+type AddedFolder struct {
+	LibraryID, Kind, Volume, Path string
+}
+
+// AddedFolders are the folders the libraries have besides the default folder;
+// none on a catalog without migration 061.
+func (s *Store) AddedFolders(ctx context.Context) ([]AddedFolder, error) {
+	if ok, err := librariesReady(ctx, s.pool); err != nil || !ok {
+		return nil, err
+	}
+	rows, err := s.pool.Query(ctx, `SELECT l.id, l.kind, f.volume, f.path FROM com_nalet_katalog_libraryfolders f
+		JOIN com_nalet_katalog_libraries l ON l.id = f.library_id AND l.deletedat IS NULL
+		WHERE NOT f.isdefault AND f.volume IS NOT NULL AND f.path IS NOT NULL ORDER BY f.volume, f.path`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []AddedFolder
+	for rows.Next() {
+		var f AddedFolder
+		if err := rows.Scan(&f.LibraryID, &f.Kind, &f.Volume, &f.Path); err != nil {
+			return nil, err
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
+}
+
 // librariesReady reports whether migration 061 is in place: its tables and
 // indexes, the items' library_id, its functions and its triggers.
 func librariesReady(ctx context.Context, q querier) (bool, error) {
