@@ -132,7 +132,7 @@ func (d *schedule) startDue(ctx context.Context) error {
 	d.saidNight = why
 	if !d.leads {
 		d.leads = true
-		logf("scanner: this instance starts the scans the catalog starts by itself; the nightly ones at %s (%s)", night.At, s.zone)
+		logf("scanner: this instance starts the scans the catalog starts by itself; the nightly ones at %s (%s)", night.At, time.Now().In(s.zone).Format("MST"))
 	}
 	times, err := s.st.ScanTimes(ctx, q)
 	if err != nil || times.Busy {
