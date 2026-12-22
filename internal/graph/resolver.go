@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	graphql "github.com/graph-gophers/graphql-go"
@@ -773,7 +774,11 @@ func (r *Resolver) UpdateItem(ctx context.Context, args struct {
 	if err := r.allow(ctx, "Mutation.updateItem"); err != nil {
 		return nil, err
 	}
-	it, err := r.store.UpdateItem(ctx, string(args.ID), args.Input.toWrite())
+	write := args.Input.toWrite()
+	if write.Title != nil && strings.TrimSpace(*write.Title) == "" {
+		write.Title = nil
+	}
+	it, err := r.store.UpdateItem(ctx, string(args.ID), write)
 	if errors.Is(err, store.ErrRecordedIdentity) {
 		return nil, Refused(http.StatusConflict, "IDENTITY_KEPT", "%s", err.Error())
 	}

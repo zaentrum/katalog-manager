@@ -367,3 +367,15 @@ func (r *reencodeResultResolver) Reencoded() int32   { return r.m.Reencoded }
 func (r *reencodeResultResolver) Busy() int32        { return r.m.Busy }
 func (r *reencodeResultResolver) NotSent() int32     { return r.m.NotSent }
 func (r *reencodeResultResolver) Message() string    { return r.m.Message }
+
+// Outcome is how the re-encode went: none where no title is encoded again,
+// partly where some are and others were left alone or not sent, else started.
+func (r *reencodeResultResolver) Outcome() string {
+	switch {
+	case r.m.Reencoded <= 0:
+		return "none"
+	case r.m.Busy > 0 || r.m.NotSent > 0:
+		return "partly"
+	}
+	return "started"
+}
