@@ -205,3 +205,34 @@ func TestTheExtrasFromATerminal_K_C31(t *testing.T) {
 		}
 	}
 }
+
+// K.C31: a season has no original of its own and the console has no switch
+// for one, so hold and unhold refuse it: neither says that anything is held
+// or let go, and no episode's hold changes.
+func TestASeasonIsNotHeldFromATerminal_K_C31(t *testing.T) {
+	c := newPagesCLI(t)
+	st := c.in.st
+	storetest.AddItem(t, st, "s1", "series", "Pioneer One", "")
+	storetest.AddItem(t, st, "sn", "season", "Season 1", "s1")
+	storetest.AddItem(t, st, "e1", "episode", "Earthfall", "sn")
+	const sentence = "A season cannot be held: it has no original of its own. Hold its series, or its episodes one by one."
+	held := func() int {
+		return storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_items WHERE retirehold`)
+	}
+
+	r := c.run(t, "hold", given{"id": "sn"})
+	if r.refused != sentence || len(r.out) != 0 || held() != 0 {
+		t.Errorf("hold of a season: refused %q, printed %q, %d held", r.refused, r.out, held())
+	}
+	c.does(t, "hold", given{"id": "s1"})
+	before := held()
+	r = c.run(t, "unhold", given{"id": "sn"})
+	if !r.stopped || !slices.Contains(r.plan, sentence) || len(r.out) != 0 || held() != before {
+		t.Errorf("unhold of a season: stopped %v, its plan %q, printed %q, %d held of %d", r.stopped, r.plan, r.out, held(), before)
+	}
+	// a zae that does not know stop asks and sends: the service refuses
+	c.older = true
+	if r := c.run(t, "unhold", given{"id": "sn"}); r.refused != sentence || held() != before {
+		t.Errorf("unhold of a season by an older zae: refused %q, %d held of %d", r.refused, held(), before)
+	}
+}

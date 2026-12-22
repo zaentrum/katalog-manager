@@ -423,7 +423,8 @@ func deref(s *string) string {
 // HoldOriginal holds the title's originals (hold: the retire job leaves
 // them, whatever library.originals says) or lets them go; a series' hold is
 // its episodes' too. A retirement claimed and not recorded yet is called off.
-// It answers what the library holds of the title.
+// A season is refused: it has no original of its own, and the retire job reads
+// no season's hold, so holding it would keep nothing. It answers what the library holds of the title.
 func (r *Resolver) HoldOriginal(ctx context.Context, args struct {
 	ID   graphql.ID
 	Hold bool
@@ -438,6 +439,14 @@ func (r *Resolver) HoldOriginal(ctx context.Context, args struct {
 			"migration 040 (db/migrations/040_library_v2.sql) is not applied: the catalog holds no library")
 	}
 	id := string(args.ID)
+	var season bool
+	if err := r.store.Pool().QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM com_nalet_katalog_items
+		WHERE id = $1 AND type = 'season')`, id).Scan(&season); err != nil {
+		return nil, err
+	}
+	if season {
+		return nil, Refused(http.StatusBadRequest, "SEASON_HAS_NO_ORIGINAL", "%s", seasonNotHeld)
+	}
 	tag, err := r.store.Pool().Exec(ctx, `UPDATE com_nalet_katalog_items SET retirehold = $2
 		WHERE id = $1 OR (type = 'episode' AND (parent_id = $1
 			OR parent_id IN (SELECT s.id FROM com_nalet_katalog_items s WHERE s.parent_id = $1 AND s.type = 'season'))
