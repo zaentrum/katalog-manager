@@ -383,20 +383,33 @@ func TestAnOldFileStaysWhereTheCatalogCannotBeAsked(t *testing.T) {
 	}
 }
 
-// A replace that deletes its old file asks for no second connection while it
-// holds its file's name: with as many ingests or scans of the name waiting as
-// the pool has other connections, it ends.
+// A replace whose old file is asked to go asks for no second connection while
+// it holds its file's name: with as many ingests or scans of the name waiting
+// as the pool has other connections, it ends.
 func TestAReplaceNeedsNoSecondConnection(t *testing.T) {
-	f := newReplacing(t)
+	t.Run("legacy", func(t *testing.T) {
+		f := newReplacing(t)
+		needsNoSecondConnection(t, f, f.svc, f.cur, f.cur)
+	})
+	t.Run("v2", func(t *testing.T) {
+		iv := newInVersion(t)
+		needsNoSecondConnection(t, iv.f, iv.svc, iv.handed, iv.arrive)
+	})
+}
+
+// needsNoSecondConnection gives the film the file at path, whose name the
+// replace locks is name.
+func needsNoSecondConnection(t *testing.T, f *replacing, svc *Service, path, name string) {
+	t.Helper()
 	pool, first := f.st.Pool(), f.beside(t)
 	const lock = `hashtext('com_nalet_katalog_playbackassets:' || $1)`
-	if _, err := first.Exec(context.Background(), `SELECT pg_advisory_lock(`+lock+`)`, f.cur); err != nil {
+	if _, err := first.Exec(context.Background(), `SELECT pg_advisory_lock(`+lock+`)`, name); err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan string, 1)
 	go func() {
-		res, err := f.svc.ReplaceSource(asOperator, graph.ReplaceSourceRequest{ItemID: bunny, Path: f.cur, DeleteOldFile: true})
-		if err != nil || !res.OldFileDeleted {
+		res, err := svc.ReplaceSource(asOperator, graph.ReplaceSourceRequest{ItemID: bunny, Path: path, DeleteOldFile: true})
+		if err != nil || !res.OldFileDeleted && !res.OldFileSuperseded {
 			t.Errorf("%+v, %v", res, err)
 		}
 		done <- res.Message
@@ -415,12 +428,12 @@ func TestAReplaceNeedsNoSecondConnection(t *testing.T) {
 				return
 			}
 			defer func() { _ = tx.Rollback(context.Background()) }()
-			_, _ = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(`+lock+`)`, f.cur)
+			_, _ = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(`+lock+`)`, name)
 			<-ctx.Done() // the pool stays full until the replace is done
 		}()
 	}
 	waits(t, first, "advisory", n+1)
-	if _, err := first.Exec(context.Background(), `SELECT pg_advisory_unlock(`+lock+`)`, f.cur); err != nil {
+	if _, err := first.Exec(context.Background(), `SELECT pg_advisory_unlock(`+lock+`)`, name); err != nil {
 		t.Fatal(err)
 	}
 	select {
