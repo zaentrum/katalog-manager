@@ -8,15 +8,18 @@ import (
 	"github.com/graph-gophers/graphql-go/relay"
 
 	"github.com/zaentrum/katalog-manager/internal/auth"
+	"github.com/zaentrum/katalog-manager/internal/capability"
 	"github.com/zaentrum/katalog-manager/internal/rest"
 )
 
 // routes mounts the authenticated surface on r, behind authn: GraphQL, whose
 // root fields refuse whom they are not for (graph/access.go); the console's
 // live catalog stream, for admins; and the REST routes, each for whom it is
-// (rest.Register).
+// (rest.Register). Without a sign-in it serves what the service declares of
+// itself to the CLI (capability).
 func routes(r chi.Router, authn func(http.Handler) http.Handler, pol auth.Policy, schema *graphql.Schema,
 	stream http.HandlerFunc, api *rest.Handlers) {
+	r.Get(capability.Path, capability.Handler)
 	r.Group(func(pr chi.Router) {
 		pr.Use(authn)
 		gqlHandler := &relay.Handler{Schema: schema}

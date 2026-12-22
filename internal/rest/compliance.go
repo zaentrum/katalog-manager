@@ -7,6 +7,7 @@ import (
 	"log"
 	"mime"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -20,9 +21,9 @@ import (
 // filter matches that breaks a rule, not a page, in the order asked, written
 // as it is read. The query is the report's filter and order, as GraphQL
 // names their values (case aside): kind (MOVIE or EPISODE; both without),
-// rules (rule codes, by comma or the parameter repeated; any rule without),
-// search, sort (a ComplianceSort; PACKAGE_SIZE without) and descending (true
-// without). The file is named by the kind and when the check found the
+// rules or rule (rule codes, by comma or the parameter repeated; any rule
+// without), search, sort (a ComplianceSort; PACKAGE_SIZE without) and
+// descending (true without). The file is named by the kind and when the check found the
 // titles (Content-Disposition, "rules-movies-2026-10-26T1343Z.csv"). 400 for
 // a kind, a rule, a sort or a descending it doesn't know; 503 without
 // migration 051. A CSV that can't be read to its end is cut off, never ended
@@ -42,7 +43,8 @@ func (h *Handlers) getComplianceCSV(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("kind is %q: MOVIE or EPISODE, or none for both", q.Get("kind")))
 		return
 	}
-	for _, v := range q["rules"] {
+	// rule is the CLI's name for it, once for each (`zae catalog rules csv`).
+	for _, v := range slices.Concat(q["rules"], q["rule"]) {
 		for _, rule := range strings.Split(v, ",") {
 			if rule = strings.ToUpper(strings.TrimSpace(rule)); rule != "" {
 				f.Rules = append(f.Rules, rule)

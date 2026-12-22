@@ -1,0 +1,986 @@
+{
+  "capabilityVersion": 2,
+  "service": "catalog",
+  "kind": "platform",
+  "base": "/api/manage",
+  "commands": [
+    {
+      "name": "rules",
+      "summary": "the titles that break a rule of the transcoder or the packager: the last check, the count by rule and the titles",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "query Rules($kind: ComplianceKind, $rules: [ComplianceRule!], $search: String, $sort: ComplianceSort, $descending: Boolean, $first: Int, $after: String) { libraryCompliance(kind: $kind, rules: $rules, search: $search, sort: $sort, descending: $descending, first: $first, after: $after) { notEvaluated evaluatedAt evaluating checkedTitles matching { titles } summary { rule titles packageBytes estimatedBytes evaluated } rows { itemId title year kind seriesTitle season episode findings { rule text } resolution videoCodec originalBytes packageBytes estimatedBytes outcome queue queueReason reworkBlocked } nextCursor } }",
+        "variables": {
+          "kind": "{kind}",
+          "rules": "{rule}",
+          "search": "{search}",
+          "sort": "{sort}",
+          "descending": "{descending}",
+          "first": "{first}",
+          "after": "{after}"
+        },
+        "result": "libraryCompliance"
+      },
+      "params": [
+        {
+          "name": "search",
+          "type": "string",
+          "summary": "titles whose title, or series' title, holds this",
+          "in": "body"
+        },
+        {
+          "name": "kind",
+          "type": "string",
+          "summary": "movies or episodes; both without",
+          "values": {
+            "movie": "MOVIE",
+            "episode": "EPISODE"
+          },
+          "in": "body"
+        },
+        {
+          "name": "rule",
+          "type": "list",
+          "summary": "titles that break this rule; once for each",
+          "values": {
+            "not-packaged": "NOT_PACKAGED",
+            "packaging-failed": "PACKAGING_FAILED",
+            "over-bitrate-cap": "OVER_BITRATE_CAP",
+            "over-size-cap": "OVER_SIZE_CAP",
+            "video-not-hevc": "VIDEO_NOT_HEVC",
+            "no-surround": "NO_SURROUND",
+            "image-subtitles-missing": "IMAGE_SUBTITLES_MISSING"
+          },
+          "in": "body"
+        },
+        {
+          "name": "sort",
+          "in": "body",
+          "type": "string",
+          "summary": "the order of the titles; package-size without",
+          "values": {
+            "package-size": "PACKAGE_SIZE",
+            "original-size": "ORIGINAL_SIZE",
+            "saving": "SAVING",
+            "video-bitrate": "VIDEO_BITRATE",
+            "title": "TITLE"
+          },
+          "default": "PACKAGE_SIZE"
+        },
+        {
+          "name": "descending",
+          "in": "body",
+          "type": "bool",
+          "summary": "the largest first, as without; --descending=false for the smallest first",
+          "default": true
+        },
+        {
+          "name": "first",
+          "in": "body",
+          "type": "int"
+        },
+        {
+          "name": "after",
+          "in": "body",
+          "type": "string"
+        }
+      ],
+      "page": {
+        "size": "first",
+        "default": 100,
+        "max": 500,
+        "cursor": "after",
+        "next": "nextCursor"
+      },
+      "output": {
+        "sections": [
+          {
+            "fields": [
+              {
+                "label": "check",
+                "path": "evaluating",
+                "values": {
+                  "true": "running"
+                },
+                "when": {
+                  "path": "evaluating",
+                  "is": [
+                    true
+                  ]
+                }
+              },
+              {
+                "label": "last check",
+                "path": "evaluatedAt",
+                "format": "date"
+              },
+              {
+                "label": "titles checked",
+                "path": "checkedTitles",
+                "format": "count"
+              },
+              {
+                "label": "break a rule",
+                "path": "matching.titles",
+                "format": "count"
+              }
+            ]
+          },
+          {
+            "title": "rules not judged",
+            "when": {
+              "path": "notEvaluated",
+              "set": true
+            },
+            "items": "notEvaluated"
+          },
+          {
+            "title": "by rule",
+            "items": "summary",
+            "columns": [
+              {
+                "heading": "rule",
+                "path": "rule",
+                "values": {
+                  "NOT_PACKAGED": "not packaged",
+                  "PACKAGING_FAILED": "packaging failed",
+                  "OVER_BITRATE_CAP": "bit rate > cap",
+                  "OVER_SIZE_CAP": "size > cap",
+                  "VIDEO_NOT_HEVC": "not HEVC",
+                  "NO_SURROUND": "no surround",
+                  "IMAGE_SUBTITLES_MISSING": "image subs missing"
+                }
+              },
+              {
+                "heading": "titles",
+                "path": "titles",
+                "format": "count"
+              },
+              {
+                "heading": "packages",
+                "path": "packageBytes",
+                "format": "bytes"
+              },
+              {
+                "heading": "≈ after",
+                "path": "estimatedBytes",
+                "format": "bytes"
+              },
+              {
+                "heading": "checked",
+                "path": "evaluated",
+                "values": {
+                  "true": "yes",
+                  "false": "no"
+                }
+              }
+            ]
+          },
+          {
+            "title": "titles",
+            "items": "rows",
+            "columns": [
+              {
+                "heading": "id",
+                "path": "itemId"
+              },
+              {
+                "heading": "title",
+                "path": "title"
+              },
+              {
+                "heading": "year",
+                "path": "year"
+              },
+              {
+                "heading": "series",
+                "path": "seriesTitle"
+              },
+              {
+                "heading": "season",
+                "path": "season"
+              },
+              {
+                "heading": "episode",
+                "path": "episode"
+              },
+              {
+                "heading": "resolution",
+                "path": "resolution"
+              },
+              {
+                "heading": "codec",
+                "path": "videoCodec"
+              },
+              {
+                "heading": "original",
+                "path": "originalBytes",
+                "format": "bytes"
+              },
+              {
+                "heading": "package",
+                "path": "packageBytes",
+                "format": "bytes"
+              },
+              {
+                "heading": "≈ after",
+                "path": "estimatedBytes",
+                "format": "bytes"
+              },
+              {
+                "heading": "outcome",
+                "path": "outcome",
+                "values": {
+                  "REENCODE": "re-encode",
+                  "REPACKAGE": "repackage",
+                  "FIRST_PACKAGE": "package",
+                  "BLOCKED": "blocked",
+                  "null": ""
+                }
+              },
+              {
+                "heading": "status",
+                "path": "queue",
+                "values": {
+                  "queued": "queued",
+                  "sent": "processing",
+                  "failed": "needs attention",
+                  "done": "processed again",
+                  "null": ""
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "rules check",
+      "summary": "check every title against the rules again, in the background",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "mutation Check($kind: ComplianceKind) { refreshCompliance(kind: $kind) }",
+        "variables": {
+          "kind": "{kind}"
+        },
+        "result": "refreshCompliance"
+      },
+      "params": [
+        {
+          "name": "kind",
+          "in": "body",
+          "type": "string",
+          "summary": "check the titles of one kind; every title without",
+          "values": {
+            "movie": "MOVIE",
+            "episode": "EPISODE"
+          }
+        }
+      ],
+      "output": {
+        "lines": [
+          {
+            "text": "check: running",
+            "when": {
+              "path": "",
+              "is": [
+                true
+              ]
+            }
+          },
+          {
+            "text": "no check was set going",
+            "when": {
+              "path": "",
+              "is": [
+                false
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "rules csv",
+      "summary": "write the report of the titles that break a rule as CSV",
+      "method": "GET",
+      "path": "/compliance.csv",
+      "role": "admin",
+      "params": [
+        {
+          "name": "search",
+          "type": "string",
+          "summary": "titles whose title, or series' title, holds this",
+          "in": "query"
+        },
+        {
+          "name": "kind",
+          "type": "string",
+          "summary": "movies or episodes; both without",
+          "values": {
+            "movie": "MOVIE",
+            "episode": "EPISODE"
+          },
+          "in": "query"
+        },
+        {
+          "name": "rule",
+          "type": "list",
+          "summary": "titles that break this rule; once for each",
+          "values": {
+            "not-packaged": "NOT_PACKAGED",
+            "packaging-failed": "PACKAGING_FAILED",
+            "over-bitrate-cap": "OVER_BITRATE_CAP",
+            "over-size-cap": "OVER_SIZE_CAP",
+            "video-not-hevc": "VIDEO_NOT_HEVC",
+            "no-surround": "NO_SURROUND",
+            "image-subtitles-missing": "IMAGE_SUBTITLES_MISSING"
+          },
+          "in": "query"
+        }
+      ],
+      "output": {
+        "file": true
+      }
+    },
+    {
+      "name": "rework",
+      "summary": "queue the titles named to be processed again under the current rules",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "mutation Rework($items: [ID!]!) { queueRework(items: $items) { queued alreadyQueued skipped skippedTitles { itemId title reason } message } }",
+        "variables": {
+          "items": "{items}"
+        },
+        "result": "queueRework"
+      },
+      "params": [
+        {
+          "name": "items",
+          "in": "body",
+          "type": "list",
+          "required": true,
+          "positional": true,
+          "summary": "the titles' ids"
+        }
+      ],
+      "confirm": {},
+      "output": {
+        "lines": [
+          {
+            "text": "{message}"
+          }
+        ],
+        "sections": [
+          {
+            "when": {
+              "path": "skippedTitles",
+              "set": true
+            },
+            "items": "skippedTitles",
+            "columns": [
+              {
+                "heading": "id",
+                "path": "itemId"
+              },
+              {
+                "heading": "title",
+                "path": "title"
+              },
+              {
+                "heading": "why",
+                "path": "reason"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "rework matching",
+      "summary": "queue every title that the filters of rules match and that a request queues",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "mutation ReworkMatching($kind: ComplianceKind, $rules: [ComplianceRule!], $search: String, $expected: Int!, $fingerprint: String!) { queueReworkMatching(kind: $kind, rules: $rules, search: $search, expected: $expected, fingerprint: $fingerprint) { queued alreadyQueued skipped skippedTitles { itemId title reason } message } }",
+        "variables": {
+          "kind": "{kind}",
+          "rules": "{rule}",
+          "search": "{search}",
+          "expected": "{plan.queueable.titles}",
+          "fingerprint": "{plan.queueable.fingerprint}"
+        },
+        "result": "queueReworkMatching"
+      },
+      "params": [
+        {
+          "name": "search",
+          "type": "string",
+          "summary": "titles whose title, or series' title, holds this",
+          "in": "body"
+        },
+        {
+          "name": "kind",
+          "type": "string",
+          "summary": "movies or episodes; both without",
+          "values": {
+            "movie": "MOVIE",
+            "episode": "EPISODE"
+          },
+          "in": "body"
+        },
+        {
+          "name": "rule",
+          "type": "list",
+          "summary": "titles that break this rule; once for each",
+          "values": {
+            "not-packaged": "NOT_PACKAGED",
+            "packaging-failed": "PACKAGING_FAILED",
+            "over-bitrate-cap": "OVER_BITRATE_CAP",
+            "over-size-cap": "OVER_SIZE_CAP",
+            "video-not-hevc": "VIDEO_NOT_HEVC",
+            "no-surround": "NO_SURROUND",
+            "image-subtitles-missing": "IMAGE_SUBTITLES_MISSING"
+          },
+          "in": "body"
+        }
+      ],
+      "confirm": {
+        "plan": {
+          "body": {
+            "query": "query Queueable($kind: ComplianceKind, $rules: [ComplianceRule!], $search: String) { libraryCompliance(kind: $kind, rules: $rules, search: $search, first: 0) { queueable { titles packageBytes estimatedBytes withoutEstimate fingerprint } processing { originals } } }",
+            "variables": {
+              "kind": "{kind}",
+              "rules": "{rule}",
+              "search": "{search}"
+            },
+            "result": "libraryCompliance"
+          },
+          "output": {
+            "sections": [
+              {
+                "lines": [
+                  {
+                    "text": "process {queueable.titles|count} title again",
+                    "when": {
+                      "path": "queueable.titles",
+                      "is": [
+                        1
+                      ]
+                    }
+                  },
+                  {
+                    "text": "process {queueable.titles|count} titles again",
+                    "when": {
+                      "path": "queueable.titles",
+                      "not": [
+                        1
+                      ]
+                    }
+                  }
+                ],
+                "fields": [
+                  {
+                    "label": "packages now",
+                    "path": "queueable.packageBytes",
+                    "format": "bytes",
+                    "when": {
+                      "path": "queueable.packageBytes",
+                      "set": true
+                    }
+                  },
+                  {
+                    "label": "packages after",
+                    "path": "queueable.estimatedBytes",
+                    "format": "bytes",
+                    "when": {
+                      "path": "queueable.estimatedBytes",
+                      "set": true
+                    }
+                  },
+                  {
+                    "label": "without estimate",
+                    "path": "queueable.withoutEstimate",
+                    "format": "count",
+                    "when": {
+                      "path": "queueable.withoutEstimate",
+                      "set": true
+                    }
+                  }
+                ]
+              },
+              {
+                "when": {
+                  "path": "processing.originals",
+                  "is": [
+                    "keep"
+                  ]
+                },
+                "lines": [
+                  {
+                    "text": "Each title is processed again from its original, with today’s settings. Its current version keeps playing until the new one is ready, and the original isn’t changed."
+                  }
+                ]
+              },
+              {
+                "when": {
+                  "path": "processing.originals",
+                  "is": [
+                    "delete-after-package"
+                  ]
+                },
+                "lines": [
+                  {
+                    "text": "Each title is processed again from its original, with today’s settings. Its current version keeps playing until the new one is ready. Then the original is deleted, as this server is set to do, and can’t be brought back."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "output": {
+        "lines": [
+          {
+            "text": "{message}"
+          }
+        ],
+        "sections": [
+          {
+            "when": {
+              "path": "skippedTitles",
+              "set": true
+            },
+            "items": "skippedTitles",
+            "columns": [
+              {
+                "heading": "id",
+                "path": "itemId"
+              },
+              {
+                "heading": "title",
+                "path": "title"
+              },
+              {
+                "heading": "why",
+                "path": "reason"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "reencode-queue",
+      "summary": "the re-encode queue's counts and pace",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "query ReencodeQueue { processingOverview { reencodeQueue { queued sent done failed idle } } libraryCompliance(first: 0) { processing { originals inflight window } } }"
+      },
+      "output": {
+        "fields": [
+          {
+            "label": "queued",
+            "path": "processingOverview.reencodeQueue.queued",
+            "format": "count"
+          },
+          {
+            "label": "processing",
+            "path": "processingOverview.reencodeQueue.sent",
+            "format": "count"
+          },
+          {
+            "label": "needs attention",
+            "path": "processingOverview.reencodeQueue.failed",
+            "format": "count"
+          },
+          {
+            "label": "processed again",
+            "path": "processingOverview.reencodeQueue.done",
+            "format": "count"
+          },
+          {
+            "label": "at a time",
+            "path": "libraryCompliance.processing.inflight",
+            "format": "count"
+          },
+          {
+            "label": "window",
+            "path": "libraryCompliance.processing.window"
+          },
+          {
+            "label": "sends none now",
+            "path": "processingOverview.reencodeQueue.idle",
+            "when": {
+              "path": "processingOverview.reencodeQueue.idle",
+              "set": true
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "processing",
+      "summary": "every step with how many titles are in each state, and the automatic retries",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "query Processing { processingOverview { steps { step pending inProgress done failed retrying stalled skipped notApplicable timeoutSeconds } retry { available automatic reason maxAttempts backoffSeconds backoffMaxSeconds intervalSeconds } } }",
+        "result": "processingOverview"
+      },
+      "output": {
+        "sections": [
+          {
+            "when": {
+              "path": "retry.available",
+              "is": [
+                true
+              ]
+            },
+            "lines": [
+              {
+                "text": "automatic retries: {retry.maxAttempts} attempts in a row, waiting {retry.backoffSeconds} s doubling to {retry.backoffMaxSeconds} s, checked every {retry.intervalSeconds} s",
+                "when": {
+                  "path": "retry.automatic",
+                  "is": [
+                    true
+                  ]
+                }
+              },
+              {
+                "text": "no automatic retries: a failed step is retried by hand",
+                "when": {
+                  "path": "retry.automatic",
+                  "is": [
+                    false
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "when": {
+              "path": "retry.available",
+              "is": [
+                false
+              ]
+            },
+            "lines": [
+              {
+                "text": "retries unavailable: {retry.reason}"
+              }
+            ]
+          },
+          {
+            "items": "steps",
+            "columns": [
+              {
+                "heading": "step",
+                "path": "step",
+                "values": {
+                  "scan": "scan",
+                  "tmdb": "metadata",
+                  "enrich": "metadata",
+                  "tidb": "intro lookup",
+                  "chapter": "chapters",
+                  "chromaprint": "fingerprints",
+                  "blackframe": "black frames",
+                  "silence": "silence",
+                  "subtitle": "subtitles",
+                  "transcode": "transcode",
+                  "package": "package"
+                }
+              },
+              {
+                "heading": "pending",
+                "path": "pending",
+                "format": "count"
+              },
+              {
+                "heading": "running",
+                "path": "inProgress",
+                "format": "count"
+              },
+              {
+                "heading": "done",
+                "path": "done",
+                "format": "count"
+              },
+              {
+                "heading": "failed",
+                "path": "failed",
+                "format": "count"
+              },
+              {
+                "heading": "retrying",
+                "path": "retrying",
+                "format": "count"
+              },
+              {
+                "heading": "stalled",
+                "path": "stalled",
+                "format": "count"
+              },
+              {
+                "heading": "skipped",
+                "path": "skipped",
+                "format": "count"
+              },
+              {
+                "heading": "n/a",
+                "path": "notApplicable",
+                "format": "count"
+              },
+              {
+                "heading": "timeout (s)",
+                "path": "timeoutSeconds"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "failed",
+      "summary": "the failed steps, the latest first, each with its last error",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "query Failed($step: String, $limit: Int, $offset: Int) { processingOverview(step: $step, limit: $limit, offset: $offset) { failed { itemId itemTitle step failures lastError failedAt nextRetryAt } failedTotal } }",
+        "variables": {
+          "step": "{step}",
+          "limit": "{limit}",
+          "offset": "{offset}"
+        },
+        "result": "processingOverview"
+      },
+      "params": [
+        {
+          "name": "step",
+          "in": "body",
+          "type": "string",
+          "summary": "the failed titles of one step, such as transcode"
+        },
+        {
+          "name": "limit",
+          "in": "body",
+          "type": "int"
+        },
+        {
+          "name": "offset",
+          "in": "body",
+          "type": "int"
+        }
+      ],
+      "page": {
+        "size": "limit",
+        "default": 50,
+        "max": 200,
+        "offset": "offset",
+        "total": "failedTotal"
+      },
+      "output": {
+        "items": "failed",
+        "columns": [
+          {
+            "heading": "id",
+            "path": "itemId"
+          },
+          {
+            "heading": "title",
+            "path": "itemTitle"
+          },
+          {
+            "heading": "step",
+            "path": "step",
+            "values": {
+              "scan": "scan",
+              "tmdb": "metadata",
+              "enrich": "metadata",
+              "tidb": "intro lookup",
+              "chapter": "chapters",
+              "chromaprint": "fingerprints",
+              "blackframe": "black frames",
+              "silence": "silence",
+              "subtitle": "subtitles",
+              "transcode": "transcode",
+              "package": "package"
+            }
+          },
+          {
+            "heading": "attempts",
+            "path": "failures"
+          },
+          {
+            "heading": "last error",
+            "path": "lastError"
+          },
+          {
+            "heading": "failed",
+            "path": "failedAt",
+            "format": "date"
+          },
+          {
+            "heading": "next retry",
+            "path": "nextRetryAt",
+            "format": "date"
+          }
+        ]
+      }
+    },
+    {
+      "name": "retry",
+      "summary": "retry a title's failed step",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "mutation Retry($id: ID!, $step: String!) { retryStep(itemId: $id, step: $step) { retried status message } }",
+        "variables": {
+          "id": "{id}",
+          "step": "{step}"
+        },
+        "result": "retryStep"
+      },
+      "params": [
+        {
+          "name": "id",
+          "in": "body",
+          "type": "string",
+          "required": true,
+          "positional": true,
+          "summary": "the title's id"
+        },
+        {
+          "name": "step",
+          "in": "body",
+          "type": "string",
+          "required": true,
+          "positional": true,
+          "summary": "the step, such as transcode"
+        }
+      ],
+      "output": {
+        "lines": [
+          {
+            "text": "{message}"
+          }
+        ]
+      }
+    },
+    {
+      "name": "retry all",
+      "summary": "retry every failed step, or every one of one step",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "mutation RetryAll($step: String) { retryFailed(step: $step) { retried items notSent message } }",
+        "variables": {
+          "step": "{step}"
+        },
+        "result": "retryFailed"
+      },
+      "params": [
+        {
+          "name": "step",
+          "in": "body",
+          "type": "string",
+          "summary": "only the failed titles of this step"
+        }
+      ],
+      "confirm": {},
+      "output": {
+        "lines": [
+          {
+            "text": "{message}"
+          }
+        ]
+      }
+    },
+    {
+      "name": "activity",
+      "summary": "the last 100 changes of the pipeline's steps; --follow goes on",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "query Activity { activity(limit: 100) { id itemId itemTitle itemType step status attempts error updatedAt } }",
+        "result": "activity"
+      },
+      "output": {
+        "columns": [
+          {
+            "heading": "when",
+            "path": "updatedAt",
+            "format": "date"
+          },
+          {
+            "heading": "title",
+            "path": "itemTitle"
+          },
+          {
+            "heading": "type",
+            "path": "itemType"
+          },
+          {
+            "heading": "step",
+            "path": "step",
+            "values": {
+              "scan": "scan",
+              "tmdb": "metadata",
+              "enrich": "metadata",
+              "tidb": "intro lookup",
+              "chapter": "chapters",
+              "chromaprint": "fingerprints",
+              "blackframe": "black frames",
+              "silence": "silence",
+              "subtitle": "subtitles",
+              "transcode": "transcode",
+              "package": "package"
+            }
+          },
+          {
+            "heading": "state",
+            "path": "status",
+            "values": {
+              "done": "done",
+              "in_progress": "running",
+              "pending": "waiting",
+              "failed": "failed",
+              "skipped": "skipped",
+              "not_applicable": "not applicable"
+            }
+          },
+          {
+            "heading": "attempts",
+            "path": "attempts"
+          },
+          {
+            "heading": "error",
+            "path": "error"
+          }
+        ],
+        "follow": {
+          "stream": "/stream",
+          "key": [
+            "id",
+            "status",
+            "updatedAt"
+          ]
+        }
+      }
+    }
+  ]
+}
