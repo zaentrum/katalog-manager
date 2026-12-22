@@ -9,6 +9,7 @@ import (
 
 	"github.com/zaentrum/katalog-manager/internal/auth"
 	"github.com/zaentrum/katalog-manager/internal/ratings"
+	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
 // A viewer capped at an age (auth.Principal.MaxRating: the max_rating claim
@@ -16,7 +17,10 @@ import (
 // rated above the cap, nor of an unrated one unless the setting
 // ratings.unrated_for_capped says show: the artwork, playback and subtitle
 // routes answer it as they answer for a title there is not, so the answer
-// does not say the title exists. Everyone else is served as before.
+// does not say the title exists. A viewer limited to some libraries
+// (auth.Principal.Libraries: the libraries claim of the bearer, or the ones
+// the stream token carries) is answered the same for a title of any other
+// library. Everyone else is served as before.
 
 // unratedEvery is how long the setting ratings.unrated_for_capped is kept
 // before it is read again.
@@ -29,18 +33,29 @@ type unratedPolicy struct {
 	until time.Time
 }
 
-// hiddenFrom reports whether the caller of r is capped and may not be served
-// the item itemID: one there is not, one rated above the cap, or an unrated
-// one while ratings.unrated_for_capped does not say show.
+// hiddenFrom reports whether the caller of r is capped, or limited to some
+// libraries, and may not be served the item itemID: one there is not, one
+// rated above the cap, an unrated one while ratings.unrated_for_capped does
+// not say show, or one of a library that is not theirs.
 func (h *Handlers) hiddenFrom(r *http.Request, itemID string) (bool, error) {
 	p, _ := auth.PrincipalFrom(r.Context())
+	var limits store.ViewerLimits
 	age, capped := p.MaxRating()
-	if !capped {
+	if capped {
+		limits.MaxRating, limits.ShowUnrated = &age, h.showUnrated(reqCtx(r))
+	}
+	if limits.Libraries, limits.InLibraries = p.Libraries(); !capped && !limits.InLibraries {
 		return false, nil
 	}
-	visible, err := h.d.Store.VisibleAt(reqCtx(r), itemID, age, h.showUnrated(reqCtx(r)))
+	visible, err := h.d.Store.VisibleTo(reqCtx(r), itemID, limits)
 	return !visible, err
 }
+
+// perCaller says that the answer depends on who asks, so that a cache keeps it
+// apart for each bearer: a viewer hiddenFrom holds to a part of the catalog is
+// never given what the cache kept of another caller. (A stream token is part
+// of the URL, which a cache keeps apart as it is.)
+func perCaller(w http.ResponseWriter) { w.Header().Add("Vary", "Authorization") }
 
 // showUnrated is the setting ratings.unrated_for_capped, read at most every
 // unratedEvery: true when it says show. Unset, unreadable or anything else,

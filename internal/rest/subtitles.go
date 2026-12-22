@@ -17,9 +17,11 @@ import (
 // failure (table may not exist) is swallowed -> {"subtitles": []} so the player
 // hides captions. Each entry carries id/lang/label, optional format (omitted
 // when null), url "/api/subtitles/<id>", and default:true only when isdefault.
-// A viewer capped at an age is answered the empty list for a title it may not
-// be served, as for one without subtitles (ratings.go).
+// A viewer capped at an age, or limited to some libraries, is answered the
+// empty list for a title it may not be served, as for one without subtitles
+// (ratings.go).
 func (h *Handlers) listSubtitles(w http.ResponseWriter, r *http.Request) {
+	perCaller(w)
 	itemID := chi.URLParam(r, "itemId")
 	if hidden, err := h.hiddenFrom(r, itemID); err != nil || hidden { // as for a title without subtitles
 		writeJSON(w, http.StatusOK, map[string]any{"subtitles": []any{}})
@@ -72,9 +74,10 @@ var srtTimeRe = regexp.MustCompile(`(\d{2}:\d{2}:\d{2}),(\d{3})`)
 // pass through with their octet MIME; everything else is served as text/vtt
 // (SRT converted live; non-WEBVTT text gets a WEBVTT header prepended).
 // Cache-Control private, max-age=300. 404 on unknown id or missing file, and
-// for a viewer capped at an age a subtitle of a title it may not be served
-// (ratings.go).
+// for a viewer capped at an age, or limited to some libraries, a subtitle of a
+// title it may not be served (ratings.go).
 func (h *Handlers) getSubtitle(w http.ResponseWriter, r *http.Request) {
+	perCaller(w)
 	subID := chi.URLParam(r, "subId")
 
 	var itemID, path string

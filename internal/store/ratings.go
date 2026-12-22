@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"strconv"
 
 	"github.com/jackc/pgx/v5"
 
@@ -96,14 +97,40 @@ func (s *Store) SetMinAgeOverride(ctx context.Context, id string, age *int32, by
 	return tag.RowsAffected() > 0, nil
 }
 
-// VisibleAt reports whether a viewer capped at age may be served the item id:
-// it is rated at most age (RatedAgeSQL), or nothing rates it and
-// showUnrated. false for an item there is not, as for one rated above the
-// cap, and on a catalog without migration 036, which rates nothing.
-func (s *Store) VisibleAt(ctx context.Context, id string, age int, showUnrated bool) (bool, error) {
+// ViewerLimits are what holds a viewer to a part of the catalog: an age, some
+// libraries, both, or (the zero value) neither.
+type ViewerLimits struct {
+	// MaxRating is the age the viewer is capped at; nil for no cap.
+	MaxRating *int
+	// ShowUnrated has a capped viewer served the titles nothing rates.
+	ShowUnrated bool
+	// Libraries are the ids of the libraries the viewer sees when
+	// InLibraries, none of them when it is empty.
+	Libraries   []string
+	InLibraries bool
+}
+
+// VisibleTo reports whether a viewer held to l may be served the item id: it
+// is rated at most the cap (RatedAgeSQL), or nothing rates it and
+// l.ShowUnrated; and it is in one of the libraries, an episode with its
+// series, while an item of no library (a track, an album) is in none. false
+// for an item there is not, as for one l leaves out, and on a catalog that
+// lacks what tells it: migration 036, which rates the titles, for a capped
+// viewer, 061, which places them, for one held to libraries.
+func (s *Store) VisibleTo(ctx context.Context, id string, l ViewerLimits) (bool, error) {
+	where, args := `i.id = $1`, []any{id}
+	if l.MaxRating != nil {
+		where += ` AND (` + RatedAgeSQL + ` <= $2::int OR ($3 AND ` + RatedAgeSQL + ` IS NULL))`
+		args = append(args, *l.MaxRating, l.ShowUnrated)
+	}
+	if l.InLibraries {
+		args = append(args, append([]string{}, l.Libraries...))
+		in := ` = ANY ($` + strconv.Itoa(len(args)) + `::text[])`
+		where += ` AND i.library_id` + in + ` AND (i.parent_id IS NULL OR par.library_id` + in + `)`
+	}
 	var ok bool
-	err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM com_nalet_katalog_items i `+ParentJoinSQL+`
-		WHERE i.id = $1 AND (`+RatedAgeSQL+` <= $2::int OR ($3 AND `+RatedAgeSQL+` IS NULL)))`, id, age, showUnrated).Scan(&ok)
+	err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM com_nalet_katalog_items i `+ParentJoinSQL+` WHERE `+where+`)`,
+		args...).Scan(&ok)
 	if undefinedColumn(err) {
 		return false, nil
 	}

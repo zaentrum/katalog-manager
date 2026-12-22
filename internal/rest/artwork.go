@@ -11,8 +11,14 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// artworkCaching is how long a client may keep an image it was served.
-const artworkCaching = "public, max-age=604800"
+// How long a client may keep an image it was served: a person's portrait is
+// the same for everyone, while a title's artwork is not served to a viewer
+// held to a part of the catalog without the title, so no cache may give one
+// caller's to another (perCaller).
+const (
+	portraitCaching = "public, max-age=604800"
+	artworkCaching  = "private, max-age=604800"
+)
 
 // maxArtworkBytes caps an uploaded artwork image (an analyzer-extracted keyframe
 // is well under this; the limit just bounds a hostile/oversized upload).
@@ -83,7 +89,7 @@ func (h *Handlers) putArtwork(w http.ResponseWriter, r *http.Request) {
 
 // getArtwork serves cached artwork bytes from com_nalet_katalog_itemartworkdata.
 // Ports ArtworkController#get: first matching (item_id, kind) row, Content-Type
-// from the row (default image/jpeg), Cache-Control public 7d; 404 empty body
+// from the row (default image/jpeg), Cache-Control private 7d; 404 empty body
 // when no row, the bytes are absent, or zero-length. (stream-token/JWT auth is
 // applied by middleware ahead of this handler.)
 //
@@ -92,9 +98,10 @@ func (h *Handlers) putArtwork(w http.ResponseWriter, r *http.Request) {
 // backdrops render the show image instead of a blank. Own artwork always wins;
 // items with no parent (movies) are unaffected.
 //
-// A viewer capped at an age is answered 404 for a title it may not be served,
-// as for one without artwork (ratings.go).
+// A viewer capped at an age, or limited to some libraries, is answered 404 for
+// a title it may not be served, as for one without artwork (ratings.go).
 func (h *Handlers) getArtwork(w http.ResponseWriter, r *http.Request) {
+	perCaller(w)
 	itemID := chi.URLParam(r, "itemId")
 	kind := chi.URLParam(r, "kind")
 	if hidden, err := h.hiddenFrom(r, itemID); err != nil {
@@ -138,7 +145,7 @@ func (h *Handlers) getArtwork(w http.ResponseWriter, r *http.Request) {
 
 // getPersonProfile serves a person's primary profile portrait from
 // com_nalet_katalog_personartwork: its bytes, with their content type, an ETag
-// of their sha256 and the caching of a title's artwork; 304 when the caller
+// of their sha256 and seven days of caching by anyone; 304 when the caller
 // holds them already (If-None-Match names the ETag), 404 when the person has
 // none, and on a catalog that keeps no images of people (older than migration
 // 030). It sits beside a title's artwork, so it takes what that takes: a
@@ -162,7 +169,7 @@ func (h *Handlers) getPersonProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	etag := `"` + strings.TrimSpace(sum) + `"`
 	w.Header().Set("ETag", etag)
-	w.Header().Set("Cache-Control", artworkCaching)
+	w.Header().Set("Cache-Control", portraitCaching)
 	if etagMatches(r.Header.Get("If-None-Match"), etag) {
 		w.WriteHeader(http.StatusNotModified)
 		return
