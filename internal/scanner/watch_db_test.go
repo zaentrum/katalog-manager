@@ -772,19 +772,15 @@ func TestLC8TheMigrationKeepsWhatIsThere(t *testing.T) {
 	of068 := func() bool {
 		return storetest.Count(t, f.st, `SELECT count(*) FROM pg_proc WHERE oid = to_regproc('com_nalet_katalog_first_library') AND prosrc LIKE '%migration 068%'`) == 1
 	}
-	storetest.Exec(t, f.st, migrations.Libraries)
-	if of068() {
-		t.Fatal("061 has 068's function")
-	}
-	defer func() {
+	for range 2 { // the first time without the table, then with it
 		storetest.Exec(t, f.st, migrations.Libraries)
-		if err := f.st.EnsureLibraryWatches(context.Background()); err != nil || !of068() {
-			t.Errorf("after 061 again 068's function is there: %v, %v", of068(), err)
+		if of068() {
+			t.Fatal("061 has 068's function")
 		}
-	}()
-	for range 2 {
-		if err := f.st.EnsureLibraryWatches(context.Background()); err != nil {
-			t.Fatal(err)
+		for range 2 {
+			if err := f.st.EnsureLibraryWatches(context.Background()); err != nil || !of068() {
+				t.Fatalf("068's function is there: %v, %v", of068(), err)
+			}
 		}
 	}
 	if scansOf(t, f.st) != before || watchesOf(t, f.st) != "" {
