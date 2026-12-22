@@ -26,6 +26,9 @@ type ItemWrite struct {
 	EpisodeNumber  *int32
 	Tagline        *string
 	MetadataLocked *bool // true = manual edit; the enricher leaves metadata alone
+	// LibraryID is the library whose folder holds the file of a title an ingest
+	// makes; nil: the catalog places the title. Only InsertIngested reads it.
+	LibraryID *string
 }
 
 // CreateItem inserts a new item. type and title are required.
@@ -112,14 +115,18 @@ func InsertIngested(ctx context.Context, q Querier, w ItemWrite) (string, error)
 	if w.MetadataLocked != nil {
 		locked = *w.MetadataLocked
 	}
+	args := []any{*w.Type, *w.Title, sort, w.Year, w.Description, w.Rating, w.DurationMs,
+		w.ParentID, w.SeasonNumber, w.EpisodeNumber, w.Tagline, locked}
+	col, value := "", ""
+	if w.LibraryID != nil {
+		col, value, args = ", library_id", ", $13", append(args, *w.LibraryID)
+	}
 	var itemID string
 	err := q.QueryRow(ctx, `INSERT INTO com_nalet_katalog_items
 		(id, createdat, modifiedat, type, title, sorttitle, year, description, rating, durationms,
-		 parent_id, seasonnumber, episodenumber, tagline, metadatalocked)
-		VALUES (gen_random_uuid()::varchar, now(), now(), $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-		RETURNING id`,
-		*w.Type, *w.Title, sort, w.Year, w.Description, w.Rating, w.DurationMs,
-		w.ParentID, w.SeasonNumber, w.EpisodeNumber, w.Tagline, locked).Scan(&itemID)
+		 parent_id, seasonnumber, episodenumber, tagline, metadatalocked`+col+`)
+		VALUES (gen_random_uuid()::varchar, now(), now(), $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12`+value+`)
+		RETURNING id`, args...).Scan(&itemID)
 	return itemID, err
 }
 

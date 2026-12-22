@@ -205,13 +205,19 @@ func (h *Handlers) ingest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Guard: the path must live under the media OR packages root — an ingest must
-	// never point the catalog at an arbitrary host path. With the library's v2
-	// layout it lives under the arrivals' root alone, and is told by its size
-	// and quick hash among the originals the library knows (ingestKnown).
+	// Guard: the path must live under the media OR packages root or in a folder
+	// of a library — an ingest must never point the catalog at an arbitrary host
+	// path. With the library's v2 layout it lives under the arrivals' root alone,
+	// and is told by its size and quick hash among the originals the library
+	// knows (ingestKnown).
 	set, err := h.settings(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "the library's settings could not be read: "+err.Error())
+		return
+	}
+	folders, err := h.folders(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "the libraries' folders could not be read: "+err.Error())
 		return
 	}
 	var fix *fixity
@@ -227,11 +233,41 @@ func (h *Handlers) ingest(w http.ResponseWriter, r *http.Request) {
 			}
 			return
 		}
-	} else if !underRoot(h.d.Cfg.NFSRoot, req.Path) && !underRoot(h.d.Cfg.PackagesRoot, req.Path) {
-		writeError(w, http.StatusBadRequest, "path must be under the media or packages root")
-		return
+	} else {
+		// As the scan names the file, and so that no ".." leads out of a root.
+		req.Path = filepath.Clean(req.Path)
+		if !underRoot(h.d.Cfg.NFSRoot, req.Path) && !underRoot(h.d.Cfg.PackagesRoot, req.Path) &&
+			library.FolderAt(folders, req.Path) == nil {
+			why := "path must be under the media or packages root"
+			if len(folders) > 0 {
+				why += ", or in a folder of a library"
+			}
+			writeError(w, http.StatusBadRequest, why)
+			return
+		}
 	}
-	h.ingestNew(r.Context(), w, &req, in, fix)
+	h.ingestNew(r.Context(), w, &req, in, fix, library.FolderAt(folders, req.Path))
+}
+
+// ofItsFolder refuses a title of another type than the files of the folder are
+// whose library's kind says it, as a scan takes them (400): f is the added
+// folder the body's file lies in, nil for none. An audio file is a track
+// everywhere.
+func (req *ingestRequest) ofItsFolder(f *library.Folder) *refusal {
+	if f == nil {
+		return nil
+	}
+	kind := store.LibraryKind(req.Type)
+	if kind == "" || kind == f.Kind {
+		return nil
+	}
+	typ := "movie"
+	if f.Kind == store.LibraryOfShows {
+		typ = "episode"
+	}
+	return &refusal{status: http.StatusBadRequest, body: map[string]any{"error": fmt.Sprintf(
+		"%s is a folder of the library %q, which holds %s: a file in it is %s, and not %s", f.Name(), f.Library, f.Kind,
+		aType(typ), aType(req.Type))}}
 }
 
 // taken is what an ingest made: the title, the series of an episode handed
@@ -260,8 +296,10 @@ func heldAs(itemID, why string) *refusal {
 // found or made by its identity, and the episodes a file covers, are made
 // once. A path the catalog holds by then is answered as the title held
 // (answerHeld). Once committed, the items it made enter the pipeline
-// (discovered), whether or not the caller still waits.
-func (h *Handlers) ingestNew(ctx context.Context, w http.ResponseWriter, req *ingestRequest, in identities, fix *fixity) {
+// (discovered), whether or not the caller still waits. folder is the added
+// folder of a library that holds the file, nil for none.
+func (h *Handlers) ingestNew(ctx context.Context, w http.ResponseWriter, req *ingestRequest, in identities, fix *fixity,
+	folder *library.Folder) {
 	fail := func(err error) { writeError(w, http.StatusInternalServerError, "ingest failed: "+err.Error()) }
 	tx, err := h.d.Store.Pool().Begin(ctx)
 	if err != nil {
@@ -287,7 +325,7 @@ func (h *Handlers) ingestNew(ctx context.Context, w http.ResponseWriter, req *in
 		fail(err)
 		return
 	}
-	t, ref, err := h.writeNew(ctx, tx, req, in, fix)
+	t, ref, err := h.writeNew(ctx, tx, req, in, fix, folder)
 	switch {
 	case err != nil:
 		fail(err)
@@ -333,7 +371,20 @@ func (h *Handlers) ingestNew(ctx context.Context, w http.ResponseWriter, req *in
 // heldMovie). An episode handed over by its catalog id is held to nothing it
 // was not held to before: a file of several covers the episodes under its
 // parent's series.
-func (h *Handlers) writeNew(ctx context.Context, tx pgx.Tx, req *ingestRequest, in identities, fix *fixity) (*taken, *refusal, error) {
+//
+// A file in an added folder of a library (folder) is a title of that library,
+// as a scan makes it: a movie goes into it, a series is found within it alone,
+// or made in it, and a title of the other kind is refused (ofItsFolder). An
+// episode handed over by its parent goes where its parent is.
+func (h *Handlers) writeNew(ctx context.Context, tx pgx.Tx, req *ingestRequest, in identities, fix *fixity,
+	folder *library.Folder) (*taken, *refusal, error) {
+	if ref := req.ofItsFolder(folder); ref != nil {
+		return nil, ref, nil
+	}
+	within := ""
+	if folder != nil && store.LibraryKind(req.Type) != "" {
+		within = folder.LibraryID
+	}
 	t := &taken{}
 	iw := store.ItemWrite{
 		Type: &req.Type, Title: &req.Title, SortTitle: req.SortTitle,
@@ -344,7 +395,7 @@ func (h *Handlers) writeNew(ctx context.Context, tx pgx.Tx, req *ingestRequest, 
 	var series string
 	switch {
 	case len(in.series) > 0:
-		found, err := store.ItemsByIdentity(ctx, tx, "series", in.series)
+		found, err := store.ItemsByIdentityIn(ctx, tx, "series", in.series, within)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -354,7 +405,7 @@ func (h *Handlers) writeNew(ctx context.Context, tx pgx.Tx, req *ingestRequest, 
 				return nil, ref, err
 			}
 		} else {
-			if series, err = store.MakeSeries(ctx, tx, req.Title, req.Year, nil); err != nil {
+			if series, err = store.MakeSeriesIn(ctx, tx, req.Title, req.Year, nil, within); err != nil {
 				return nil, nil, fmt.Errorf("its series could not be made: %w", err)
 			}
 			if err := store.AddExternalIDs(ctx, tx, series, in.series); err != nil {
@@ -378,8 +429,11 @@ func (h *Handlers) writeNew(ctx context.Context, tx pgx.Tx, req *ingestRequest, 
 			return nil, ref, err
 		}
 	}
-	if req.Type == "episode" {
+	switch {
+	case req.Type == "episode":
 		own = episodeIDsOf(own)
+	case within != "":
+		iw.LibraryID = &within
 	}
 	itemID, _, err := store.IngestFile(ctx, tx, iw, req.Path, req.SizeBytes)
 	if err != nil {

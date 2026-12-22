@@ -158,15 +158,25 @@ func (s *Store) EventIdentity(ctx context.Context, id string) events.Identity {
 // IdentitySources that finds any, the one made first first; none when no
 // item of the type holds any of them.
 func ItemsByIdentity(ctx context.Context, q Querier, typ string, ids map[string]string) ([]string, error) {
+	return ItemsByIdentityIn(ctx, q, typ, ids, "")
+}
+
+// ItemsByIdentityIn is ItemsByIdentity among the titles of the library
+// libraryID alone; "": of the whole catalog.
+func ItemsByIdentityIn(ctx context.Context, q Querier, typ string, ids map[string]string, libraryID string) ([]string, error) {
 	for _, src := range IdentitySources {
 		id := ids[src]
 		if id == "" {
 			continue
 		}
+		in, args := "", []any{typ, src, id}
+		if libraryID != "" {
+			in, args = " AND i.library_id = $4", append(args, libraryID)
+		}
 		rows, err := q.Query(ctx, `SELECT i.id FROM com_nalet_katalog_items i
 			WHERE i.type = $1 AND EXISTS (SELECT 1 FROM com_nalet_katalog_itemexternalids e
-				WHERE e.item_id = i.id AND e.source = $2 AND e.externalid = $3)
-			ORDER BY i.createdat NULLS LAST, i.id`, typ, src, id)
+				WHERE e.item_id = i.id AND e.source = $2 AND e.externalid = $3)`+in+`
+			ORDER BY i.createdat NULLS LAST, i.id`, args...)
 		if err != nil {
 			return nil, err
 		}

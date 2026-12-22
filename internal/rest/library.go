@@ -27,6 +27,14 @@ func (h *Handlers) settings(ctx context.Context) (library.Settings, error) {
 	return library.ReadSettings(ctx, h.d.Store.Pool())
 }
 
+// folders are the folders the libraries have besides the default folder.
+func (h *Handlers) folders(ctx context.Context) ([]library.Folder, error) {
+	if h.d.Store == nil {
+		return nil, nil
+	}
+	return library.AddedFolders(ctx, h.d.Store.Pool(), h.d.Cfg)
+}
+
 // paths are where the configuration puts the library.
 func (h *Handlers) paths() library.Paths { return library.PathsOf(h.d.Cfg) }
 
