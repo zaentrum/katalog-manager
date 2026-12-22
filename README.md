@@ -2481,9 +2481,9 @@ too, and of an install without a library the default folder (`internal/folderwat
   folder or a mode changed, after another disk was mounted at a folder or below it, after the
   system lost reports (more than it keeps, or more than 10,000 paths at once), after a scan of
   what was reported failed. The folders are watched anew each time, as the report of a folder
-  that came may be among the lost ones. It rests 10 minutes after the last full scan ended, an hour after
-  one that failed, so that a service that starts again and again does not read the disks each
-  time.
+  that came may be among the lost ones. It rests 10 minutes after the last full scan ended, an
+  hour after one that failed, so that a service that starts again and again does not read the
+  disks each time.
 - **A folder that can't be read** inside a library's folder, and one whose name begins with a
   dot, is not watched and keeps no other from it.
 - **Limits**: one watch for each folder (`fs.inotify.max_user_watches`; 100,000 folders take 2

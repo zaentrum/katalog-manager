@@ -374,6 +374,35 @@ func TestLC8AFileThatFailedIsTriedWithTheNext(t *testing.T) {
 	until(t, "all taken in", func() bool { return f.titlesOf(t, "films") == 4 }, d)
 }
 
+// What such a scan could not read it hands on: some systems report the file again
+// by themselves, others never.
+func TestLC8AScanOfReportedPathsHandsOnWhatItCantRead(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every file")
+	}
+	f, dir := watchedFilms(t, sintel)
+	t.Cleanup(func() { f.s.Stop(10 * time.Second) })
+	closed := filepath.Join(dir, "Tears of Steel (2012).mkv")
+	if err := os.WriteFile(closed, []byte("x"), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	job, _, err := f.st.StartScanOn(context.Background(), f.st.Pool(), "films", store.ScanOfChanges, model.ScanByWatch, f.s.runner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again := make(chan []string, 1)
+	f.s.run(job, &scan{library: "films", by: model.ScanByWatch, paths: []string{filepath.Join(dir, sintel), closed}, again: func(paths []string) { again <- paths }})
+	allEnd(t, f.st)
+	select {
+	case got := <-again:
+		if len(got) != 1 || got[0] != closed {
+			t.Errorf("handed on: %v", got)
+		}
+	default:
+		t.Error("nothing is handed on")
+	}
+}
+
 // An admin asks for a scan while one of reported paths runs, twice: that one is
 // the answer, and one full scan follows it, by who asked first.
 func TestLC8AScanAskedForDuringAScanOfPathsFollowsIt(t *testing.T) {
