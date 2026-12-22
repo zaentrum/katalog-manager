@@ -25,6 +25,7 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/chaptersdb"
 	"github.com/zaentrum/katalog-manager/internal/compliance"
 	"github.com/zaentrum/katalog-manager/internal/config"
+	"github.com/zaentrum/katalog-manager/internal/enrichgate"
 	"github.com/zaentrum/katalog-manager/internal/events"
 	"github.com/zaentrum/katalog-manager/internal/extras"
 	"github.com/zaentrum/katalog-manager/internal/graph"
@@ -481,8 +482,10 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store) (*service, er
 		// Event-driven enrichment: consume stube.catalog.item.discovered, enrich the
 		// item synchronously, then emit stube.catalog.item.enriched to trigger analyze.
 		// This replaces the old 60s enrichment poll ticker (pure-Kafka triggers).
-		if cfg.CatalogEventsEnabled && cfg.TMDBEnabled() {
-			go events.Consume(ctx, events.SplitBrokers(cfg.KafkaBrokers), cfg.KafkaCertDir,
+		// The consumer runs only while there is a TMDB key, the setting's
+		// included: without one the events wait on the bus.
+		if cfg.CatalogEventsEnabled {
+			go enrichgate.Consume(ctx, enricher.HasKey, events.SplitBrokers(cfg.KafkaBrokers), cfg.KafkaCertDir,
 				cfg.KafkaEnricherGroup, []string{events.TopicDiscovered},
 				func(ctx context.Context, _ string, ev events.ItemEvent) error {
 					status, _, err := enricher.EnrichOne(ctx, ev.ItemID)

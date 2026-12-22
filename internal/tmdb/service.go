@@ -134,6 +134,10 @@ func (s *Service) keyFor(settingKey, fallback string) func() string {
 	}
 }
 
+// HasKey reports whether a lookup has a TMDB key now: the setting
+// tmdb.api_key, else the environment's or the bundled one.
+func (s *Service) HasKey() bool { return s.tmdb.enabled() }
+
 // Enrichment is now event-driven: the scanner emits stube.catalog.item.discovered
 // on each new item and the discovered-consumer (wired in main) calls EnrichOne
 // then emits stube.catalog.item.enriched. The old 60s RunPoller ticker is gone —
