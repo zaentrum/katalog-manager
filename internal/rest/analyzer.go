@@ -701,7 +701,7 @@ func (h *Handlers) failItem(w http.ResponseWriter, r *http.Request) {
 
 		if newFile || waits {
 			at = "analysis steps"
-			return h.failAnalysis(ctx, tx, id, reason)
+			return h.failAnalysis(ctx, tx, id, reason, named)
 		}
 		at = "skip steps"
 		tag, err := tx.Exec(ctx, `
@@ -764,10 +764,12 @@ func (h *Handlers) failUnstored(ctx context.Context, tx pgx.Tx, itemID string, s
 
 // failAnalysis fails in tx the title's analysis steps that wait or run, for
 // reason, as a worker's report of a failure does, so that each is retried;
-// they keep saying that they are of a new file.
-func (h *Handlers) failAnalysis(ctx context.Context, tx pgx.Tx, itemID, reason string) error {
+// they keep saying that they are of a new file. Those of leave are not its:
+// failUnstored has seen to them.
+func (h *Handlers) failAnalysis(ctx context.Context, tx pgx.Tx, itemID, reason string, leave []string) error {
 	rows, err := tx.Query(ctx, `SELECT step FROM com_nalet_katalog_itemprocessingsteps
-		WHERE item_id = $1 AND status IN ('pending','in_progress') AND step = ANY($2)`, itemID, processing.AnalyzerSteps)
+		WHERE item_id = $1 AND status IN ('pending','in_progress') AND step = ANY($2)
+		  AND NOT (step = ANY($3::text[]))`, itemID, processing.AnalyzerSteps, leave)
 	if err != nil {
 		return err
 	}

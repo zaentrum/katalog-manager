@@ -144,6 +144,36 @@ func TestAStepSetWaitingAgainIsNotFailedAsUnstored(t *testing.T) {
 		"silence": "skipped 0"})
 }
 
+// So too where the other steps that wait or run are failed rather than
+// skipped, the analysis being of a new file or the transcode waiting for it.
+func TestAStepSetWaitingAgainStaysSoWhereTheOthersAreFailed(t *testing.T) {
+	for name, waits := range map[string]func(a *analysis){
+		"a new file": func(a *analysis) {
+			a.do(http.MethodPut, "/steps/blackframe", `{"status": "pending", "details": "`+processing.NewFileNote+`"}`,
+				http.StatusOK)
+		},
+		"a transcode waits": func(a *analysis) {
+			a.report("transcode", "pending")
+			if _, err := processing.New(a.st.Pool()).ResetForItems(context.Background(), []string{"m1"},
+				[]string{"blackframe"}); err != nil {
+				a.t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newAnalysis(t, storetest.Open(t))
+			a.running()
+			waits(a)
+			got := a.fail(`{"reason": "http 422", "unstoredSteps": ["chapter", "blackframe"]}`)
+			if got.unstored() != "[chapter]" {
+				t.Errorf("the answer lists %s, want [chapter]", got.unstored())
+			}
+			a.wantSteps("the report", map[string]string{"scan": "failed 1", "chapter": "failed 1",
+				"blackframe": "pending 0", "silence": "failed 1"})
+		})
+	}
+}
+
 // A name that is no analysis step refuses the whole report: nothing of it is
 // written.
 func TestAFailureNamingNoAnalysisStepIsRefused(t *testing.T) {
