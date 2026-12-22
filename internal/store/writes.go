@@ -131,8 +131,17 @@ var ErrRecordedIdentity = errors.New("a recorded item keeps its identity")
 
 // UpdateItem updates the provided (non-nil) fields and bumps modifiedat. A
 // recorded item (its item.json written) keeps its type and its parent:
-// ErrRecordedIdentity.
-func (s *Store) UpdateItem(ctx context.Context, id string, w ItemWrite) (*model.Item, error) {
+// ErrRecordedIdentity. One the database gives up three times as a deadlock is
+// ErrBusy.
+func (s *Store) UpdateItem(ctx context.Context, id string, w ItemWrite) (i *model.Item, err error) {
+	err = again(func() error {
+		i, err = s.updateItem(ctx, id, w)
+		return err
+	})
+	return i, err
+}
+
+func (s *Store) updateItem(ctx context.Context, id string, w ItemWrite) (*model.Item, error) {
 	if w.Type != nil || w.ParentID != nil {
 		var typ string
 		var parent, recorded *string
@@ -237,8 +246,16 @@ func (s *Store) DeleteItems(ctx context.Context, ids []string, d Deletion) (int6
 // which are no items of ids. Each stays an item of its own, unlinked, with no
 // file now, its steps saying so; one the delete removes takes its link with
 // it, and its holder, kept, is marked changed (its file covers one episode
-// fewer).
-func (s *Store) DeleteItemsAndUnlink(ctx context.Context, ids []string, d Deletion) (int64, []string, error) {
+// fewer). One the database gives up three times as a deadlock is ErrBusy.
+func (s *Store) DeleteItemsAndUnlink(ctx context.Context, ids []string, d Deletion) (n int64, unlinked []string, err error) {
+	err = again(func() error {
+		n, unlinked, err = s.deleteItemsAndUnlink(ctx, ids, d)
+		return err
+	})
+	return n, unlinked, err
+}
+
+func (s *Store) deleteItemsAndUnlink(ctx context.Context, ids []string, d Deletion) (int64, []string, error) {
 	if len(ids) == 0 {
 		return 0, nil, nil
 	}

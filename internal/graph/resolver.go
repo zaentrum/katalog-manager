@@ -778,7 +778,7 @@ func (r *Resolver) UpdateItem(ctx context.Context, args struct {
 		return nil, Refused(http.StatusConflict, "IDENTITY_KEPT", "%s", err.Error())
 	}
 	if err != nil || it == nil {
-		return nil, err
+		return nil, busyError(err)
 	}
 	return newItemResolver(it, r.store, r.lib), nil
 }
@@ -800,7 +800,7 @@ func (r *Resolver) DeleteItem(ctx context.Context, args struct {
 	res, err := r.svc.Remover.RemoveItem(ctx, string(args.ID), derefBool(args.DeleteFiles),
 		derefBool(args.DeletePackages), strDeref(args.Reason))
 	if err != nil {
-		return nil, err
+		return nil, busyError(err)
 	}
 	return &deleteItemResultResolver{m: res}, nil
 }

@@ -1417,6 +1417,8 @@ type Mutation {
 
   # item + facet CRUD (operator edits)
   createItem(input: ItemInput!): Item!
+  # updateItem and deleteItem are refused with CATALOG_BUSY, nothing changed,
+  # when other writers held the same titles three times in a row.
   updateItem(id: ID!, input: ItemInput!): Item!
   # Remove an item from the catalog (a series cascades to its episodes). File
   # cleanup is explicit, and nothing leaves the disk unless asked:
@@ -2232,6 +2234,9 @@ extend type Query {
 }
 
 extend type Mutation {
+  # Each of these is refused with CATALOG_BUSY too, nothing changed, when other
+  # writers held the same titles three times in a row.
+  #
   # Makes a library, without a folder. Without id it is made of the name
   # ("Kids movies" gives kids-movies, with a number added when that is
   # taken); without scanMode it is WATCH, without scanInterval 60 minutes.

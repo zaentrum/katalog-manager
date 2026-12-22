@@ -16,6 +16,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
 	"strings"
@@ -217,6 +218,22 @@ func Count(t testing.TB, st *store.Store, sql string, args ...any) int {
 		t.Fatalf("%s: %v", firstLine(sql), err)
 	}
 	return n
+}
+
+// Deadlocks has the next n changes of items given up as a deadlock, as the
+// database gives up the one of two writers that wait for each other. The
+// sequence deadlocks counts the changes tried.
+func Deadlocks(t testing.TB, st *store.Store, n int) {
+	t.Helper()
+	Exec(t, st, `CREATE SEQUENCE deadlocks`)
+	Exec(t, st, `CREATE FUNCTION deadlock() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+		IF nextval('deadlocks') <= TG_ARGV[0]::int THEN
+			RAISE EXCEPTION 'deadlock detected' USING ERRCODE = 'deadlock_detected';
+		END IF;
+		RETURN NULL;
+	END $$`)
+	Exec(t, st, fmt.Sprintf(`CREATE TRIGGER deadlock BEFORE UPDATE OR DELETE ON com_nalet_katalog_items
+		FOR EACH STATEMENT EXECUTE FUNCTION deadlock(%d)`, n))
 }
 
 // AddItem inserts an item; parentID may be empty.

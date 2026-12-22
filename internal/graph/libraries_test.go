@@ -20,9 +20,14 @@ import (
 // refused, "CODE sentence".
 func librariesAPI(t *testing.T, st *store.Store) func(query string) (string, string) {
 	t.Helper()
+	return librariesAPIWith(t, st, Services{})
+}
+
+func librariesAPIWith(t *testing.T, st *store.Store, svc Services) func(query string) (string, string) {
+	t.Helper()
 	cfg := testConfig
 	cfg.Share, cfg.NFSRoot = "/share", "/share/media"
-	schema := MustSchema(NewResolver(st, cfg, Services{}))
+	schema := MustSchema(NewResolver(st, cfg, svc))
 	return func(query string) (string, string) {
 		t.Helper()
 		var resp *graphql.Response = schema.Exec(as(admin), query, "", nil)

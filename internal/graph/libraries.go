@@ -51,6 +51,16 @@ func libraryError(err error) error {
 		log.Print(err)
 		return Refused(http.StatusServiceUnavailable, "UNAVAILABLE", "The catalog's libraries can't be changed until its database is updated.")
 	}
+	return busyError(err)
+}
+
+// busyError is err, and a write of titles that others held up (store.ErrBusy)
+// refused with a code and a sentence.
+func busyError(err error) error {
+	if errors.Is(err, store.ErrBusy) {
+		log.Print(err)
+		return Refused(http.StatusConflict, "CATALOG_BUSY", "The catalog is busy. Nothing was changed. Try again.")
+	}
 	return err
 }
 

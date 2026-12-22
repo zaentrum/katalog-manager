@@ -242,7 +242,9 @@ func scanInterval(minutes *int32) error {
 }
 
 // onLibraries runs f in a transaction that holds the lock libraries are made
-// under, so that of two changes at once the second sees the first.
+// under, so that of two changes at once the second sees the first. One the
+// database gives up as a deadlock runs again (again): f sets what it answers
+// anew each time.
 func (s *Store) onLibraries(ctx context.Context, f func(tx pgx.Tx) error) error {
 	for _, ready := range []func(context.Context, querier) (bool, error){librariesReady, libraryMovesReady} {
 		if ok, err := ready(ctx, s.pool); err != nil {
@@ -251,18 +253,20 @@ func (s *Store) onLibraries(ctx context.Context, f func(tx pgx.Tx) error) error 
 			return ErrNoLibraries
 		}
 	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('katalog-libraries/' || current_schema()))`); err != nil {
-		return err
-	}
-	if err := f(tx); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	return again(func() error {
+		tx, err := s.pool.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('katalog-libraries/' || current_schema()))`); err != nil {
+			return err
+		}
+		if err := f(tx); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
+	})
 }
 
 // nameFree refuses a name another library than except has, whatever the case
