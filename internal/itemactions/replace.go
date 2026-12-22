@@ -1343,7 +1343,9 @@ func (s *Service) readAgain(ctx context.Context, itemID string, encode bool) (*g
 		log.Printf("replace: the analysis and encode of item %s's new file: %v", itemID, err)
 		r.ItemID, r.Message = itemID, err.Error()
 	}
-	if !encode {
+	// Not asked, it is encoded all the same where the old file's encode was
+	// not packaged yet, and the answer says so.
+	if !encode && r.Reencoded+r.NotSent == 0 {
 		return nil, said
 	}
 	return &r, said
@@ -1376,7 +1378,7 @@ func replacedMessage(res graph.ReplaceSourceResult, said string, sidecars []stri
 	switch r := res.Reencode; {
 	case r == nil:
 		parts = append(parts, "it is not encoded again: a package it has is the old file's until reencodeItem encodes the new one")
-	case r.Busy > 0:
+	case r.Busy > 0 && !r.Waiting:
 		parts = append(parts, r.Message+"; that run is the old file's: encode the title again (reencodeItem) once it is done")
 	default:
 		parts = append(parts, r.Message)

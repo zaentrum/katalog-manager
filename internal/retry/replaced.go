@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/zaentrum/katalog-manager/internal/events"
 	"github.com/zaentrum/katalog-manager/internal/graph"
@@ -84,16 +85,68 @@ func (s *Service) sendPassedOver(ctx context.Context) (int, error) {
 // a retry, so that the analyzer runs every step that waits.
 var asReplaced = send{mark: "reencode", what: "the analysis of the new file"}
 
+// finished reports whether a step needs no run.
+func finished(status string) bool {
+	return status == processing.StatusDone || status == processing.StatusNotApplicable || status == processing.StatusSkipped
+}
+
+// resetForNewFile has a replaced title's transcode and package wait for their
+// workers afresh: when encode asks, and, whatever it asks, when the transcode
+// is finished and the package is not (stale): the encode that waits for the
+// packager is the old file's, which it would package as the new one's.
+//
+// why says what left them alone: as for a re-encode (busy), but a package that
+// only waits, its transcode finished, is reset, as the packager passes over a
+// handover whose transcode is not finished. waiting says that a step which has
+// not begun left them alone: its run reads the new file.
+func (s *Service) resetForNewFile(ctx context.Context, itemID string, encode bool) (stale bool, why string, waiting bool,
+	err error) {
+	_, why, err = s.resetUnless(ctx, itemID, replacedSet, func(cur map[string]chainStep) string {
+		tr, has := cur["transcode"]
+		stale = has && finished(tr.status) && !finished(cur["package"].status)
+		if !encode && !stale {
+			return "nothing to encode again"
+		}
+		for _, step := range chain {
+			c, ok := cur[step]
+			if !ok || !c.within {
+				continue
+			}
+			switch c.status {
+			case processing.StatusInProgress:
+				return s.busy(map[string]chainStep{step: c})
+			case processing.StatusPending:
+				if step == "package" && (!has || finished(tr.status) || !c.sent) {
+					continue
+				}
+				since := "an unknown time"
+				if c.since != nil {
+					since = c.since.UTC().Format(time.RFC3339)
+				}
+				waiting = true
+				return fmt.Sprintf("the new file is still waiting: %s has waited for its worker since %s; wait for it, or for "+
+					"its timeout of %s", step, since, Label(s.pol.Timeout(step)))
+			}
+		}
+		return ""
+	})
+	if !encode && !stale {
+		why = ""
+	}
+	return stale, why, waiting, err
+}
+
 // AnalyzeReplaced has the analyzer read anew the file the movie or episode id
 // was given in place of another: its analysis steps wait for the analyzer,
 // which is told (enriched). The analyzer tells the transcoder once it is done,
 // which passes over a transcode that is finished, as the packager does a
 // package.
 //
-// With encode, the title is encoded again too, as ReencodeItem encodes one: its
-// transcode and package wait for their workers afresh before the analyzer is
-// told, unless one of them runs or waits for its worker (busy), and the answer
-// says what came of it. Without an event bus nothing is sent: the analysis
+// With encode, the title is encoded again too: its transcode and package wait
+// for their workers afresh before the analyzer is told, unless one of them
+// runs or has yet to begin (busy), and the answer says what came of it. They do
+// so without encode too where the encode made of the old file is not packaged
+// yet (resetForNewFile). Without an event bus nothing is sent: the analysis
 // waits, and with encode the answer is ReencodeItem's error.
 //
 // said is what became of the analysis.
@@ -116,11 +169,10 @@ func (s *Service) AnalyzeReplaced(ctx context.Context, id string, encode bool) (
 
 	// The transcode and package first: an analysis that ends before they wait
 	// again would find them done, and nothing would be encoded.
-	var why string
-	var resetErr error
-	if encode {
+	stale, why, waiting, resetErr := s.resetForNewFile(ctx, id, encode)
+	encodes := encode || (stale && why == "" && resetErr == nil)
+	if encodes {
 		res.Titles = 1
-		_, why, resetErr = s.reset(ctx, id, replacedSet)
 	}
 
 	rows, err := s.claimAnalysis(ctx, id, typ)
@@ -136,12 +188,12 @@ func (s *Service) AnalyzeReplaced(ctx context.Context, id string, encode bool) (
 		}
 		said = fmt.Sprintf("the analysis of the new file could not be sent (%v): its steps are failed, and %s", first, again)
 	}
-	if !encode || resetErr != nil {
+	if !encodes || resetErr != nil {
 		return res, said, resetErr
 	}
 	switch {
 	case why != "":
-		res.Busy, res.Message = 1, why
+		res.Busy, res.Waiting, res.Message = 1, waiting, why
 	case len(notSent) > 0:
 		res.NotSent = 1
 		res.Message = "it is encoded again once the analyzer has read the new file"
@@ -149,6 +201,9 @@ func (s *Service) AnalyzeReplaced(ctx context.Context, id string, encode bool) (
 		res.Reencoded = 1
 		res.Message = "encoding it again: the analyzer reads the new file first, its transcode and package follow; " +
 			"the current package plays until the new one is ready"
+	}
+	if !encode {
+		res.Message = "the encode made of the old file was not packaged yet: " + res.Message
 	}
 	return res, said, nil
 }

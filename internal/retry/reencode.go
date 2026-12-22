@@ -252,11 +252,17 @@ type chainStep struct {
 
 // reset claims a title's transcode and package for a re-encode, in one
 // transaction: the steps it lacks are added (waiting, no run yet), its steps
-// are locked, and unless the title is busy both are reset (set: reencodeSet,
-// or replacedSet). It returns the transcode's row, or why the title was left
-// alone, in which case nothing changed (the steps added go with the
-// transaction).
+// are locked, and unless the title is busy both are reset (set: reencodeSet).
+// It returns the transcode's row, or why the title was left alone, in which
+// case nothing changed (the steps added go with the transaction).
 func (s *Service) reset(ctx context.Context, itemID, set string) (transcode, why string, err error) {
+	return s.resetUnless(ctx, itemID, set, s.busy)
+}
+
+// resetUnless is reset with left saying, of the steps the title had, why they
+// are left alone ("" when they are not).
+func (s *Service) resetUnless(ctx context.Context, itemID, set string, left func(map[string]chainStep) string) (
+	transcode, why string, err error) {
 	tx, err := s.st.Pool().Begin(ctx)
 	if err != nil {
 		return "", "", err
@@ -291,7 +297,7 @@ func (s *Service) reset(ctx context.Context, itemID, set string) (transcode, why
 	for step := range added {
 		delete(cur, step)
 	}
-	if why := s.busy(cur); why != "" {
+	if why := left(cur); why != "" {
 		return "", why, nil
 	}
 

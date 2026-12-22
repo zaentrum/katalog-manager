@@ -89,6 +89,7 @@ type ReencodeResult struct {
 	Busy      int32 // those left alone: their transcode or package running or waiting within its timeout
 	NotSent   int32 // those reset whose event could not be sent: their transcode put back, failed
 	Message   string
+	Waiting   bool // Busy by a run that has not begun (a replace's answer words it so); not part of the schema
 }
 
 // RetryStepResult says what a retryStep call did.
