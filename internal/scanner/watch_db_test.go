@@ -487,6 +487,12 @@ func TestLC8TheLastLibraryIsDeleted(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			// Once the night's scan began the clock is right again: that scan ends
+			// before the hour by a clock that is not.
+			for end := time.Now().Add(10 * time.Second); scansOf(t, f.st) == "" && time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+				d.look(ctx)
+			}
+			d.s.clock = func(now time.Time) time.Time { return now }
 			until(t, "scanned", func() bool {
 				return storetest.Count(t, f.st, `SELECT count(*) FROM com_nalet_katalog_libraries WHERE deletedat IS NULL AND kind = 'movies'`) == 1
 			}, d)
@@ -506,19 +512,20 @@ func TestLC8TheLastLibraryIsDeleted(t *testing.T) {
 // after the last short scan, and is watched, and scanned once, when they can be.
 func TestLC8ALibraryThatCantBeWatchedSaysWhyAndIsScannedAtIntervals(t *testing.T) {
 	const silent = "The storage of media:/films doesn't report changes. The library is scanned at intervals instead."
-	for _, c := range []struct {
-		why  error
+	for what, c := range map[string]struct {
+		why  func(dir string) error
 		note string
-	}{{&folderwatch.SilentError{Dir: "films/below"}, silent}, {folderwatch.ErrTooMany, watchTooMany}} {
-		t.Run(c.note, func(t *testing.T) {
+	}{
+		"the folder is silent": {func(dir string) error { return &folderwatch.SilentError{Dir: dir} }, silent},
+		"one below it is":      {func(dir string) error { return &folderwatch.SilentError{Dir: dir + "/below"} }, silent},
+		"too many":             {func(string) error { return folderwatch.ErrTooMany }, watchTooMany},
+	} {
+		t.Run(what, func(t *testing.T) {
 			f, dir := watchedFilms(t, sintel)
-			if below := (*folderwatch.SilentError)(nil); errors.As(c.why, &below) {
-				below.Dir = filepath.Join(dir, "below")
-			}
 			var can atomic.Bool
 			f.s.openWatch = func(ctx context.Context, dirs, skip []string, takes func(string) bool) (*folderwatch.Watch, error) {
 				if !can.Load() {
-					return nil, errors.Join(errors.New("the system says"), c.why)
+					return nil, errors.Join(errors.New("the system says"), c.why(dir))
 				}
 				return folderwatch.Open(ctx, dirs, skip, takes)
 			}

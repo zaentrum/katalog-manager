@@ -315,7 +315,7 @@ func (s *Scanner) foldersToWatch(ctx context.Context, of string) (dirs, skip []s
 			dir = dirs[0]
 		}
 		for _, f := range folders { // the longest path first
-			if f.library == of && library.Within(f.dir, dir) {
+			if f.library == of && (dir == f.dir || library.Within(f.dir, dir)) {
 				return f.name
 			}
 		}
