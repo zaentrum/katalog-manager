@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
 	"os"
@@ -114,7 +113,7 @@ func (l *leftBehind) folder(m *mount) {
 	if m.was == nil || err != nil || !os.SameFile(m.was, now) {
 		return
 	}
-	some, err := holdsSome(m.path)
+	some, err := library.HoldsSome(m.path)
 	if err != nil {
 		return
 	}
@@ -164,32 +163,9 @@ type mount struct {
 // there reports whether the folder is there, with something in it or as a
 // removal left it, and still the one the removal found first. One that this
 // removal has emptied since is.
-func (m *mount) there() bool {
-	now, err := os.Stat(m.path)
-	if err != nil {
-		return false
-	}
-	if m.was == nil {
-		some, err := holdsSome(m.path)
-		if err != nil || !some && (m.emptied == nil || !os.SameFile(m.emptied, now)) {
-			return false
-		}
-		m.was = now
-	}
-	return os.SameFile(m.was, now)
-}
-
-// holdsSome reports whether something lies in the folder at path.
-func holdsSome(path string) (bool, error) {
-	dir, err := os.Open(path)
-	if err != nil {
-		return false, err
-	}
-	defer dir.Close()
-	if _, err = dir.Readdirnames(1); errors.Is(err, io.EOF) {
-		return false, nil
-	}
-	return err == nil, err
+func (m *mount) there() (there bool) {
+	m.was, there = library.StillThere(m.path, m.was, m.emptied)
+	return there
 }
 
 // mountsOf are the folders the catalog's files lie in, with added those of the

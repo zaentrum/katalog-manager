@@ -37,6 +37,8 @@ type ItemFilter struct {
 	// series, season or album), those that have an original on disk (true)
 	// or none (false), as SizesOf says it of each
 	HasOriginal *bool
+	// Missing: the titles whose file is gone (true), or the others (false).
+	Missing *bool
 	// IDs, when not nil: the items of these ids alone, MaxMovedTitles at most
 	// whatever Limit says
 	IDs    []string
@@ -104,6 +106,16 @@ func (s *Store) ListItems(ctx context.Context, f ItemFilter) ([]*model.ItemRow, 
 	}
 	if f.IDs != nil {
 		add("id = ANY($%d)", f.IDs)
+	}
+	if f.Missing != nil {
+		switch ok, err := s.LibraryScansReady(ctx); {
+		case err != nil:
+			return nil, err
+		case ok:
+			where = append(where, missingFilter(*f.Missing))
+		case *f.Missing: // no scan marked one
+			return nil, nil
+		}
 	}
 
 	q := `SELECT ` + itemViewCols + ` FROM katalogservice_items`

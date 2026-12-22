@@ -15,6 +15,7 @@ import (
 // without the spaces around it, a key held twice once (its lowest id).
 func TestTheWorkersReadTheSettingsThatAreNoSecret(t *testing.T) {
 	st := storetest.Open(t)
+	storetest.Exec(t, st, `DELETE FROM com_nalet_katalog_settings`) // storetest's own
 	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_settings (id, key, valuetext, valuetype) VALUES
 		('s1', 'tmdb.api_key', 'tmdb-secret-token', 'string'),
 		('s2', 'omdb.api_key', '', 'string'),

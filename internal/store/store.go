@@ -20,6 +20,8 @@ type Store struct {
 	// disk reads (SizesOf, ItemFilter.HasOriginal); neither is undone under a
 	// running service.
 	sources, covers atomic.Bool
+	// scans is set once migration 066 was seen in place (LibraryScansReady).
+	scans atomic.Bool
 }
 
 // New opens a pool against the given DSN. The DSN may be a postgres:// URL or a

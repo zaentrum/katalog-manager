@@ -358,6 +358,77 @@ type ScanJob struct {
 	// Report is what the scan passed over and left alone (migration 045):
 	// none while it runs, and on a catalog without the migration.
 	Report []ScanNote
+	// Of a scan of a library (migration 066), nil for one from before it: its
+	// library, nil for the scan that makes the first ones, its scope (full or
+	// changes), what started it (ScanBy) and how many files it added, found
+	// changed, found gone and passed over, Unlisted of them not in its list.
+	LibraryID, Scope, Trigger, StartedBy       *string
+	Added, Changed, Gone, PassedOver, Unlisted *int32
+}
+
+// ScanBy is what started a scan: its trigger, and who or what that was, in the
+// specification's words.
+type ScanBy struct{ Trigger, StartedBy string }
+
+// What started a scan, but for an admin, who is named (ScanByAdmin).
+var (
+	ScanByService = ScanBy{"service", "the platform"}
+	ScanByFolder  = ScanBy{"folder", "a new folder"}
+)
+
+// ScanByAdmin is a scan the admin of that name started.
+func ScanByAdmin(name string) ScanBy { return ScanBy{"admin", name} }
+
+// What happened to a file of a scan.
+const (
+	ScanAdded   = "added"
+	ScanChanged = "changed"
+	ScanGone    = "gone"
+	ScanPassed  = "passed"
+)
+
+// The kinds of a file of a scan besides those of ScanNote: of one that changed
+// ScanBack and ScanMoved, of one passed over the others.
+const (
+	ScanBack              = "back"
+	ScanMoved             = "moved"
+	ScanStillChanging     = "still-changing"
+	ScanUnreadable        = "unreadable"
+	ScanCopy              = "copy"
+	ScanAlreadyHeld       = "already-held"
+	ScanSuperseded        = "superseded"
+	ScanExtraUnplaced     = "extra-unplaced"
+	ScanFolderUnavailable = "folder-unavailable"
+)
+
+// scanSentences are the reasons that are the same for every file of a kind.
+var scanSentences = map[string]string{
+	ScanChanged:             "The file changed since it was taken in.",
+	ScanBack:                "The file is back.",
+	ScanGone:                "The file is no longer in its folder. The title stays in the catalog.",
+	ScanStillChanging:       "The file is still being written. The next scan takes it in.",
+	ScanNoteUnsupported:     "This is a disc image. Convert it to a single video file.",
+	ScanNoteNoEpisodeNumber: "The file's name numbers no episode. Name it like “Pioneer One S01E02”.",
+	ScanUnreadable:          "The file can't be read. Check who may read it.",
+	ScanCopy:                "This is a copy of a file the library already has.",
+	ScanAlreadyHeld: "The library already holds this title and no longer keeps this file. " +
+		"To give the title a better file, replace its file.",
+	ScanSuperseded:        "Another file took this one's place as its title's file.",
+	ScanExtraUnplaced:     "This looks like an extra, but its folder holds more than one title.",
+	ScanFolderUnavailable: "The folder can't be reached. Nothing in it was marked as gone.",
+}
+
+// ScanSentence is the reason of a file of the kind whose scan wrote none: that
+// of every file of its kind, of one taken in with its title; nil without one.
+func ScanSentence(kind string, title *string) *string {
+	s, ok := scanSentences[kind]
+	if kind == ScanAdded && title != nil {
+		s, ok = "Taken in as “"+*title+"”.", true
+	}
+	if !ok {
+		return nil
+	}
+	return &s
 }
 
 // What a scan's report says of a file or an episode (ScanNote.Kind).

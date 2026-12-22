@@ -147,6 +147,16 @@ func (s *Store) EnsureLibraries(ctx context.Context) error {
 	return s.applyLocked(ctx, libraryMovesReady, migrations.LibraryMoves)
 }
 
+// HasFirstLibrary reports whether a library of the kind has the default folder.
+// It needs migration 061.
+func (s *Store) HasFirstLibrary(ctx context.Context, kind string) (bool, error) {
+	var ok bool
+	err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM com_nalet_katalog_libraries l
+		JOIN com_nalet_katalog_libraryfolders f ON f.library_id = l.id AND f.isdefault
+		WHERE l.kind = $1 AND l.deletedat IS NULL)`, kind).Scan(&ok)
+	return ok, err
+}
+
 // FirstLibrary is the id of the first library of the kind, the one that has
 // the default folder, which the catalog makes when there is none. It needs
 // migration 061.

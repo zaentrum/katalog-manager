@@ -53,6 +53,7 @@ func storedValue(t *testing.T, st *store.Store, key string) []string {
 
 func someSettings(t *testing.T, st *store.Store) {
 	t.Helper()
+	storetest.Exec(t, st, `DELETE FROM com_nalet_katalog_settings`) // storetest's own
 	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_settings (id, createdat, modifiedat, key, valuetext, valuetype, description) VALUES
 		('s1', '2026-09-01 10:00:00', '2026-10-01 08:00:00', 'tmdb.api_key', 'tmdb-v4-read-token', 'string', 'TMDB'),
 		('s2', '2026-09-01 10:00:00', NULL, 'omdb.api_key', '  ', 'string', NULL),

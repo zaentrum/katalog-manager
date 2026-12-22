@@ -359,9 +359,7 @@ func locate(root, path, stop string) (at spot, out bool, err error) {
 }
 
 // notThere reports whether err says that there is nothing at a path.
-func notThere(err error) bool {
-	return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
-}
+func notThere(err error) bool { return library.NotThere(err) }
 
 // locate is locate of a path the removal of f deletes, what it is said to be
 // in a note: a path that leads out of root is noted, and not to be deleted.

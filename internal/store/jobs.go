@@ -148,18 +148,14 @@ type ScanJobResult struct {
 // FinishScanJob stamps a scan job with its final status + counters, and its
 // report (null when it says nothing). It is the scan's own word on how it
 // ended, so it stands over a failure the service wrote for a scan it took for
-// lost. On a catalog without migration 045 the job keeps no report.
+// lost; EndScan is that of a scan of a library, which stops when it is taken
+// for lost. On a catalog without migration 045 the job keeps no report.
 func (s *Store) FinishScanJob(ctx context.Context, id string, r ScanJobResult) error {
-	var report *string
-	if len(r.Report) > 0 {
-		b, err := json.Marshal(r.Report)
-		if err != nil {
-			return err
-		}
-		s := string(b)
-		report = &s
+	report, err := reportOf(r)
+	if err != nil {
+		return err
 	}
-	_, err := s.pool.Exec(ctx, `UPDATE com_nalet_katalog_scanjobs SET
+	_, err = s.pool.Exec(ctx, `UPDATE com_nalet_katalog_scanjobs SET
 		status = $2, finishedat = now(), errormessage = $3,
 		filesseen = $4, itemsinserted = $5, itemsupdated = $6, report = $7::jsonb WHERE id = $1`,
 		id, r.Status, r.ErrorMessage, r.FilesSeen, r.ItemsInserted, r.ItemsUpdated, report)
@@ -172,21 +168,51 @@ func (s *Store) FinishScanJob(ctx context.Context, id string, r ScanJobResult) e
 	return err
 }
 
-// scanJobRead are a scan job's columns with its report, read by name from the
-// row j, so that a catalog without migration 045 reads none.
-const scanJobRead = scanJobCols + `, to_jsonb(j)->'report'`
+// scanJobRead are a scan job's columns, those of migrations 045 (its report)
+// and 066 read by name from the row j, so that a catalog without one of them
+// reads none.
+const scanJobRead = `j.id, j.source, j.status, j.startedat, j.finishedat, j.errormessage, j.filesseen, j.itemsinserted,
+	j.itemsupdated, to_jsonb(j)`
 
-// scanReportedJob reads a row of scanJobRead.
-func scanReportedJob(row pgx.Row, x *model.ScanJob) error {
-	var report []byte
-	if err := row.Scan(&x.ID, &x.Source, &x.Status, &x.StartedAt, &x.FinishedAt, &x.ErrorMessage,
-		&x.FilesSeen, &x.ItemsInserted, &x.ItemsUpdated, &report); err != nil {
+// scanReportedJob reads a row of scanJobRead, and what stands after it into
+// more.
+func scanReportedJob(row pgx.Row, x *model.ScanJob, more ...any) error {
+	var all []byte
+	if err := row.Scan(append([]any{&x.ID, &x.Source, &x.Status, &x.StartedAt, &x.FinishedAt, &x.ErrorMessage,
+		&x.FilesSeen, &x.ItemsInserted, &x.ItemsUpdated, &all}, more...)...); err != nil {
 		return err
 	}
-	if len(report) == 0 || string(report) == "null" {
-		return nil
+	var late struct {
+		Report     []model.ScanNote `json:"report"`
+		LibraryID  *string          `json:"library_id"`
+		Scope      *string          `json:"scope"`
+		Trigger    *string          `json:"trigger"`
+		StartedBy  *string          `json:"startedby"`
+		Added      *int32           `json:"added"`
+		Changed    *int32           `json:"changed"`
+		Gone       *int32           `json:"gone"`
+		PassedOver *int32           `json:"passedover"`
+		Unlisted   *int32           `json:"unlisted"`
 	}
-	return json.Unmarshal(report, &x.Report)
+	if err := json.Unmarshal(all, &late); err != nil {
+		return err
+	}
+	x.Report, x.LibraryID, x.Scope, x.Trigger, x.StartedBy = late.Report, late.LibraryID, late.Scope, late.Trigger, late.StartedBy
+	x.Added, x.Changed, x.Gone, x.PassedOver, x.Unlisted = late.Added, late.Changed, late.Gone, late.PassedOver, late.Unlisted
+	return nil
+}
+
+// reportOf is the report of r as the job keeps it, null when it says nothing.
+func reportOf(r ScanJobResult) (*string, error) {
+	if len(r.Report) == 0 {
+		return nil, nil
+	}
+	b, err := json.Marshal(r.Report)
+	if err != nil {
+		return nil, err
+	}
+	s := string(b)
+	return &s, nil
 }
 
 func (s *Store) GetScanJob(ctx context.Context, id string) (*model.ScanJob, error) {

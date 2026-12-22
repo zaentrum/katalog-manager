@@ -84,6 +84,9 @@ func OpenInTimeZone(t testing.TB, tz string) *store.Store {
 	if err := st.EnsureSourceFolders(context.Background()); err != nil {
 		t.Fatalf("apply the source folders migration: %v", err)
 	}
+	if err := st.EnsureLibraryScans(context.Background()); err != nil {
+		t.Fatalf("apply the library scans migration: %v", err)
+	}
 	return st
 }
 
@@ -238,6 +241,11 @@ func open(t testing.TB, tz string) *store.Store {
 
 	if _, err := st.Pool().Exec(ctx, baseSchema); err != nil {
 		t.Fatalf("create the base tables: %v", err)
+	}
+	// A test scans the files it wrote a moment ago, which a scan passes over as
+	// still changing by default. One of that rule sets it itself.
+	if _, err := st.Pool().Exec(ctx, `INSERT INTO com_nalet_katalog_settings (id, key, valuetext) VALUES ('settle', 'scan.settle', '0')`); err != nil {
+		t.Fatalf("set scan.settle: %v", err)
 	}
 	return st
 }

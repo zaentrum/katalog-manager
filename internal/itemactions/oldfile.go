@@ -173,37 +173,7 @@ func (n name) reachedBy(path string) (reached bool, gone string, err error) {
 // followed. It is an error when what lay there may be out of reach and not gone:
 // a folder's link above it leads nowhere, or the last folder there is on the way
 // is empty, as a disk that is not mounted leaves the one it is mounted on.
-func endOf(path string) (string, error) {
-	if strings.Contains(path, "/../") {
-		return "", fmt.Errorf("where %s leads cannot be told", path)
-	}
-	below := ""
-	for at := filepath.Clean(path); ; at = filepath.Dir(at) {
-		_, err := os.Lstat(at)
-		if notThere(err) && at != filepath.Dir(at) {
-			below = filepath.Join(filepath.Base(at), below)
-			continue
-		}
-		if err != nil {
-			return "", err
-		}
-		real, err := filepath.EvalSymlinks(at)
-		if notThere(err) {
-			return "", fmt.Errorf("the link %s leads nowhere", at)
-		}
-		if err != nil {
-			return "", err
-		}
-		if fi, err := os.Stat(real); err != nil || !fi.IsDir() {
-			return filepath.Join(real, below), err
-		}
-		some, err := holdsSome(real)
-		if err == nil && !some {
-			err = fmt.Errorf("the folder %s is empty, its disk not mounted, it seems", at)
-		}
-		return filepath.Join(real, below), err
-	}
-}
+func endOf(path string) (string, error) { return library.EndOf(path) }
 
 // catalogFile is a file the catalog has: an asset's of the item, its extra's
 // (extra, its id) or an original's (original).
