@@ -1430,6 +1430,1142 @@
       }
     },
     {
+      "name": "find",
+      "summary": "the titles whose name holds the words, the newest first",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "query Find($words: String!, $limit: Int, $offset: Int) { items(search: $words, limit: $limit, offset: $offset) { id type year title inLibrary { name } } }",
+        "variables": {
+          "words": "{words}",
+          "limit": "{limit}",
+          "offset": "{offset}"
+        }
+      },
+      "params": [
+        {
+          "name": "words",
+          "in": "body",
+          "type": "string",
+          "summary": "words in the title's name, in quotes when they are more than one",
+          "required": true,
+          "positional": true
+        },
+        {
+          "name": "limit",
+          "in": "body",
+          "type": "int"
+        },
+        {
+          "name": "offset",
+          "in": "body",
+          "type": "int"
+        }
+      ],
+      "page": {
+        "size": "limit",
+        "default": 50,
+        "max": 199,
+        "offset": "offset"
+      },
+      "output": {
+        "sections": [
+          {
+            "when": {
+              "path": "items",
+              "set": false
+            },
+            "lines": [
+              {
+                "text": "no title matches “{input.words}”"
+              }
+            ]
+          },
+          {
+            "when": {
+              "path": "items",
+              "set": true
+            },
+            "items": "items",
+            "columns": [
+              {
+                "heading": "id",
+                "path": "id"
+              },
+              {
+                "heading": "type",
+                "path": "type"
+              },
+              {
+                "heading": "year",
+                "path": "year"
+              },
+              {
+                "heading": "title",
+                "path": "title"
+              },
+              {
+                "heading": "library",
+                "path": "inLibrary.name"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "libraries",
+      "summary": "the libraries, by name",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "query Libraries { libraryCount defaultFolder libraries { id name kind titles scanMode folderNames } }"
+      },
+      "output": {
+        "sections": [
+          {
+            "lines": [
+              {
+                "text": "no library yet; files put into the default folder, {defaultFolder}, make the first ones",
+                "when": {
+                  "path": "libraryCount",
+                  "is": [
+                    0
+                  ]
+                }
+              },
+              {
+                "text": "1 library",
+                "when": {
+                  "path": "libraryCount",
+                  "is": [
+                    1
+                  ]
+                }
+              },
+              {
+                "text": "{libraryCount} libraries",
+                "when": {
+                  "path": "libraryCount",
+                  "not": [
+                    0,
+                    1
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "when": {
+              "path": "libraries",
+              "set": true
+            },
+            "items": "libraries",
+            "columns": [
+              {
+                "heading": "name",
+                "path": "name"
+              },
+              {
+                "heading": "id",
+                "path": "id"
+              },
+              {
+                "heading": "kind",
+                "path": "kind",
+                "values": {
+                  "MOVIES": "movies",
+                  "SHOWS": "shows"
+                }
+              },
+              {
+                "heading": "titles",
+                "path": "titles",
+                "format": "count"
+              },
+              {
+                "heading": "scans",
+                "path": "scanMode",
+                "values": {
+                  "WATCH": "when files change",
+                  "SCHEDULE": "on a schedule",
+                  "MANUAL": "only by hand"
+                }
+              },
+              {
+                "heading": "folders",
+                "path": "folderNames",
+                "values": {
+                  "[]": "—"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "libraries add",
+      "summary": "adds a library; its folders are added with libraries add-folder",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "mutation AddLibrary($name: String!, $kind: LibraryKind!, $id: ID, $scans: ScanMode, $every: Int) { createLibrary(name: $name, kind: $kind, id: $id, scanMode: $scans, scanInterval: $every) { id name kind scanMode scanInterval } }",
+        "variables": {
+          "name": "{name}",
+          "kind": "{kind}",
+          "id": "{id}",
+          "scans": "{scans}",
+          "every": "{every}"
+        },
+        "result": "createLibrary"
+      },
+      "params": [
+        {
+          "name": "name",
+          "in": "body",
+          "type": "string",
+          "summary": "the library's name, 60 characters at most",
+          "required": true,
+          "positional": true
+        },
+        {
+          "name": "kind",
+          "in": "body",
+          "type": "string",
+          "summary": "what it holds; it never changes",
+          "required": true,
+          "values": {
+            "movies": "MOVIES",
+            "shows": "SHOWS"
+          }
+        },
+        {
+          "name": "id",
+          "in": "body",
+          "type": "string",
+          "summary": "its id, which never changes; made of the name without"
+        },
+        {
+          "name": "scans",
+          "in": "body",
+          "type": "string",
+          "summary": "when it is scanned: when files change, on a schedule or only by hand; watch without",
+          "values": {
+            "watch": "WATCH",
+            "schedule": "SCHEDULE",
+            "manual": "MANUAL"
+          }
+        },
+        {
+          "name": "every",
+          "in": "body",
+          "type": "int",
+          "summary": "the schedule's interval in minutes, from 1 to 10080; 60 without"
+        }
+      ],
+      "confirm": {},
+      "output": {
+        "sections": [
+          {
+            "lines": [
+              {
+                "text": "Library added"
+              }
+            ]
+          },
+          {
+            "fields": [
+              {
+                "label": "name",
+                "path": "name"
+              },
+              {
+                "label": "id",
+                "path": "id"
+              },
+              {
+                "label": "kind",
+                "path": "kind",
+                "values": {
+                  "MOVIES": "movies",
+                  "SHOWS": "shows"
+                }
+              },
+              {
+                "label": "scans",
+                "path": "scanMode",
+                "values": {
+                  "WATCH": "when files change",
+                  "SCHEDULE": "on a schedule",
+                  "MANUAL": "only by hand"
+                }
+              },
+              {
+                "label": "every, in minutes",
+                "path": "scanInterval",
+                "when": {
+                  "path": "scanMode",
+                  "is": [
+                    "SCHEDULE"
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "libraries set",
+      "summary": "changes what it is given of a library",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "mutation SetLibrary($id: ID!, $name: String, $scans: ScanMode, $every: Int, $fingerprint: String) { updateLibrary(id: $id, name: $name, scanMode: $scans, scanInterval: $every, fingerprint: $fingerprint) { name scanMode scanInterval unchanged: unchangedSince(fingerprint: $fingerprint) } }",
+        "variables": {
+          "id": "{id}",
+          "name": "{name}",
+          "scans": "{scans}",
+          "every": "{every}",
+          "fingerprint": "{plan.library.fingerprint}"
+        },
+        "result": "updateLibrary"
+      },
+      "params": [
+        {
+          "name": "id",
+          "in": "body",
+          "type": "string",
+          "summary": "the library's id",
+          "required": true,
+          "positional": true
+        },
+        {
+          "name": "name",
+          "in": "body",
+          "type": "string",
+          "summary": "its new name, 60 characters at most"
+        },
+        {
+          "name": "scans",
+          "in": "body",
+          "type": "string",
+          "summary": "when it is scanned: when files change, on a schedule or only by hand",
+          "values": {
+            "watch": "WATCH",
+            "schedule": "SCHEDULE",
+            "manual": "MANUAL"
+          }
+        },
+        {
+          "name": "every",
+          "in": "body",
+          "type": "int",
+          "summary": "the schedule's interval in minutes, from 1 to 10080"
+        }
+      ],
+      "confirm": {
+        "plan": {
+          "body": {
+            "query": "query Library($id: ID!) { library(id: $id) { name scanMode scanInterval fingerprint } }",
+            "variables": {
+              "id": "{id}"
+            }
+          },
+          "output": {
+            "sections": [
+              {
+                "when": {
+                  "path": "library",
+                  "set": false
+                },
+                "lines": [
+                  {
+                    "text": "unknown library: {input.id}"
+                  }
+                ]
+              },
+              {
+                "when": {
+                  "path": "library",
+                  "set": true
+                },
+                "title": "now",
+                "fields": [
+                  {
+                    "label": "name",
+                    "path": "library.name"
+                  },
+                  {
+                    "label": "scans",
+                    "path": "library.scanMode",
+                    "values": {
+                      "WATCH": "when files change",
+                      "SCHEDULE": "on a schedule",
+                      "MANUAL": "only by hand"
+                    }
+                  },
+                  {
+                    "label": "every, in minutes",
+                    "path": "library.scanInterval"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "stop": {
+          "path": "library",
+          "set": false
+        }
+      },
+      "output": {
+        "sections": [
+          {
+            "lines": [
+              {
+                "text": "Library saved",
+                "when": {
+                  "path": "unchanged",
+                  "is": [
+                    false
+                  ]
+                }
+              },
+              {
+                "text": "nothing to change",
+                "when": {
+                  "path": "unchanged",
+                  "is": [
+                    true
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "fields": [
+              {
+                "label": "name",
+                "path": "name"
+              },
+              {
+                "label": "scans",
+                "path": "scanMode",
+                "values": {
+                  "WATCH": "when files change",
+                  "SCHEDULE": "on a schedule",
+                  "MANUAL": "only by hand"
+                }
+              },
+              {
+                "label": "every, in minutes",
+                "path": "scanInterval"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "libraries remove",
+      "summary": "deletes a library; no title and no file is deleted",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "mutation RemoveLibrary($id: ID!, $to: ID, $fingerprint: String, $toFingerprint: String, $titles: Int) { deleteLibrary(id: $id, moveTitlesTo: $to, fingerprint: $fingerprint, toFingerprint: $toFingerprint, expectedTitles: $titles) }",
+        "variables": {
+          "id": "{id}",
+          "to": "{moveTitlesTo}",
+          "fingerprint": "{plan.library.fingerprint}",
+          "toFingerprint": "{plan.to.fingerprint}",
+          "titles": "{plan.library.titles}"
+        }
+      },
+      "params": [
+        {
+          "name": "id",
+          "in": "body",
+          "type": "string",
+          "summary": "the library's id",
+          "required": true,
+          "positional": true
+        },
+        {
+          "name": "moveTitlesTo",
+          "in": "body",
+          "type": "string",
+          "summary": "the id of the library of its kind that its titles move to; needed while it holds any"
+        }
+      ],
+      "confirm": {
+        "plan": {
+          "body": {
+            "query": "query Removal($id: ID!, $to: ID = \"\") { library(id: $id) { name kind titles isFirst folderNames fingerprint } to: library(id: $to) { name kind fingerprint } }",
+            "variables": {
+              "id": "{id}",
+              "to": "{moveTitlesTo}"
+            }
+          },
+          "output": {
+            "sections": [
+              {
+                "when": {
+                  "path": "library",
+                  "set": false
+                },
+                "lines": [
+                  {
+                    "text": "unknown library: {input.id}"
+                  }
+                ]
+              },
+              {
+                "when": {
+                  "path": "library",
+                  "set": true
+                },
+                "fields": [
+                  {
+                    "label": "library",
+                    "path": "library.name"
+                  },
+                  {
+                    "label": "kind",
+                    "path": "library.kind",
+                    "values": {
+                      "MOVIES": "movies",
+                      "SHOWS": "shows"
+                    }
+                  },
+                  {
+                    "label": "titles",
+                    "path": "library.titles",
+                    "format": "count"
+                  },
+                  {
+                    "label": "folders",
+                    "path": "library.folderNames",
+                    "values": {
+                      "[]": "—"
+                    }
+                  },
+                  {
+                    "label": "titles move to",
+                    "path": "to.name",
+                    "when": {
+                      "path": "to",
+                      "set": true
+                    }
+                  },
+                  {
+                    "label": "its kind",
+                    "path": "to.kind",
+                    "values": {
+                      "MOVIES": "movies",
+                      "SHOWS": "shows"
+                    },
+                    "when": {
+                      "path": "to",
+                      "set": true
+                    }
+                  }
+                ]
+              },
+              {
+                "when": {
+                  "path": "to",
+                  "set": true
+                },
+                "lines": [
+                  {
+                    "text": "The library goes. Its folders are free again, and no file is deleted.",
+                    "when": {
+                      "path": "library",
+                      "set": true
+                    }
+                  },
+                  {
+                    "text": "The default folder goes to “{to.name}”, with its titles.",
+                    "when": {
+                      "path": "library.isFirst",
+                      "is": [
+                        true
+                      ]
+                    }
+                  }
+                ]
+              },
+              {
+                "when": {
+                  "path": "to",
+                  "set": false
+                },
+                "lines": [
+                  {
+                    "text": "The library goes. Its folders are free again, and no file is deleted.",
+                    "when": {
+                      "path": "library.titles",
+                      "is": [
+                        0
+                      ]
+                    }
+                  },
+                  {
+                    "text": "refused: its titles move to no library there is. Name one of its kind with --move-titles-to.",
+                    "when": {
+                      "path": "library.titles",
+                      "set": true
+                    }
+                  },
+                  {
+                    "text": "It has the default folder: the catalog makes another first library when it meets a file of this kind there.",
+                    "when": {
+                      "path": "library.isFirst",
+                      "is": [
+                        true
+                      ]
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "type": {
+          "input": "id"
+        },
+        "stop": {
+          "path": "library",
+          "set": false
+        }
+      },
+      "output": {
+        "lines": [
+          {
+            "text": "Library deleted"
+          }
+        ]
+      }
+    },
+    {
+      "name": "libraries add-folder",
+      "summary": "adds the folder to the library; the catalog scans it, and the titles it finds join the library",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "mutation AddFolder($library: ID!, $volume: String!, $path: String!, $moveTitles: Boolean, $fingerprint: String) { addLibraryFolder(library: $library, volume: $volume, path: $path, moveTitles: $moveTitles, fingerprint: $fingerprint) { name } }",
+        "variables": {
+          "library": "{library}",
+          "volume": "{volume}",
+          "path": "{path}",
+          "moveTitles": "{moveTitles}",
+          "fingerprint": "{plan.library.fingerprint}"
+        },
+        "result": "addLibraryFolder"
+      },
+      "params": [
+        {
+          "name": "library",
+          "in": "body",
+          "type": "string",
+          "summary": "the library's id",
+          "required": true,
+          "positional": true
+        },
+        {
+          "name": "volume",
+          "in": "body",
+          "type": "string",
+          "summary": "the volume the folder is on; folders lists them",
+          "required": true,
+          "positional": true
+        },
+        {
+          "name": "path",
+          "in": "body",
+          "type": "string",
+          "summary": "the folder's path on the volume, such as /films",
+          "required": true,
+          "positional": true
+        },
+        {
+          "name": "moveTitles",
+          "in": "body",
+          "type": "bool",
+          "summary": "move the titles already taken in from the folder to the library"
+        }
+      ],
+      "confirm": {
+        "plan": {
+          "body": {
+            "query": "query Library($library: ID!) { library(id: $library) { name kind fingerprint } }",
+            "variables": {
+              "library": "{library}"
+            }
+          },
+          "output": {
+            "sections": [
+              {
+                "when": {
+                  "path": "library",
+                  "set": false
+                },
+                "lines": [
+                  {
+                    "text": "unknown library: {input.library}"
+                  }
+                ]
+              },
+              {
+                "when": {
+                  "path": "library",
+                  "set": true
+                },
+                "fields": [
+                  {
+                    "label": "library",
+                    "path": "library.name"
+                  },
+                  {
+                    "label": "kind",
+                    "path": "library.kind",
+                    "values": {
+                      "MOVIES": "movies",
+                      "SHOWS": "shows"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "stop": {
+          "path": "library",
+          "set": false
+        }
+      },
+      "output": {
+        "refusal": "full",
+        "lines": [
+          {
+            "text": "added {input.volume}:{input.path} to {name}; a scan has started"
+          }
+        ]
+      }
+    },
+    {
+      "name": "libraries remove-folder",
+      "summary": "takes a folder out of a library; its titles stay, and no file is deleted",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "mutation RemoveFolder($library: ID!, $folder: ID!, $fingerprint: String) { removeLibraryFolder(library: $library, folder: $folder, fingerprint: $fingerprint) { name } }",
+        "variables": {
+          "library": "{id}",
+          "folder": "{plan.library.folder.id}",
+          "fingerprint": "{plan.library.fingerprint}"
+        },
+        "result": "removeLibraryFolder"
+      },
+      "params": [
+        {
+          "name": "id",
+          "in": "body",
+          "type": "string",
+          "summary": "the library's id",
+          "required": true,
+          "positional": true
+        },
+        {
+          "name": "folder",
+          "in": "body",
+          "type": "string",
+          "summary": "the folder as libraries lists it, such as archive:/films",
+          "required": true,
+          "positional": true
+        }
+      ],
+      "confirm": {
+        "plan": {
+          "body": {
+            "query": "query Folder($id: ID!, $folder: String!) { library(id: $id) { name fingerprint folder(folder: $folder) { id name titles isDefault insideDefault } } }",
+            "variables": {
+              "id": "{id}",
+              "folder": "{folder}"
+            }
+          },
+          "output": {
+            "sections": [
+              {
+                "when": {
+                  "path": "library",
+                  "set": false
+                },
+                "lines": [
+                  {
+                    "text": "unknown library: {input.id}"
+                  }
+                ]
+              },
+              {
+                "when": {
+                  "path": "library",
+                  "set": true
+                },
+                "lines": [
+                  {
+                    "text": "unknown folder of the library {input.id}: {input.folder}",
+                    "when": {
+                      "path": "library.folder",
+                      "set": false
+                    }
+                  }
+                ],
+                "fields": [
+                  {
+                    "label": "library",
+                    "path": "library.name"
+                  },
+                  {
+                    "label": "folder",
+                    "path": "library.folder.name",
+                    "when": {
+                      "path": "library.folder",
+                      "set": true
+                    }
+                  },
+                  {
+                    "label": "titles",
+                    "path": "library.folder.titles",
+                    "format": "count",
+                    "when": {
+                      "path": "library.folder",
+                      "set": true
+                    }
+                  }
+                ]
+              },
+              {
+                "when": {
+                  "path": "library.folder.isDefault",
+                  "is": [
+                    true
+                  ]
+                },
+                "lines": [
+                  {
+                    "text": "refused: A first library keeps the default folder. Delete the library instead, once it is empty."
+                  }
+                ]
+              },
+              {
+                "when": {
+                  "path": "library.folder.isDefault",
+                  "is": [
+                    false
+                  ]
+                },
+                "lines": [
+                  {
+                    "text": "The folder lies inside the default folder: the next scan takes the new files in it into the first libraries.",
+                    "when": {
+                      "path": "library.folder.insideDefault",
+                      "is": [
+                        true
+                      ]
+                    }
+                  },
+                  {
+                    "text": "The catalog stops looking in this folder.",
+                    "when": {
+                      "path": "library.folder.insideDefault",
+                      "is": [
+                        false
+                      ]
+                    }
+                  },
+                  {
+                    "text": "The titles it took in from it stay in the library, and no file is deleted."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "stop": {
+          "path": "library.folder",
+          "set": false
+        }
+      },
+      "output": {
+        "lines": [
+          {
+            "text": "Folder removed"
+          }
+        ]
+      }
+    },
+    {
+      "name": "folders",
+      "summary": "the volumes, or one level of the folders on one, each with whether a library can be given it",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "query Folders($volume: String, $path: String, $library: ID) { folderChoices(volume: $volume, path: $path, forLibrary: $library) { folders { volume path canAdd reason } more } }",
+        "variables": {
+          "volume": "{volume}",
+          "path": "{path}",
+          "library": "{forLibrary}"
+        },
+        "result": "folderChoices"
+      },
+      "params": [
+        {
+          "name": "volume",
+          "in": "body",
+          "type": "string",
+          "summary": "the volume whose folders are listed; the volumes without",
+          "positional": true
+        },
+        {
+          "name": "path",
+          "in": "body",
+          "type": "string",
+          "summary": "the folder on the volume whose folders are listed; the volume's top without",
+          "positional": true
+        },
+        {
+          "name": "forLibrary",
+          "in": "body",
+          "type": "string",
+          "summary": "the id of the library that would be given it; a new one without"
+        }
+      ],
+      "output": {
+        "sections": [
+          {
+            "when": {
+              "path": "folders",
+              "set": false
+            },
+            "lines": [
+              {
+                "text": "folders: 0"
+              }
+            ]
+          },
+          {
+            "when": {
+              "path": "folders",
+              "set": true
+            },
+            "items": "folders",
+            "columns": [
+              {
+                "heading": "volume",
+                "path": "volume"
+              },
+              {
+                "heading": "path",
+                "path": "path"
+              },
+              {
+                "heading": "can be added",
+                "path": "canAdd",
+                "values": {
+                  "true": "yes",
+                  "false": "no"
+                }
+              },
+              {
+                "heading": "why not",
+                "path": "reason"
+              }
+            ]
+          },
+          {
+            "when": {
+              "path": "more",
+              "set": true
+            },
+            "lines": [
+              {
+                "text": "1 more folder is not listed.",
+                "when": {
+                  "path": "more",
+                  "is": [
+                    1
+                  ]
+                }
+              },
+              {
+                "text": "{more|count} more folders are not listed.",
+                "when": {
+                  "path": "more",
+                  "not": [
+                    1
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "move",
+      "summary": "moves movies and series into another library of their kind, a series with its episodes; no file moves",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "mutation Move($titles: [ID!]!, $library: ID!, $fingerprint: String) { moved: moveTitles(itemIds: $titles, library: $library, fingerprint: $fingerprint) }",
+        "variables": {
+          "titles": "{titles}",
+          "library": "{library}",
+          "fingerprint": "{plan.library.fingerprint}"
+        }
+      },
+      "params": [
+        {
+          "name": "library",
+          "in": "body",
+          "type": "string",
+          "summary": "the id of the library they move to",
+          "required": true
+        },
+        {
+          "name": "titles",
+          "in": "body",
+          "type": "list",
+          "summary": "the titles' ids, 500 at most",
+          "required": true,
+          "positional": true
+        }
+      ],
+      "confirm": {
+        "plan": {
+          "body": {
+            "query": "query Move($titles: [ID!]!, $library: ID!) { library(id: $library) { name kind fingerprint } items(ids: $titles) { id title type year inLibrary { name } } }",
+            "variables": {
+              "titles": "{titles}",
+              "library": "{library}"
+            }
+          },
+          "output": {
+            "sections": [
+              {
+                "when": {
+                  "path": "library",
+                  "set": false
+                },
+                "lines": [
+                  {
+                    "text": "unknown library: {input.library}"
+                  }
+                ]
+              },
+              {
+                "when": {
+                  "path": "library",
+                  "set": true
+                },
+                "fields": [
+                  {
+                    "label": "move to",
+                    "path": "library.name"
+                  },
+                  {
+                    "label": "kind",
+                    "path": "library.kind",
+                    "values": {
+                      "MOVIES": "movies",
+                      "SHOWS": "shows"
+                    }
+                  }
+                ]
+              },
+              {
+                "when": {
+                  "path": "items",
+                  "set": true
+                },
+                "items": "items",
+                "columns": [
+                  {
+                    "heading": "id",
+                    "path": "id"
+                  },
+                  {
+                    "heading": "title",
+                    "path": "title"
+                  },
+                  {
+                    "heading": "type",
+                    "path": "type"
+                  },
+                  {
+                    "heading": "year",
+                    "path": "year"
+                  },
+                  {
+                    "heading": "library",
+                    "path": "inLibrary.name"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "stop": {
+          "path": "library",
+          "set": false
+        }
+      },
+      "output": {
+        "lines": [
+          {
+            "text": "nothing to change",
+            "when": {
+              "path": "moved",
+              "is": [
+                0
+              ]
+            }
+          },
+          {
+            "text": "1 title moved to {input.library}",
+            "when": {
+              "path": "moved",
+              "is": [
+                1
+              ]
+            }
+          },
+          {
+            "text": "{moved|count} titles moved to {input.library}",
+            "when": {
+              "path": "moved",
+              "not": [
+                0,
+                1
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
       "name": "rules",
       "summary": "the titles that break a rule of the transcoder or the packager: the last check, the count by rule and the titles",
       "method": "POST",

@@ -152,6 +152,18 @@ the admin's sign-in, each one a GraphQL operation or a route of this service:
 | `zae catalog processing`, `failed` | `processingOverview` |
 | `zae catalog retry <id> <step>`, `retry all` | `retryStep`, `retryFailed` |
 | `zae catalog activity` (`--follow`) | `activity`, `GET /api/manage/stream` |
+| `zae catalog libraries`, `folders` | `libraries`, `libraryCount` and `defaultFolder`; `folderChoices` |
+| `zae catalog libraries add` | `createLibrary` |
+| `zae catalog libraries set <id>`, `remove <id>` | `updateLibrary`, `deleteLibrary`; their plan `library` |
+| `zae catalog libraries add-folder <library> …`, `remove-folder <library> <folder>` | `addLibraryFolder`, `removeLibraryFolder`; their plan `library` |
+| `zae catalog move <title>… --library <id>` | `moveTitles`; its plan `library` and `items` |
+| `zae catalog find <words>` | `items` |
+
+The commands that change a library or move titles send the `fingerprint` of the
+library their plan showed, so a library changed since is not touched
+(`LIBRARY_CHANGED`; see [Libraries](#libraries)). Where the plan finds no such
+library or folder it says so and `stop` ends the command; a `zae` that does not
+know `stop` makes the call, and the service refuses it.
 
 The words `zae` prints are the descriptor's. A test runs every operation
 against the schema as wired, so a change of the schema that a command relies
@@ -2877,6 +2889,13 @@ episodes to one of the kind `shows`; an item of another type to none.
   who made it. One the database gives up as a deadlock with another writer is
   tried three times, then refused (`CATALOG_BUSY`), nothing changed; so are
   `updateItem` and `deleteItem`.
+- **A change can be held to what was shown**: a library's `fingerprint` changes
+  with its name, its kind, its scans and its folders. `updateLibrary`,
+  `deleteLibrary`, `moveTitles`, `addLibraryFolder` and `removeLibraryFolder`
+  take it, and `deleteLibrary` also the `toFingerprint` of the library its
+  titles move to and the `expectedTitles` it holds. Where one no longer fits,
+  nothing changes (`LIBRARY_CHANGED`). Each is optional; without it the change
+  is made to the library as it is.
 - **The next episode of a moved series** in the default folder goes to that
   series: where the first shows library has none of the name, the scan takes
   the one in another shows library that has an episode from the default folder,
