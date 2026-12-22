@@ -66,31 +66,31 @@ func (c *client) enabled() bool { return c.apiKey() != "" }
 
 type tmdbMovie struct {
 	OriginalLanguage string // ISO 639-1, TMDB's "cn" and "xx"
-	ID           int64
-	Title        string
-	Tagline      string
-	Overview     string
-	ReleaseDate  string
-	Runtime      int
-	VoteAverage  float64
-	PosterPath   string
-	BackdropPath string
-	ImdbID       string
-	Genres       []string
+	ID               int64
+	Title            string
+	Tagline          string
+	Overview         string
+	ReleaseDate      string
+	Runtime          int
+	VoteAverage      float64
+	PosterPath       string
+	BackdropPath     string
+	ImdbID           string
+	Genres           []string
 }
 
 type tmdbTv struct {
 	OriginalLanguage string // ISO 639-1, TMDB's "cn" and "xx"
-	ID             int64
-	Name           string
-	Tagline        string
-	Overview       string
-	FirstAirDate   string
-	EpisodeRunTime int
-	VoteAverage    float64
-	PosterPath     string
-	BackdropPath   string
-	Genres         []string
+	ID               int64
+	Name             string
+	Tagline          string
+	Overview         string
+	FirstAirDate     string
+	EpisodeRunTime   int
+	VoteAverage      float64
+	PosterPath       string
+	BackdropPath     string
+	Genres           []string
 }
 
 type tmdbEpisode struct {
@@ -326,18 +326,18 @@ func (c *client) getMovie(ctx context.Context, id int64) (*tmdbMovie, bool) {
 		return nil, false
 	}
 	var n struct {
-		ID           int64   `json:"id"`
-		Title        *string `json:"title"`
-		Tagline      *string `json:"tagline"`
-		Overview     *string `json:"overview"`
-		ReleaseDate  *string `json:"release_date"`
-		Runtime      int     `json:"runtime"`
-		VoteAverage  float64 `json:"vote_average"`
-		PosterPath   *string `json:"poster_path"`
-		BackdropPath *string `json:"backdrop_path"`
-		OriginalLanguage string `json:"original_language"`
-		ImdbID       *string `json:"imdb_id"`
-		Genres       []struct {
+		ID               int64   `json:"id"`
+		Title            *string `json:"title"`
+		Tagline          *string `json:"tagline"`
+		Overview         *string `json:"overview"`
+		ReleaseDate      *string `json:"release_date"`
+		Runtime          int     `json:"runtime"`
+		VoteAverage      float64 `json:"vote_average"`
+		PosterPath       *string `json:"poster_path"`
+		BackdropPath     *string `json:"backdrop_path"`
+		OriginalLanguage string  `json:"original_language"`
+		ImdbID           *string `json:"imdb_id"`
+		Genres           []struct {
 			Name string `json:"name"`
 		} `json:"genres"`
 	}
@@ -346,17 +346,17 @@ func (c *client) getMovie(ctx context.Context, id int64) (*tmdbMovie, bool) {
 	}
 	return &tmdbMovie{
 		OriginalLanguage: n.OriginalLanguage,
-		ID:           n.ID,
-		Title:        deref(n.Title),
-		Tagline:      deref(n.Tagline),
-		Overview:     deref(n.Overview),
-		ReleaseDate:  deref(n.ReleaseDate),
-		Runtime:      n.Runtime,
-		VoteAverage:  n.VoteAverage,
-		PosterPath:   deref(n.PosterPath),
-		BackdropPath: deref(n.BackdropPath),
-		ImdbID:       deref(n.ImdbID),
-		Genres:       genreNames(n.Genres),
+		ID:               n.ID,
+		Title:            deref(n.Title),
+		Tagline:          deref(n.Tagline),
+		Overview:         deref(n.Overview),
+		ReleaseDate:      deref(n.ReleaseDate),
+		Runtime:          n.Runtime,
+		VoteAverage:      n.VoteAverage,
+		PosterPath:       deref(n.PosterPath),
+		BackdropPath:     deref(n.BackdropPath),
+		ImdbID:           deref(n.ImdbID),
+		Genres:           genreNames(n.Genres),
 	}, true
 }
 
@@ -389,7 +389,7 @@ func (c *client) getTv(ctx context.Context, id int64) (*tmdbTv, *tmdbCredits, bo
 			Name string `json:"name"`
 		} `json:"genres"`
 		OriginalLanguage string `json:"original_language"`
-		CreatedBy []struct {
+		CreatedBy        []struct {
 			ID   int64  `json:"id"`
 			Name string `json:"name"`
 		} `json:"created_by"`
@@ -413,16 +413,16 @@ func (c *client) getTv(ctx context.Context, id int64) (*tmdbTv, *tmdbCredits, bo
 	}
 	return &tmdbTv{
 		OriginalLanguage: n.OriginalLanguage,
-		ID:             n.ID,
-		Name:           deref(n.Name),
-		Tagline:        deref(n.Tagline),
-		Overview:       deref(n.Overview),
-		FirstAirDate:   deref(n.FirstAirDate),
-		EpisodeRunTime: runtime,
-		VoteAverage:    n.VoteAverage,
-		PosterPath:     deref(n.PosterPath),
-		BackdropPath:   deref(n.BackdropPath),
-		Genres:         genreNames(n.Genres),
+		ID:               n.ID,
+		Name:             deref(n.Name),
+		Tagline:          deref(n.Tagline),
+		Overview:         deref(n.Overview),
+		FirstAirDate:     deref(n.FirstAirDate),
+		EpisodeRunTime:   runtime,
+		VoteAverage:      n.VoteAverage,
+		PosterPath:       deref(n.PosterPath),
+		BackdropPath:     deref(n.BackdropPath),
+		Genres:           genreNames(n.Genres),
 	}, credits, true
 }
 
