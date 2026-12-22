@@ -146,31 +146,61 @@ func (t *scanTimes) read(ctx context.Context, st *store.Store) error {
 	return t.err
 }
 
-// NextScan is when the catalog scans the library next by itself; null when it
-// does not.
-func (l *libraryOpResolver) NextScan(ctx context.Context) (*graphql.Time, error) {
-	t := l.times
-	if t == nil {
-		t = &scanTimes{}
+// scanTime is what is known of the library's scans, nil on a catalog without
+// migration 066, with the times it is of.
+func (l *libraryOpResolver) scanTime(ctx context.Context) (*store.ScanTime, *scanTimes, error) {
+	if err := l.times.read(ctx, l.r.store); err != nil {
+		return nil, nil, err
 	}
-	if err := t.read(ctx, l.r.store); err != nil {
+	for i, x := range l.times.of.Of {
+		if x.Library == l.m.ID {
+			return &l.times.of.Of[i], l.times, nil
+		}
+	}
+	return nil, l.times, nil
+}
+
+// NextScan is when the catalog scans the library next in full by itself; null
+// when it does not.
+func (l *libraryOpResolver) NextScan(ctx context.Context) (*graphql.Time, error) {
+	x, t, err := l.scanTime(ctx)
+	if err != nil || x == nil {
 		return nil, err
 	}
 	now := t.of.Now.In(time.Local)
-	for _, x := range t.of.Of {
-		if x.Library != l.m.ID {
-			continue
-		}
-		at, _, ok := library.NextScan(x, now, t.night)
-		if !ok {
-			return nil, nil
-		}
-		if at.Before(now) {
-			at = now
-		}
-		return gtimeUTC(&at), nil
+	at, _, ok := library.NextScan(*x, now, t.night)
+	if !ok {
+		return nil, nil
 	}
-	return nil, nil
+	if at.Before(now) {
+		at = now
+	}
+	return gtimeUTC(&at), nil
+}
+
+// Watching is whether every change in the library's folders is reported; null
+// while a library that is to be watched is not known to be, or not to be.
+func (l *libraryOpResolver) Watching(ctx context.Context) (*string, error) {
+	if l.m.ScanMode != store.ScanModeWatch {
+		off := "OFF"
+		return &off, nil
+	}
+	x, _, err := l.scanTime(ctx)
+	if err != nil || x == nil || x.Watch == nil {
+		return nil, err
+	}
+	state := strings.ToUpper(x.Watch.State)
+	return &state, nil
+}
+
+// WatchingNote is why the library can't be watched; null while it is, or need
+// not be.
+func (l *libraryOpResolver) WatchingNote(ctx context.Context) (*string, error) {
+	x, _, err := l.scanTime(ctx)
+	if err != nil || x == nil || x.Watch == nil || x.Watch.Note == "" {
+		return nil, err
+	}
+	return &x.Watch.Note, nil
 }
 
 // MissingSince is since when the file is gone.

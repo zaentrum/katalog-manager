@@ -2378,9 +2378,10 @@ enum LibraryKind {
   SHOWS
 }
 
-# When a library is scanned: as its files change (every night at the setting
-# scan.nightly for now), on a schedule, scanInterval after its last full scan
-# ended, or only when someone starts a scan.
+# When a library is scanned: as its files change, and in full every night at
+# the setting scan.nightly and once when the service starts; on a schedule,
+# scanInterval after its last full scan ended; or only when someone starts a
+# scan.
 enum ScanMode {
   WATCH
   SCHEDULE
@@ -2411,6 +2412,15 @@ type TitlePage {
   nextCursor: String
 }
 
+# Whether the folders of a library are watched: ON, every change is reported and
+# scanned; UNAVAILABLE, they can't be, and the library is scanned in full every
+# hour; OFF, by its scan mode.
+enum LibraryWatching {
+  ON
+  UNAVAILABLE
+  OFF
+}
+
 # A library. Its id is what a token names: it is given when the library is
 # made, never changes, and is never given again. isFirst: it has the default
 # folder, so the default folder's titles of its kind go into it. titles: its
@@ -2432,11 +2442,18 @@ type Library {
   # the scan of it that runs, and the one that ended last
   runningScan: ScanJob
   lastScan: ScanJob
-  # when the catalog scans it next by itself: with SCHEDULE scanInterval after
-  # its last full scan ended, null while one runs; with WATCH at the setting
-  # scan.nightly; null with MANUAL and for a library without a folder. Now for
-  # one that is due and waits for the scan of another library
+  # when the catalog scans it next in full by itself: with SCHEDULE scanInterval
+  # after its last full scan ended, null while one runs; with WATCH at the
+  # setting scan.nightly, sooner once its watch began and an hour after its last
+  # full scan while it can't be watched; null with MANUAL and for a library
+  # without a folder. Now for one that is due and waits for the scan of another
+  # library
   nextScan: Time
+  # whether the catalog is told what changes in its folders. null while that is
+  # not known yet, as the service starts
+  watching: LibraryWatching
+  # why it is UNAVAILABLE
+  watchingNote: String
   # the names of its folders
   folderNames: [String!]!
   # its folder of this id, else of this name; null for none

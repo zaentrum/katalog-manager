@@ -108,7 +108,7 @@ func busyError(err error) error {
 type libraryOpResolver struct {
 	m *store.Library
 	r *Resolver
-	// times is shared by the libraries of one answer; nil: read for this one.
+	// times is shared by the libraries of one answer.
 	times *scanTimes
 }
 
@@ -196,7 +196,7 @@ func (l *libraryOpResolver) Deletion(ctx context.Context, args struct{ MoveTitle
 	if errors.As(libraryError(l.m.WhyNotDeleted(moveTo, to)), &no) {
 		d.reason = &no.Message
 	} else if to != nil {
-		d.to = &libraryOpResolver{m: to, r: l.r}
+		d.to = &libraryOpResolver{m: to, r: l.r, times: &scanTimes{}}
 	}
 	return d, nil
 }
@@ -372,7 +372,7 @@ func (r *Resolver) Library(ctx context.Context, args struct{ ID graphql.ID }) (*
 	if err != nil || len(all) == 0 {
 		return nil, err
 	}
-	return &libraryOpResolver{m: all[0], r: r}, nil
+	return &libraryOpResolver{m: all[0], r: r, times: &scanTimes{}}, nil
 }
 
 // LibraryCount is how many libraries there are.
@@ -508,7 +508,7 @@ func (r *Resolver) AddLibraryFolder(ctx context.Context, args struct {
 	}
 	log.Printf("libraries: %s was given the folder %s:%s by %s, %d titles moved with it", l.ID, args.Volume, args.Path, by, moved)
 	r.scanLibrary(ctx, l)
-	return &libraryOpResolver{m: l, r: r}, nil
+	return &libraryOpResolver{m: l, r: r, times: &scanTimes{}}, nil
 }
 
 // RemoveLibraryFolder takes the folder out of the library. No title and no
@@ -528,7 +528,7 @@ func (r *Resolver) RemoveLibraryFolder(ctx context.Context, args struct {
 		return nil, libraryError(err)
 	}
 	log.Printf("libraries: the folder %s:%s (%s) was taken out of %s by %s", strDeref(was.Volume), strDeref(was.Path), was.ID, l.ID, by)
-	return &libraryOpResolver{m: l, r: r}, nil
+	return &libraryOpResolver{m: l, r: r, times: &scanTimes{}}, nil
 }
 
 // lower is an enum's value as the database holds it.
@@ -567,7 +567,7 @@ func (r *Resolver) CreateLibrary(ctx context.Context, args struct {
 	if n.Folder != nil {
 		r.scanLibrary(ctx, l)
 	}
-	return &libraryOpResolver{m: l, r: r}, nil
+	return &libraryOpResolver{m: l, r: r, times: &scanTimes{}}, nil
 }
 
 func (r *Resolver) UpdateLibrary(ctx context.Context, args struct {
@@ -588,7 +588,7 @@ func (r *Resolver) UpdateLibrary(ctx context.Context, args struct {
 		return nil, libraryError(err)
 	}
 	log.Printf("libraries: %s (%s) changed by %s", l.ID, l.Name, by)
-	return &libraryOpResolver{m: l, r: r}, nil
+	return &libraryOpResolver{m: l, r: r, times: &scanTimes{}}, nil
 }
 
 func (r *Resolver) DeleteLibrary(ctx context.Context, args struct {
