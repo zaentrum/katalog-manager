@@ -53,8 +53,9 @@ func (s *Service) SendWaitingTranscode(ctx context.Context, itemID string) (bool
 // sendPassedOver sends the transcodes a replace left for the analyzer whose
 // analysis is over without the analyzer having said so, its runs taken for
 // dead: a transcode and a package both waiting unsent, no analysis step of the
-// title waiting, running or to be retried, and one failed. It returns how many
-// it sent.
+// title waiting, running or to be retried, and one failed for silence (reap).
+// An analyzer that reports its failures tells the transcoder itself. It
+// returns how many it sent.
 func (s *Service) sendPassedOver(ctx context.Context) (int, error) {
 	rows, err := s.claim(ctx, `WITH passed AS (
 			SELECT s.id FROM `+tbl+` s
@@ -62,7 +63,7 @@ func (s *Service) sendPassedOver(ctx context.Context) (int, error) {
 			  AND EXISTS (SELECT 1 FROM `+tbl+` p WHERE p.item_id = s.item_id AND p.step = 'package'
 				AND p.status = 'pending' AND p.dispatchedat IS NULL)
 			  AND EXISTS (SELECT 1 FROM `+tbl+` a WHERE a.item_id = s.item_id AND a.step = ANY($2::text[])
-				AND a.status = 'failed')
+				AND a.status = 'failed' AND a.lasterror LIKE 'timed out: %')
 			  AND NOT EXISTS (SELECT 1 FROM `+tbl+` a WHERE a.item_id = s.item_id AND a.step = ANY($2::text[])
 				AND (a.status IN ('pending', 'in_progress') OR a.nextretryat IS NOT NULL))
 			  AND EXISTS (SELECT 1 FROM com_nalet_katalog_items i WHERE i.id = s.item_id)`+s.withOriginal(ctx)+notDiscImage+`

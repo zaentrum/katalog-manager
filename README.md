@@ -684,9 +684,10 @@ mutation {
   were still waiting or running fail, and are retried as any failed step is
   (not `skipped`), and a transcode that waits for the analyzer is sent to the
   transcoder at once (`analyzed`). The sweep sends it too, once the analysis
-  has ended with a step failed for good. The analysis is noted as sent with
-  the replace itself, so one whose event never went (the service stopped in
-  between) is taken for failed after its step's timeout, and retried.
+  has ended with the analyzer silent: a step taken for dead, none left to
+  retry. The analysis is noted as sent with the replace itself, so one whose
+  event never went (the service stopped in between) is taken for failed after
+  its step's timeout, and retried.
 - **The same file at another place** keeps its marks, chapters and analysis
   steps. With the library's v2 layout it is told by size and quick hash (a
   hash of the first and last 64 KiB and the size) against what the library
@@ -944,8 +945,8 @@ done.
 - **A transcode that waits for the analyzer.** A title given another file has
   its transcode and package wait until the analyzer has read it. They do not
   wait for that to succeed: the transcode is sent when the analyzer gives up,
-  and by the sweep when the analysis has ended with a step failed and no
-  attempt left (see [Replacing a title's file](#replacing-a-titles-file)).
+  and by the sweep when the analyzer went silent and no step is left to retry
+  (see [Replacing a title's file](#replacing-a-titles-file)).
 - **Extras.** The sweep heals a title's extras by the same policy, each a
   chain of its own (see [Extras](#extras)); migration 033 is the steps', so
   it does whatever the steps' retries can.

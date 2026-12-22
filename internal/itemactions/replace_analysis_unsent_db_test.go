@@ -63,7 +63,8 @@ func TestAnAnalysisNeverSentIsSentByTheSweep(t *testing.T) {
 // An analysis that ends without the analyzer saying so, its runs taken for
 // dead until no attempt is left, holds nothing back either: the sweep sends
 // the transcode that waits for it, once, and only then. A transcode that
-// waits for another reason is left alone.
+// waits for another reason, or whose analyzer reported the failures and so
+// told the transcoder itself, is left alone.
 func TestTheSweepSendsTheTranscodeOfAnAnalysisThatIsOverForGood(t *testing.T) {
 	f, b := analysed(t)
 	retries := retry.New(f.st, processing.DefaultPolicy(), b, 0)
@@ -95,8 +96,12 @@ func TestTheSweepSendsTheTranscodeOfAnAnalysisThatIsOverForGood(t *testing.T) {
 	swept("a pass under way")
 	steps(`status = 'failed', failures = 1, nextretryat = now() + interval '1 hour'`, "silence")
 	swept("a pass to be retried")
-	steps(`status = 'failed', failures = 3, nextretryat = NULL`, "silence")
-	swept("every pass over", events.TopicAnalyzed+" "+bunny+" transcode reencode movie")
+	// the analyzer tells the transcoder itself after a pass whose steps it
+	// reported failed
+	steps(`status = 'failed', failures = 3, nextretryat = NULL, lasterror = 'the header could not be read'`, "silence")
+	swept("every pass over, the failures reported")
+	steps(`status = 'in_progress', failures = 2, modifiedat = localtimestamp - interval '3 hours'`, "silence")
+	swept("every pass over, the last one silent", events.TopicAnalyzed+" "+bunny+" transcode reencode movie")
 	swept("the next pass")
 }
 
