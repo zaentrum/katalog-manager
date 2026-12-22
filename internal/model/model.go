@@ -372,8 +372,10 @@ type ScanBy struct{ Trigger, StartedBy string }
 
 // What started a scan, but for an admin, who is named (ScanByAdmin).
 var (
-	ScanByService = ScanBy{"service", "the platform"}
-	ScanByFolder  = ScanBy{"folder", "a new folder"}
+	ScanByService  = ScanBy{"service", "the platform"}
+	ScanByFolder   = ScanBy{"folder", "a new folder"}
+	ScanBySchedule = ScanBy{"schedule", "the schedule"}
+	ScanByNightly  = ScanBy{"nightly", "the nightly scan"}
 )
 
 // ScanByAdmin is a scan the admin of that name started.

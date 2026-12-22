@@ -78,8 +78,13 @@ func (s *Store) GetSetting(ctx context.Context, id string) (*model.Setting, erro
 
 // GetSettingByKey returns the setting with the given key, or nil.
 func (s *Store) GetSettingByKey(ctx context.Context, key string) (*model.Setting, error) {
+	return SettingByKey(ctx, s.pool, key)
+}
+
+// SettingByKey is GetSettingByKey read through q.
+func SettingByKey(ctx context.Context, q Querier, key string) (*model.Setting, error) {
 	var x model.Setting
-	err := scanSetting(s.pool.QueryRow(ctx, `SELECT `+settingCols+` FROM com_nalet_katalog_settings WHERE key = $1`, key), &x)
+	err := scanSetting(q.QueryRow(ctx, `SELECT `+settingCols+` FROM com_nalet_katalog_settings WHERE key = $1`, key), &x)
 	if err == pgx.ErrNoRows {
 		return nil, nil
 	}

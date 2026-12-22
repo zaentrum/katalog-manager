@@ -1,0 +1,164 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/zaentrum/katalog-manager/internal/model"
+)
+
+// What the catalog knows of the scans it starts by itself (change L.C7 of the
+// specification), and the lock of the one instance that starts them.
+
+// The scan modes of a library.
+const (
+	ScanModeWatch    = "watch"
+	ScanModeSchedule = "schedule"
+	ScanModeManual   = "manual"
+)
+
+// ScanTime is what says when a library is scanned next: its scan mode and
+// interval in minutes, since when these are so at the latest (Changed), whether
+// it has a folder, whether a scan of it runs, and when its last full scan ended,
+// also one that failed; nil before one did.
+type ScanTime struct {
+	Library, Mode string
+	Interval      int32
+	Changed       time.Time
+	Folders, Runs bool
+	Ended         *time.Time
+}
+
+// ScanTimes are when each library was scanned, by the database's clock.
+type ScanTimes struct {
+	// Now is the database's time, which every scan's times are of.
+	Now time.Time
+	// Of are the libraries' times. An install without a library has one, of no
+	// library (""), with the mode watch: the default folder, which the catalog
+	// looks after itself until a file there makes the first library.
+	Of []ScanTime
+	// Busy says that a full scan the catalog started by itself runs, whichever
+	// instance runs it.
+	Busy bool
+}
+
+// ScanTimes reads the times of the libraries' scans through q. A time that is
+// ahead of the clock, from before the clock was set back, counts for nothing.
+// It needs the migrations 061 and 066.
+func (s *Store) ScanTimes(ctx context.Context, q Querier) (t ScanTimes, err error) {
+	if q == nil {
+		q = s.pool
+	}
+	rows, err := q.Query(ctx, `WITH scans AS (
+			SELECT COALESCE(library_id, '') AS library, bool_or(status = 'running') AS runs,
+				max(finishedat) FILTER (WHERE scope = 'full' AND status <> 'running' AND finishedat <= now()) AS ended,
+				bool_or(status = 'running' AND scope = 'full' AND trigger = ANY($1)) AS busy
+			FROM com_nalet_katalog_scanjobs WHERE scope IS NOT NULL GROUP BY 1),
+		known AS (
+			SELECT id, scanmode, scaninterval, LEAST(modifiedat, now()) AS changed,
+				EXISTS (SELECT 1 FROM com_nalet_katalog_libraryfolders f WHERE f.library_id = l.id) AS folders
+			FROM com_nalet_katalog_libraries l WHERE deletedat IS NULL
+			UNION ALL
+			SELECT '', 'watch', 0, LEAST(COALESCE(max(deletedat), '-infinity'), now()), true
+			FROM com_nalet_katalog_libraries HAVING count(*) FILTER (WHERE deletedat IS NULL) = 0)
+		SELECT now(), (SELECT COALESCE(bool_or(busy), false) FROM scans), k.id, k.scanmode, k.scaninterval,
+			NULLIF(k.changed, '-infinity'), k.folders, COALESCE(s.runs, false), s.ended
+		FROM known k LEFT JOIN scans s ON s.library = k.id ORDER BY k.id`, startedByItself)
+	if err != nil {
+		return t, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var x ScanTime
+		var changed *time.Time
+		if err := rows.Scan(&t.Now, &t.Busy, &x.Library, &x.Mode, &x.Interval, &changed, &x.Folders, &x.Runs, &x.Ended); err != nil {
+			return t, err
+		}
+		if changed != nil {
+			x.Changed = *changed
+		}
+		t.Of = append(t.Of, x)
+	}
+	return t, rows.Err()
+}
+
+// startedByItself are the triggers of the full scans the catalog starts by
+// itself.
+var startedByItself = []string{model.ScanBySchedule.Trigger, model.ScanByNightly.Trigger}
+
+// scansLock is the advisory lock of the instance that starts the scans by
+// itself, the catalog's (its schema's).
+const scansLock = `hashtext('katalog-scans-by-itself/' || current_schema())`
+
+// ScansLock is a connection of its own, none of the pool's, whose session holds
+// the lock of the one instance that starts scans by itself, or waits for it.
+// Everything that instance asks and starts goes over it: with the connection the
+// lock is lost, and nothing can be started any more.
+type ScansLock struct {
+	conn *pgx.Conn
+	held bool
+}
+
+// lockIdle is how long the database keeps the session of an instance that says
+// nothing, as one whose host is gone or that hangs: then another has the lock.
+const lockIdle = "2min"
+
+// OpenScansLock opens the connection. It holds nothing yet.
+func (s *Store) OpenScansLock(ctx context.Context) (*ScansLock, error) {
+	conn, err := pgx.ConnectConfig(ctx, s.pool.Config().ConnConfig)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := conn.Exec(ctx, `SET idle_session_timeout = '`+lockIdle+`'`); err != nil {
+		_ = conn.Close(ctx)
+		return nil, err
+	}
+	return &ScansLock{conn: conn}, nil
+}
+
+// Take takes the lock unless another instance has it, and says whether this one
+// has it now.
+func (l *ScansLock) Take(ctx context.Context) (bool, error) {
+	if l.held {
+		return true, nil
+	}
+	err := l.conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(`+scansLock+`)`).Scan(&l.held)
+	return l.held, err
+}
+
+// Q asks through the connection.
+func (l *ScansLock) Q() Querier { return l.conn }
+
+// Close gives the lock back with its connection.
+func (l *ScansLock) Close() {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_ = l.conn.Close(ctx)
+}
+
+// ScansReady reports whether the catalog can start scans by itself: it keeps
+// libraries and the times of their scans, and every title has its library. One
+// whose titles have none yet is an existing catalog whose first libraries are
+// still to be made, with the scan mode manual.
+func ScansReady(ctx context.Context, q Querier) (bool, error) {
+	for _, ready := range []func(context.Context, querier) (bool, error){librariesReady, libraryScansReady, titlesPlaced} {
+		if ok, err := ready(ctx, q); err != nil || !ok {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+// StartScanOn is StartLibraryScan over q, the connection that holds the lock: a
+// scan is started only as long as the lock is held. It answers the scan's id, or
+// "" and false while one of the library runs.
+func (s *Store) StartScanOn(ctx context.Context, q Querier, library string, by model.ScanBy, runner string) (id string, started bool, err error) {
+	err = insertScan(ctx, q, library, by, runner).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+	return id, err == nil, err
+}

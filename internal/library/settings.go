@@ -144,11 +144,16 @@ const (
 
 // CheckSetting says why value can't be the value of the setting key, nil when
 // it can: a setting a reader would read as other than it is meant is refused
-// when it is set (library.superseded.accept, scan.settle).
+// when it is set (library.superseded.accept, scan.settle, scan.nightly).
 func CheckSetting(key, value string) error {
 	if strings.TrimSpace(key) == SettingScanSettle && strings.TrimSpace(value) != "" {
 		if d, err := ParseDuration(value); err != nil || d > MaxScanSettle {
 			return fmt.Errorf("%s can't be %q: it is a duration from 0 to 1 hour, as 60s", SettingScanSettle, value)
+		}
+	}
+	if strings.TrimSpace(key) == SettingScanNightly && strings.TrimSpace(value) != "" {
+		if _, err := ParseTimeOfDay(value); err != nil {
+			return fmt.Errorf("%s can't be %q: it is a time of day, as 03:00", SettingScanNightly, value)
 		}
 	}
 	if strings.TrimSpace(key) != SettingSupersededAccept || strings.TrimSpace(value) == "" {
