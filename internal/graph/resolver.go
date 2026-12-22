@@ -119,13 +119,16 @@ type Remover interface {
 // goes with it, the files that go with deleteFiles, the package folders that
 // go with deletePackages, and the titles of which such a package is the only
 // copy. Unlinked are the titles of the episodes that stay and lose their file:
-// it is one of an item that goes, which covers them. Refused says why the
-// removal would be refused, nil when it would not.
+// it is one of an item that goes, which covers them. Kept says what would stay
+// on disk though it was asked to go, and why, as far as it is known before, the
+// first few. Refused says why the removal would be refused, nil when it would
+// not.
 type RemovalPreview struct {
 	Items, Seasons, Episodes int32
 	Files, Packages          int32
 	OnlyCopies               []string
 	Unlinked                 []string
+	Kept                     []string
 	Refused                  *string
 }
 

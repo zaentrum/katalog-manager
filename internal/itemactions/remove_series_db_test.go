@@ -59,6 +59,8 @@ type runningReencoder struct {
 	runs   map[string]string
 	before func(id string)
 	pid    int
+	// gives is an error it answers of an item, nil for none.
+	gives func(id string) error
 }
 
 func (r *runningReencoder) RunningIn(ctx context.Context, tx pgx.Tx, id string, _ bool) (string, error) {
@@ -67,6 +69,11 @@ func (r *runningReencoder) RunningIn(ctx context.Context, tx pgx.Tx, id string, 
 			return "", err
 		}
 		r.before(id)
+	}
+	if r.gives != nil {
+		if err := r.gives(id); err != nil {
+			return "", err
+		}
 	}
 	return r.runs[id], nil
 }

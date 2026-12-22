@@ -2674,10 +2674,12 @@ lock: whatever ends a removal on its way (`REMOVAL_UNFINISHED`), what is left
 is a smaller series, whole, and `deleteItem` asked again finishes it. A second
 removal of the series, or of one of its items, is refused meanwhile.
 `removalPreview(id)` says before what would go, and names the titles whose
-package is the only copy (`onlyCopies`) and the episodes that stay and lose
-their file (`unlinked`); `deleteItem` asked with its number of episodes
-(`expectedEpisodes`) is refused when another number would go
-(`EPISODES_CHANGED`).
+package is the only copy (`onlyCopies`), the episodes that stay and lose
+their file (`unlinked`) and what would stay on disk, and why (`kept`);
+`deleteItem` asked with its number of episodes (`expectedEpisodes`) is refused
+when another number would go (`EPISODES_CHANGED`). An item the database gives
+up as a deadlock before a file of it went is tried three times: the first is
+then refused (`CATALOG_BUSY`), nothing changed, a later one ends the removal.
 
 A removal deletes a file only where it was checked: its path, with the links of
 its folders followed, must lie in its root, and a file or a folder another title
@@ -2686,8 +2688,16 @@ link, at the root and at a library's folder. A folder (`NFS_ROOT`,
 `PACKAGES_ROOT`, the library's roots, a library's added folder) that is missing
 or empty while the catalog has files in it that would be deleted counts as not
 mounted: nothing is removed (`FOLDER_NOT_THERE`), unless the removal is asked to
-leave those files alone. Another folder a disk is mounted on is not known. A
-worker's report of a title that is gone is answered 404.
+leave those files alone, or a removal left the folder empty since the service
+started. Another folder a disk is mounted on is not known. A worker's report of
+a title that is gone is answered 404.
+
+With the `v2` layout a removal that keeps the files puts an original back where
+it arrived, out of its version's folder or out of the packager's staging folder,
+where a run had just moved it (by the packager's note). A folder with a file in
+it that may be an original stays, said in `errors`. Before such a folder is
+deleted it is renamed `.<name>.removing` beside its place and looked at once
+more; one left so by a service that ended is deleted by the removal asked again.
 
 ### The scanner's convention
 

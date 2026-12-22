@@ -63,6 +63,8 @@ type Service struct {
 	// pathLockWait is how long ReplaceSource waits for the lock on the name
 	// its file takes (pathLockWait when 0).
 	pathLockWait time.Duration
+	// removed is what its removals left behind (leftBehind).
+	removed leftBehind
 }
 
 // bus is the event bus the service tells the pipeline through

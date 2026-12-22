@@ -52,7 +52,7 @@ func (f *fakeRemover) PreviewRemoval(_ context.Context, id string) (RemovalPrevi
 	f.id = id
 	why := "nothing was removed: its package is running"
 	return RemovalPreview{Items: 6, Seasons: 1, Episodes: 4, Files: 2, Packages: 5, OnlyCopies: []string{"A Show · S01E02"},
-		Unlinked: []string{"A Show · S02E01"}, Refused: &why}, nil
+		Unlinked: []string{"A Show · S02E01"}, Kept: []string{"it stays"}, Refused: &why}, nil
 }
 
 // The console asks before a removal what it would take, and a removal says
@@ -61,9 +61,9 @@ func TestTheRemovalPreviewAndTheOnlyCopies(t *testing.T) {
 	rm := &fakeRemover{}
 	schema := MustSchema(NewResolver(nil, testConfig, Services{Remover: rm}))
 	for _, c := range []struct{ query, want string }{
-		{`{ removalPreview(id: "x") { items seasons episodes files packages onlyCopies unlinked refused } }`,
+		{`{ removalPreview(id: "x") { items seasons episodes files packages onlyCopies unlinked kept refused } }`,
 			`{"removalPreview":{"items":6,"seasons":1,"episodes":4,"files":2,"packages":5,"onlyCopies":["A Show · S01E02"],` +
-				`"unlinked":["A Show · S02E01"],"refused":"nothing was removed: its package is running"}}`},
+				`"unlinked":["A Show · S02E01"],"kept":["it stays"],"refused":"nothing was removed: its package is running"}}`},
 		{`mutation { deleteItem(id: "x") { onlyCopies } }`, `{"deleteItem":{"onlyCopies":["A Film (1991)"]}}`},
 	} {
 		resp := schema.Exec(as(admin), c.query, "", nil)

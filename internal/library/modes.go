@@ -2,6 +2,7 @@ package library
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -156,6 +157,57 @@ func UnrecordedOriginal(ctx context.Context, q Querier, itemDir string, s *Sourc
 		for _, n := range names {
 			path := filepath.Join(dir, n)
 			if fi, err := os.Lstat(path); err != nil || !fi.Mode().IsRegular() || fi.Size() != s.SizeBytes {
+				continue
+			}
+			if _, qh1, err := QH1(path); err == nil && qh1 == *s.QH1 {
+				return path, nil
+			}
+		}
+	}
+	return "", nil
+}
+
+// StagedVersion is the folder a run of the packager builds the version's in,
+// in its staging folder; the run's note of the original it moves in there
+// (originalNote) lies beside it.
+const (
+	StagedVersion = "version"
+	originalNote  = ".original"
+)
+
+// StagedOriginal finds the original of the source s, which arrived at arrival,
+// where a run of the packager moved it and its version was not placed yet: in
+// the staging folder of a version of its item, by the run's note of where it
+// came from, or by its size and quick hash. It answers its path, "" when there
+// is none, or a file there is not known to be it.
+func (p Paths) StagedOriginal(ctx context.Context, q Querier, s *Source, arrival string) (string, error) {
+	versions, err := VersionsOf(ctx, q, s.ItemID)
+	if err != nil {
+		return "", err
+	}
+	for _, v := range versions {
+		staging := p.StagingDir(v.ID)
+		if !ValidID(v.ID) || !Within(p.Root, staging) {
+			continue
+		}
+		names, err := MayBeOriginals(filepath.Join(staging, StagedVersion))
+		if err != nil {
+			return "", err
+		}
+		var note struct{ From, To string }
+		if b, err := os.ReadFile(filepath.Join(staging, originalNote)); err == nil {
+			_ = json.Unmarshal(b, &note) // one that cannot be read says nothing
+		}
+		for _, n := range names {
+			path := filepath.Join(staging, StagedVersion, n)
+			fi, err := os.Lstat(path)
+			if err != nil || !fi.Mode().IsRegular() {
+				continue
+			}
+			if note.To == path && note.From != "" && filepath.Clean(note.From) == filepath.Clean(arrival) {
+				return path, nil
+			}
+			if s.QH1 == nil || fi.Size() != s.SizeBytes {
 				continue
 			}
 			if _, qh1, err := QH1(path); err == nil && qh1 == *s.QH1 {

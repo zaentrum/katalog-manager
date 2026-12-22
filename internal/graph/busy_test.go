@@ -16,6 +16,14 @@ func (r rowsRemover) RemoveItem(ctx context.Context, id string, _, _ bool, _ str
 	return RemoveResult{Deleted: n > 0, ItemsRemoved: int32(n)}, err
 }
 
+func (r rowsRemover) RemoveExpecting(ctx context.Context, id string, files, packages bool, reason string, _ int32) (RemoveResult, error) {
+	return r.RemoveItem(ctx, id, files, packages, reason)
+}
+
+func (rowsRemover) PreviewRemoval(context.Context, string) (RemovalPreview, error) {
+	return RemovalPreview{}, nil
+}
+
 // Change L.C3 of the specification: a write of titles the database gave up
 // three times is refused with a code and a sentence, not the database's words.
 func TestLC3ABusyCatalogIsSaidInASentence(t *testing.T) {
@@ -32,6 +40,7 @@ func TestLC3ABusyCatalogIsSaidInASentence(t *testing.T) {
 		`updateItem(id: "s1e1", input: { episodeNumber: 2 }) { id }`,
 		`updateItem(id: "s1e1", input: { parentId: "s1" }) { id }`,
 		`deleteItem(id: "s1e1") { deleted }`,
+		`deleteItem(id: "s1e1", expectedEpisodes: 1) { deleted }`,
 	} {
 		if _, no := call(`mutation { ` + m + ` }`); no != "CATALOG_BUSY The catalog is busy. Nothing was changed. Try again." {
 			t.Errorf("%s: %q", m, no)

@@ -11,14 +11,20 @@ import (
 // because another writer held some of them. Nothing of it is written.
 var ErrBusy = errors.New("the catalog is busy with these titles")
 
-// again runs write, which writes all or nothing, and once more when the
-// database gave it up as a deadlock (40P01): the writer it lost to is done
+// GaveUp reports whether err is the database giving a transaction up as a
+// deadlock (40P01): nothing of it is written, a commit's neither.
+func GaveUp(err error) bool {
+	var pe *pgconn.PgError
+	return errors.As(err, &pe) && pe.Code == "40P01"
+}
+
+// Again runs write, which writes all or nothing, and once more when the
+// database gave it up as a deadlock (GaveUp): the writer it lost to is done
 // then. After three times it is ErrBusy.
-func again(write func() error) error {
+func Again(write func() error) error {
 	for attempt := 1; ; attempt++ {
 		err := write()
-		var pe *pgconn.PgError
-		if err == nil || !errors.As(err, &pe) || pe.Code != "40P01" {
+		if err == nil || !GaveUp(err) {
 			return err
 		}
 		if attempt == 3 {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -80,33 +81,106 @@ type removal struct {
 	notes []note
 }
 
-// mount is a folder the catalog's files lie in, a root the service is
-// configured with or a folder added to a library: it may be a disk's. was is
-// the folder as the removal found it first.
-type mount struct {
-	path string
-	was  os.FileInfo
+// leftBehind is what the service's removals left that a later one has to know,
+// as long as the service runs: what the disk and the catalog do not tell it.
+type leftBehind struct {
+	mu sync.Mutex
+	// emptied are the folders (mount) they left empty, by path. onlyCopies
+	// are the items whose package, the only copy, they deleted while their
+	// rows stayed.
+	emptied    map[string]os.FileInfo
+	onlyCopies map[string]bool
 }
 
-// there reports whether the folder is there, with something in it, and still
-// the one the removal found first. One that this removal has emptied since is.
+// emptiedAt is the folder at path a removal left empty, nil for none.
+func (l *leftBehind) emptiedAt(path string) os.FileInfo {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.emptied[path]
+}
+
+// folder notes how the removal left the folder m, when it found it.
+func (l *leftBehind) folder(m *mount) {
+	now, err := os.Stat(m.path)
+	if m.was == nil || err != nil || !os.SameFile(m.was, now) {
+		return
+	}
+	some, err := holdsSome(m.path)
+	if err != nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if some {
+		delete(l.emptied, m.path)
+		return
+	}
+	if l.emptied == nil {
+		l.emptied = map[string]os.FileInfo{}
+	}
+	l.emptied[m.path] = now
+}
+
+// onlyCopy notes that the only copy of the item id went and its row stays, or
+// with gone that the row went too.
+func (l *leftBehind) onlyCopy(id string, gone bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if gone {
+		delete(l.onlyCopies, id)
+		return
+	}
+	if l.onlyCopies == nil {
+		l.onlyCopies = map[string]bool{}
+	}
+	l.onlyCopies[id] = true
+}
+
+// hadOnlyCopy reports whether a removal deleted the only copy of the item id.
+func (l *leftBehind) hadOnlyCopy(id string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.onlyCopies[id]
+}
+
+// mount is a folder the catalog's files lie in, a root the service is
+// configured with or a folder added to a library: it may be a disk's. was is
+// the folder as the removal found it first, and emptied the one an earlier
+// removal left empty there, nil for none.
+type mount struct {
+	path         string
+	was, emptied os.FileInfo
+}
+
+// there reports whether the folder is there, with something in it or as a
+// removal left it, and still the one the removal found first. One that this
+// removal has emptied since is.
 func (m *mount) there() bool {
 	now, err := os.Stat(m.path)
 	if err != nil {
 		return false
 	}
 	if m.was == nil {
-		dir, err := os.Open(m.path)
-		if err != nil {
-			return false
-		}
-		defer dir.Close()
-		if _, err := dir.Readdirnames(1); err != nil {
+		some, err := holdsSome(m.path)
+		if err != nil || !some && (m.emptied == nil || !os.SameFile(m.emptied, now)) {
 			return false
 		}
 		m.was = now
 	}
 	return os.SameFile(m.was, now)
+}
+
+// holdsSome reports whether something lies in the folder at path.
+func holdsSome(path string) (bool, error) {
+	dir, err := os.Open(path)
+	if err != nil {
+		return false, err
+	}
+	defer dir.Close()
+	if _, err = dir.Readdirnames(1); errors.Is(err, io.EOF) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // mountsOf are the folders the catalog's files lie in, with added those of the
@@ -122,7 +196,7 @@ func (s *Service) mountsOf(v2 bool, added []string) []*mount {
 	for _, path := range append(paths, added...) {
 		if path != "" && !seen[path] {
 			seen[path] = true
-			out = append(out, &mount{path: path})
+			out = append(out, &mount{path: path, emptied: s.removed.emptiedAt(path)})
 		}
 	}
 	return out
@@ -155,7 +229,8 @@ type note struct{ path, text string }
 //     extra's of it, or whose original is being retired (ITEM_BUSY), each
 //     named. So does a folder that is missing or empty while the catalog has
 //     files in it that would be deleted (FOLDER_NOT_THERE): its disk is not
-//     mounted, it seems, and they are not gone. A held original (holdOriginal)
+//     mounted, it seems, and they are not gone; not so one that a removal
+//     left empty since the service started. A held original (holdOriginal)
 //     refuses nothing: the hold stops the catalog's own deletions alone. The
 //     log then names the item, what was asked and how much goes.
 //  2. The items go one at a time (take), the episodes first, then the seasons,
@@ -165,9 +240,11 @@ type note struct{ path, text string }
 //     caller, then its files go (removeFiles), then the row is committed. A
 //     catalog that cannot delete the row deletes no file. A worker's report
 //     of the item meanwhile waits for the row, and is refused once it is gone
-//     (processing.ErrNoItem). Whatever ends a removal on its
-//     way, what is left is a smaller series, whole, and removing it again
-//     finishes it.
+//     (processing.ErrNoItem). One the catalog gives up as a deadlock before a
+//     file of it went is taken again, three times in all: the first item given
+//     up so refuses the removal (store.ErrBusy), nothing changed. Whatever ends
+//     a removal on its way, what is left is a smaller series, whole, and
+//     removing it again finishes it.
 //  3. One removal event is sent for the whole cascade, naming the identities
 //     the item had, read before its row went.
 //
@@ -213,6 +290,11 @@ func (s *Service) remove(ctx context.Context, id string, deleteFiles, deletePack
 		return graph.RemoveResult{}, err
 	}
 	defer release()
+	defer func() {
+		for _, m := range r.folders {
+			s.removed.folder(m)
+		}
+	}()
 	r.deletion = store.Deletion{By: auth.Actor(ctx, "katalog-manager"), Reason: reason}
 	plan, refused, err := r.check(ctx)
 	if err != nil {
@@ -475,7 +557,11 @@ func (r *removal) check(ctx context.Context) (graph.RemovalPreview, *graph.Extra
 	}
 	for from := 0; from < len(r.items); from += checkedAtOnce {
 		some := r.items[from:min(from+checkedAtOnce, len(r.items))]
-		if err := r.checkSome(ctx, some, &found, &plan); err != nil {
+		plans, media, kept := plan, len(found.media), len(found.kept)
+		if err := store.Again(func() error {
+			plan, found.media, found.kept = plans, found.media[:media], found.kept[:kept]
+			return r.checkSome(ctx, some, &found, &plan)
+		}); err != nil {
 			return plan, nil, err
 		}
 	}
@@ -485,11 +571,20 @@ func (r *removal) check(ctx context.Context) (graph.RemovalPreview, *graph.Extra
 	}
 	files := map[string]bool{}
 	for _, f := range found.media {
-		if shared[f.real] == "" {
-			files[f.real] = true
+		if other := shared[f.real]; other != "" {
+			found.kept = append(found.kept, sharedNote(f, other))
+			continue
 		}
+		files[f.real] = true
 	}
 	plan.Files = int32(len(files))
+	for i, n := range found.kept {
+		if i == namedAtMost {
+			plan.Kept = append(plan.Kept, fmt.Sprintf("and %d more", len(found.kept)-i))
+			break
+		}
+		plan.Kept = append(plan.Kept, n.text)
+	}
 	if plan.Unlinked, err = r.uncovered(ctx); err != nil {
 		return plan, nil, err
 	}
@@ -507,8 +602,9 @@ func (r *removal) check(ctx context.Context) (graph.RemovalPreview, *graph.Extra
 		return plan, graph.Refused(http.StatusConflict, codeItemBusy, "nothing was removed: %s", atMost(said, "; ")), nil
 	case len(away) > 0:
 		return plan, graph.Refused(http.StatusConflict, codeFolderNotThere, "nothing was removed: a folder is missing or empty, its disk "+
-			"not mounted, it seems, and the catalog has files in it that would be deleted: %s; a removal that keeps the files and the "+
-			"packages does not look for them", atMost(away, "; ")), nil
+			"not mounted, it seems, and the catalog has files in it that would be deleted: %s; if its files are gone for good, remove "+
+			"without deleteFiles, or without deletePackages for a folder of packages: the rows go, and no file is looked for there",
+			atMost(away, "; ")), nil
 	}
 	return plan, nil, nil
 }
@@ -536,10 +632,12 @@ func (r *removal) uncovered(ctx context.Context) ([]string, error) {
 }
 
 // findings are what a check finds of its items: why one is in work, the files
-// that are there, and the folder with files of one that is not (away).
+// that are there, the folder with files of one that is not (away), and what
+// stays on disk though it was asked to go.
 type findings struct {
 	why, away map[string]string
 	media     []spot
+	kept      []note
 }
 
 // checkSome is check of the items some, in one transaction.
@@ -576,6 +674,11 @@ func (r *removal) checkSome(ctx context.Context, some []removedItem, found *find
 			return err
 		}
 		found.away[it.id] = r.away(f)
+		for _, n := range f.notes {
+			if exists(n.path) {
+				found.kept = append(found.kept, n)
+			}
+		}
 		for _, p := range f.media {
 			if p.there() {
 				found.media = append(found.media, p)
@@ -666,12 +769,30 @@ type heldUp struct{ code, why string }
 
 func (e *heldUp) Error() string { return e.why }
 
-// take removes it: its row, then its files, then the row is committed, in one
-// transaction that holds its lock and its row. An item no longer there is
-// passed over. begun says whether files of it may have gone. Its title is
-// named (OnlyCopies) once its package, the only copy, began to go, whether or
-// not the row went with it, and when a removal that stopped had deleted it.
+// take is takeOnce, and once more while the catalog gives it up as a deadlock
+// with nothing of the item changed, three times in all (store.Again).
 func (r *removal) take(ctx context.Context, it removedItem) (begun bool, err error) {
+	notes, only := len(r.notes), len(r.res.OnlyCopies)
+	gaveUp := store.Again(func() error {
+		r.notes, r.res.OnlyCopies = r.notes[:notes], r.res.OnlyCopies[:only]
+		if begun, err = r.takeOnce(ctx, it); begun {
+			return nil
+		}
+		return err
+	})
+	if begun {
+		return true, err
+	}
+	return false, gaveUp
+}
+
+// takeOnce removes it: its row, then its files, then the row is committed, in
+// one transaction that holds its lock and its row. An item no longer there is
+// passed over. begun says whether files of it may have gone, or its row. Its
+// title is named (OnlyCopies) once its package, the only copy, began to go,
+// whether or not the row went with it, and when a removal that stopped had
+// deleted it; not when it was gone before.
+func (r *removal) takeOnce(ctx context.Context, it removedItem) (begun bool, err error) {
 	tx, err := r.conn.Begin(ctx)
 	if err != nil {
 		return false, err
@@ -724,15 +845,20 @@ func (r *removal) take(ctx context.Context, it removedItem) (begun bool, err err
 	}
 	r.identities[it.id] = identities[it.id]
 	err = r.removeFiles(ctx, tx, f)
-	if f.went || f.lost {
+	if f.went {
+		r.s.removed.onlyCopy(it.id, false)
+	}
+	if f.went || f.lost != "" && r.s.removed.hadOnlyCopy(it.id) {
 		r.res.OnlyCopies = append(r.res.OnlyCopies, r.titles[it.id])
 	}
 	if err != nil {
-		return true, err
+		return f.begun || !store.GaveUp(err), err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return true, fmt.Errorf("its files are removed as asked, and the catalog could not delete its row: %w", err)
+		// one the catalog gave up wrote nothing; of any other it cannot be told
+		return f.begun || !store.GaveUp(err), fmt.Errorf("its files are removed as asked, and the catalog could not delete its row: %w", err)
 	}
+	r.s.removed.onlyCopy(it.id, true)
 	r.res.ItemsRemoved += int32(n)
 	r.res.Unlinked = append(r.res.Unlinked, unlinked...)
 	if hasEpisodes(it.typ) {

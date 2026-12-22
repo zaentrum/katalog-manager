@@ -134,7 +134,7 @@ var ErrRecordedIdentity = errors.New("a recorded item keeps its identity")
 // ErrRecordedIdentity. One the database gives up three times as a deadlock is
 // ErrBusy.
 func (s *Store) UpdateItem(ctx context.Context, id string, w ItemWrite) (i *model.Item, err error) {
-	err = again(func() error {
+	err = Again(func() error {
 		i, err = s.updateItem(ctx, id, w)
 		return err
 	})
@@ -248,7 +248,7 @@ func (s *Store) DeleteItems(ctx context.Context, ids []string, d Deletion) (int6
 // it, and its holder, kept, is marked changed (its file covers one episode
 // fewer). One the database gives up three times as a deadlock is ErrBusy.
 func (s *Store) DeleteItemsAndUnlink(ctx context.Context, ids []string, d Deletion) (n int64, unlinked []string, err error) {
-	err = again(func() error {
+	err = Again(func() error {
 		n, unlinked, err = s.deleteItemsAndUnlink(ctx, ids, d)
 		return err
 	})

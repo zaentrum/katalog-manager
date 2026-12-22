@@ -1133,8 +1133,11 @@ type DeleteItemResult {
 # with deletePackages, and the titles of which such a package is the only
 # copy. unlinked are the titles of the episodes that stay items and lose their
 # file, one of an item that goes, which covers them besides it (see
-# Item.covers). refused is why deleteItem would refuse it, asked with both,
-# null when it would not.
+# Item.covers). kept says what would stay on disk though it was asked to go,
+# and why, as far as it is known before (a path that leads out of its root by a
+# linked folder, a file another title has too): the first few, then how many
+# more. refused is why deleteItem would refuse it, asked with both, null when it
+# would not.
 type RemovalPreview {
   items: Int!
   seasons: Int!
@@ -1143,6 +1146,7 @@ type RemovalPreview {
   packages: Int!
   onlyCopies: [String!]!
   unlinked: [String!]!
+  kept: [String!]!
   refused: String
 }
 
@@ -1528,9 +1532,10 @@ type Mutation {
   # retired, and while another removal has the item; ITEM_HAS_OTHERS, naming
   # what stands under a series or a season and is no episode or season of it;
   # FOLDER_NOT_THERE, a folder in which the catalog has files to delete being
-  # missing or empty, as one whose disk is not mounted is; EPISODES_CHANGED,
-  # asked with expectedEpisodes (removalPreview's episodes) and another number
-  # of episodes would go now.
+  # missing or empty, as one whose disk is not mounted is, unless a removal left
+  # it empty since the service started; EPISODES_CHANGED, asked with
+  # expectedEpisodes (removalPreview's episodes) and another number of episodes
+  # would go now.
   # The items go one after the other, episodes, seasons, series. Stopped on
   # the way: REMOVAL_UNFINISHED, by a file that could not be deleted, or an
   # item put to work, moved or added meanwhile, saying what is gone and what is

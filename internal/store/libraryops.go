@@ -243,7 +243,7 @@ func scanInterval(minutes *int32) error {
 
 // onLibraries runs f in a transaction that holds the lock libraries are made
 // under, so that of two changes at once the second sees the first. One the
-// database gives up as a deadlock runs again (again): f sets what it answers
+// database gives up as a deadlock runs again (Again): f sets what it answers
 // anew each time.
 func (s *Store) onLibraries(ctx context.Context, f func(tx pgx.Tx) error) error {
 	for _, ready := range []func(context.Context, querier) (bool, error){librariesReady, libraryMovesReady} {
@@ -253,7 +253,7 @@ func (s *Store) onLibraries(ctx context.Context, f func(tx pgx.Tx) error) error 
 			return ErrNoLibraries
 		}
 	}
-	return again(func() error {
+	return Again(func() error {
 		tx, err := s.pool.Begin(ctx)
 		if err != nil {
 			return err
