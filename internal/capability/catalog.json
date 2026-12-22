@@ -455,7 +455,7 @@
       "confirm": {
         "plan": {
           "body": {
-            "query": "query Queueable($kind: ComplianceKind, $rules: [ComplianceRule!], $search: String) { libraryCompliance(kind: $kind, rules: $rules, search: $search, first: 0) { queueable { titles packageBytes estimatedBytes withoutEstimate fingerprint } processing { originals } } }",
+            "query": "query Queueable($kind: ComplianceKind, $rules: [ComplianceRule!], $search: String) { libraryCompliance(kind: $kind, rules: $rules, search: $search, first: 0) { queueable { titles packageBytes estimatedBytes withoutEstimate fingerprint } processing { originals inflight window } } }",
             "variables": {
               "kind": "{kind}",
               "rules": "{rule}",
@@ -497,7 +497,7 @@
                     }
                   },
                   {
-                    "label": "packages after",
+                    "label": "packages after ≈",
                     "path": "queueable.estimatedBytes",
                     "format": "bytes",
                     "when": {
@@ -513,6 +513,14 @@
                       "path": "queueable.withoutEstimate",
                       "set": true
                     }
+                  },
+                  {
+                    "label": "window",
+                    "path": "processing.window",
+                    "when": {
+                      "path": "processing.window",
+                      "set": true
+                    }
                   }
                 ]
               },
@@ -525,7 +533,18 @@
                 },
                 "lines": [
                   {
-                    "text": "Each title is processed again from its original, with today’s settings. Its current version keeps playing until the new one is ready, and the original isn’t changed."
+                    "text": "Each title is processed again from its original, with today’s settings, {processing.inflight|count} at a time. Its current version keeps playing until the new one is ready, and the original isn’t changed.",
+                    "when": {
+                      "path": "processing.inflight",
+                      "set": true
+                    }
+                  },
+                  {
+                    "text": "Each title is processed again from its original, with today’s settings. Its current version keeps playing until the new one is ready, and the original isn’t changed.",
+                    "when": {
+                      "path": "processing.inflight",
+                      "set": false
+                    }
                   }
                 ]
               },
@@ -538,7 +557,43 @@
                 },
                 "lines": [
                   {
-                    "text": "Each title is processed again from its original, with today’s settings. Its current version keeps playing until the new one is ready. Then the original is deleted, as this server is set to do, and can’t be brought back."
+                    "text": "Each title is processed again from its original, with today’s settings, {processing.inflight|count} at a time. Its current version keeps playing until the new one is ready. Then the original is deleted, as this server is set to do, and can’t be brought back.",
+                    "when": {
+                      "path": "processing.inflight",
+                      "set": true
+                    }
+                  },
+                  {
+                    "text": "Each title is processed again from its original, with today’s settings. Its current version keeps playing until the new one is ready. Then the original is deleted, as this server is set to do, and can’t be brought back.",
+                    "when": {
+                      "path": "processing.inflight",
+                      "set": false
+                    }
+                  }
+                ]
+              },
+              {
+                "when": {
+                  "path": "processing.originals",
+                  "not": [
+                    "keep",
+                    "delete-after-package"
+                  ]
+                },
+                "lines": [
+                  {
+                    "text": "Each title is processed again from its original, with today’s settings, {processing.inflight|count} at a time. Its current version keeps playing until the new one is ready.",
+                    "when": {
+                      "path": "processing.inflight",
+                      "set": true
+                    }
+                  },
+                  {
+                    "text": "Each title is processed again from its original, with today’s settings. Its current version keeps playing until the new one is ready.",
+                    "when": {
+                      "path": "processing.inflight",
+                      "set": false
+                    }
                   }
                 ]
               }
@@ -686,20 +741,7 @@
             "columns": [
               {
                 "heading": "step",
-                "path": "step",
-                "values": {
-                  "scan": "scan",
-                  "tmdb": "metadata",
-                  "enrich": "metadata",
-                  "tidb": "intro lookup",
-                  "chapter": "chapters",
-                  "chromaprint": "fingerprints",
-                  "blackframe": "black frames",
-                  "silence": "silence",
-                  "subtitle": "subtitles",
-                  "transcode": "transcode",
-                  "package": "package"
-                }
+                "path": "step"
               },
               {
                 "heading": "pending",
@@ -803,20 +845,7 @@
           },
           {
             "heading": "step",
-            "path": "step",
-            "values": {
-              "scan": "scan",
-              "tmdb": "metadata",
-              "enrich": "metadata",
-              "tidb": "intro lookup",
-              "chapter": "chapters",
-              "chromaprint": "fingerprints",
-              "blackframe": "black frames",
-              "silence": "silence",
-              "subtitle": "subtitles",
-              "transcode": "transcode",
-              "package": "package"
-            }
+            "path": "step"
           },
           {
             "heading": "attempts",
@@ -936,20 +965,7 @@
           },
           {
             "heading": "step",
-            "path": "step",
-            "values": {
-              "scan": "scan",
-              "tmdb": "metadata",
-              "enrich": "metadata",
-              "tidb": "intro lookup",
-              "chapter": "chapters",
-              "chromaprint": "fingerprints",
-              "blackframe": "black frames",
-              "silence": "silence",
-              "subtitle": "subtitles",
-              "transcode": "transcode",
-              "package": "package"
-            }
+            "path": "step"
           },
           {
             "heading": "state",
