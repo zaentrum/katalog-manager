@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -314,6 +315,46 @@ func Deadlocks(t testing.TB, st *store.Store, n int) {
 	END $$`)
 	Exec(t, st, fmt.Sprintf(`CREATE TRIGGER deadlock BEFORE UPDATE OR DELETE ON com_nalet_katalog_items
 		FOR EACH STATEMENT EXECUTE FUNCTION deadlock(%d)`, n))
+}
+
+// SlowAsset has whoever writes the asset of the file at path wait 1.5 seconds
+// with it, longer than the database takes to look for a deadlock, before it
+// writes on.
+func SlowAsset(t testing.TB, st *store.Store, path string) {
+	t.Helper()
+	Exec(t, st, `CREATE FUNCTION slow() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+		IF NEW.path = TG_ARGV[0] AND (TG_OP = 'INSERT' OR OLD.path IS DISTINCT FROM NEW.path) THEN
+			PERFORM pg_sleep(1.5);
+		END IF;
+		RETURN NULL;
+	END $$`)
+	Exec(t, st, `CREATE TRIGGER slow AFTER INSERT OR UPDATE ON com_nalet_katalog_playbackassets
+		FOR EACH ROW EXECUTE FUNCTION slow('`+strings.ReplaceAll(path, "'", "''")+`')`)
+}
+
+// Writing is until another session has written to the test catalog's assets and
+// has not ended.
+func Writing(t testing.TB, st *store.Store) {
+	t.Helper()
+	for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		if Count(t, st, `SELECT count(*) FROM pg_locks WHERE granted AND mode = 'RowExclusiveLock'
+			AND relation = to_regclass('com_nalet_katalog_playbackassets')`) > 0 {
+			return
+		}
+	}
+	t.Fatal("no one wrote an asset")
+}
+
+// Waiting is until a session waits for a table of the test catalog's.
+func Waiting(t testing.TB, st *store.Store) {
+	t.Helper()
+	for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		if Count(t, st, `SELECT count(*) FROM pg_locks WHERE NOT granted AND relation IN (
+			to_regclass('com_nalet_katalog_playbackassets'), to_regclass('com_nalet_katalog_itemsources'))`) > 0 {
+			return
+		}
+	}
+	t.Fatal("no one waited for a table")
 }
 
 // AddItem inserts an item; parentID may be empty.

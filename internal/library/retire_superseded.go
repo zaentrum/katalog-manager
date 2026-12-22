@@ -277,7 +277,7 @@ func (r *Retirer) retireSuperseded(ctx context.Context, p Paths, set Settings, n
 	if err := r.claimedStill(ctx, rt); err != nil {
 		return false, err
 	}
-	if err := r.deleteFiles(p, set, rt); err != nil {
+	if err := r.deleteFiles(ctx, p, set, rt); err != nil {
 		return false, r.fail(ctx, rt, err.Error())
 	}
 	if err := r.deleted(ctx, now, rt); err != nil {
@@ -425,6 +425,11 @@ func (r *Retirer) prepareSuperseded(ctx context.Context, p Paths, set Settings, 
 	}
 	if err := isRecordedOriginal(path, s.SizeBytes, s.QH1); err != nil {
 		return r.fail(ctx, rt, err.Error())
+	}
+	if why, err := r.heldElsewhere(ctx, rt, path); err != nil {
+		return err
+	} else if why != "" {
+		return r.fail(ctx, rt, "the original "+path+" stays: "+why)
 	}
 	if recorded {
 		if rt.record, err = VerifySource(SourceDir(rt.itemDir, s.ID)); err != nil {

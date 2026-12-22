@@ -684,6 +684,8 @@ func TestTheCatalogsCommandsForATitle_K_C28(t *testing.T) {
 	if _, err := os.Stat(kept); err != nil || items("m2") != 0 {
 		t.Errorf("remove without --files: the title %d, its file %v", items("m2"), err)
 	}
+	// a file recorded outside every known folder would keep each file
+	storetest.Exec(t, in.st, `UPDATE com_nalet_katalog_playbackassets SET path = $1 WHERE id = 'src-m1'`, filepath.Join(media, "a-film.mkv"))
 	deleted := shown("remove", map[string]any{"id": "s1", "files": true})
 	has(t, "remove --files", deleted, "deleted", "items removed: 2", "media files removed: 1")
 	hasNot(t, "remove --files", deleted, "files: left on disk")

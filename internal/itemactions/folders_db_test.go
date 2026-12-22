@@ -2,10 +2,14 @@ package itemactions
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/zaentrum/katalog-manager/internal/graph"
 	"github.com/zaentrum/katalog-manager/internal/library"
@@ -202,6 +206,149 @@ func TestLC5AnOldFileStaysWhileAFolderAddedOrTakenOutIsAway(t *testing.T) {
 			f.svc = New(f.st, f.cfg, processing.New(f.st.Pool()), nil).WithReencoder(f.re)
 			if res := f.drop(t); res.OldFileDeleted || !there(f.old) || !strings.Contains(res.Message, c.says) {
 				t.Errorf("%+v; the old file is there: %v; want it kept, saying %q", res, there(f.old), c.says)
+			}
+		})
+	}
+}
+
+// takingOut takes the folder f-archive out of its library, as
+// removeLibraryFolder does, and does not end: the caller ends it.
+func takingOut(t *testing.T, st *store.Store) pgx.Tx {
+	t.Helper()
+	ctx := context.Background()
+	conn, err := pgx.ConnectConfig(ctx, st.Pool().Config().ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close(ctx) })
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sql := range []string{`SELECT pg_advisory_xact_lock(hashtext('katalog-libraries/' || current_schema()))`,
+		`DELETE FROM com_nalet_katalog_libraryfolders WHERE id = 'f-archive'`} {
+		if _, err := tx.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return tx
+}
+
+// deletingInAFolder are the deletions that reach into a library's folder: a
+// replace's old file and a removal's. Each answers the file, what deletes it,
+// which says what it answers of the file, and the service.
+func deletingInAFolder() map[string]func(t *testing.T) (file string, run func() (string, error), svc *Service) {
+	ctx := context.Background()
+	return map[string]func(t *testing.T) (string, func() (string, error), *Service){
+		"a replace": func(t *testing.T) (string, func() (string, error), *Service) {
+			f, volume := replacingInFolders(t)
+			file := filepath.Join(volume, "films", "a", "1.mkv")
+			librarytest.Write(t, file, []byte("first"))
+			if _, err := f.svc.ReplaceSource(asOperator, graph.ReplaceSourceRequest{ItemID: bunny, Path: file}); err != nil {
+				t.Fatal(err)
+			}
+			return file, func() (string, error) {
+				res, err := f.svc.ReplaceSource(asOperator, graph.ReplaceSourceRequest{ItemID: bunny, Path: f.cur, DeleteOldFile: true})
+				return res.Message, err
+			}, f.svc
+		},
+		"a removal": func(t *testing.T) (string, func() (string, error), *Service) {
+			r, _ := archived(t)
+			return r.original[rmDirect], func() (string, error) {
+				res, err := r.svc.RemoveItem(ctx, rmDirect, true, false, "")
+				return strings.Join(res.Errors, "\n"), err
+			}, r.svc
+		},
+	}
+}
+
+// A file whose folder is taken out of its library while a deletion waits for it
+// is nobody's to delete any more, and stays; one whose folder stays in goes. A
+// taking out that does not end keeps the file too.
+func TestLC5AFileWhoseFolderIsTakenOutMeanwhileStays(t *testing.T) {
+	ctx := context.Background()
+	type answer struct {
+		said string
+		err  error
+	}
+	for name, of := range deletingInAFolder() {
+		for _, out := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, taken out: %v", name, out), func(t *testing.T) {
+				file, run, svc := of(t)
+				tx := takingOut(t, svc.st)
+				done := make(chan answer, 1)
+				go func() {
+					said, err := run()
+					done <- answer{said, err}
+				}()
+				on, err := pgx.ConnectConfig(ctx, svc.st.Pool().Config().ConnConfig)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = on.Close(ctx) }()
+				waits(t, on, "advisory", 1)
+				end := tx.Rollback
+				if out {
+					end = tx.Commit
+				}
+				if err := end(ctx); err != nil {
+					t.Fatal(err)
+				}
+				a := <-done
+				if a.err != nil || there(file) != out || strings.Contains(a.said, "its folder was taken out of its library meanwhile") != out {
+					t.Errorf("%q, %v; the file is there: %v", a.said, a.err, there(file))
+				}
+			})
+		}
+		t.Run(name+", a taking out that does not end", func(t *testing.T) {
+			file, run, svc := of(t)
+			svc.fileWait = 50 * time.Millisecond
+			takingOut(t, svc.st)
+			said, err := run()
+			if err != nil {
+				said = err.Error()
+			}
+			if !there(file) || !strings.Contains(said, "could not be") {
+				t.Errorf("%q; the file is there: %v", said, there(file))
+			}
+		})
+	}
+}
+
+// A folder is not taken out of its library while a file goes from it: who takes
+// it out waits for the deletion, which waits for a writer, and all three are
+// done.
+func TestLC5AFolderIsTakenOutAfterTheFileWent(t *testing.T) {
+	ctx := context.Background()
+	for name, of := range deletingInAFolder() {
+		t.Run(name, func(t *testing.T) {
+			file, run, svc := of(t)
+			on, err := pgx.ConnectConfig(ctx, svc.st.Pool().Config().ConnConfig)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = on.Close(ctx) }()
+			writer, err := svc.st.Pool().Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = writer.Rollback(ctx) }()
+			if _, err := writer.Exec(ctx, `UPDATE com_nalet_katalog_playbackassets SET path = path WHERE id = 'none'`); err != nil {
+				t.Fatal(err)
+			}
+			deleted, out := make(chan error, 1), make(chan error, 1)
+			go func() { _, err := run(); deleted <- err }()
+			waits(t, on, "relation", 1)
+			go func() { _, _, err := svc.st.RemoveLibraryFolder(ctx, "kids", "f-archive", "a"); out <- err }()
+			waits(t, on, "advisory", 1)
+			if err := writer.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-deleted; err != nil || there(file) {
+				t.Errorf("the deletion: %v; the file is there: %v", err, there(file))
+			}
+			if err := <-out; err != nil {
+				t.Errorf("the folder taken out: %v", err)
 			}
 		})
 	}

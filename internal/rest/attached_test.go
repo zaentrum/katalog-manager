@@ -36,6 +36,7 @@ func packagedFilm(t *testing.T) *v2Film {
 	if code, answer := f.complete(t, f.payload(filmVersion, filmPackage, f.version(t, filmVersion, filmPackage))); code != http.StatusOK {
 		t.Fatalf("packaging-complete: %d %v", code, answer)
 	}
+	librarytest.Write(t, f.cfg.Roots(true).Arrivals+"/A Film (2024)/A Film (2024).mkv", []byte("an original"))
 	return f
 }
 
@@ -323,6 +324,44 @@ func TestASubtitleAttachedIsRemoved(t *testing.T) {
 	}
 }
 
+// The file of a subtitle that is removed stays while another title reaches it,
+// by whatever path, or while that cannot be told; the subtitle is removed.
+func TestTheFileOfASubtitleAnotherTitleReachesStays(t *testing.T) {
+	const other = "0f0f0f0f-0000-4000-8000-000000000001"
+	for _, table := range []string{"com_nalet_katalog_subtitleassets", "com_nalet_katalog_playbackassets"} {
+		for _, w := range librarytest.Ways() {
+			t.Run(table+", "+w.Name, func(t *testing.T) {
+				f := packagedFilm(t)
+				addon := f.iss.Addon(t)
+				r := do(f.h, http.MethodPost, "/api/library/items/"+filmItem+"/subtitles",
+					attachBody(t, map[string]any{"language": "de", "origin": "provider", "content": germanSRT}), addon)
+				var answer struct {
+					Sub library.Subtitle `json:"subtitle"`
+				}
+				if err := json.Unmarshal(r.Body.Bytes(), &answer); err != nil || r.Code != http.StatusCreated {
+					t.Fatalf("attach: %d %s", r.Code, r.Body)
+				}
+				var file string
+				if err := f.st.Pool().QueryRow(t.Context(), `SELECT path FROM com_nalet_katalog_subtitleassets WHERE id = $1`,
+					answer.Sub.ID).Scan(&file); err != nil {
+					t.Fatal(err)
+				}
+				storetest.AddItem(t, f.st, other, "movie", "Another Film", "")
+				storetest.Exec(t, f.st, `INSERT INTO `+table+` (id, item_id, path) VALUES ('of-other', $1, $2)`, other, w.To(t, file))
+				if r := do(f.h, http.MethodDelete, "/api/library/items/"+filmItem+"/subtitles/"+answer.Sub.ID, "", addon); r.Code != http.StatusNoContent {
+					t.Errorf("the removal: %d %s", r.Code, r.Body)
+				}
+				if n := storetest.Count(t, f.st, `SELECT count(*) FROM com_nalet_katalog_subtitleassets WHERE id = $1`, answer.Sub.ID); n != 0 {
+					t.Error("the subtitle stays")
+				}
+				if _, err := os.Stat(file); err != nil {
+					t.Errorf("the file another title reaches: %v", err)
+				}
+			})
+		}
+	}
+}
+
 // A new version of the same file carries the subtitles attached to the
 // title over: their files copied into its subs/, their rows pointing there,
 // the version they follow the new one; the package's own are replaced as
@@ -393,6 +432,8 @@ func takenFilm(t *testing.T) *v2Film {
 	if code, answer := f.complete(t, takeInPayload(vdir, moved)); code != http.StatusOK || answer["takenIn"] != true {
 		t.Fatalf("the take-in: %d %v", code, answer)
 	}
+	// the subtitle file beside the original, which the catalog has too
+	librarytest.Write(t, f.cfg.Roots(true).Arrivals+"/A Film (2024)/A Film (2024).de.srt", []byte(germanSRT))
 	return f
 }
 

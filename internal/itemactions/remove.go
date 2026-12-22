@@ -42,11 +42,11 @@ import (
 // came from. A series' folder goes last, once its episodes are gone
 // (removeSeriesDir).
 //
-// A file the catalog has for another title too, and a folder that holds a
-// file of another, stay while that title stands, said in Errors, also when
-// the other title's row reaches them by another path, through a linked folder
-// (sameFiles, keptIn). A title's row that is itself a link of another name to
-// the file is not found so.
+// A file the catalog has for another title too, by whatever path (library.Look),
+// and a folder that holds a file of another, also through a linked folder
+// (keptIn), stay while that title stands, said in Errors, and so does a file of
+// which that cannot be told. A title's file that is a link of another name into
+// a folder that goes is not found so.
 //
 // What is deleted is what was checked: a path is looked at, and deleted, where
 // it leads with the links of its folders followed (locate). One that leads out
@@ -88,7 +88,7 @@ type footprint struct {
 	// named are the paths the catalog has of what is deleted.
 	named []string
 	// unmounted is a folder of a library, on a volume that is not mounted, that
-	// a file of it may lie in, "" for none (unmountedOf).
+	// a file of it may lie in, "" for none (library.UnmountedOf).
 	unmounted string
 	// notes are what is not deleted though a row names it, each said while
 	// it is there.
@@ -469,7 +469,7 @@ func (s *Service) mediaOf(ctx context.Context, tx pgx.Tx, f *footprint, extras [
 		if roots[p.path] != "" || underRoot(s.cfg.PackagesRoot, p.path) {
 			continue
 		}
-		if name := unmountedOf(unmounted, p.path); name != "" {
+		if name := library.UnmountedOf(unmounted, p.path); name != "" {
 			f.unmounted = name
 		} else if p.own {
 			f.notes = append(f.notes, note{p.path, fmt.Sprintf("media: %s lies in no library's folder: it stays", p.path)})
@@ -485,7 +485,7 @@ func (s *Service) mediaOf(ctx context.Context, tx pgx.Tx, f *footprint, extras [
 			}
 		}
 		if from := *x.SourcePath; roots[from] == "" && !underRoot(s.cfg.PackagesRoot, from) {
-			if name := unmountedOf(unmounted, *x.SourcePath); name != "" {
+			if name := library.UnmountedOf(unmounted, *x.SourcePath); name != "" {
 				f.unmounted = name
 			}
 		}
@@ -684,62 +684,6 @@ func fileTablesOf(ctx context.Context, q library.Querier) ([]fileColumn, error) 
 	return out, nil
 }
 
-// others are those of files the catalog has, as q reads it, for an item that
-// is not one of except, each by where it is (spot.real) with that item: one
-// whose row names the file as f does, or by another path (sameFiles).
-func (r *removal) others(ctx context.Context, q library.Querier, files []spot, except []string) (map[string]string, error) {
-	if len(files) == 0 {
-		return nil, nil
-	}
-	except = append([]string{}, except...)
-	if err := r.sameFiles(ctx, q, files); err != nil {
-		return nil, err
-	}
-	paths := make([]string, len(files))
-	var ids []string
-	for i, f := range files {
-		paths[i] = f.path
-		ids = append(ids, r.same[f.real]...)
-	}
-	var each []string
-	for _, c := range r.fileTables {
-		each = append(each, `SELECT t.`+c.column+` AS path, t.item_id FROM `+c.table+` t WHERE t.`+c.column+` = ANY($1)`+c.where)
-	}
-	rows, err := q.Query(ctx, `SELECT f.path, min(i.id) FROM (`+strings.Join(each, " UNION ALL ")+`) f
-		JOIN com_nalet_katalog_items i ON i.id = f.item_id WHERE NOT (i.id = ANY($2)) GROUP BY f.path`, paths, except)
-	if err != nil {
-		return nil, err
-	}
-	named := map[string]string{}
-	var path, id string
-	if _, err = pgx.ForEachRow(rows, []any{&path, &id}, func() error { named[path] = id; return nil }); err != nil {
-		return nil, err
-	}
-	stand := map[string]bool{}
-	if len(ids) > 0 {
-		rows, err := q.Query(ctx, `SELECT id FROM com_nalet_katalog_items WHERE id = ANY($1) AND NOT (id = ANY($2))`, ids, except)
-		if err != nil {
-			return nil, err
-		}
-		if _, err = pgx.ForEachRow(rows, []any{&id}, func() error { stand[id] = true; return nil }); err != nil {
-			return nil, err
-		}
-	}
-	out := map[string]string{}
-	for _, f := range files {
-		other := named[f.path]
-		for _, id := range r.same[f.real] {
-			if stand[id] && (other == "" || id < other) {
-				other = id
-			}
-		}
-		if other != "" {
-			out[f.real] = other
-		}
-	}
-	return out, nil
-}
-
 // fileID is a file, whatever path leads to it.
 type fileID struct{ dev, ino uint64 }
 
@@ -758,63 +702,6 @@ func fileIDOf(path string) (id fileID, there bool, err error) {
 		return id, false, fmt.Errorf("%s: its file system tells no file from another", path)
 	}
 	return fileID{uint64(st.Dev), uint64(st.Ino)}, true, nil
-}
-
-// sameFiles notes in r.same, for each of files it has not looked at yet, the
-// items whose rows lead to the file by a path that ends in its name: also one
-// through a linked folder, or another mount of the same disk. A path of which
-// it cannot be told counts as one. The catalog's rows are read whole for it,
-// so a removal asks once, for all it takes, as it is checked; a file that
-// appears later is asked for by itself.
-func (r *removal) sameFiles(ctx context.Context, q library.Querier, files []spot) error {
-	byFile := map[fileID][]string{}
-	byName, unread := map[string][]string{}, map[string][]string{}
-	var names []string
-	for _, f := range files {
-		if _, asked := r.same[f.real]; asked || f.real == "" {
-			continue
-		}
-		id, there, err := fileIDOf(f.real)
-		if err == nil && !there {
-			continue // nothing to lose
-		}
-		r.same[f.real] = nil
-		name := filepath.Base(f.real)
-		names = append(names, name)
-		byName[name] = append(byName[name], f.real)
-		if err != nil {
-			unread[name] = append(unread[name], f.real)
-		} else {
-			byFile[id] = append(byFile[id], f.real)
-		}
-	}
-	if len(names) == 0 {
-		return nil
-	}
-	var each []string
-	for _, c := range r.fileTables {
-		each = append(each, `SELECT t.`+c.column+` AS path, t.item_id FROM `+c.table+` t
-			WHERE regexp_replace(t.`+c.column+`, '^.*/', '') = ANY($1)`+c.where)
-	}
-	rows, err := q.Query(ctx, strings.Join(each, " UNION "), names)
-	if err != nil {
-		return err
-	}
-	var path, item string
-	_, err = pgx.ForEachRow(rows, []any{&path, &item}, func() error {
-		var led []string
-		switch id, there, err := fileIDOf(path); {
-		case err != nil:
-			led = byName[filepath.Base(path)]
-		case there:
-			led = append(append(led, byFile[id]...), unread[filepath.Base(path)]...)
-		}
-		for _, real := range led {
-			r.same[real] = append(r.same[real], item)
-		}
-		return nil
-	})
-	return err
 }
 
 // keptIn is an item of the catalog, as q reads it, that has a file in the
@@ -859,27 +746,13 @@ func (r *removal) keptIn(ctx context.Context, q library.Querier, dir spot, names
 // transaction, its rows deleted in it.
 func (r *removal) removeFiles(ctx context.Context, tx pgx.Tx, f *footprint) error {
 	r.notes = append(r.notes, f.notes...)
-	shared, err := r.others(ctx, tx, f.media, nil)
-	if err != nil {
-		return err
-	}
 	for _, p := range f.media {
 		if p.real == "" {
 			continue // already gone — fine
 		}
-		if other := shared[p.real]; other != "" {
-			r.notes = append(r.notes, sharedNote(p, other))
-			continue
+		if err := r.removeFile(ctx, tx, p, f); err != nil {
+			return err
 		}
-		f.begun = true
-		if err := os.Remove(p.real); err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
-			return fmt.Errorf("media: %w", err)
-		}
-		r.res.FilesRemoved++
-		pruneAbove(p, r.added)
 	}
 	for _, dir := range f.packages {
 		if dir.real == "" {
@@ -935,9 +808,59 @@ func (r *removal) removeFiles(ctx context.Context, tx pgx.Tx, f *footprint) erro
 	return nil
 }
 
-// sharedNote says why the file at p stays: it is one of the item other too.
-func sharedNote(p spot, other string) note {
-	return note{p.path, fmt.Sprintf("media: %s is a file of item %s too, which is kept: it stays", p.path, other)}
+// fileTries is how often a removal waits for who writes the catalog's files
+// (library.Look) before the item stays: another removal does until its item's
+// packages are deleted.
+const fileTries = 6
+
+// removeFile deletes the file at p of the item of f, in its transaction q,
+// unless something of the catalog reaches it (library.Look): it stays then, and
+// is asked for once more when the removal's other items are gone (settle, for
+// which f is nil), which notes what still keeps it. A catalog that cannot be
+// asked before anything of the item went keeps the item. A folder in the file's
+// place is no one's file: it goes only when it is empty, and is an error else.
+func (r *removal) removeFile(ctx context.Context, q library.Beginner, p spot, f *footprint) error {
+	remove := func() error {
+		if f != nil {
+			f.begun = true
+		}
+		return os.Remove(p.real)
+	}
+	var hold library.Hold
+	fi, err := os.Lstat(p.real)
+	if err == nil && fi.IsDir() {
+		err = remove()
+	} else if err == nil {
+		hold, err = r.look.Delete(ctx, q, library.Going{Path: p.path, Real: p.real}, remove)
+	}
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return nil
+	case err != nil:
+		return fmt.Errorf("media: %w", err)
+	case hold.Unread != nil && f != nil && !f.begun:
+		if store.GaveUp(hold.Unread) {
+			return hold.Unread
+		}
+		return &heldUp{codeItemBusy, fmt.Sprintf("whether another title has %s could not be asked: %v", p.path, hold.Unread)}
+	case hold.Why != "" && f != nil:
+		r.again = append(r.again, p)
+	case hold.Why != "":
+		r.notes = append(r.notes, heldNote(p, hold))
+	default:
+		r.res.FilesRemoved++
+		pruneAbove(p, r.added)
+	}
+	return nil
+}
+
+// heldNote says why the file at p stays: which item has it too, or what cannot
+// be told.
+func heldNote(p spot, hold library.Hold) note {
+	if hold.By != nil {
+		return note{p.path, fmt.Sprintf("media: %s is a file of item %s too, which is kept: it stays (%s)", p.path, hold.By.Item, hold.Why)}
+	}
+	return note{p.path, fmt.Sprintf("media: %s stays: %s", p.path, hold.Why)}
 }
 
 // asideOf is where the folder dir waits, beside its place, while it is deleted
@@ -1481,19 +1404,6 @@ func (s *Service) librariesFolders(ctx context.Context, q store.Querier) ([]libr
 		return nil, fmt.Errorf("the libraries' folders could not be read: %w", err)
 	}
 	return added, nil
-}
-
-// unmountedOf is the name of the folder of a library, of those on a volume that
-// is not mounted here, that a file at path may lie in, "" for none. Where the
-// volume was mounted nothing says; the folder's own path on it is in the
-// file's.
-func unmountedOf(added []library.Folder, path string) string {
-	for _, f := range added {
-		if inside := strings.TrimSuffix(filepath.Join("/", f.Path), "/") + "/"; f.Dir == "" && strings.Contains(path, inside) {
-			return f.Name()
-		}
-	}
-	return ""
 }
 
 // pruneAbove removes the folders the deletion of at left empty, up to its

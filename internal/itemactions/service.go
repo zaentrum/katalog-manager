@@ -63,14 +63,24 @@ type Service struct {
 	// pathLockWait is how long ReplaceSource waits for the lock on the name
 	// its file takes (pathLockWait when 0).
 	pathLockWait time.Duration
-	// oldFileWait is how long the deletion of a replaced title's old file
-	// waits for who writes the catalog's files (oldFileWait when 0).
-	oldFileWait time.Duration
-	// looking is called around the look at the catalog's files before an old
-	// file is deleted, "to look" and "looked"; nil outside the tests.
+	// fileWait is how long the deletion of a title's file waits for who writes
+	// the catalog's files (library.Look's own when 0).
+	fileWait time.Duration
+	// looking is library.Look's Looking of the service's looks; nil outside the
+	// tests.
 	looking func(stage string)
 	// removed is what its removals left behind (leftBehind).
 	removed leftBehind
+}
+
+// lookAt is a look at the catalog's files, which lie in mounts.
+func (s *Service) lookAt(mounts []*library.Mount) *library.Look {
+	l := library.NewLook(s.cfg, mounts)
+	l.Looking = s.looking
+	if s.fileWait > 0 {
+		l.Wait = s.fileWait
+	}
+	return l
 }
 
 // bus is the event bus the service tells the pipeline through

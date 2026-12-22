@@ -246,6 +246,9 @@ type Retirer struct {
 	// lockWait is how long a pass waits for the retire job's locks while
 	// another holds one of them before it does nothing.
 	lockWait time.Duration
+	// fileWait is how long the deletion of a file waits for who writes the
+	// catalog's files (Look's own when 0).
+	fileWait time.Duration
 	// legacyAt and legacyID are how far the sweep of the legacy package
 	// folders got in this process: the versions completed up to then.
 	legacyAt time.Time
@@ -709,7 +712,7 @@ func (r *Retirer) retireOf(ctx context.Context, p Paths, set Settings, now time.
 	if err := r.claimedStill(ctx, rt); err != nil {
 		return false, err
 	}
-	if err := r.deleteFiles(p, set, rt); err != nil {
+	if err := r.deleteFiles(ctx, p, set, rt); err != nil {
 		return false, r.fail(ctx, rt, err.Error())
 	}
 	if err := r.deleted(ctx, now, rt); err != nil {
@@ -971,6 +974,11 @@ func (r *Retirer) prepare(ctx context.Context, p Paths, set Settings, now time.T
 	}
 	if err := isRecordedOriginal(*s.ArrivalPath, s.SizeBytes, s.QH1); err != nil {
 		return r.fail(ctx, rt, err.Error())
+	}
+	if why, err := r.heldElsewhere(ctx, rt, *s.ArrivalPath); err != nil {
+		return err
+	} else if why != "" {
+		return r.fail(ctx, rt, "the original "+*s.ArrivalPath+" stays: "+why)
 	}
 	if rt.record, err = VerifySource(SourceDir(rt.itemDir, s.ID)); err != nil {
 		return r.fail(ctx, rt, fmt.Sprintf("the source's record does not verify: %v; the original is kept", err))
@@ -1580,11 +1588,76 @@ func (r *Retirer) originalRootOf(p Paths, rt *retirement, path string) (string, 
 	return r.rootOf(p, path)
 }
 
+// lookOf is a look at the catalog's files (LookOf).
+func (r *Retirer) lookOf(ctx context.Context) (*Look, error) {
+	l, err := LookOf(ctx, r.pool, r.cfg)
+	if err == nil && r.fileWait > 0 {
+		l.Wait = r.fileWait
+	}
+	return l, err
+}
+
+// owns tells the rows that name the original of rt, at path, as its own: its
+// source's, and its title's asset of it, which is given its record once it is
+// gone. A superseded original is its title's file no more.
+func (rt *retirement) owns(path string) func(Holder) bool {
+	return func(h Holder) bool {
+		return h.Kind == HolderOriginal && h.ID == rt.src.ID || rt.superseded == "" && h.Kind == HolderAsset &&
+			h.Item == rt.src.ItemID && filepath.Clean(h.Path) == filepath.Clean(path)
+	}
+}
+
+// besides tells the rows of the title of rt that name the subtitle file at path,
+// beside its original, which are given its copy.
+func (rt *retirement) besides(path string) func(Holder) bool {
+	return func(h Holder) bool {
+		return h.Kind == HolderSubtitle && h.Item == rt.src.ItemID && filepath.Clean(h.Path) == filepath.Clean(path)
+	}
+}
+
+// heldElsewhere says what of the catalog but its own rows has the original of
+// rt, at path, or what of it cannot be told, "" when nothing does.
+func (r *Retirer) heldElsewhere(ctx context.Context, rt *retirement, path string) (string, error) {
+	look, err := r.lookOf(ctx)
+	if err != nil {
+		return "", err
+	}
+	g, err := GoingAt(path, rt.owns(path))
+	if err != nil {
+		return "", err
+	}
+	hold := look.Ask(ctx, r.pool, g)[0]
+	return hold.Why, hold.Unread
+}
+
+// takeAway has remove take the file at path from its place unless something of
+// the catalog but the rows own tells reaches it, as look sees it: why says what,
+// or what cannot be told. The file at stays, which has its content after, has to
+// be there right before it goes.
+func (r *Retirer) takeAway(ctx context.Context, look *Look, path, stays string, own func(Holder) bool, remove func() error) (string, error) {
+	g, err := GoingAt(path, own)
+	if err != nil {
+		return "", err
+	}
+	g.Still = func() error {
+		if !statOK(stays) {
+			return fmt.Errorf("what stays in its place is not there: %s", stays)
+		}
+		return nil
+	}
+	hold, err := look.Delete(ctx, r.pool, g, remove)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil // gone meanwhile
+	}
+	return hold.Why, err
+}
+
 // deleteFiles moves the original of rt and its sidecars into its trash, or
 // unlinks them with a trash grace of 0, and prunes the folders it emptied
 // up to their root. A file not where it was is in the trash already, or was
-// unlinked.
-func (r *Retirer) deleteFiles(p Paths, set Settings, rt *retirement) error {
+// unlinked. One something else of the catalog reaches stays (Look): the
+// original's retirement fails for it, a sidecar's does not.
+func (r *Retirer) deleteFiles(ctx context.Context, p Paths, set Settings, rt *retirement) error {
 	s := rt.src
 	original := deref(s.ArrivalPath)
 	trash := deref(s.TrashPath)
@@ -1595,12 +1668,15 @@ func (r *Retirer) deleteFiles(p Paths, set Settings, rt *retirement) error {
 	if original != "" {
 		files = append(files, original)
 	}
+	copies := map[string]string{} // where the content of each sidecar is after
 	for _, sc := range rt.sidecars {
 		if !sc.kept {
 			files = append(files, sc.path)
+			copies[sc.path] = sc.to
 		}
 	}
 	pruned := map[string]string{}
+	var look *Look
 	for _, f := range files {
 		root, err := r.originalRootOf(p, rt, f)
 		if err != nil {
@@ -1631,27 +1707,62 @@ func (r *Retirer) deleteFiles(p Paths, set Settings, rt *retirement) error {
 				return err
 			}
 		}
-		if set.TrashGrace == 0 {
-			if err := os.Remove(f); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return fmt.Errorf("%s cannot be deleted: %v", f, err)
+		moved := false
+		own := rt.besides(f)
+		if f == original {
+			own = rt.owns(f)
+		}
+		if look == nil { // one for all of them, not the one before the version was verified
+			if look, err = r.lookOf(ctx); err != nil {
+				return err
 			}
-		} else {
+		}
+		stays := copies[f]
+		if stays == "" { // the package of the title's version that plays
+			ver, err := Current(ctx, r.pool, s.ItemID)
+			if err != nil {
+				return err
+			}
+			if ver == nil || deref(ver.Dir) == "" {
+				return fmt.Errorf("%s stays: the title has no complete version", f)
+			}
+			stays = filepath.Join(*ver.Dir, PackageFile)
+		}
+		why, err := r.takeAway(ctx, look, f, stays, own, func() error {
+			moved = true
+			if set.TrashGrace == 0 {
+				if err := os.Remove(f); err != nil && !errors.Is(err, os.ErrNotExist) {
+					return fmt.Errorf("%s cannot be deleted: %v", f, err)
+				}
+				return nil
+			}
 			if trash == "" {
 				return errors.New("the catalog does not say where its trash is")
 			}
 			if err := MkdirAll(trash); err != nil {
 				return fmt.Errorf("the trash %s cannot be made: %v", trash, err)
 			}
-			if err := os.Rename(f, filepath.Join(trash, filepath.Base(f))); err != nil {
-				if errors.Is(err, os.ErrNotExist) {
-					continue // moved meanwhile, by whoever finishes the same retirement
-				}
-				if errors.Is(err, syscall.EXDEV) {
-					return fmt.Errorf("%s cannot be moved into the trash %s, which is on another filesystem: put the trash "+
-						"(WORK_ROOT) on the share the arrivals are on, or set library.trash.grace to 0 to delete originals at once", f, trash)
-				}
+			switch err := os.Rename(f, filepath.Join(trash, filepath.Base(f))); {
+			case errors.Is(err, os.ErrNotExist):
+				moved = false // moved meanwhile, by whoever finishes the same retirement
+			case errors.Is(err, syscall.EXDEV):
+				return fmt.Errorf("%s cannot be moved into the trash %s, which is on another filesystem: put the trash "+
+					"(WORK_ROOT) on the share the arrivals are on, or set library.trash.grace to 0 to delete originals at once", f, trash)
+			case err != nil:
 				return fmt.Errorf("%s cannot be moved into the trash: %v", f, err)
 			}
+			return nil
+		})
+		switch {
+		case err != nil:
+			return err
+		case why != "" && f == original:
+			return fmt.Errorf("the original %s stays: %s", f, why)
+		case why != "":
+			r.say("beside:"+f, fmt.Sprintf("%s, beside the original %s of item %s, stays: %s", f, s.ID, s.ItemID, why))
+		}
+		if !moved {
+			continue
 		}
 		pruned[filepath.Dir(f)] = root
 	}

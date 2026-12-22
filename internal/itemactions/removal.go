@@ -67,14 +67,17 @@ type removal struct {
 	asked      removedItem
 	titles     map[string]string
 	fileTables []fileColumn
-	// same are the items whose rows lead to a file it deletes, by where the
-	// file is (sameFiles).
-	same map[string][]string
+	// taken are the ids of items.
+	taken map[string]bool
+	// look is what it saw of the catalog's files, and again the files it kept
+	// as something of the catalog reaches them, asked for once more at its end.
+	look  *library.Look
+	again []spot
 	// added are the libraries' added folders, which it never prunes, and
 	// folders those the catalog's files lie in.
 	added      []string
 	unmounted  []library.Folder // the libraries' folders on volumes that are not mounted
-	folders    []*mount
+	folders    []*library.Mount
 	identities map[string]store.Identity
 	res        graph.RemoveResult
 	// notes are what it kept on disk, each said while it is there.
@@ -108,25 +111,25 @@ func (l *leftBehind) emptiedAt(path string) os.FileInfo {
 }
 
 // folder notes how the removal left the folder m, when it found it.
-func (l *leftBehind) folder(m *mount) {
-	now, err := os.Stat(m.path)
-	if m.was == nil || err != nil || !os.SameFile(m.was, now) {
+func (l *leftBehind) folder(m *library.Mount) {
+	now, err := os.Stat(m.Path)
+	if m.Was == nil || err != nil || !os.SameFile(m.Was, now) {
 		return
 	}
-	some, err := library.HoldsSome(m.path)
+	some, err := library.HoldsSome(m.Path)
 	if err != nil {
 		return
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if some {
-		delete(l.emptied, m.path)
+		delete(l.emptied, m.Path)
 		return
 	}
 	if l.emptied == nil {
 		l.emptied = map[string]os.FileInfo{}
 	}
-	l.emptied[m.path] = now
+	l.emptied[m.Path] = now
 }
 
 // onlyCopy notes that the only copy of the item id went and its row stays, or
@@ -151,37 +154,20 @@ func (l *leftBehind) hadOnlyCopy(id string) bool {
 	return l.onlyCopies[id]
 }
 
-// mount is a folder the catalog's files lie in, a root the service is
-// configured with or a folder added to a library: it may be a disk's. was is
-// the folder as the removal found it first, and emptied the one an earlier
-// removal left empty there, nil for none.
-type mount struct {
-	path         string
-	was, emptied os.FileInfo
-}
-
-// there reports whether the folder is there, with something in it or as a
-// removal left it, and still the one the removal found first. One that this
-// removal has emptied since is.
-func (m *mount) there() (there bool) {
-	m.was, there = library.StillThere(m.path, m.was, m.emptied)
-	return there
-}
-
 // mountsOf are the folders the catalog's files lie in, with added those of the
 // libraries.
-func (s *Service) mountsOf(v2 bool, added []string) []*mount {
+func (s *Service) mountsOf(v2 bool, added []string) []*library.Mount {
 	paths := []string{s.cfg.NFSRoot, s.cfg.PackagesRoot, s.cfg.Roots(false).Extras}
 	if v2 {
 		p := library.PathsOf(s.cfg)
 		paths = append(paths, p.Root, p.Arrivals, p.Extras)
 	}
-	var out []*mount
+	var out []*library.Mount
 	seen := map[string]bool{}
 	for _, path := range append(paths, added...) {
 		if path != "" && !seen[path] {
 			seen[path] = true
-			out = append(out, &mount{path: path, emptied: s.removed.emptiedAt(path)})
+			out = append(out, &library.Mount{Path: path, Emptied: s.removed.emptiedAt(path)})
 		}
 	}
 	return out
@@ -193,8 +179,8 @@ func (s *Service) mountsOf(v2 bool, added []string) []*mount {
 // that is not mounted here is named as the catalog names it (archive:/films).
 func (r *removal) away(f *footprint) string {
 	for _, m := range r.folders {
-		if slices.ContainsFunc(f.named, func(path string) bool { return underRoot(m.path, path) }) && !m.there() {
-			return m.path
+		if slices.ContainsFunc(f.named, func(path string) bool { return underRoot(m.Path, path) }) && !m.There() {
+			return m.Path
 		}
 	}
 	return f.unmounted
@@ -316,7 +302,7 @@ func (s *Service) remove(ctx context.Context, id string, deleteFiles, deletePack
 		release()
 		return graph.RemoveResult{}, r.stopped(ctx, it, begun, err)
 	}
-	r.settle()
+	r.settle(ctx)
 	r.res.Deleted = r.res.ItemsRemoved > 0
 	if len(r.res.Unlinked) > 0 {
 		log.Printf("removed item %s: the episodes its file covered besides it stay, unlinked, with no file now: %s", id,
@@ -374,9 +360,11 @@ func (s *Service) newRemoval(ctx context.Context, id string, deleteFiles, delete
 		})
 	}
 	r := &removal{s: s, conn: conn, v2: set.V2(), deleteFiles: deleteFiles, deletePackages: deletePackages,
-		alone: alone, identities: map[string]store.Identity{}, same: map[string][]string{}, added: added, back: map[string]bool{},
+		alone: alone, identities: map[string]store.Identity{}, taken: map[string]bool{}, added: added, back: map[string]bool{},
 		keeps: map[string]string{}, folders: s.mountsOf(set.V2(), added),
 		unmounted: slices.DeleteFunc(folders, func(f library.Folder) bool { return f.Dir != "" })}
+	r.look = s.lookAt(r.folders)
+	r.look.Tries = fileTries
 	if err = r.aloneIn(ctx, id); err == nil {
 		r.fileTables, err = fileTablesOf(ctx, conn)
 	}
@@ -469,6 +457,9 @@ func (r *removal) list(ctx context.Context) error {
 		}
 	}
 	r.items = append(r.items, r.asked)
+	for _, it := range r.items {
+		r.taken[it.id] = true
+	}
 	r.titles, err = library.TitlesOf(ctx, r.conn, r.ids())
 	return err
 }
@@ -553,17 +544,22 @@ func (r *removal) check(ctx context.Context) (graph.RemovalPreview, *graph.Extra
 			return plan, nil, err
 		}
 	}
-	shared, err := r.others(ctx, r.conn, found.media, r.ids())
-	if err != nil {
-		return plan, nil, err
-	}
 	files := map[string]bool{}
-	for _, f := range found.media {
-		if other := shared[f.real]; other != "" {
-			found.kept = append(found.kept, sharedNote(f, other))
-			continue
+	if len(found.media) > 0 {
+		going := make([]library.Going, len(found.media))
+		for i, f := range found.media {
+			going[i] = library.Going{Path: f.path, Real: f.real, Own: func(h library.Holder) bool { return r.taken[h.Item] }}
 		}
-		files[f.real] = true
+		for i, hold := range r.look.Ask(ctx, r.conn, going...) {
+			switch {
+			case hold.Unread != nil:
+				return plan, nil, hold.Unread
+			case hold.Why != "":
+				found.kept = append(found.kept, heldNote(found.media[i], hold))
+			default:
+				files[found.media[i].real] = true
+			}
+		}
 	}
 	plan.Files = int32(len(files))
 	for i, n := range found.kept {
@@ -573,9 +569,11 @@ func (r *removal) check(ctx context.Context) (graph.RemovalPreview, *graph.Extra
 		}
 		plan.Kept = append(plan.Kept, n.text)
 	}
-	if plan.Unlinked, err = r.uncovered(ctx); err != nil {
+	unlinked, err := r.uncovered(ctx)
+	if err != nil {
 		return plan, nil, err
 	}
+	plan.Unlinked = unlinked
 	var said, away []string
 	for _, it := range r.items {
 		if why := found.why[it.id]; why != "" {
@@ -760,9 +758,14 @@ func (e *heldUp) Error() string { return e.why }
 // take is takeOnce, and once more while the catalog gives it up as a deadlock
 // with nothing of the item changed, three times in all (store.Again).
 func (r *removal) take(ctx context.Context, it removedItem) (begun bool, err error) {
-	notes, only := len(r.notes), len(r.res.OnlyCopies)
+	notes, only, again := len(r.notes), len(r.res.OnlyCopies), len(r.again)
+	defer func() {
+		if err != nil {
+			r.again = r.again[:again] // its row stands, and its file with it
+		}
+	}()
 	gaveUp := store.Again(func() error {
-		r.notes, r.res.OnlyCopies = r.notes[:notes], r.res.OnlyCopies[:only]
+		r.notes, r.res.OnlyCopies, r.again = r.notes[:notes], r.res.OnlyCopies[:only], r.again[:again]
 		if begun, err = r.takeOnce(ctx, it); begun {
 			return nil
 		}
@@ -840,7 +843,8 @@ func (r *removal) takeOnce(ctx context.Context, it removedItem) (begun bool, err
 		r.res.OnlyCopies = append(r.res.OnlyCopies, r.titles[it.id])
 	}
 	if err != nil {
-		return f.begun || !store.GaveUp(err), err
+		var busy *heldUp
+		return f.begun || !store.GaveUp(err) && !errors.As(err, &busy), err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		// one the catalog gave up wrote nothing; of any other it cannot be told
@@ -870,8 +874,15 @@ func childrenOf(ctx context.Context, q library.Querier, id string) ([]string, er
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-// settle adds what is still kept on disk to the result's errors.
-func (r *removal) settle() {
+// settle adds what is still kept on disk to the result's errors. A file kept
+// for an item that went after it is asked for once more first.
+func (r *removal) settle(ctx context.Context) {
+	for _, p := range r.again {
+		if err := r.removeFile(ctx, r.s.st.Pool(), p, nil); err != nil {
+			r.notes = append(r.notes, note{p.path, fmt.Sprintf("media: %s stays: %v", p.path, err)})
+		}
+	}
+	r.again = nil
 	for _, n := range r.notes {
 		if exists(n.path) {
 			r.res.Errors = append(r.res.Errors, n.text)
@@ -886,7 +897,7 @@ func (r *removal) settle() {
 func (r *removal) stopped(ctx context.Context, at removedItem, begun bool, why error) error {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	r.settle()
+	r.settle(ctx)
 	left := map[string]bool{}
 	rows, err := r.s.st.Pool().Query(ctx, `SELECT id FROM com_nalet_katalog_items WHERE id = ANY($1)`, r.ids())
 	if err == nil {

@@ -178,11 +178,18 @@ func (r *Retirer) retireExtra(ctx context.Context, p Paths, set Settings, now ti
 		if err := isRecordedOriginal(x.path, *x.size, x.qh1); err != nil {
 			return err
 		}
-		if set.TrashGrace == 0 {
-			if err := os.Remove(x.path); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return fmt.Errorf("%s cannot be deleted: %v", x.path, err)
+		look, err := r.lookOf(ctx)
+		if err != nil {
+			return err
+		}
+		own := func(h Holder) bool { return h.Kind == HolderExtra && h.ID == x.id }
+		why, err := r.takeAway(ctx, look, x.path, filepath.Join(x.dir, PackageFile), own, func() error {
+			if set.TrashGrace == 0 {
+				if err := os.Remove(x.path); err != nil && !errors.Is(err, os.ErrNotExist) {
+					return fmt.Errorf("%s cannot be deleted: %v", x.path, err)
+				}
+				return nil
 			}
-		} else {
 			trash := p.ExtraTrashDir(now, x.id)
 			if err := MkdirAll(trash); err != nil {
 				return fmt.Errorf("the trash %s cannot be made: %v", trash, err)
@@ -190,6 +197,13 @@ func (r *Retirer) retireExtra(ctx context.Context, p Paths, set Settings, now ti
 			if err := os.Rename(x.path, filepath.Join(trash, filepath.Base(x.path))); err != nil {
 				return fmt.Errorf("%s cannot be moved into the trash %s: %v", x.path, trash, err)
 			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		if why != "" {
+			return fmt.Errorf("its original %s stays: %s", x.path, why)
 		}
 		pruneEmpty(filepath.Dir(x.path), root)
 	}

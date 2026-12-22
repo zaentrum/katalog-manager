@@ -690,7 +690,7 @@ func TestARetirementResumesWhereACrashStoppedIt(t *testing.T) {
 			t.Fatalf("prepare: %v", err)
 		}
 		if upTo == "move" {
-			if err := f.r.deleteFiles(f.p, set, rt); err != nil {
+			if err := f.r.deleteFiles(ctx, f.p, set, rt); err != nil {
 				t.Fatal(err)
 			}
 		}

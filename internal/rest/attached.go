@@ -304,7 +304,7 @@ func (h *Handlers) detachSubtitle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p, _ := auth.PrincipalFrom(reqCtx(r))
-	err := library.Detach(reqCtx(r), h.d.Store.Pool(), id, chi.URLParam(r, "subtitleId"), attacher(p),
+	err := library.Detach(reqCtx(r), h.d.Store.Pool(), h.d.Cfg, id, chi.URLParam(r, "subtitleId"), attacher(p),
 		h.d.Cfg.Policy().IsAdmin(p))
 	switch {
 	case errors.Is(err, library.ErrNoSuchSubtitle):

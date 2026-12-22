@@ -56,6 +56,8 @@ func TestTheCatalogsRemoveCommandSaysWhatGoesForGood_K_C28(t *testing.T) {
 		},
 	})
 	admin := in.iss.Admin(t)
+	// a file recorded outside every known folder would keep each file
+	storetest.Exec(t, in.st, `UPDATE com_nalet_katalog_playbackassets SET path = $1 WHERE id = 'src-m1'`, filepath.Join(media, "a-film.mkv"))
 
 	code, raw := in.get(t, "/.well-known/zaentrum-capability-v2.json", "")
 	var d declared

@@ -496,7 +496,7 @@ func (s *Service) replaceSource(ctx, asked context.Context, in graph.ReplaceSour
 		src.itemID, by); err != nil {
 		return res, err
 	}
-	// With its row written no other replace deletes the file (deleteUnheld
+	// With its row written no other replace deletes the file (library.Look
 	// waits for the row); one that did before is seen here.
 	if _, err := os.Stat(arrival); err != nil {
 		return res, graph.RefuseSource(codeSourceBusy, "the file %s went meanwhile: the title keeps the one it has: %v", arrival, err)
@@ -1151,10 +1151,10 @@ func forgetTheOldFile(ctx context.Context, tx pgx.Tx, itemID string) error {
 // package store, and only one that nothing of the catalog reaches any more by
 // any path (no title's file, no live extra, no original of another title's) and
 // the new file does not lead to (a link to it), as far as it can be told
-// (deleteUnheld); the folders it leaves empty go, up to the root or a library's
+// (library.Look); the folders it leaves empty go, up to the root or a library's
 // folder. It says what became of the file, also when it was not asked to go. It
 // asks the catalog on q, the replace's own connection, as keptOld does.
-func (s *Service) dropOldFile(ctx context.Context, q beginner, src source, cur string, asked bool, added []string) (bool, string) {
+func (s *Service) dropOldFile(ctx context.Context, q library.Beginner, src source, cur string, asked bool, added []string) (bool, string) {
 	old := src.path
 	if old == "" {
 		return false, "the title had no file"
@@ -1177,17 +1177,6 @@ func (s *Service) dropOldFile(ctx context.Context, q beginner, src source, cur s
 		return false, "the old file is kept: it is not under the media root"
 	case underRoot(s.cfg.PackagesRoot, old):
 		return false, "the old file is kept: it is under the package store"
-	}
-	tables, err := tablesOfFiles(ctx, q)
-	if err != nil {
-		return false, "the old file is kept: " + unreadCatalog(err)
-	}
-	files, err := catalogFiles(ctx, q, tables, src)
-	if err != nil {
-		return false, "the old file is kept: " + unreadCatalog(err)
-	}
-	if why := heldAsWritten(files, old); why != "" {
-		return false, "the old file is kept: " + why
 	}
 	if a, err := filepath.EvalSymlinks(cur); err == nil {
 		if b, err := filepath.EvalSymlinks(old); err == nil && a == b {
@@ -1214,13 +1203,27 @@ func (s *Service) dropOldFile(ctx context.Context, q beginner, src source, cur s
 	case fi.IsDir():
 		return false, "the old file is kept: it is a folder"
 	}
-	switch why, err := s.deleteUnheld(ctx, q, src, at.real, fi, cur, files, tables, added); {
+	look := s.lookAt(s.mountsOf(false, added))
+	// the row of its own original still names it
+	own := func(h library.Holder) bool {
+		return h.Kind == library.HolderOriginal && h.Item == src.itemID && h.Path == old
+	}
+	still := func() error {
+		if _, err := os.Stat(cur); err != nil {
+			return fmt.Errorf("the title's new file is not there: %w", err)
+		}
+		return nil
+	}
+	going := library.Going{Path: old, Real: at.real, Own: own, Still: still}
+	switch hold, err := look.Delete(ctx, q, going, func() error { return os.Remove(at.real) }); {
 	case errors.Is(err, os.ErrNotExist):
 		return false, "the old file was gone already"
 	case err != nil:
 		return false, "the old file could not be deleted: " + err.Error()
-	case why != "":
-		return false, "the old file is kept: " + why
+	case hold.By != nil && filepath.Clean(hold.By.Path) == cur:
+		return false, "the old file is kept: the new one leads to it"
+	case hold.Why != "":
+		return false, "the old file is kept: " + hold.Why
 	}
 	pruneAbove(at, added)
 	return true, "the old file is deleted"

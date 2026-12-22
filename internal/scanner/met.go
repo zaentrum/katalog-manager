@@ -376,7 +376,7 @@ func asker() func(dir string) bool {
 // mounted, and holds is asker's.
 func outOfReach(dir, path string, unmounted []string, holds func(string) bool) (in string, why error) {
 	last := lastThere(path)
-	if _, err := library.EndOf(path); err != nil {
+	if _, err := library.EndOf(path, nil); err != nil {
 		return last, err
 	}
 	if !holds(last) {

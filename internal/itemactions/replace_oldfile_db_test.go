@@ -250,26 +250,6 @@ func TestANewFileThatIsTheOldInOtherLetterCaseStays(t *testing.T) {
 	}
 }
 
-// Two files tell each other apart by disk and number. One of the same number
-// and size on what looks like another disk may be the same disk mounted twice.
-func TestAFileOnADiskMountedTwiceIsNotToldApart(t *testing.T) {
-	a := fileKey{dev: 1, ino: 7, nlink: 1, size: 1000}
-	for name, c := range map[string]struct {
-		b         fileKey
-		same, err bool
-	}{
-		"itself":                     {a, true, false},
-		"another file":               {fileKey{dev: 1, ino: 8, nlink: 1, size: 1000}, false, false},
-		"another disk's":             {fileKey{dev: 2, ino: 8, nlink: 1, size: 1000}, false, false},
-		"another disk's of its size": {fileKey{dev: 2, ino: 7, nlink: 1, size: 1000}, false, true},
-		"another disk's number":      {fileKey{dev: 2, ino: 7, nlink: 1, size: 999}, false, false},
-	} {
-		if same, err := a.same(c.b); same != c.same || (err != nil) != c.err {
-			t.Errorf("%s: %v, %v", name, same, err)
-		}
-	}
-}
-
 // waits is until n of the test catalog's sessions wait for a lock of the kind.
 func waits(t *testing.T, on *pgx.Conn, kind string, n int) {
 	t.Helper()
@@ -337,7 +317,7 @@ func TestTheOldFileIsAskedForOnceMoreAsItGoes(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
 			f := newReplacing(t)
-			f.svc.oldFileWait = c.wait
+			f.svc.fileWait = c.wait
 			p := filepath.Join(f.dir, "media", "Other.mkv")
 			link(t, f.old, p)
 			storetest.AddItem(t, f.st, theOther, "movie", "The other", "")

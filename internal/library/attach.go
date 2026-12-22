@@ -13,6 +13,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/zaentrum/katalog-manager/internal/config"
 )
 
 // The ways an attached subtitle came to be (com_nalet_katalog_subtitleassets
@@ -254,14 +256,15 @@ func writeAttached(path string, vtt []byte) error {
 
 // Detach removes the subtitle sub attached to the item id, for by (the client
 // of the caller's token; admin: any attached subtitle): its row, and its file
-// once no row names it, unless the version's checksums list the file (a
-// migration's fill hashed it into the chain, which must keep holding), and
-// the version's subs/ with the last file in it: a version taken in had none
-// before, and a package is added to a folder without one.
+// once nothing else of the catalog reaches it (Look; what keeps it is logged),
+// unless the version's checksums list the file (a migration's fill hashed it
+// into the chain, which must keep holding), and the version's subs/ with the
+// last file in it: a version taken in had none before, and a package is added
+// to a folder without one.
 // ErrNoSuchSubtitle, ErrNotAttached and ErrAttachedByOther refuse it; a
 // stream embedded in an original of the title (EmbeddedID), which has no
 // row, is ErrNotAttached as any of its own.
-func Detach(ctx context.Context, pool *pgxpool.Pool, id, sub, by string, admin bool) error {
+func Detach(ctx context.Context, pool *pgxpool.Pool, cfg config.Config, id, sub, by string, admin bool) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -291,18 +294,36 @@ func Detach(ctx context.Context, pool *pgxpool.Pool, id, sub, by string, admin b
 	if _, err := tx.Exec(ctx, `DELETE FROM com_nalet_katalog_subtitleassets WHERE id = $1`, sub); err != nil {
 		return err
 	}
-	var others int
-	if err := tx.QueryRow(ctx, `SELECT count(*) FROM com_nalet_katalog_subtitleassets WHERE path = $1`, s.Path).Scan(&others); err != nil {
-		return err
-	}
-	if others == 0 && !listedInChain(s.Path) {
-		if err := os.Remove(s.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			log.Printf("subtitles: the file of the subtitle %s removed from %s stays: %v", sub, id, err)
+	if !listedInChain(s.Path) {
+		if why, err := deleteAttached(ctx, tx, cfg, s.Path); err != nil {
+			return err
+		} else if why != "" {
+			log.Printf("subtitles: the file of the subtitle %s removed from %s stays: %s", sub, id, why)
 		} else if subs := filepath.Dir(s.Path); filepath.Base(subs) == "subs" {
 			_ = os.Remove(subs) // once empty: one that holds a file stays
 		}
 	}
 	return tx.Commit(ctx)
+}
+
+// deleteAttached deletes, in tx, the file of an attached subtitle whose row is
+// deleted, unless something of the catalog reaches it still (Look): why says
+// what keeps it.
+func deleteAttached(ctx context.Context, tx pgx.Tx, cfg config.Config, path string) (why string, err error) {
+	look, err := LookOf(ctx, tx, cfg)
+	if err != nil {
+		return "", err
+	}
+	g, err := GoingAt(path, nil)
+	if err == nil {
+		var hold Hold
+		hold, err = look.Delete(ctx, tx, g, func() error { return os.Remove(g.Real) })
+		why = hold.Why
+	}
+	if err != nil && !NotThere(err) {
+		why = err.Error()
+	}
+	return why, nil
 }
 
 // listedInChain reports whether the checksums of the version folder an

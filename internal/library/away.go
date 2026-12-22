@@ -54,8 +54,9 @@ func StillThere(path string, was, emptied os.FileInfo) (now os.FileInfo, there b
 // EndOf is where path, at which nothing lies, would be, the links above it
 // followed. It is an error when what lay there may be out of reach and not gone:
 // a folder's link above it leads nowhere, or the last folder there is on the way
-// is empty, as a disk that is not mounted leaves the one it is mounted on.
-func EndOf(path string) (string, error) {
+// is empty, as a disk that is not mounted leaves the one it is mounted on, and
+// not one that leftEmpty (nil for none) knows to have been left so.
+func EndOf(path string, leftEmpty func(os.FileInfo) bool) (string, error) {
 	if strings.Contains(path, "/../") {
 		return "", fmt.Errorf("where %s leads cannot be told", path)
 	}
@@ -76,11 +77,12 @@ func EndOf(path string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if fi, err := os.Stat(real); err != nil || !fi.IsDir() {
+		fi, err := os.Stat(real)
+		if err != nil || !fi.IsDir() {
 			return filepath.Join(real, below), err
 		}
 		some, err := HoldsSome(real)
-		if err == nil && !some {
+		if err == nil && !some && (leftEmpty == nil || !leftEmpty(fi)) {
 			err = fmt.Errorf("the folder %s is empty, its disk not mounted, it seems", at)
 		}
 		return filepath.Join(real, below), err

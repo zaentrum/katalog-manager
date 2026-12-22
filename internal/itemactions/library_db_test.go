@@ -78,7 +78,12 @@ func (l *v2Library) retire(t *testing.T, id string) {
 	t.Helper()
 	storetest.Exec(t, l.st, `UPDATE com_nalet_katalog_itemsources SET state = 'deleted', arrivalpath = NULL, retireeventid = 'ev-1',
 		retireeventat = '2026-10-06 11:00:00+00', deletedat = '2026-10-06 11:00:05+00' WHERE item_id = $1`, id)
-	storetest.Exec(t, l.st, `UPDATE com_nalet_katalog_playbackassets SET isprimary = false, kind = 'original' WHERE item_id = $1`, id)
+	pl, err := library.PlaceOf(context.Background(), l.st.Pool(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	storetest.Exec(t, l.st, `UPDATE com_nalet_katalog_playbackassets SET isprimary = false, kind = 'original', path = $2 WHERE item_id = $1`,
+		id, library.SourceDir(l.p.ItemDir(pl), "s-"+id[:8]))
 }
 
 // With the v2 layout a title whose original was deleted after packaging is

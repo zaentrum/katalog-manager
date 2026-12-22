@@ -858,9 +858,9 @@ mutation {
   that is not mounted: one such place a title's file is recorded in keeps every
   old file until it is put right, or the title removed. So does a file that is
   not there and is recorded outside the media volume and every library's folder,
-  as in a folder taken out of its library. An old file kept there
-  is taken in as a title of its own by the next scan: move it away, or delete
-  it.
+  as in a folder taken out of its library. An old file whose own folder is
+  taken out while the replace runs stays. An old file kept there is taken in as a
+  title of its own by the next scan: move it away, or delete it.
 - **With the library's v2 layout a replace deletes no file.** The old
   original asked to go is **superseded** (`oldFileSuperseded`, migration
   056): it stays where it lies — in the arrivals, or in its version's folder
@@ -2724,9 +2724,11 @@ addon's.
 `DELETE /api/library/items/{id}/subtitles/{subtitleId}` removes a subtitle
 attached to the title: one the caller attached (its token's client), or, for
 an admin, any; its row and its file go, and the version's `subs/` with the
-last file in it. It is `204`, also for a subtitle the title has not (removed
-already); one of the title's own is `409` (a stream embedded in its original
-too), one another client attached `403`.
+last file in it. A file something else of the catalog reaches, by whatever path,
+or of which that cannot be told, stays, and the log says why. It is `204`,
+also for a subtitle the title has not (removed already); one of the title's own
+is `409` (a stream embedded in its original too), one another client attached
+`403`.
 
 **A new version** of the title made of the same sources carries the attached
 subtitles over: their files are copied into its `subs/` and their rows follow
@@ -2939,9 +2941,17 @@ up as a deadlock before a file of it went is tried three times: the first is
 then refused (`CATALOG_BUSY`), nothing changed, a later one ends the removal.
 
 A removal deletes a file only where it was checked: its path, with the links of
-its folders followed, must lie in its root, and a file or a folder another title
-reaches, by whatever linked folder, stays. The empty folders it prunes end at a
-link, at the root and at a library's folder. A folder (`NFS_ROOT`,
+its folders followed, must lie in its root. A file something else of the catalog
+reaches (another title, an extra, an original, a subtitle), by whatever path,
+stays, asked for as `deleteOldFile` does (see
+[Replacing a title's file](#replacing-a-titles-file)), and once more as it
+goes: `errors` and `kept` name the item that has it, or the place because of which
+that cannot be told. One such place keeps every file `deleteFiles` asks for: the
+titles go, and the next scan takes their files in again. While others write the
+catalog's files all the while, an item is refused (`ITEM_BUSY`) before a file of
+it goes. A folder another title reaches, by whatever linked folder, stays too. The
+empty folders it prunes end at a link, at the root and at a library's folder. A
+folder (`NFS_ROOT`,
 `PACKAGES_ROOT`, the library's roots, a library's added folder) that is missing
 or empty while the catalog has files in it that would be deleted counts as not
 mounted: nothing is removed (`FOLDER_NOT_THERE`), unless the removal is asked to
@@ -3407,9 +3417,13 @@ that came with it from where it arrived, then the catalog says so: the
 playback row is an original's, which points at its record, and the
 sidecars' subtitle rows point at the package's renditions or the copies in
 the record (found by their content), their ids kept. A mismatch fails the step with
-the file's name and keeps the original. Where the packager makes 5.1
-companions (the `surroundAudio` of the rules it reported last names a
-codec), no original is retired before its
+the file's name and keeps the original. So does another title, an extra or a
+subtitle that reaches the original, by whatever path, or of which that cannot be
+told (as `deleteOldFile` asks it), before the event is recorded and once more as
+the file goes, and so does a package that is not there by then, or a catalog whose
+files are written all the while; a subtitle file beside it that another title reaches stays where it
+is. Where the packager makes 5.1 companions (the `surroundAudio` of the rules it
+reported last names a codec), no original is retired before its
 title's current package carries the surround it had: when the package's
 essence (which counts its 5.1 companions) lacks the `surround` of the
 original's, or holds fewer channels than a 5.1 of it would (a 7.1 original's
@@ -3880,8 +3894,9 @@ keeps every one, whatever `library.trash.grace` is; the pass names them
 ("N extras' originals kept: no record the deletion gate can read"), and
 `captionReads.extrasGated` says the step goes through the gate (a rule that
 reads a record of an extra's original lets those go, once its folder is
-recorded and verifies). It removes a superseded
-version after its grace (`version-removed`, its folder deleted) once its
+recorded and verifies, and nothing else of the catalog reaches the file). It
+removes a superseded version after its grace (`version-removed`, its folder
+deleted) once its
 folder holds no original (one there is retired first, against the newest
 package of its source), moves a package folder of the store before the
 library a version replaced to `.work/legacy/`, and empties the trash's and
