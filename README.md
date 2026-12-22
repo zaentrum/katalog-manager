@@ -2397,6 +2397,37 @@ them (`.srt`, `.vtt`, `.ass`, `.ssa`). Audio files (`.flac`, `.mp3`, `.ogg`,
   there is no library. The files that belong to no library, songs, go with the scan of the
   first movies library, else the first shows library's, else the one that makes them.
 
+### Scans by themselves
+
+The catalog starts a full scan of a library by itself as the library's `scanMode` says;
+`Library.nextScan` is when.
+
+| `scanMode` | Its scan starts | `trigger` |
+|---|---|---|
+| `schedule` | `scanInterval` minutes after its last full scan ended, whoever started that; at once when it was never scanned | `schedule` |
+| `watch` | every night at `scan.nightly` (a setting, a time of day; default `03:00`) | `nightly` |
+| `manual` | never | |
+
+- **The nightly hour is the server's local time**: of the zone `TZ` names, UTC without one.
+  Every time a scan is counted from is the database's clock, and one ahead of it, from
+  before a clock was set back, counts for nothing.
+- **A missed night is caught up once**, when the service is up again, however many went by.
+  None is caught up from before the library or the setting was changed, nor when a full scan
+  ended after the hour.
+- **A scan that failed counts as one that ended**: the next is at its time, not at once.
+- **An existing catalog is not scanned**: its first libraries have the mode `manual`, and
+  nothing starts before they are made. A library without a folder is not scanned either.
+- **An install without a library** scans the default folder itself, at its first start and
+  every night, until a file there makes the first library, which is watched.
+- **They run one after the other**, over every library and every instance, the one due longest
+  first, so that a night's scans do not read the disks at once. A scan someone asks for waits
+  for none of them.
+- **One instance starts them**, the one that holds an advisory lock of the database. It holds
+  it on a connection of its own, one more than the pool's (`idle_session_timeout` ends one that
+  says nothing for 2 minutes), and starts scans over that connection alone: with it the lock is
+  lost, nothing more is started, and another instance goes on within 15 seconds. A scan whose
+  instance is gone is waited for until it is taken for lost, 15 minutes after its last word.
+
 ## Ingest
 
 `POST /api/ingest` (an admin, the service account, an addon) takes a file
@@ -3067,7 +3098,9 @@ episodes to one of the kind `shows`; an item of another type to none.
   error, and counted in the scan job's `errorMessage`; its status is `done`
   all the same, and the next scan tries again. One line of the log a scan
   names the added folders it does not read, and why.
-- Nothing scans by a library's scan mode yet.
+- **The scan mode** says when the catalog scans the library by itself ([Scans by
+  themselves](#scans-by-themselves)). With `watch` that is every night: nothing scans a file as
+  it arrives yet.
 
 ## One file, several episodes
 
@@ -4195,7 +4228,8 @@ A bearer's issuer is `SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_ISSUER_URI` (or
 `OIDC_ISSUER`). Its audience is checked only with `KATALOG_AUDIENCE_REQUIRED=true`, against
 `KATALOG_AUDIENCE` (default `katalog`; the chart sets the instance's); otherwise any token of
 the issuer is accepted, and its roles decide what it may do ([who may do what](#who-may-do-what)).
-`NFS_ROOT` is an older name of `SCANNER_NFS_ROOT`.
+`NFS_ROOT` is an older name of `SCANNER_NFS_ROOT`. `TZ` (as `Europe/Zurich`; UTC when unset)
+is the zone the nightly hours are read in, `scan.nightly` and `compliance.nightly`.
 
 Every connection to PostgreSQL works in UTC, whatever the database's, the
 role's or the URL's time zone says: many columns keep a time without a zone,
