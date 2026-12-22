@@ -8,6 +8,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/zaentrum/katalog-manager/internal/auth"
 )
 
 var segmentKinds = map[string]bool{"intro": true, "recap": true, "credits": true, "preview": true}
@@ -51,9 +52,10 @@ func handSetKinds(ctx context.Context, tx pgx.Tx, itemID string) (map[string]boo
 }
 
 // putSegments ports SegmentsController#replaceForItem: atomic DELETE + batch
-// INSERT of TIDB-aligned segments, keeping the marks set by hand unless the
-// set holds one. Validates 0 <= start < end; does NOT touch processing steps.
-// 404 unknown item, 400 on validation failure.
+// INSERT of TIDB-aligned segments, keeping the marks set by hand when the
+// workers' service account sends a set that holds none. Validates
+// 0 <= start < end; does NOT touch processing steps. 404 unknown item, 400 on
+// validation failure.
 func (h *Handlers) putSegments(w http.ResponseWriter, r *http.Request) {
 	itemID := chi.URLParam(r, "itemId")
 	ctx := reqCtx(r)
@@ -121,10 +123,13 @@ func (h *Handlers) putSegments(w http.ResponseWriter, r *http.Request) {
 	defer tx.Rollback(ctx)
 
 	// A mark set by hand (source manual) is no analyzer's to replace: a set
-	// that holds none keeps the title's, and nothing else of their kinds is
-	// written. A set that holds one is the whole set.
+	// the workers' service account sends that holds none keeps the title's,
+	// and nothing else of their kinds is written. A set that holds one is the
+	// whole set, as is every set an admin sends, who so removes the last one.
 	del := `DELETE FROM com_nalet_katalog_mediasegments WHERE item_id = $1`
-	if !slices.ContainsFunc(rows, func(s segRow) bool { return s.source == sourceManual }) {
+	caller, _ := auth.PrincipalFrom(ctx)
+	if h.d.Cfg.Policy().IsService(caller) &&
+		!slices.ContainsFunc(rows, func(s segRow) bool { return s.source == sourceManual }) {
 		kept, err := handSetKinds(ctx, tx, itemID)
 		if err != nil {
 			http.Error(w, "segments lookup failed", http.StatusInternalServerError)

@@ -30,20 +30,25 @@ func handAndFound(t *testing.T, st *store.Store, item string) []string {
 	return out
 }
 
-// A mark set by hand is no analyzer's to replace: a set sent without one
-// keeps the title's hand-set marks, and of their kinds takes nothing else. A
-// set that holds a hand-set mark is the whole set, as it was, and deleting the
-// marks deletes them all.
+// A mark set by hand is no analyzer's to replace: a set the workers' account
+// sends without one keeps the title's hand-set marks, and of their kinds takes
+// nothing else. A set that holds a hand-set mark is the whole set, as is every
+// set an admin sends, who so removes the last hand-set mark; deleting the marks
+// deletes them all.
 func TestMarksSetByHandOutliveTheAnalyzers(t *testing.T) {
 	st := storetest.Open(t)
 	h, iss := server(t, st, v2Config(t.TempDir()))
-	worker := iss.Service(t, "zaentrum-manager")
+	worker, admin := iss.Service(t, "zaentrum-manager"), iss.Admin(t)
 	storetest.AddItem(t, st, "m1", "movie", "Sintel", "")
-	put := func(body string) {
+	putAs := func(token, body string) {
 		t.Helper()
-		if w := do(h, http.MethodPut, "/api/segments/items/m1", body, worker); w.Code != http.StatusOK {
+		if w := do(h, http.MethodPut, "/api/segments/items/m1", body, token); w.Code != http.StatusOK {
 			t.Fatalf("PUT: %d %s", w.Code, w.Body.String())
 		}
+	}
+	put := func(body string) {
+		t.Helper()
+		putAs(worker, body)
 	}
 	marks := func(what string, want ...string) {
 		t.Helper()
@@ -66,6 +71,14 @@ func TestMarksSetByHandOutliveTheAnalyzers(t *testing.T) {
 	put(`{"segments": [{"kind": "intro", "startMs": 20, "endMs": 30, "source": "manual"}]}`)
 	marks("a set with another hand-set mark", "intro 20 manual")
 
+	putAs(admin, `{"segments": [{"kind": "credits", "startMs": 700, "endMs": 900, "source": "blackframe"}]}`)
+	marks("an admin's set without a hand-set mark", "credits 700 blackframe")
+
+	put(`{"segments": [{"kind": "intro", "startMs": 20, "endMs": 30, "source": "manual"}]}`)
+	putAs(admin, `{"segments": []}`)
+	marks("an admin's empty set")
+
+	put(`{"segments": [{"kind": "intro", "startMs": 20, "endMs": 30, "source": "manual"}]}`)
 	if w := do(h, http.MethodDelete, "/api/segments/items/m1", "", worker); w.Code != http.StatusOK {
 		t.Fatalf("DELETE: %d", w.Code)
 	}
