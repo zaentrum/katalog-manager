@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/zaentrum/katalog-manager/internal/graph"
+	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/library/librarytest"
 	"github.com/zaentrum/katalog-manager/internal/processing"
 	"github.com/zaentrum/katalog-manager/internal/store"
@@ -155,6 +156,54 @@ func TestLC5AFileInALibrarysFolderIsATitlesFile(t *testing.T) {
 	res, err = f.svc.ReplaceSource(asOperator, graph.ReplaceSourceRequest{ItemID: bunny, Path: f.cur})
 	if err != nil || !there(second) || !strings.Contains(res.Message, "the old file stays, in a library's folder: the next scan takes it in") {
 		t.Errorf("the old file not asked to go: %+v, %v", res, err)
+	}
+}
+
+// A folder given to a library by the operation, or taken out of one since, is a
+// place a title's file is recorded in: while its volume is away, or no longer
+// told to the service, an old file that a title there may lead to stays.
+func TestLC5AnOldFileStaysWhileAFolderAddedOrTakenOutIsAway(t *testing.T) {
+	ctx := context.Background()
+	for name, c := range map[string]struct {
+		takenOut, untold bool // the folder is taken out; the service is told of no volume
+		says             string
+	}{
+		"added":                        {says: "/archive/films is missing or empty"},
+		"added, its volume untold":     {untold: true, says: "the volume of the library's folder archive:/films is not mounted"},
+		"taken out":                    {takenOut: true, says: "it lies in no folder the catalog looks in"},
+		"taken out, its volume untold": {takenOut: true, untold: true, says: "it lies in no folder the catalog looks in"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newReplacing(t)
+			f.cfg.Share = f.dir
+			f.cfg.LibraryVolumes = map[string]string{"archive": filepath.Join(f.dir, "volumes", "archive")}
+			mkdir(t, filepath.Join(f.dir, "volumes", "other")) // the folder of the volumes is not empty without it
+			films := filepath.Join(f.dir, "volumes", "archive", "films")
+			link(t, f.old, filepath.Join(films, "Other.mkv"))
+			storetest.Exec(t, f.st, `INSERT INTO com_nalet_katalog_libraries (id, name, kind) VALUES ('kids', 'Kids', 'movies')`)
+			l, _, err := f.st.AddLibraryFolder(ctx, "kids", store.NewFolder{Place: library.NewFolderRules(f.cfg).Place("archive", "/films")}, "a")
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.alsoAt(t, filepath.Join(films, "Other.mkv"))
+			if c.takenOut {
+				if _, _, err := f.st.RemoveLibraryFolder(ctx, "kids", l.Folders[0].ID, "a"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Rename(filepath.Join(f.dir, "volumes", "archive"), filepath.Join(f.dir, "away")); err != nil {
+				t.Fatal(err)
+			}
+			if c.untold {
+				f.cfg.LibraryVolumes = nil
+			}
+			// The volumes lie beside the media volume, as in a deployment.
+			f.cfg.Share = filepath.Join(f.dir, "media")
+			f.svc = New(f.st, f.cfg, processing.New(f.st.Pool()), nil).WithReencoder(f.re)
+			if res := f.drop(t); res.OldFileDeleted || !there(f.old) || !strings.Contains(res.Message, c.says) {
+				t.Errorf("%+v; the old file is there: %v; want it kept, saying %q", res, there(f.old), c.says)
+			}
+		})
 	}
 }
 

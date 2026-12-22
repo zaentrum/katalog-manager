@@ -769,7 +769,9 @@ mutation {
   stays too when the new file is not there any more as the old one is to go. A
   folder that is empty, or a link that leads to no folder, counts as a disk
   that is not mounted: one such place a title's file is recorded in keeps every
-  old file until it is put right, or the title removed. An old file kept there
+  old file until it is put right, or the title removed. So does a file that is
+  not there and is recorded outside the media volume and every library's folder,
+  as in a folder taken out of its library. An old file kept there
   is taken in as a title of its own by the next scan: move it away, or delete
   it.
 - **With the library's v2 layout a replace deletes no file.** The old

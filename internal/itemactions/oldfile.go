@@ -280,10 +280,14 @@ func heldAsWritten(files []catalogFile, path string) string {
 }
 
 // outOfReach are the folders the catalog's files lie in that are not there, and
-// those of the libraries on a volume that is not mounted.
+// those of the libraries on a volume that is not mounted. known are the folders
+// it is told of at all: of a file recorded in none of them, as a title keeps
+// that was made in a folder taken out of its library since, nothing says that
+// its disk is there.
 type outOfReach struct {
 	dirs    []string
 	volumes []library.Folder
+	known   []string
 }
 
 // heldByPath says which of files reaches the name n by its path, or of which
@@ -325,6 +329,9 @@ func (n name) heldByPath(files []catalogFile, cur string, look func() (outOfReac
 	for i, gone := range gones {
 		if gone == "" {
 			continue
+		}
+		if unsure[i] == nil && !slices.ContainsFunc(away.known, func(dir string) bool { return underRoot(dir, files[i].path) }) {
+			unsure[i] = errors.New("it is not there, and it lies in no folder the catalog looks in: its disk may not be mounted")
 		}
 		for _, dir := range away.dirs {
 			if underRoot(dir, files[i].path) || underRoot(resolvedRoot(dir), gone) {
@@ -377,10 +384,16 @@ func (s *Service) deleteUnheld(ctx context.Context, q beginner, src source, real
 	// There is noted what folder each is now, which has to be there still; one
 	// that is away once stays away, as what was looked at in it was not there.
 	lost := map[string]bool{}
+	// The media volume is there with its media root, whichever folder of it a
+	// file lies in.
+	v2 := s.cfg.Roots(true)
+	places := []string{s.cfg.Share, s.cfg.PackagesRoot, v2.Library, v2.Arrivals, v2.Extras}
 	for _, m := range mounts {
 		lost[m.path] = !m.there()
+		places = append(places, m.path)
 	}
 	away := func() (away outOfReach, err error) {
+		away.known = places
 		if s.looking != nil {
 			s.looking("looked")
 		}
