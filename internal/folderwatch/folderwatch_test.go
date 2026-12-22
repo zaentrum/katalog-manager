@@ -11,6 +11,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/fsnotify/fsnotify"
 )
 
 // Change L.C8 of the specification: what the file system reports of folders.
@@ -151,6 +153,23 @@ func TestLC8WhatDoesNotMatterIsNotReported(t *testing.T) {
 	write(t, dir+"/last.mkv")
 	if besides := append(reported(t, w, dir, "last.mkv"), still(w, dir, "last.mkv")...); len(besides) > 0 {
 		t.Errorf("reported: %v", besides)
+	}
+}
+
+// One report may say that a file was written and that its rights changed: it was
+// written. One that says the rights alone says nothing of what it holds.
+func TestLC8AWriteReportedWithAChangeOfTheRights(t *testing.T) {
+	dir := t.TempDir()
+	path := write(t, dir+"/Sintel.mkv")
+	w := open(t, []string{dir}, nil)
+	still(w, dir, "")
+	for op, want := range map[fsnotify.Op]int{fsnotify.Chmod: 0, fsnotify.Write | fsnotify.Chmod: 1, fsnotify.Create | fsnotify.Chmod: 1} {
+		if err := w.see(context.Background(), fsnotify.Event{Name: path, Op: op}); err != nil {
+			t.Fatal(err)
+		}
+		if got := w.Take(0); len(got) != want {
+			t.Errorf("%s has %v looked at", op, got)
+		}
 	}
 }
 

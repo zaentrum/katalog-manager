@@ -27,7 +27,7 @@ const (
 //
 // Watch is whether its folders are watched, nil while that is not known, Began
 // when the last full scan that read them all began, and Failed says that the one
-// that ended last did not.
+// that ended last did not: else the last took from Began to Ended.
 type ScanTime struct {
 	Library, Mode string
 	Interval      int32

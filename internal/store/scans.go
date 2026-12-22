@@ -90,6 +90,14 @@ func (s *Store) StartLibraryScan(ctx context.Context, library string, by model.S
 	return nil, false, fmt.Errorf("a scan of the library %q ended each time one was asked for", library)
 }
 
+// ScannedSince reports whether a full scan of the library, one that did not fail,
+// began after the scan job ended.
+func (s *Store) ScannedSince(ctx context.Context, library, job string) (is bool, err error) {
+	err = s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM com_nalet_katalog_scanjobs WHERE COALESCE(library_id, '') = $1 AND scope = 'full'
+		AND status <> 'failed' AND startedat >= (SELECT finishedat FROM com_nalet_katalog_scanjobs WHERE id = $2))`, library, job).Scan(&is)
+	return is, err
+}
+
 // The scopes of a scan: every folder of the library, or the reported paths.
 const (
 	ScanOfAll     = "full"

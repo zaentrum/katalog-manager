@@ -2413,8 +2413,8 @@ type TitlePage {
 }
 
 # Whether the folders of a library are watched: ON, every change is reported and
-# scanned; UNAVAILABLE, they can't be, and the library is scanned in full every
-# hour; OFF, by its scan mode.
+# scanned; UNAVAILABLE, they can't be, and the library is scanned in full at
+# intervals; OFF, by its scan mode.
 enum LibraryWatching {
   ON
   UNAVAILABLE
@@ -2444,8 +2444,9 @@ type Library {
   lastScan: ScanJob
   # when the catalog scans it next in full by itself: with SCHEDULE scanInterval
   # after its last full scan ended, null while one runs; with WATCH at the
-  # setting scan.nightly, sooner once its watch began and an hour after its last
-  # full scan while it can't be watched; null with MANUAL and for a library
+  # setting scan.nightly, sooner once its watch began, and while it can't be
+  # watched an hour after its last full scan, or ten times as long as that took
+  # when that is more; null with MANUAL and for a library
   # without a folder. Now for one that is due and waits for the scan of another
   # library
   nextScan: Time

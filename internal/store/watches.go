@@ -23,8 +23,8 @@ type LibraryWatch struct {
 	Since       time.Time
 }
 
-// LibraryWatchesReady reports, asked through q, whether migration 068 is in
-// place.
+// LibraryWatchesReady reports, asked through q, whether the table of migration
+// 068 is there.
 func (s *Store) LibraryWatchesReady(ctx context.Context, q Querier) (bool, error) {
 	if s.watches.Load() {
 		return true, nil
@@ -41,15 +41,27 @@ func libraryWatchesReady(ctx context.Context, q querier) (ok bool, err error) {
 	return ok, err
 }
 
-// EnsureLibraryWatches applies db/migrations/068_library_watches.sql when its
-// table is missing, on a catalog that has the scans of its libraries (066).
+// libraryWatchesApplied reports whether all of migration 068 is in place: its
+// table, and its function that makes a first library, which 061 applied again
+// replaces with its own.
+func libraryWatchesApplied(ctx context.Context, q querier) (ok bool, err error) {
+	if ok, err = libraryWatchesReady(ctx, q); err != nil || !ok {
+		return false, err
+	}
+	err = q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_proc WHERE oid = to_regproc('com_nalet_katalog_first_library')
+		AND prosrc LIKE '%migration 068%')`).Scan(&ok)
+	return ok, err
+}
+
+// EnsureLibraryWatches applies db/migrations/068_library_watches.sql when any of
+// it is missing, on a catalog that has the scans of its libraries (066).
 // Without it no folder is watched, and a library with the scan mode watch is
 // scanned every night alone.
 func (s *Store) EnsureLibraryWatches(ctx context.Context) error {
 	if ok, err := libraryScansReady(ctx, s.pool); err != nil || !ok {
 		return err
 	}
-	return s.applyLocked(ctx, libraryWatchesReady, migrations.LibraryWatches)
+	return s.applyLocked(ctx, libraryWatchesApplied, migrations.LibraryWatches)
 }
 
 // SetLibraryWatch keeps the watch w of the library, "" for the default folder

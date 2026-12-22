@@ -33,6 +33,12 @@ var (
 	ErrAway = errors.New("the folder can't be reached")
 )
 
+// SilentError is ErrSilent with the folder whose file system it is.
+type SilentError struct{ Dir string }
+
+func (e *SilentError) Error() string { return ErrSilent.Error() + ": " + e.Dir }
+func (e *SilentError) Unwrap() error { return ErrSilent }
+
 // maxPending is how many paths are kept at most: with more the folders are read
 // as a whole.
 const maxPending = 10000
@@ -135,7 +141,7 @@ func (w *Watch) add(ctx context.Context, dir string, report bool) error {
 			if ok, err := reports(f.dir); err != nil {
 				continue
 			} else if !ok {
-				return ErrSilent
+				return &SilentError{Dir: f.dir}
 			}
 		}
 		if err := w.fw.Add(f.dir); err != nil {
@@ -213,7 +219,9 @@ func (w *Watch) see(ctx context.Context, e fsnotify.Event) error {
 		if info, err := os.Lstat(e.Name); err == nil && info.IsDir() {
 			return w.add(ctx, e.Name, true)
 		}
-		if e.Has(fsnotify.Create) && w.takes(name) {
+		// A report may hold several: only a change of the rights alone says
+		// nothing of what a file holds.
+		if e.Op != fsnotify.Chmod && w.takes(name) {
 			w.pend(e.Name)
 		}
 	case w.takes(name):
@@ -296,7 +304,8 @@ func (w *Watch) Again(paths []string) {
 }
 
 // Lost reports, once, that reports were lost: whatever lies in the folders may
-// have changed.
+// have changed, and a folder that came may be one that is not watched. Who asks
+// closes the watch and opens another.
 func (w *Watch) Lost() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()

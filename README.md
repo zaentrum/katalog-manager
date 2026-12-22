@@ -661,7 +661,9 @@ the base schema in the order of their numbers, and each is idempotent:
   scan walks every folder and lists nothing, and no title is marked.
 - `068_library_watches.sql` makes one empty table, `com_nalet_katalog_librarywatches`:
   whether the folders of a library are watched, since when, and why not; see
-  [As files arrive](#as-files-arrive). It touches no other table. Applied at startup after 066;
+  [As files arrive](#as-files-arrive). It touches no other table. A first library that is made
+  once every library was deleted has the mode `manual` when each of those had it
+  (`com_nalet_katalog_first_library`, 061). Applied at startup after 066 when any of it is missing;
   without it no folder is watched, and a library with the scan mode `watch` is scanned every
   night alone.
 
@@ -2368,7 +2370,8 @@ them (`.srt`, `.vtt`, `.ass`, `.ssa`). Audio files (`.flac`, `.mp3`, `.ogg`,
   the size and the time the catalog has of it writes nothing. One that changed has both
   recorded in its asset; its title is not marked changed, and is not processed again.
 - **One scan of a library runs at a time**, whichever instance of the service runs it: one
-  asked for meanwhile is answered with it, and one of another library waits for none. A
+  asked for meanwhile is answered with it (and follows one of reported files alone, see [As
+  files arrive](#as-files-arrive)), and one of another library waits for none. A
   library given a folder while it is scanned is scanned again after.
 - **A new file that is still being written** is no title yet: one that changed less than
   `scan.settle` ago (a setting; default `60s`, `0` to `1h`) is looked at once more at the end
@@ -2411,7 +2414,7 @@ The catalog starts a full scan of a library by itself as the library's `scanMode
 |---|---|---|
 | `schedule` | `scanInterval` minutes after its last full scan ended, whoever started that; at once when it was never scanned | `schedule` |
 | `watch` | every night at `scan.nightly` (a setting, a time of day; default `03:00`) | `nightly` |
-| `watch` | once after its watch began, and every hour while it can't be watched ([As files arrive](#as-files-arrive)) | `startup`, `watch`, `schedule` |
+| `watch` | once after its watch began, and at intervals while it can't be watched ([As files arrive](#as-files-arrive)) | `startup`, `watch`, `schedule` |
 | `manual` | never | |
 
 - **The nightly hour is the server's local time**: of the zone `TZ` names, UTC without one.
@@ -2427,6 +2430,9 @@ The catalog starts a full scan of a library by itself as the library's `scanMode
 - **A new install**, one without a library, without a title of any kind and never scanned by
   a version before the libraries, scans the default folder itself, at its first start and
   every night, until a file there makes the first library, which is watched.
+- **Once the last library is deleted** nothing is scanned at once: the default folder waits for
+  the next night. When every deleted library had the mode `manual` it is not scanned at all, and
+  the library that a scan someone asks for makes has `manual` too.
 - **They run one after the other**, over every library and every instance, the one due longest
   first, so that a night's scans do not read the disks at once. A scan someone asks for waits
   for none of them.
@@ -2450,10 +2456,22 @@ too, and of an install without a library the default folder (`internal/folderwat
   in it. All that is quiet then is one scan with the scope `changes` and the trigger `watch`,
   which looks at these paths alone. It marks a title whose file went by the full scan's rules,
   and waits while another scan of the library runs. Extras that went are left to the full scan.
+- **A file that failed** there, as it could not be read or the database refused it, is tried
+  again with the next scan of what is reported. It starts none itself, nor does a change of its
+  rights alone: when nothing else arrives it waits for the night.
+- **A scan someone asks for** while such a scan runs is answered with that one, and a full one
+  by who asked follows once it has ended, one however many ask. Only the instance that was
+  asked knows of it: when that stops before, the full one does not come, and is to be asked for
+  again.
 - **`Library.watching`** is `ON`, `UNAVAILABLE` with `watchingNote`, `OFF` by the scan mode, or
-  null while it is not known yet or no instance watches.
+  null while it is not known yet or no instance watches. When an instance of the version before
+  takes the lock over from one that watched, the libraries say `ON` although that one watches
+  nothing, until one of this version has the lock again.
 - **`UNAVAILABLE`** is a library with a folder whose storage does not report every change, for
-  which the system has no watch left, or that is away. It is scanned in full every hour, and is
+  which the system has no watch left, or that is away. It is scanned in full at intervals: an
+  hour after its last full scan ended, or ten times as long as that took when that is more (5
+  minutes: after 1 hour, 30 minutes: 5 hours, 2 hours: 20 hours). The nightly scan stays, and
+  is the only one after a longer scan, after one that failed and before the first. The library is
   watched again once it can be: a folder that is away is looked for every 15 seconds, the others
   every hour or when the library's folders change. Storage counts as reporting only when its
   file system is one of a list of a machine's own (ext4, XFS, Btrfs, ZFS, tmpfs, overlay and the
@@ -2462,7 +2480,8 @@ too, and of an install without a library the default folder (`internal/folderwat
 - **A full scan follows whenever nothing was watching**: after the service started, after a
   folder or a mode changed, after another disk was mounted at a folder or below it, after the
   system lost reports (more than it keeps, or more than 10,000 paths at once), after a scan of
-  what was reported failed. It rests 10 minutes after the last full scan ended, an hour after
+  what was reported failed. The folders are watched anew each time, as the report of a folder
+  that came may be among the lost ones. It rests 10 minutes after the last full scan ended, an hour after
   one that failed, so that a service that starts again and again does not read the disks each
   time.
 - **A folder that can't be read** inside a library's folder, and one whose name begins with a

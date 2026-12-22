@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/zaentrum/katalog-manager/db/migrations"
 	"github.com/zaentrum/katalog-manager/internal/config"
 	"github.com/zaentrum/katalog-manager/internal/folderwatch"
 	"github.com/zaentrum/katalog-manager/internal/model"
@@ -306,15 +307,184 @@ func TestLC8LostReportsAreAFullScan(t *testing.T) {
 	}
 }
 
-// Folders that can't be watched: the library says why, is scanned in full every
-// hour, and is watched, and scanned once, when they can be.
-func TestLC8ALibraryThatCantBeWatchedSaysWhyAndIsScannedEveryHour(t *testing.T) {
+// The report of a folder that came was lost, so it is not watched: the watch is
+// begun anew, and what arrives in that folder later is taken in too.
+func TestLC8AFolderWhoseReportWasLostIsWatched(t *testing.T) {
+	f, dir := watchedFilms(t, sintel)
+	const lost = "Big Buck Bunny (2008)"
+	opened := atomic.Int32{}
+	f.s.openWatch = func(ctx context.Context, dirs, skip []string, takes func(string) bool) (*folderwatch.Watch, error) {
+		if opened.Add(1) == 1 { // the first hears nothing of the folder
+			skip = append(skip, filepath.Join(dir, lost))
+		}
+		return folderwatch.Open(ctx, dirs, skip, takes)
+	}
+	d := watchOf(t, f.s)
+	begun(t, d)
+	writeTo(t, dir, lost+"/one.mkv")
+	if aWhile(t, d); f.titlesOf(t, "films") != 1 {
+		t.Fatal("the folder was heard of")
+	}
+	since := d.watches["films"].is.Since
+	d.watches["films"].w.Lose()
+	until(t, "watched anew", func() bool {
+		return storetest.Count(t, f.st, `SELECT count(*) FROM com_nalet_katalog_librarywatches WHERE state = 'on' AND since > $1`, since) == 1
+	}, d)
+	d.s.clock = func(now time.Time) time.Time { return now.Add(11 * time.Minute) }
+	until(t, "read in full", func() bool { return full(t, f.st) == 2 && f.titlesOf(t, "films") == 2 }, d)
+	d.s.clock = func(now time.Time) time.Time { return now }
+	writeTo(t, dir, lost+"/two.mkv")
+	until(t, "taken in", listedIn(t, f.st, lost+"/two.mkv"), d)
+	if aWhile(t, d); full(t, f.st) != 2 || opened.Load() != 2 {
+		t.Errorf("watched %d times; the scans are\n%s", opened.Load(), scansOf(t, f.st))
+	}
+}
+
+// A file that can't be read as it arrives, and one the database takes in only
+// later, are tried again with the next scan of reported paths, and start none
+// themselves.
+func TestLC8AFileThatFailedIsTriedWithTheNext(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every file")
+	}
+	f, dir := watchedFilms(t, sintel)
+	d := watchOf(t, f.s)
+	begun(t, d)
+	closed := filepath.Join(dir, "Tears of Steel (2012).mkv")
+	if err := os.WriteFile(closed, []byte("x"), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	until(t, "passed over", listedIn(t, f.st, "passed unreadable"), d)
+	storetest.Exec(t, f.st, `CREATE FUNCTION refuses() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'for a moment'; END $$`)
+	storetest.Exec(t, f.st, `CREATE TRIGGER refuses BEFORE INSERT ON com_nalet_katalog_items FOR EACH ROW EXECUTE FUNCTION refuses()`)
+	writeTo(t, dir, bunny)
+	until(t, "refused", func() bool {
+		return storetest.Count(t, f.st, `SELECT count(*) FROM com_nalet_katalog_scanjobs WHERE scope = 'changes' AND errormessage LIKE '1 file could%'`) > 0
+	}, d)
+	storetest.Exec(t, f.st, `DROP TRIGGER refuses ON com_nalet_katalog_items`)
+	if err := os.Chmod(closed, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	aWhile(t, d)
+	n := len(changes(t, f.st))
+	if aWhile(t, d); len(changes(t, f.st)) != n || f.titlesOf(t, "films") != 1 {
+		t.Errorf("without another file the scans are\n%s", scansOf(t, f.st))
+	}
+	writeTo(t, dir, "Spring (2019)/Spring (2019).mkv")
+	until(t, "all taken in", func() bool { return f.titlesOf(t, "films") == 4 }, d)
+}
+
+// An admin asks for a scan while one of reported paths runs, twice: that one is
+// the answer, and one full scan follows it, by who asked first.
+func TestLC8AScanAskedForDuringAScanOfPathsFollowsIt(t *testing.T) {
+	f, dir := watchedFilms(t, sintel)
+	d := watchOf(t, f.s)
+	begun(t, d)
+	d.drop() // what comes from now on is not reported
+	writeTo(t, dir, bunny)
+	h := hold(f.s)
+	ctx := context.Background()
+	job, _, err := f.st.StartScanOn(ctx, f.st.Pool(), "films", store.ScanOfChanges, model.ScanByWatch, f.s.runner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.s.run(job, &scan{library: "films", by: model.ScanByWatch, paths: []string{filepath.Join(dir, sintel)}})
+	h.wait(t)
+	other := f.another() // and one that asks another instance
+	other.scheduleEvery = 10 * time.Millisecond
+	t.Cleanup(func() { other.Stop(10 * time.Second) })
+	for _, ask := range []struct {
+		who string
+		s   *Scanner
+	}{{"dora", f.s}, {"ben", f.s}, {"dora", other}} {
+		if got, err := ask.s.TriggerLibrary(ctx, "films", model.ScanByAdmin(ask.who)); err != nil || got != job {
+			t.Errorf("%s is answered with %s, %v; want %s", ask.who, got, err, job)
+		}
+	}
+	if !f.s.isAsked("films") {
+		t.Error("nothing is asked for")
+	}
+	close(h.on)
+	const doras = `SELECT count(*) FROM com_nalet_katalog_scanjobs WHERE startedby = 'dora'`
+	for end := time.Now().Add(10 * time.Second); (storetest.Count(t, f.st, doras) == 0 || f.s.isAsked("films") || other.isAsked("films")) && time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+	}
+	time.Sleep(50 * time.Millisecond)
+	quiet(t, f.st)
+	if got := scansOf(t, f.st); !strings.HasSuffix(got, "films watch (a file change) done\nfilms admin (dora) done") || f.titlesOf(t, "films") != 2 {
+		t.Errorf("the scans are\n%s\nthe titles\n%s", got, f.titles(t))
+	}
+}
+
+// The last library is deleted: the default folder waits for the night, also when
+// the service starts again, and is scanned as the libraries were. When each was
+// scanned by hand alone nothing starts, and the library a scan someone asks for
+// makes is scanned by hand alone too.
+func TestLC8TheLastLibraryIsDeleted(t *testing.T) {
+	for _, mode := range []string{"watch", "manual"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newShare(t, storetest.Open(t))
+			ctx := context.Background()
+			f.write(t, sintel)
+			for _, kind := range []string{"movies", "shows"} {
+				if _, err := f.st.FirstLibrary(ctx, kind); err != nil {
+					t.Fatal(err)
+				}
+			}
+			setNight(t, f.st, 2*time.Hour)
+			setSettle(t, f.st, "0")
+			setMode(t, f.st, "movies", mode, 60)
+			setMode(t, f.st, "shows", "manual", 60)
+			for _, id := range []string{"movies", "shows"} {
+				if _, err := f.st.DeleteLibrary(ctx, id, nil, "anna"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			d := watchOf(t, f.s)
+			watches := map[string]string{"watch": "on", "manual": ""}[mode]
+			until(t, "looked at", func() bool { return d.leads && watchesOf(t, f.st) == watches }, d)
+			aWhile(t, d)
+			d.drop()
+			until(t, "looked at again", func() bool { return d.leads && watchesOf(t, f.st) == watches }, d)
+			if aWhile(t, d); scansOf(t, f.st) != "" {
+				t.Fatalf("before the night the scans are\n%s", scansOf(t, f.st))
+			}
+			d.s.clock = func(now time.Time) time.Time { return now.Add(3 * time.Hour) }
+			if mode == "manual" {
+				if aWhile(t, d); scansOf(t, f.st) != "" {
+					t.Fatalf("after the night the scans are\n%s", scansOf(t, f.st))
+				}
+				if _, err := f.s.Trigger(ctx, "nfs", model.ScanByAdmin("anna")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			until(t, "scanned", func() bool {
+				return storetest.Count(t, f.st, `SELECT count(*) FROM com_nalet_katalog_libraries WHERE deletedat IS NULL AND kind = 'movies'`) == 1
+			}, d)
+			aWhile(t, d)
+			if n := storetest.Count(t, f.st, `SELECT count(*) FROM com_nalet_katalog_libraries WHERE deletedat IS NULL AND scanmode = $1`, mode); n != 1 {
+				t.Errorf("the library that is made has another scan mode than %s", mode)
+			}
+			first := map[string]string{"watch": "- nightly (the nightly scan) done", "manual": "- admin (anna) done"}[mode]
+			if got := scansOf(t, f.st); !strings.HasPrefix(got, first) || strings.Count(got, "\n- ") > 0 || mode == "manual" && strings.Contains(got, "(the") {
+				t.Errorf("the scans are\n%s", got)
+			}
+		})
+	}
+}
+
+// Folders that can't be watched: the library says why, is scanned in full an hour
+// after the last short scan, and is watched, and scanned once, when they can be.
+func TestLC8ALibraryThatCantBeWatchedSaysWhyAndIsScannedAtIntervals(t *testing.T) {
+	const silent = "The storage of media:/films doesn't report changes. The library is scanned at intervals instead."
 	for _, c := range []struct {
 		why  error
 		note string
-	}{{folderwatch.ErrSilent, watchSilent}, {folderwatch.ErrTooMany, watchTooMany}} {
-		t.Run(c.why.Error(), func(t *testing.T) {
+	}{{&folderwatch.SilentError{Dir: "films/below"}, silent}, {folderwatch.ErrTooMany, watchTooMany}} {
+		t.Run(c.note, func(t *testing.T) {
 			f, dir := watchedFilms(t, sintel)
+			if below := (*folderwatch.SilentError)(nil); errors.As(c.why, &below) {
+				below.Dir = filepath.Join(dir, "below")
+			}
 			var can atomic.Bool
 			f.s.openWatch = func(ctx context.Context, dirs, skip []string, takes func(string) bool) (*folderwatch.Watch, error) {
 				if !can.Load() {
@@ -350,11 +520,13 @@ func TestLC8ANetworkShareIsFoundOut(t *testing.T) {
 	f := &legacy{st: st, root: mounted, s: New(st, config.Config{NFSRoot: mounted + "/media", Share: mounted}, processing.New(st.Pool()), nil)}
 	addFolder(t, st, "films", "movies", "/films")
 	writeTo(t, served, "films/"+sintel)
+	setMode(t, st, "films", "watch", 60)
 	setNight(t, st, 2*time.Hour)
 	setSettle(t, st, "0")
+	scannedBefore(t, st, "films", 20*time.Hour, "done")
 	d := watchOf(t, f.s)
 	until(t, "found out", func() bool {
-		return watchesOf(t, st) == "films unavailable "+watchSilent && f.titlesOf(t, "films") == 1
+		return watchesOf(t, st) == "films unavailable "+fmt.Sprintf(watchSilent, "media:/films") && f.titlesOf(t, "films") == 1
 	}, d)
 }
 
@@ -595,6 +767,20 @@ func TestLC8TheMigrationKeepsWhatIsThere(t *testing.T) {
 	storetest.Exec(t, f.st, `DROP TABLE com_nalet_katalog_librarywatches`)
 	scannedBefore(t, f.st, "films", 20*time.Hour, "done")
 	before := scansOf(t, f.st)
+	// The function as 061 has it, applied again: 068 comes after it.
+	of068 := func() bool {
+		return storetest.Count(t, f.st, `SELECT count(*) FROM pg_proc WHERE oid = to_regproc('com_nalet_katalog_first_library') AND prosrc LIKE '%migration 068%'`) == 1
+	}
+	storetest.Exec(t, f.st, migrations.Libraries)
+	if of068() {
+		t.Fatal("061 has 068's function")
+	}
+	defer func() {
+		storetest.Exec(t, f.st, migrations.Libraries)
+		if err := f.st.EnsureLibraryWatches(context.Background()); err != nil || !of068() {
+			t.Errorf("after 061 again 068's function is there: %v, %v", of068(), err)
+		}
+	}()
 	for range 2 {
 		if err := f.st.EnsureLibraryWatches(context.Background()); err != nil {
 			t.Fatal(err)

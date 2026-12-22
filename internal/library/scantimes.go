@@ -139,28 +139,36 @@ func NextScan(t store.ScanTime, now time.Time, night Nightly) (at time.Time, by 
 }
 
 // How long a library that is watched rests between two full scans besides the
-// nightly one (change L.C8 of the specification): unwatchedEvery one whose
-// folders can't be watched, which nothing says what changed in; and restAfter
-// one that is, whose watch began again, or failedAfter when its last scan
-// failed: a service that starts again and again, or a disk that reports more
-// than is read, does not have the disks read without an end.
+// nightly one (change L.C8 of the specification). One whose folders can't be
+// watched, which nothing says what changed in, rests unwatchedLeast, and
+// unwatchedTimes as long as its last full scan took when that is more: so its
+// disks are read a tenth of the time at most. One that is watched, whose watch
+// began again, rests restAfter, or failedAfter when its last scan failed: a
+// service that starts again and again, or a disk that reports more than is
+// read, does not have the disks read without an end.
 const (
-	unwatchedEvery = time.Hour
+	unwatchedLeast = time.Hour
+	unwatchedTimes = 10
 	restAfter      = 10 * time.Minute
 	failedAfter    = time.Hour
 )
 
 // unreported is when a watched library is scanned in full for what nothing
-// reported: every hour while it can't be watched, and once after its watch
-// began, as the service started, its folders changed or reports were lost,
-// unless a full scan that began since read them all.
+// reported: again and again while it can't be watched, unless none is finished
+// yet or the last failed, and once after its watch began, as the service
+// started, its folders changed or reports were lost, unless a full scan that
+// began since read them all. The default folder that is left when the last
+// library is deleted waits for the night.
 func unreported(t store.ScanTime) (at time.Time, by model.ScanBy, ok bool) {
 	rest := restAfter
 	switch {
-	case t.Watch == nil:
+	case t.Watch == nil, t.Library == "" && !t.Changed.IsZero() && (t.Ended == nil || t.Ended.Before(t.Changed)):
 		return at, by, false
 	case t.Watch.State == store.WatchUnavailable:
-		rest, by = unwatchedEvery, model.ScanBySchedule
+		if t.Ended == nil || t.Began == nil || t.Failed {
+			return at, by, false
+		}
+		rest, by = max(unwatchedLeast, unwatchedTimes*t.Ended.Sub(*t.Began)), model.ScanBySchedule
 	case t.Began != nil && !t.Began.Before(t.Watch.Since):
 		return at, by, false
 	default:

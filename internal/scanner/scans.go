@@ -38,9 +38,11 @@ type scan struct {
 	first bool
 	read  bool
 	// paths are those the scan looks at alone, as they were reported, nil for
-	// every folder of its library; failed is called when it did not end well.
+	// every folder of its library; failed is called when it did not end well, and
+	// else again with the files it could not take in or read, if there are any.
 	paths  []string
 	failed func()
+	again  func(paths []string)
 }
 
 // errLost ends a scan whose job runs no more, and errStopped those that run as
@@ -95,7 +97,8 @@ func (s *Scanner) Trigger(ctx context.Context, source string, by model.ScanBy) (
 
 // TriggerLibrary starts a scan of the library's folders alone: the added ones
 // and, of a first library, the default folder, where it takes the files of its
-// kind. While one of it runs it starts none and answers that one.
+// kind. While one of it runs it starts none and answers that one; one of reported
+// paths alone is followed by a full one (ask).
 func (s *Scanner) TriggerLibrary(ctx context.Context, id string, by model.ScanBy) (string, error) {
 	var all []*store.Library
 	if id != "" {
@@ -142,8 +145,54 @@ func (s *Scanner) start(ctx context.Context, library string, by model.ScanBy) (s
 	}
 	if started {
 		s.run(job.ID, &scan{library: library, by: by})
+	} else if job.Scope != nil && *job.Scope == store.ScanOfChanges {
+		s.ask(library, job.ID, by)
 	}
 	return job.ID, nil
+}
+
+// ask has a full scan of the library started once the one that runs has ended,
+// job, which reads reported paths alone. One that is asked for already is not
+// asked for twice. Only this process knows of it: it is lost when that stops.
+func (s *Scanner) ask(library, job string, by model.ScanBy) {
+	if _, is := s.asked.LoadOrStore(library, true); is {
+		return
+	}
+	s.running.Add(1)
+	go func() {
+		defer s.running.Done()
+		over := false
+		for !over {
+			select {
+			case <-s.life.Done():
+				s.asked.Delete(library)
+				return
+			case <-time.After(min(s.scheduleEvery, askedEvery)):
+			}
+			j, err := s.st.GetScanJob(s.life, job)
+			over = err == nil && (j == nil || j.Status != "running")
+		}
+		// A full scan that began since reads what was asked for: one another
+		// instance was asked for, or the one for a folder that was added.
+		since, err := s.st.ScannedSince(s.life, library, job)
+		s.asked.Delete(library)
+		if err == nil && !since {
+			_, err = s.start(s.life, library, by)
+		}
+		if err != nil {
+			logf("scanner: the scan of the library %q that %s asked for could not be started: %v", library, by.StartedBy, err)
+		}
+	}()
+}
+
+// askedEvery is how often it is looked whether the scan that a full one waits for
+// has ended.
+const askedEvery = time.Second
+
+// isAsked reports whether a full scan of the library waits for the one that runs.
+func (s *Scanner) isAsked(library string) bool {
+	_, is := s.asked.Load(library)
+	return is
 }
 
 // run sets the scan of the job, which has started, to work.
@@ -188,6 +237,8 @@ func (s *Scanner) runLibrary(jobID string, sc *scan) {
 	res, err := s.walkScan(ctx, sc)
 	if err != nil && sc.failed != nil {
 		sc.failed()
+	} else if err == nil && sc.again != nil && len(res.again) > 0 {
+		sc.again(res.again)
 	}
 	lost := errors.Is(context.Cause(ctx), errLost)
 	stopped := s.life.Err() != nil
@@ -419,6 +470,9 @@ func (r *scanResult) lists(ctx context.Context, path, outcome, kind string, item
 
 // passes lists the file at path as passed over, for the kind's own reason.
 func (r *scanResult) passes(ctx context.Context, path, kind string, item *string) {
+	if kind == model.ScanUnreadable {
+		r.tryAgain(path)
+	}
 	r.lists(ctx, path, model.ScanPassed, kind, item, nil)
 }
 

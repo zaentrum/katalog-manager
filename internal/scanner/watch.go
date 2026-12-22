@@ -22,18 +22,19 @@ import (
 // the scan mode watch watched too, and of an install without a library the
 // default folder. What is reported and then quiet for scan.settle is scanned
 // together, as one scan of these paths alone (walkPaths). A library whose
-// folders can't be watched says so, with why, and is scanned in full every hour
-// (library.NextScan); so it is once whenever its watch began, as nothing said
-// what happened before.
+// folders can't be watched says so, with why, and is scanned in full again and
+// again, the seldomer the longer that takes (library.NextScan); one whose watch
+// began is once, as nothing said what happened before.
 //
 // Each library's folders are watched by a goroutine of their own: a disk that
 // hangs holds up neither the others nor the lock.
 
-// Why a library is not watched (the specification's section Words).
+// Why a library is not watched (the specification's section Words). watchSilent
+// names the folder as the catalog writes it.
 const (
-	watchSilent  = "This folder's storage doesn't report changes. The library is scanned every hour instead."
-	watchTooMany = "The system can't watch this many folders. The library is scanned every hour instead."
-	watchAway    = "A folder can't be reached. The library is scanned every hour instead."
+	watchSilent  = "The storage of %s doesn't report changes. The library is scanned at intervals instead."
+	watchTooMany = "The system can't watch this many folders. The library is scanned at intervals instead."
+	watchAway    = "A folder can't be reached. The library is scanned at intervals instead."
 )
 
 // watchAgain is how long folders that can't be watched rest before it is tried
@@ -57,6 +58,27 @@ type libraryWatch struct {
 	// catalog keeps of it.
 	is, said *store.LibraryWatch
 	w        *folderwatch.Watch
+	// again are the files that a scan of reported paths could not take in or
+	// read: the next such scan tries them again. They start none, as they may
+	// fail each time.
+	again []string
+}
+
+// tryAgain keeps the paths for the next scan of reported ones.
+func (l *libraryWatch) tryAgain(paths []string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.again = append(l.again, paths...)
+}
+
+// withAgain is paths with those that are tried again, each once.
+func (l *libraryWatch) withAgain(paths []string) []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	paths = append(paths, l.again...)
+	l.again = nil
+	slices.Sort(paths)
+	return slices.Compact(paths)
 }
 
 // now sets what the watch is, and by which folders' reports, nil for none.
@@ -137,13 +159,15 @@ func (d *schedule) watchFolders(ctx context.Context, q store.Querier, times []st
 				logf("scanner: the folders of the library %q can't be watched: %s", id, now.Note)
 			}
 		}
-		if w == nil || t.Runs {
+		// The full scan someone asked for comes first, and reads what was reported.
+		if w == nil || t.Runs || d.s.isAsked(id) {
 			continue
 		}
 		paths := w.Take(settle)
 		if len(paths) == 0 {
 			continue
 		}
+		paths = l.withAgain(paths)
 		job, started, err := d.s.st.StartScanOn(ctx, q, id, store.ScanOfChanges, model.ScanByWatch, d.s.runner)
 		if err != nil || !started {
 			w.Again(paths)
@@ -155,7 +179,7 @@ func (d *schedule) watchFolders(ctx context.Context, q store.Querier, times []st
 		t.Runs = true
 		// What was reported is not reported again: when the scan fails the whole
 		// library is read.
-		d.s.run(job, &scan{library: id, by: model.ScanByWatch, paths: paths, failed: w.Lose})
+		d.s.run(job, &scan{library: id, by: model.ScanByWatch, paths: paths, failed: w.Lose, again: l.tryAgain})
 		logf("scanner: scan %s of the library %q is started: %d paths changed", job, id, len(paths))
 	}
 	return nil
@@ -169,8 +193,9 @@ func (d *schedule) dropWatches() {
 	d.watches = nil
 }
 
-// keepWatch watches the library's folders until ctx ends: again when they are
-// others than they were, and while they can't be watched again and again.
+// keepWatch watches the library's folders until ctx ends: anew when they are
+// others than they were or reports were lost, as a folder whose own report was
+// lost is not watched; and while they can't be watched again and again.
 func (s *Scanner) keepWatch(ctx context.Context, l *libraryWatch) {
 	var w *folderwatch.Watch
 	var of []string
@@ -196,21 +221,18 @@ func (s *Scanner) keepWatch(ctx context.Context, l *libraryWatch) {
 		if ctx.Err() != nil {
 			return
 		}
-		if w != nil && w.Lost() {
-			logf("scanner: reports of what changed in the folders of the library %q were lost: it is scanned in full", l.library)
-			if !told(store.WatchOn, "") {
-				w.Lose() // the catalog can't be asked now: said the next time
-			}
-		}
-		dirs, skip, away, err := s.foldersToWatch(ctx, l.library)
+		dirs, skip, away, names, err := s.foldersToWatch(ctx, l.library)
 		if err != nil {
 			continue // the catalog can't be asked now
 		}
 		key := slices.Concat(dirs, []string{""}, skip)
 		if w != nil {
-			broke := w.Err()
-			if broke == nil && !away && slices.Equal(key, of) && w.Same() {
+			lost := w.Lost()
+			if !lost && w.Err() == nil && !away && slices.Equal(key, of) && w.Same() {
 				continue
+			}
+			if lost {
+				logf("scanner: reports of what changed in the folders of the library %q were lost: they are watched anew, and scanned in full", l.library)
 			}
 			l.now(nil, nil)
 			w.Close()
@@ -229,9 +251,9 @@ func (s *Scanner) keepWatch(ctx context.Context, l *libraryWatch) {
 				why = watchTooMany
 			case errors.Is(err, folderwatch.ErrAway):
 			case errors.Is(err, folderwatch.ErrSilent):
-				why = watchSilent
+				why = fmt.Sprintf(watchSilent, names(err))
 			case ctx.Err() == nil:
-				why = watchSilent
+				why = fmt.Sprintf(watchSilent, names(err))
 				logf("scanner: the folders of the library %q can't be watched: %v", l.library, err)
 			}
 		}
@@ -261,27 +283,43 @@ func (s *Scanner) pause(ctx context.Context) {
 
 // foldersToWatch are the folders a full scan of the library ("": of an install
 // without one) walks, and those inside them it leaves to other libraries. away
-// says that one is on a volume that is not mounted, or that there is none.
-func (s *Scanner) foldersToWatch(ctx context.Context, of string) (dirs, skip []string, away bool, err error) {
+// says that one is on a volume that is not mounted, or that there is none. name
+// is what the catalog writes the folder as that an error of the watch is of, the
+// first when it says none.
+func (s *Scanner) foldersToWatch(ctx context.Context, of string) (dirs, skip []string, away bool, name func(error) string, err error) {
 	root, v2, first := s.cfg.NFSRoot, false, of == ""
 	if set, err := library.ReadSettings(ctx, s.st.Pool()); err != nil {
-		return nil, nil, false, err
+		return nil, nil, false, nil, err
 	} else if set.V2() {
 		root, v2 = library.PathsOf(s.cfg).Arrivals, true
 	}
 	if of != "" {
 		all, err := s.st.Libraries(ctx, of)
 		if err != nil || len(all) == 0 {
-			return nil, nil, false, errors.Join(err, fmt.Errorf("the library %s is not there", of))
+			return nil, nil, false, nil, errors.Join(err, fmt.Errorf("the library %s is not there", of))
 		}
 		first = all[0].First
 	}
 	if root, err = filepath.Abs(root); err != nil {
-		return nil, nil, false, err
+		return nil, nil, false, nil, err
 	}
 	folders, ignored, err := s.addedFolders(ctx, root, v2)
 	if err != nil {
-		return nil, nil, false, err
+		return nil, nil, false, nil, err
+	}
+	name = func(err error) string {
+		dir := ""
+		if silent := (*folderwatch.SilentError)(nil); errors.As(err, &silent) {
+			dir = silent.Dir
+		} else if len(dirs) > 0 {
+			dir = dirs[0]
+		}
+		for _, f := range folders { // the longest path first
+			if f.library == of && library.Within(f.dir, dir) {
+				return f.name
+			}
+		}
+		return "the default folder"
 	}
 	if first {
 		dirs = append(dirs, root)
@@ -295,7 +333,7 @@ func (s *Scanner) foldersToWatch(ctx context.Context, of string) (dirs, skip []s
 		}
 	}
 	away = len(dirs) == 0 || slices.ContainsFunc(ignored, func(f ignoredFolder) bool { return f.library == of && f.unmounted })
-	return dirs, skip, away, nil
+	return dirs, skip, away, name, nil
 }
 
 // watched reports whether a scan looks at a file of that name, or at the video

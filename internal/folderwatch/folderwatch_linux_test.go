@@ -75,7 +75,8 @@ func TestLC8ANetworkShareIsNotBelieved(t *testing.T) {
 	}
 	dir := t.TempDir()
 	mount(t, dir+"/films", "--bind", share)
-	if _, err := Open(context.Background(), []string{dir}, nil, videos); !errors.Is(err, ErrSilent) {
+	_, err := Open(context.Background(), []string{dir}, nil, videos)
+	if silent := (*SilentError)(nil); !errors.Is(err, ErrSilent) || !errors.As(err, &silent) || silent.Dir != dir+"/films" {
 		t.Errorf("a share below: %v", err)
 	}
 }

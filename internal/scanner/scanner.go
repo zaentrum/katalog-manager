@@ -111,6 +111,9 @@ type Scanner struct {
 	clock         func(now time.Time) time.Time
 	// saidSettle is the last value of scan.settle that the log said is none.
 	saidSettle atomic.Value
+	// asked are the libraries, by id, a full scan of which waits for the one of
+	// reported paths that runs (ask).
+	asked sync.Map
 	// openWatch watches folders, and watchAgain is how long those that can't be
 	// watched rest (watch.go).
 	openWatch  func(ctx context.Context, dirs, skip []string, takes func(string) bool) (*folderwatch.Watch, error)
@@ -162,12 +165,23 @@ type scanResult struct {
 	failed     int
 	report     []model.ScanNote
 	unreported int
+	// again are the files a scan of reported paths could not take in or read.
+	again []string
+}
+
+// tryAgain keeps the file at path for the next scan of reported paths, when this
+// is one: a full scan is followed by one that reads every file.
+func (r *scanResult) tryAgain(path string) {
+	if r.xs != nil && r.xs.scan != nil && r.xs.scan.paths != nil {
+		r.again = append(r.again, path)
+	}
 }
 
 // fail counts the file at path, which err kept out of the catalog, and says it
 // in the log.
 func (r *scanResult) fail(path string, err error) {
 	r.failed++
+	r.tryAgain(path)
 	logf("scanner: %s could not be taken in, the next scan tries it again: %v", path, err)
 }
 
