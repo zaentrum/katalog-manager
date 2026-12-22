@@ -24,7 +24,8 @@ The surface is split deliberately:
   (how many movies, series, episodes and people the catalog holds, counted
   rather than paged), `libraryStorage` (what the library takes on disk, see
   [What the library takes](#what-the-library-takes)), `scanJobs` (each with its `report`, see
-  [Disc images](#disc-images)), `settings`, `deletedItems` (the deletion
+  [Disc images](#disc-images)), `scans` and `scanFiles` (the scans of the
+  libraries, and the files each lists, see [Scanning](#scanning)), `settings`, `deletedItems` (the deletion
   log, read-only), `people` and
   `person` (a person's TMDB details, locks and field origins, and their
   `credits`: every title that credits them, newest first, each with its role,
@@ -40,7 +41,7 @@ The surface is split deliberately:
   `pictureAreas` (how far the titles' picture areas are, and the backfill;
   an item's `pictureArea` is its own, see [Picture areas](#picture-areas)),
   and the operator actions
-  (`triggerScan`, `enrichOne`/`enrichPending`, `refreshPeople`, `packageItem`,
+  (`triggerScan`, `scanLibrary`/`scanLibraries`, `enrichOne`/`enrichPending`, `refreshPeople`, `packageItem`,
   `validateItem`, `retryStep`/`retryFailed` (see
   [The pipeline heals itself](#the-pipeline-heals-itself)), `reencodeItem`
   (see [Encoding a title again](#encoding-a-title-again)),
@@ -203,6 +204,7 @@ account, whose token carries the addon role. Everyone else signed in is a
 | `POST /api/ingest`, `POST /api/extras` | admin, service account, addon |
 | `GET`, `POST /api/library/items/{id}/subtitles`, `DELETE …/subtitles/{subtitleId}` (attached subtitles) | admin, service account, addon; a removal the caller's own attach, an admin any |
 | `POST /api/items/{id}/package`, `POST /api/items/{id}/takein` | admin |
+| `GET /api/manage/scans/{id}/files.csv` (the files a scan lists) | admin |
 
 A refused GraphQL field answers with an error whose `extensions.code` is
 `FORBIDDEN` and whose message names the role; a refused route answers 403
@@ -599,6 +601,17 @@ the base schema in the order of their numbers, and each is idempotent:
   start, 1000 at a time, where their row still says for certain where they lay;
   one whose record took its place from the row stays not known. Without it an
   episode whose original is in the library is told by its library alone.
+- `066_library_scans.sql` gives a scan job its library, what started it and how
+  many files it added, found changed, found gone and passed over; lists those
+  files (`com_nalet_katalog_scanfiles`); lets one scan of a library run at a time
+  (`idx_scanjobs_running`); and gives a title's file, in its asset, when it was
+  last modified (`filemodifiedat`) and since when it is gone (`missingsince`),
+  which a trigger takes away when the asset is given another file; see
+  [Scanning](#scanning). It writes no row. Building the index of the assets'
+  paths reads the assets once, their readers and writers waiting meanwhile:
+  0.2 seconds for 100,000 titles where it was measured, longer on a slow disk.
+  Applied at startup after 061 like 065, with the same waits; without it one
+  scan walks every folder and lists nothing, and no title is marked.
 
 ## Track languages
 
@@ -1574,12 +1587,13 @@ The check never queues a title: only these mutations do.
 ### Lost scans
 
 A scan runs in the process that started it, which writes its end into its
-scan job. A process that stops while it scans never does, so the job is
-failed for it, and `errorMessage` says how:
+scan job. One that is cut short is failed, and `errorMessage` says how:
 
-- **At startup**, before it starts a scan of its own, the service fails every
-  job still running that an earlier process of its host ran, and every one
-  that names no runner (older than migration 034): `interrupted: the service
+- **As the service stops**, it ends the scans it runs, within 5 seconds, each
+  failed: `interrupted: the service restarted while the scan ran`.
+- **At startup**, for a process that stopped without that, before it starts a
+  scan of its own, the service fails every job still running that an earlier
+  process of its host ran, and every one that names no runner (older than migration 034): `interrupted: the service
   restarted while the scan ran`. A job another host runs is left alone; its
   process may be alive.
 - **The reaper.** A scan gives its job a word while it walks, every 30
@@ -1590,7 +1604,9 @@ failed for it, and `errorMessage` says how:
   by itself, so this needs no event bus; `KATALOG_RETRY_INTERVAL=off` turns
   it off with the rest of the sweep.
 
-A scan that ends after all, late, writes its end over the failure.
+A library can be scanned again as soon as its job is failed. The scan that was
+taken for lost and still runs stops at its next word: it lists and marks nothing
+more, and its job stays failed. What a failed scan did before stays.
 
 A title's source asset keeps what the workers probed it as: the codec and
 resolution the transcoder reports in its step's details, the duration the
@@ -2282,9 +2298,11 @@ the settings as read and why it hands out nothing now. Its `packaged`,
 
 ## Scanning
 
-`triggerScan` walks the scan root (`SCANNER_NFS_ROOT`, default `/var/lib/katalog/media`; with
-the library's v2 layout, `ARRIVALS_ROOT`), then the folders of the libraries outside it, in a
-scan job of its own and returns the job's id at once. It takes in
+A scan is of one library ([Libraries](#libraries)): it walks its folders, a first library's
+default folder among them, the scan root (`SCANNER_NFS_ROOT`, default
+`/var/lib/katalog/media`; with the library's v2 layout, `ARRIVALS_ROOT`), where it takes the
+files of its kind. `scanLibrary` and `scanLibraries` start one, `triggerScan` one of every
+library (below), and so does a folder a library is given. It takes in
 video files (`.mkv`, `.mp4`, `.avi`, `.mov`, `.m4v`, `.webm`) and the subtitle files beside
 them (`.srt`, `.vtt`, `.ass`, `.ssa`). Audio files (`.flac`, `.mp3`, `.ogg`,
 `.m4a`, `.opus`, `.wav`) become items of type `track`, which nothing plays yet.
@@ -2294,8 +2312,37 @@ them (`.srt`, `.vtt`, `.ass`, `.ssa`). Audio files (`.flac`, `.mp3`, `.ogg`,
   folder added to a library the library's kind says it ([Libraries](#libraries)).
 - The title is the file name with dots and underscores as spaces and the year taken out; the
   year is the one in brackets, else the first from 1900 to 2099.
-- An item is keyed on its file's absolute path, so a later scan finds the same item and only
-  touches it: what enrichment set — the title, the sort title, the year — stays as it is.
+- An item is keyed on its file's absolute path, so a later scan finds the same item. A file of
+  the size and the time the catalog has of it writes nothing. One that changed has both
+  recorded in its asset; its title is not marked changed, and is not processed again.
+- **One scan of a library runs at a time**, whichever instance of the service runs it: one
+  asked for meanwhile is answered with it, and one of another library waits for none. A
+  library given a folder while it is scanned is scanned again after.
+- **A new file that is still being written** is no title yet: one that changed less than
+  `scan.settle` ago (a setting; default `60s`, `0` to `1h`) is looked at once more at the end
+  of the scan, which waits for it 2 minutes at most, and passed over when it did not settle
+  (`still-changing`). The next scan takes it in.
+- **A scan removes no title.** One whose file a scan did not find is marked
+  (`PlaybackAsset.missingSince`, `items(missing: true)`, `Library.missing`), and loses the mark
+  once a scan finds the file again. It is marked only when the file is not there, on two
+  looks, and its folder is: nothing in a folder that is not there, can't be read, is
+  empty as one no disk is mounted at, or went away during the scan is gone. Such a folder is
+  listed as `folder-unavailable`; so is a title's own folder that is left empty, whose
+  title is not marked. A title whose file lies in another library's folder is marked by neither
+  library's scan.
+- **The files a scan lists** (`scanFiles`, and all of them as CSV from
+  `GET /api/manage/scans/{id}/files.csv?show=&search=`, also at `/scans/{id}/files.csv`
+  beside `/query`): each one it added, found changed (`changed`, `back`, `moved`), found
+  gone or passed over, with why. They are written while it runs, every 5 seconds at least, up
+  to 100,000 of a scan; `ScanJob.unlisted` counts the others. The CSV has the columns
+  `file,what_happened,kind,reason,title,id`. 30,000 listed files take 13 MB of the database.
+- Scans are kept for 90 days, and the last 20 of each library as long as it is there; the
+  service deletes the others, with their files, a few thousand rows at a time.
+- **`triggerScan`** starts a scan of every library and answers that of the first by name, a
+  scan that runs, as it always did. While no library has the default folder it starts one more
+  that makes the first libraries of what lies there, each scanned then; it answers that one when
+  there is no library. The files that belong to no library, songs, go with the scan of the
+  first movies library, else the first shows library's, else the one that makes them.
 
 ## Ingest
 
@@ -2802,8 +2849,8 @@ path with the size and quick hash of an extra of its title whose file is
 gone is that extra moved, and keeps its id and its package. After a walk
 that went through, an extra the scanner took in whose file is gone is
 `missing` and hidden, until it is back. A trailer once scanned as a title of
-its own becomes an extra of its film, and the title left without a file is
-removed, in the deletion log. With the setting off, a file the scanner
+its own stays that title's file: remove the title, and the next scan takes the
+file as its film's extra. With the setting off, a file the scanner
 always took for a trailer is skipped and no extra is taken in. Whatever the
 setting, the scanner writes no trailer asset rows (`kind = 'trailer'`) any
 more, and deletes the one a file it meets has.
@@ -2873,9 +2920,7 @@ episodes to one of the kind `shows`; an item of another type to none.
   new ones titles of the first libraries.
 - **A scan of the library** starts once it was given a folder: of its added
   folders and, of a first library, the default folder, where it takes the files
-  of its kind. Two such scans walk one after the other; one that waits for a
-  scan that has met no file for as long as a scan may be silent (the timeout of
-  the step `scan`) fails, saying so. A file whose folder came
+  of its kind ([Scanning](#scanning)). A file whose folder came
   to a library, or left one, while a scan ran is left to the next scan. Each
   folder says whether the last scan of it could reach it, and why not.
 - **The folders and the layout**: a change of `library.layout` to `v2` is
@@ -3882,7 +3927,7 @@ what the catalog has recorded: no file and no folder is read for it.
 | Figure | Adds up | Recorded by |
 |---|---|---|
 | `packagesBytes` | every title's package in use, its packaged row | packaging-complete: its version's `package.json` (`sizeBytes`), with the legacy layout the files of its package's folder as it hands over |
-| `originalsBytes` | a title's `originalBytes` (above), and the file of an extra that has its package | the scan, which writes a file's size again at every scan; ingest (the size its caller gives); `replaceSource`; the retire job and a removal take an original off |
+| `originalsBytes` | a title's `originalBytes` (above), and the file of an extra that has its package | the scan, which writes a file's size when it changed; ingest (the size its caller gives); `replaceSource`; the retire job and a removal take an original off |
 | `extrasBytes` | the package of every extra that is not removed, and the file of one that waits to be packaged | the extra's packaging-complete (the files of its package's folder); the scan and `addExtra` (its file) |
 
 A title is a movie, an episode or a track, and all three count in the sums.
