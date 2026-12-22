@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zaentrum/katalog-manager/internal/graph"
 	"github.com/zaentrum/katalog-manager/internal/library"
@@ -116,7 +117,9 @@ func TestASeriesGoesOneEpisodeAtATime(t *testing.T) {
 				t.Errorf("the lock of an episode that waits its turn is free: %v, %v", free, err)
 			}
 			for _, id := range []string{series, rmSeason, rmSeasonalRetired} {
-				_, err := second.RemoveItem(ctx, id, true, true, "")
+				soon, cancel := context.WithTimeout(ctx, 5*time.Second) // it waits for no one
+				_, err := second.RemoveItem(soon, id, true, true, "")
+				cancel()
 				refusal(t, err, codeItemBusy, "being removed already", id)
 			}
 			if res, err := second.RemoveItem(ctx, rmElsewhere, false, false, ""); err != nil || !res.Deleted {
@@ -276,7 +279,10 @@ func TestARowThatNamesAnotherFolderDeletesNoPackage(t *testing.T) {
 	r := newRemoving(t, "legacy")
 	shows := filepath.Join(r.cfg.PackagesRoot, "shows")
 	storetest.Exec(t, r.st, `UPDATE com_nalet_katalog_playbackassets SET path = $2 WHERE item_id = $1 AND kind = 'packaged'`,
-		rmSeasonal, filepath.Join(shows, "manifest.json"))
+		rmSeasonalRetired, filepath.Join(shows, "manifest.json"))
+	// As this episode, the last, goes, the catalog has no row of another
+	// package there: the folder's name alone says that it is not the title's.
+	storetest.Exec(t, r.st, `DELETE FROM com_nalet_katalog_playbackassets WHERE item_id = $1 AND kind = 'packaged'`, rmElsewhere)
 	outside := filepath.Join(filepath.Dir(r.cfg.NFSRoot), "outside.mkv")
 	librarytest.Write(t, outside, []byte("x"))
 	for i, p := range []string{"", "/", r.cfg.NFSRoot, r.cfg.NFSRoot + "/", r.cfg.NFSRoot + "/../outside.mkv",
@@ -289,9 +295,9 @@ func TestARowThatNamesAnotherFolderDeletesNoPackage(t *testing.T) {
 		t.Fatalf("RemoveItem: %+v, %v", res, err)
 	}
 	r.untouched(t, "another series", rmOther, rmOtherSeason, rmElsewhere)
-	if !there(outside) || !there(r.cfg.NFSRoot) || there(r.pkg[rmSeasonal]) {
+	if !there(outside) || !there(r.cfg.NFSRoot) || there(r.pkg[rmSeasonalRetired]) {
 		t.Errorf("the file outside is there: %v; the media root: %v; the title's own package: %v", there(outside), there(r.cfg.NFSRoot),
-			there(r.pkg[rmSeasonal]))
+			there(r.pkg[rmSeasonalRetired]))
 	}
 }
 
