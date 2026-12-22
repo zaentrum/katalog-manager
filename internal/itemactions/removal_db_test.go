@@ -68,6 +68,40 @@ func TestARemovalRefusesWhatIsNoEpisodeOrSeasonOfTheSeries(t *testing.T) {
 	})
 }
 
+// What a series is removed with stands under it, whatever library each item
+// names: a series put into another library, whose season and episodes the
+// catalog leaves where they were, goes whole, and one of the same name in the
+// library they were left in stays whole.
+func TestASeriesIsRemovedWholeAcrossLibraries(t *testing.T) {
+	both(t, func(t *testing.T, layout string) {
+		r := newRemoving(t, layout)
+		ctx := context.Background()
+		storetest.Exec(t, r.st, `INSERT INTO com_nalet_katalog_libraries (id, name, kind, deletedat) VALUES
+			('kids', 'Kids', 'shows', NULL), ('gone', 'Gone', 'shows', now())`)
+		storetest.Exec(t, r.st, `UPDATE com_nalet_katalog_items SET library_id = 'kids' WHERE id = $1`, series)
+		storetest.Exec(t, r.st, `UPDATE com_nalet_katalog_items SET library_id = 'gone' WHERE id = $1`, rmSeasonal)
+		storetest.Exec(t, r.st, `UPDATE com_nalet_katalog_items SET library_id = NULL WHERE id = $1`, rmRetired)
+		storetest.Exec(t, r.st, `UPDATE com_nalet_katalog_items SET title = 'A Series', sorttitle = 'a series' WHERE id IN ($1, $2)`, series, rmOther)
+		if n := storetest.Count(t, r.st, `SELECT count(DISTINCT COALESCE(library_id, '')) FROM com_nalet_katalog_items`); n != 4 {
+			t.Fatalf("the items name %d libraries, want 4: shows, kids, gone and none", n)
+		}
+		plan, err := r.svc.PreviewRemoval(ctx, series)
+		if err != nil || plan.Refused != nil || plan.Items != 6 || plan.Episodes != 4 || plan.Files != 2 {
+			t.Errorf("PreviewRemoval: %+v, %v", plan, err)
+		}
+		res, err := r.svc.RemoveItem(ctx, series, true, true, "")
+		if err != nil || res.ItemsRemoved != 6 || res.FilesRemoved != 2 || len(res.Errors) != 0 {
+			t.Fatalf("RemoveItem: %+v, %v", res, err)
+		}
+		for _, id := range rmAll() {
+			if r.has(t, id) || there(r.pkg[id]) || there(r.original[id]) {
+				t.Errorf("%s: its row, its package or its original is there", id)
+			}
+		}
+		r.untouched(t, "the series of the same name", rmOther, rmOtherSeason, rmElsewhere)
+	})
+}
+
 // The transcode or the package of an extra of a title refuses its removal as
 // the title's own do; an extra that waits, or one removed, does not.
 func TestAnExtraInWorkRefusesTheRemoval(t *testing.T) {
