@@ -2828,12 +2828,35 @@ episodes to one of the kind `shows`; an item of another type to none.
 - **Names in a library's folder**: its own name makes nothing in it an extra
   (a library may lie in a folder `Interviews`), and a folder in it whose name
   begins with a dot is passed over, as a volume's trash is.
+- **A folder is given to a library** with `addLibraryFolder`, or with
+  `createLibrary` as its first, by its volume and its path there
+  (`archive:/films`), and taken out with `removeLibraryFolder`; `folderChoices`
+  lists the volumes and their folders, each with whether a library may be given
+  it and why not. It has to be there and readable, inside its volume with every
+  link followed, no place of the platform's own (packages, extras, the library's
+  record, the work folder) and none that holds one, and apart from every other
+  added folder; with the v2 layout inside the arrivals. A library has 20 at
+  most. The default folder may be given to a library of a kind that has no
+  first one. Nothing on disk changes, and no title, but with `moveTitles`: then
+  the movies, or the series whole, already made from files in the folder move
+  into the library. A folder taken out is scanned no more; its titles stay.
+- **A scan of the library** starts once it was given a folder: of its added
+  folders and, of a first library, the default folder, where it takes the files
+  of its kind. Two such scans walk one after the other. A file whose folder came
+  to a library, or left one, while a scan ran is left to the next scan. Each
+  folder says whether the last scan of it could reach it, and why not.
+- **The folders and the layout**: a change of `library.layout` to `v2` is
+  refused while a library has a folder outside the default folder
+  (`LAYOUT_FOLDERS`). A change either way keeps the folders inside the default
+  folder, at the same paths inside the other layout's; the files are moved by
+  the library's migration, not by the change.
 - **An original keeps its folder** (migration 065) once it is in the library's
   record, where nothing else says where it came from.
 - **The operations** are an admin's: `libraries`, `library`, `createLibrary`,
-  `updateLibrary`, `deleteLibrary`, `moveTitles` and `Item.inLibrary` (the
-  schema says what each refuses). None of them deletes a title or a file. A
-  library is deleted only empty, or with `moveTitlesTo`, a library of its kind
+  `updateLibrary`, `deleteLibrary`, `moveTitles`, `folderChoices`,
+  `addLibraryFolder`, `removeLibraryFolder` and `Item.inLibrary` (the schema
+  says what each refuses). None of them deletes a title or a file. A library is
+  deleted only empty, or with `moveTitlesTo`, a library of its kind
   that its titles move to, all or nothing; its id is never given again. A
   first library's default folder goes to that library too, which keeps its own
   scan mode. The last library of a kind may go once it is empty, and the
@@ -2855,8 +2878,7 @@ episodes to one of the kind `shows`; an item of another type to none.
   error, and counted in the scan job's `errorMessage`; its status is `done`
   all the same, and the next scan tries again. One line of the log a scan
   names the added folders it does not read, and why.
-- Nothing scans by a library's scan mode yet, and no operation adds a folder
-  to a library.
+- Nothing scans by a library's scan mode yet.
 
 ## One file, several episodes
 
@@ -2958,7 +2980,9 @@ is read or written: the service works as before.
 
 The library's settings are read on every use, as `extras.scan` is:
 
-- `library.layout`: `legacy` (default) or `v2`. With `v2` the scanner walks
+- `library.layout`: `legacy` (default) or `v2`, to which it does not change
+  while a library has a folder outside the default folder (`LAYOUT_FOLDERS`,
+  [Libraries](#libraries)). With `v2` the scanner walks
   the arrivals and knows an original it has seen by its size and quick hash
   (a copy of one is skipped, a moved one followed, a deleted one named, a
   superseded one and its copies left alone), and one the library keeps at a
