@@ -6,7 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
-	"syscall"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,8 +19,9 @@ func TestLC8ReportsTheKernelLosesAreToldLost(t *testing.T) {
 	dir := t.TempDir()
 	w := open(t, []string{dir}, nil)
 	w.mu.Lock() // the first report waits here, and the kernel's queue fills up
+	// Of a few files: more paths than are kept count as lost without the kernel.
 	for i := range 40000 {
-		if err := os.WriteFile(dir+"/"+strconv.Itoa(i)+".mkv", nil, 0o644); err != nil {
+		if err := os.WriteFile(dir+"/"+strconv.Itoa(i%100)+".mkv", []byte("film"), 0o644); err != nil {
 			t.Error(err)
 			break
 		}
@@ -36,29 +37,28 @@ func TestLC8ReportsTheKernelLosesAreToldLost(t *testing.T) {
 	}
 }
 
-// The system has no watcher left to give.
-func TestLC8NoWatcherLeftIsALimitReached(t *testing.T) {
-	var was syscall.Rlimit
-	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &was); err != nil {
-		t.Fatal(err)
+// The kernel's own limits, of folders and of watchers, in a user namespace of
+// the test's: outside it other tests watch folders too.
+func TestLC8TheKernelsLimitsAreReached(t *testing.T) {
+	if in := os.Getenv("KATALOG_TEST_LIMITED"); in != "" {
+		for i := range 5 {
+			if err := os.MkdirAll(in+"/"+strconv.Itoa(i), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := Open(context.Background(), []string{in}, nil, videos); !errors.Is(err, ErrTooMany) {
+			t.Errorf("%v", err)
+		}
+		return
 	}
-	dir := t.TempDir()
-	open, err := os.ReadDir("/proc/self/fd")
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Room for the folder that is read, and none for the watcher's three.
-	low := was
-	low.Cur = uint64(len(open)) + 1
-	if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &low); err != nil {
-		t.Fatal(err)
-	}
-	_, err = Open(context.Background(), []string{dir}, nil, videos)
-	if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &was); err != nil {
-		t.Fatal(err)
-	}
-	if !errors.Is(err, ErrTooMany) {
-		t.Errorf("%v", err)
+	storetest.NetworkShare(t) // where one is, sudo is allowed
+	for limit, most := range map[string]string{"max_inotify_watches": "3", "max_inotify_instances": "0"} {
+		run := exec.Command("sudo", "-n", "unshare", "--user", "--map-root-user", "sh", "-c",
+			`echo "$1" > "/proc/sys/user/$2" && KATALOG_TEST_LIMITED="$3" exec "$0" -test.v -test.run '^TestLC8TheKernelsLimitsAreReached$'`,
+			os.Args[0], most, limit, t.TempDir())
+		if out, err := run.CombinedOutput(); err != nil || !strings.Contains(string(out), "--- PASS") {
+			t.Errorf("%s: %v\n%s", limit, err, out)
+		}
 	}
 }
 
