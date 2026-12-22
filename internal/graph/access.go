@@ -39,6 +39,7 @@ var fieldAccess = map[string]auth.Access{
 	"Query.scanJobs":              auth.Admin,
 	"Query.activity":              auth.Admin,
 	"Query.settings":              auth.Admin,
+	"Query.setting":               auth.Admin,
 	"Query.genres":                auth.Admin,
 	"Query.people":                auth.Admin,
 	"Query.person":                auth.Admin,

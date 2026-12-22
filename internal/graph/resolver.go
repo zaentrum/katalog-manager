@@ -390,7 +390,10 @@ func (r *Resolver) Activity(ctx context.Context, args struct{ Limit *int32 }) ([
 	return out, nil
 }
 
-func (r *Resolver) Settings(ctx context.Context) ([]*settingResolver, error) {
+func (r *Resolver) Settings(ctx context.Context, args struct {
+	Key   *string
+	IsSet *bool
+}) ([]*settingResolver, error) {
 	if err := r.allow(ctx, "Query.settings"); err != nil {
 		return nil, err
 	}
@@ -400,9 +403,25 @@ func (r *Resolver) Settings(ctx context.Context) ([]*settingResolver, error) {
 	}
 	out := make([]*settingResolver, 0, len(ss))
 	for _, s := range ss {
-		out = append(out, &settingResolver{m: s})
+		one := &settingResolver{m: s}
+		if args.Key != nil && s.Key != *args.Key || args.IsSet != nil && one.IsSet() != *args.IsSet {
+			continue
+		}
+		out = append(out, one)
 	}
 	return out, nil
+}
+
+// Setting is the setting of an id, nil where there is none.
+func (r *Resolver) Setting(ctx context.Context, args struct{ ID graphql.ID }) (*settingResolver, error) {
+	if err := r.allow(ctx, "Query.setting"); err != nil {
+		return nil, err
+	}
+	s, err := r.store.GetSetting(ctx, string(args.ID))
+	if err != nil || s == nil {
+		return nil, err
+	}
+	return &settingResolver{m: s}, nil
 }
 
 func (r *Resolver) Genres(ctx context.Context) ([]*genreResolver, error) {
