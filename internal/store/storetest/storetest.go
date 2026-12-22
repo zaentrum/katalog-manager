@@ -188,6 +188,9 @@ func openBeforeLibraries(t testing.TB, tz string) *store.Store {
 	if err := st.EnsureCaptionsSpan(ctx); err != nil {
 		t.Fatalf("apply the captions span migration: %v", err)
 	}
+	if err := st.EnsureOriginalLanguage(ctx); err != nil {
+		t.Fatalf("apply the original language migration: %v", err)
+	}
 	return st
 }
 

@@ -331,6 +331,14 @@ the base schema in the order of their numbers, and each is idempotent:
   age a title without a parent is held to. An episode carries no
   certification: it is rated as its series. Applied at startup like 030;
   without it no title is rated, and a capped viewer is served nothing.
+- `069_original_language.sql` gives a title the language it was made in
+  (`originallanguage`, an ISO 639-2 code; `zxx` for a title without dialogue,
+  `und` when TMDB names none), as TMDB's `original_language` says. Enriching
+  a movie or a series writes it, unless the title is locked; an episode has
+  its series'. Titles matched before it are read for it once, in the
+  background, a minute after startup (hourly again while there is no TMDB key
+  or a title could not be read). katalog-api serves it, and chino-stream
+  marks a title's audio tracks in it. Applied at startup like 030.
 - `037_track_languages.sql` keeps a title's source tracks as the packager
   read them (`com_nalet_katalog_itemtracks`: each audio and subtitle track's
   language tag, title tag, a subtitle's format and whether it is forced) and

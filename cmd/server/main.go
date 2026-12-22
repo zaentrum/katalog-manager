@@ -118,6 +118,11 @@ func run() error {
 	if err := st.EnsureItemRatings(bgCtx); err != nil {
 		log.Printf("catalog: migration db/migrations/036_item_ratings.sql is missing and could not be applied: %v; no title is rated, and a capped viewer is served nothing, until it is", err)
 	}
+	// The language a title was made in (migration 069), as TMDB says it.
+	// Without it none is kept, and no audio track is marked as the original.
+	if err := st.EnsureOriginalLanguage(bgCtx); err != nil {
+		log.Printf("catalog: migration db/migrations/069_original_language.sql is missing and could not be applied: %v; no title's original language is kept until it is", err)
+	}
 	// The languages of a title's tracks (migration 037): its source's audio
 	// and subtitle tracks as the packager read them, and an admin's language
 	// of a track, which the packager labels it with. Without it the packager
@@ -498,6 +503,9 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store) (*service, er
 		// lists, without crawling TMDB: every TMDB_REFRESH_INTERVAL (default 24h),
 		// idle while there is no TMDB key.
 		go enricher.RunChangeSync(ctx, cfg.TMDBRefreshInterval)
+		// The titles matched before the catalog kept an original language are
+		// read for it once.
+		go enricher.RunOriginalLanguageBackfill(ctx)
 		go retries.Run(ctx)
 		// The scans of more than 90 days ago go, in small steps.
 		go scan.DropOldScans(ctx)

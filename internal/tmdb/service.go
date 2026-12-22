@@ -624,6 +624,7 @@ func (s *Service) omdbFallbackMatch(ctx context.Context, id, title string, year 
 		s.upsertExternalID(ctx, id, "imdb", res.ImdbID)
 	}
 	if replace {
+		s.setOriginalLanguage(ctx, id, nil) // the old match's; OMDb names none
 		s.applyTrailerLinks(ctx, id, nil, false, replace)
 	}
 	s.applyArtwork(ctx, id, res.Poster, "", replace)
@@ -719,6 +720,8 @@ func (s *Service) applyMovie(ctx context.Context, itemID string, m *tmdbMovie, r
 		modifiedat = now()
 		WHERE id = $8 AND NOT metadatalocked`,
 		title, sort, nullStr(m.Overview), rating, dur, year, nullStr(m.Tagline), itemID)
+	language := originalLanguageOf(m.OriginalLanguage)
+	s.setOriginalLanguage(ctx, itemID, &language)
 
 	s.setGenres(ctx, itemID, m.Genres, replace)
 	if strings.TrimSpace(m.ImdbID) != "" {
@@ -754,6 +757,8 @@ func (s *Service) applyTv(ctx context.Context, itemID string, t *tmdbTv, replace
 		modifiedat = now()
 		WHERE id = $8 AND NOT metadatalocked`,
 		title, sort, nullStr(t.Overview), rating, dur, year, nullStr(t.Tagline), itemID)
+	language := originalLanguageOf(t.OriginalLanguage)
+	s.setOriginalLanguage(ctx, itemID, &language)
 
 	s.setGenres(ctx, itemID, t.Genres, replace)
 }

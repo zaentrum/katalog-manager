@@ -65,6 +65,7 @@ func (c *client) enabled() bool { return c.apiKey() != "" }
 // --- detail structs (only the parsed fields) ---
 
 type tmdbMovie struct {
+	OriginalLanguage string // ISO 639-1, TMDB's "cn" and "xx"
 	ID           int64
 	Title        string
 	Tagline      string
@@ -79,6 +80,7 @@ type tmdbMovie struct {
 }
 
 type tmdbTv struct {
+	OriginalLanguage string // ISO 639-1, TMDB's "cn" and "xx"
 	ID             int64
 	Name           string
 	Tagline        string
@@ -333,6 +335,7 @@ func (c *client) getMovie(ctx context.Context, id int64) (*tmdbMovie, bool) {
 		VoteAverage  float64 `json:"vote_average"`
 		PosterPath   *string `json:"poster_path"`
 		BackdropPath *string `json:"backdrop_path"`
+		OriginalLanguage string `json:"original_language"`
 		ImdbID       *string `json:"imdb_id"`
 		Genres       []struct {
 			Name string `json:"name"`
@@ -342,6 +345,7 @@ func (c *client) getMovie(ctx context.Context, id int64) (*tmdbMovie, bool) {
 		return nil, false
 	}
 	return &tmdbMovie{
+		OriginalLanguage: n.OriginalLanguage,
 		ID:           n.ID,
 		Title:        deref(n.Title),
 		Tagline:      deref(n.Tagline),
@@ -384,6 +388,7 @@ func (c *client) getTv(ctx context.Context, id int64) (*tmdbTv, *tmdbCredits, bo
 		Genres         []struct {
 			Name string `json:"name"`
 		} `json:"genres"`
+		OriginalLanguage string `json:"original_language"`
 		CreatedBy []struct {
 			ID   int64  `json:"id"`
 			Name string `json:"name"`
@@ -407,6 +412,7 @@ func (c *client) getTv(ctx context.Context, id int64) (*tmdbTv, *tmdbCredits, bo
 		credits = l.credits()
 	}
 	return &tmdbTv{
+		OriginalLanguage: n.OriginalLanguage,
 		ID:             n.ID,
 		Name:           deref(n.Name),
 		Tagline:        deref(n.Tagline),
