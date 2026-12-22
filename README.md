@@ -117,6 +117,28 @@ The surface is split deliberately:
     library's v2 layout (see [The library](#the-library)), answered
     `{itemId, sent, message}`.
 
+## From a terminal
+
+The service declares what an admin's `zae` can do with it, in a capability
+descriptor of version 2 (`internal/capability/catalog.json`), served without
+a sign-in at `/.well-known/zaentrum-capability-v2.json`, where portal-api
+reads it. The service is `catalog`, its commands run at `/api/manage` with
+the admin's sign-in, each one a GraphQL operation or a route of this service:
+
+| Command | Calls |
+|---|---|
+| `zae catalog rules`, `rules check` | `libraryCompliance`, `refreshCompliance` |
+| `zae catalog rules csv` | `GET /api/manage/compliance.csv` |
+| `zae catalog rework <id>…`, `rework matching` | `queueRework`, `queueReworkMatching` |
+| `zae catalog reencode-queue` | `processingOverview`, and `libraryCompliance` for the pace |
+| `zae catalog processing`, `failed` | `processingOverview` |
+| `zae catalog retry <id> <step>`, `retry all` | `retryStep`, `retryFailed` |
+| `zae catalog activity` (`--follow`) | `activity`, `GET /api/manage/stream` |
+
+The words `zae` prints are the descriptor's. A test runs every operation
+against the schema as wired, so a change of the schema that a command relies
+on fails it.
+
 ## Who may do what
 
 The service authenticates bearer tokens of its issuer (and, on an artwork
@@ -133,6 +155,7 @@ account, whose token carries the addon role. Everyone else signed in is a
 | GraphQL `triggerScan` | admin, service account |
 | GraphQL `replaceSource` | admin, service account, an addon `library.replace.clients` names (`deleteOldFile: true` an admin's or such an addon's) |
 | `GET /api/manage/stream` (the console's live stream) | admin |
+| `GET /.well-known/zaentrum-capability-v2.json` (what the service declares to the CLI) | anyone, without a sign-in |
 | `GET /api/artwork/...`, `/api/manage/artwork/...` (also a person's portrait) | any signed-in caller, or a stream token; a capped viewer is answered for a title above its cap as for a title there is not |
 | `GET /api/play/...`, `GET /api/subtitles/...` | any signed-in caller; a capped viewer as for the artwork |
 | `GET /api/library/subtitles/languages` (the languages every title is to have a subtitle in) | any signed-in caller |
