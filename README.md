@@ -2714,10 +2714,11 @@ episodes to one of the kind `shows`; an item of another type to none.
   series: where the first shows library has none of the name, the scan takes
   the one in another shows library that has an episode from the default folder,
   of several the one made under that name, then the one made first. One whose
-  year is known and is not the year the show's folder names is another show,
-  and is not taken; the first library's of another year is, where no moved one
-  fits. An episode whose original the v2 layout took into the library counts as
-  one, unless its library has an added folder.
+  year is known and more than one from the year the show's folder names is
+  another show, and is not taken (one apart is the same: enrichment often gives
+  a series the year next to its folder's); the first library's of another year
+  is, where no moved one fits. An episode whose original the v2 layout took
+  into the library counts as one, unless its library has an added folder.
 - **What a scan could not take in** for an error is named in the log with the
   error, and counted in the scan job's `errorMessage`; its status is `done`
   all the same, and the next scan tries again. One line of the log a scan

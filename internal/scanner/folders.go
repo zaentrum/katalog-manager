@@ -103,8 +103,9 @@ func (w *walkState) folderOf(path string) (folder libraryFolder, rel string, ok 
 // catalog knows of it, in the default folder and in no added folder. An original
 // the v2 layout took into the library has no such place left; it counts where
 // nothing says otherwise: it is known in no added folder, and its library has
-// none. One whose year is known and is not year, the year the show's folder
-// names (0: none), is another show of the name; the first library's of another
+// none. One whose year is known and more than one from year, the year the
+// show's folder names (0: none), is another show of the name: enrichment often
+// gives a series the year next to its folder's. The first library's of another
 // year is taken where none fits, as a show of one library is found by its name.
 //
 // Of several the one made under the name comes before one that only has it as
@@ -130,7 +131,7 @@ func (s *Scanner) defaultSeries(ctx context.Context, pool *pgxpool.Pool, xs *wal
 	err := pool.QueryRow(ctx, `SELECT i.id FROM com_nalet_katalog_items i
 		LEFT JOIN com_nalet_katalog_libraries l ON l.id = i.library_id AND l.kind = 'shows' AND l.deletedat IS NULL
 		WHERE i.type = 'series' AND `+name+` AND (i.library_id IS NULL OR i.library_id = $2
-			OR l.id IS NOT NULL AND ($5::int = 0 OR i.year IS NULL OR i.year = $5) AND EXISTS (
+			OR l.id IS NOT NULL AND ($5::int = 0 OR i.year IS NULL OR abs(i.year - $5) <= 1) AND EXISTS (
 			SELECT 1 FROM (SELECT i.id UNION ALL
 					SELECT s.id FROM com_nalet_katalog_items s WHERE s.parent_id = i.id AND s.type = 'season') of(id)
 				JOIN com_nalet_katalog_items e ON e.parent_id = of.id AND e.type = 'episode'
@@ -139,7 +140,7 @@ func (s *Scanner) defaultSeries(ctx context.Context, pool *pgxpool.Pool, xs *wal
 						FROM (`+places+`) f(path)) p) w
 			WHERE w.here OR (NOT w.added AND NOT EXISTS (SELECT 1 FROM com_nalet_katalog_libraryfolders o
 				WHERE o.library_id = i.library_id AND NOT o.isdefault))))
-		ORDER BY ($5 <> 0 AND i.year IS NOT NULL AND i.year <> $5), (i.library_id IS NULL OR i.library_id = $2) DESC, `+order+`i.createdat, i.id LIMIT 1`,
+		ORDER BY ($5 <> 0 AND i.year IS NOT NULL AND abs(i.year - $5) > 1), (i.library_id IS NULL OR i.library_id = $2) DESC, `+order+`i.createdat, i.id LIMIT 1`,
 		sort, first, strings.TrimSuffix(xs.root, "/")+"/", added, year).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
