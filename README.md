@@ -567,6 +567,16 @@ the base schema in the order of their numbers, and each is idempotent:
   libraries of one kind never both have the default folder. It writes nothing
   of a title. Applied at startup after 062 under the same lock when any of it
   is missing; without it no operation changes a library.
+- `065_source_folders.sql` adds to an original the library folder it was taken
+  in from (`folder_id`): `default`, an added folder's id, which stays when the
+  folder is taken out of its library, or null, not known, which is not the
+  default folder. It adds a column that may be null and has no default, so it
+  writes no row and holds its lock for an instant, whatever the catalog holds.
+  Applied at startup under the same lock when it is missing. The originals from
+  before it get their folder from the service, in the background after each
+  start, 1000 at a time, where their row still says for certain where they lay;
+  one whose record took its place from the row stays not known. Without it an
+  episode whose original is in the library is told by its library alone.
 
 ## Track languages
 
@@ -679,8 +689,9 @@ mutation {
   `extensions.itemId` naming it): no replace of a file of several episodes
   is designed yet.
 - **`path`** is the new file: an absolute path of an existing video file of
-  its own — no link — under the media root, never under the package store,
-  never in a folder whose link leads out of the media root, that a scan takes
+  its own — no link — under the media root or in a folder added to a library,
+  never under the package store, never in a folder whose link leads out of
+  them, that a scan takes
   for a title's file (not hidden, a video by the scanner's extensions
   `.avi`, `.m4v`, `.mkv`, `.mov`, `.mp4`, `.webm`, and no extra by the
   scanner's convention as it reads with `extras.scan` on), and no file of
@@ -744,11 +755,11 @@ mutation {
   scan pairs the files named after the new one, and the packager takes
   subtitle files only from the new file's folder or below it.
 - **`deleteOldFile`** (false when omitted), with the legacy layout, deletes
-  the old file once the title has the new one: only under the media root and
-  never under the package store, only when no title's file or extra is it
-  any more and the new file does not lead to it; the folders it leaves empty
-  go. An old file kept under the media root is taken in as a title of its
-  own by the next scan: move it out of the media root, or delete it.
+  the old file once the title has the new one: only under the media root or in
+  a folder added to a library, and never under the package store, only when no
+  title's file or extra is it any more and the new file does not lead to it;
+  the folders it leaves empty go. An old file kept there is taken in as a
+  title of its own by the next scan: move it away, or delete it.
 - **With the library's v2 layout a replace deletes no file.** The old
   original asked to go is **superseded** (`oldFileSuperseded`, migration
   056): it stays where it lies — in the arrivals, or in its version's folder
@@ -2238,10 +2249,11 @@ the settings as read and why it hands out nothing now. Its `packaged`,
 ## Scanning
 
 `triggerScan` walks the scan root (`SCANNER_NFS_ROOT`, default `/var/lib/katalog/media`; with
-the library's v2 layout, `ARRIVALS_ROOT`) in a scan job of its own and returns the job's id at
-once. It takes in video files (`.mkv`, `.mp4`, `.avi`, `.mov`, `.m4v`, `.webm`) and the
-subtitle files beside them (`.srt`, `.vtt`, `.ass`, `.ssa`). Audio files (`.flac`, `.mp3`,
-`.ogg`, `.m4a`, `.opus`, `.wav`) become items of type `track`, which nothing plays yet.
+the library's v2 layout, `ARRIVALS_ROOT`), then the folders of the libraries outside it, in a
+scan job of its own and returns the job's id at once. It takes in
+video files (`.mkv`, `.mp4`, `.avi`, `.mov`, `.m4v`, `.webm`) and the subtitle files beside
+them (`.srt`, `.vtt`, `.ass`, `.ssa`). Audio files (`.flac`, `.mp3`, `.ogg`,
+`.m4a`, `.opus`, `.wav`) become items of type `track`, which nothing plays yet.
 
 - In the default folder, a file under a `series/`, `tv/`, `shows/` or `tvshows/` folder, or
   whose name numbers an episode (`S01E02`), is an episode; any other video is a movie. In a
@@ -2278,6 +2290,10 @@ pipeline runs. It knows nothing of how the file got there.
   of an episode, `identity` the title's own: a movie's, or an episode's,
   whose TMDB id is kept where the catalog keeps an episode's, under
   `tmdb-episode`.
+- **`path`** is under the media or the packages root or in a folder added to a
+  library; with the v2 layout under the arrivals alone. In a library's folder a
+  title of the kind the library does not hold is refused (400), and `series`
+  finds the series of that library alone, or has it made there.
 - **Idempotent on the path:** the same file again is its title, `created:
   false`, and nothing happens.
 
@@ -2541,8 +2557,9 @@ title (katalog-api lists the extras that play under `include=extras`).
 - **`seasonNumber`** is only a series', and only of a season it has
   episodes of.
 - **`path`** is an absolute path of an existing video file under the media
-  root, `LIBRARY_ROOT` or `EXTRAS_ROOT`, never under the package store,
-  never a link that leads out of those roots, and no title's own file.
+  root, `LIBRARY_ROOT` or `EXTRAS_ROOT` or in a folder added to a library,
+  never under the package store, never a link that leads out of those, and no
+  title's own file.
 - **`kind`** is one of `featurette`, `behind-the-scenes`, `making-of`,
   `deleted-scene`, `interview`, `trailer`, `teaser`, `gag-reel`, `short`,
   `other`; `title` is the kind's name when omitted ("Trailer"); `language`
@@ -2670,10 +2687,10 @@ removes an extra: it stays, removed (who, when, why), plays no more, and
 its package is deleted a day later; one recorded in the library is
 refused, as its record, written before the database, is retired by an
 `extra-removed` event of its own. Deleting a title deletes its extras;
-with `deleteFiles` their files under the media root or `EXTRAS_ROOT` go too
-(a library record's is written once and stays), with `deletePackages`
-their packages and handoffs. An extra whose transcode or package runs
-refuses it (`ITEM_BUSY`), as the title's own do.
+with `deleteFiles` their files under the media root, in a library's folder or
+under `EXTRAS_ROOT` go too (a library record's is written once and stays),
+with `deletePackages` their packages and handoffs. An extra whose transcode or
+package runs refuses it (`ITEM_BUSY`), as the title's own do.
 
 `deleteItem` of a series takes its seasons and every episode, under it or
 under a season; of a season its episodes. All that can refuse is asked first.
@@ -2778,11 +2795,21 @@ episodes to one of the kind `shows`; an item of another type to none.
   is: in a `movies` library's a movie, whatever its name; in a `shows`
   library's an episode of the show its path names, and one whose name numbers
   no episode is passed over (`no-episode-number`). A series is found by its
-  name within its library. This counts for a folder of the `media` volume
-  (`/var/lib/katalog`) that the scan walks, one inside the default folder: the
-  scan walks no other. A folder that is or holds the default folder says
-  nothing. A file the catalog knows keeps its kind, its series and its
-  library.
+  name within its library. The folder may lie inside the default folder or
+  outside it, on the `media` volume (`/var/lib/katalog`) or on a further one
+  (`LIBRARY_VOLUMES`); with the v2 layout only inside the arrivals. One that is
+  or holds the default folder says nothing. A file the catalog knows keeps its
+  kind, its series and its library. A folder that is not there, or is empty as
+  one nothing is mounted at, changes nothing of what the catalog knows of it.
+- **A path in a library's folder** is taken wherever one under the media root
+  is, with the legacy layout: a file handed over (`POST /api/ingest`, whose
+  title is that library's, and is refused when it is of the other kind), a
+  title's new file (`replaceSource`), an extra's file (`addExtra`), and the
+  files a removal deletes. A file in no library's folder stays when its title
+  is removed, and the removal says so. With the v2 layout these stay held to
+  the arrivals.
+- **An original keeps its folder** (migration 065) once it is in the library's
+  record, where nothing else says where it came from.
 - **The operations** are an admin's: `libraries`, `library`, `createLibrary`,
   `updateLibrary`, `deleteLibrary`, `moveTitles` and `Item.inLibrary` (the
   schema says what each refuses). None of them deletes a title or a file. A
@@ -2802,11 +2829,12 @@ episodes to one of the kind `shows`; an item of another type to none.
   another show, and is not taken (one apart is the same: enrichment often gives
   a series the year next to its folder's); the first library's of another year
   is, where no moved one fits. An episode whose original the v2 layout took
-  into the library counts as one, unless its library has an added folder.
+  into the library counts by the folder that original keeps; where that is not
+  known it counts as one, unless its library has an added folder.
 - **What a scan could not take in** for an error is named in the log with the
   error, and counted in the scan job's `errorMessage`; its status is `done`
   all the same, and the next scan tries again. One line of the log a scan
-  names the added folders it does not read.
+  names the added folders it does not read, and why.
 - Nothing scans by a library's scan mode yet, and no operation adds a folder
   to a library.
 
