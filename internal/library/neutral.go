@@ -376,6 +376,9 @@ func (m *Migration) names(ctx context.Context, it *namesItem) (int, string, erro
 				name = OriginalName(name, 0)
 			}
 		}
+		if err := m.p.KeepFolderOf(ctx, tx, s); err != nil {
+			return 0, "", err
+		}
 		tag, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_itemsources SET filename = $2, librarypath = NULL, modifiedat = now()
 			WHERE id = $1 AND (filename <> $2 OR librarypath IS NOT NULL)`, s.ID, name)
 		if err != nil {

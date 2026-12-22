@@ -884,6 +884,23 @@ func (m *Migration) goneBefore(u *Unit) ([]goneEvent, error) {
 	return out, nil
 }
 
+// placesOf are where the original of the source s of the unit u arrived, as far
+// as its plan says: its place outside the record, its place among the arrivals,
+// and where the move that puts it into the record takes it from.
+func (m *Migration) placesOf(u *Unit, s UnitSource) []string {
+	out := m.p.placesOf(&Source{ArrivalPath: s.ArrivalPath, LibraryPath: s.LibraryPath})
+	if s.ArrivalPath == nil {
+		return out
+	}
+	staged := filepath.Join(m.Dir, "staged", u.ItemID, "item")
+	for _, mv := range u.Moves {
+		if (mv.Kind == MoveOriginal || mv.Kind == MoveLink) && published(u, staged, mv.To) == filepath.Clean(*s.ArrivalPath) {
+			out = append(out, mv.From)
+		}
+	}
+	return out
+}
+
 // apply is the adoption's database change, in tx: the sources, the
 // versions, the playback rows (the packaged one as packaging-complete writes
 // it from package.json, the others of the item gone), the subtitle rows'
@@ -932,6 +949,9 @@ func (m *Migration) apply(ctx context.Context, tx pgx.Tx, u *Unit, gone []goneEv
 			s.SourceID, u.ItemID, filename, s.ArrivalPath, libraryPath, s.SizeBytes, s.QH1, state, recorded, s.RecordDir,
 			sidecars, retireID, retireAt, deletedAt, deletedBy, lost); err != nil {
 			return fmt.Errorf("source %s: %w", s.SourceID, err)
+		}
+		if err := m.p.KeepFolder(ctx, tx, s.SourceID, false, m.placesOf(u, s)...); err != nil {
+			return fmt.Errorf("source %s: its folder: %w", s.SourceID, err)
 		}
 		// a read of the closed captions of another file than the one it is
 		// now is no read of it

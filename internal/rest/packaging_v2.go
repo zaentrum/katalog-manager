@@ -404,7 +404,7 @@ func (h *Handlers) takeVersion(ctx context.Context, itemID string, in v2Payload)
 	if in.Sidecars == nil {
 		sidecars = []byte("[]")
 	}
-	if err := recordTheSource(ctx, tx, itemID, itemDir, in.SourceID, sidecars, orig); err != nil {
+	if err := h.recordTheSource(ctx, tx, itemID, itemDir, in.SourceID, sidecars, orig); err != nil {
 		return nil, err
 	}
 	written, err := h.writePackaged(ctx, tx, itemID, itemDir, want, in.VersionID, pkg)
@@ -544,11 +544,17 @@ func (h *Handlers) movedOriginalOf(ctx context.Context, itemID, want string, ver
 // it lies now, which the asset of the title's file follows. A source with a
 // version keeps no name it arrived under: its name is the library's (its
 // name in the version's folder, or the one its record gives it), and the
-// place it had among the arrivals goes.
-func recordTheSource(ctx context.Context, tx pgx.Tx, itemID, itemDir, sourceID string, sidecars []byte, orig *movedOriginal) error {
+// place it had among the arrivals goes. The library folder it came from is
+// kept first (KeepFolderOf): nothing else says it from then on.
+func (h *Handlers) recordTheSource(ctx context.Context, tx pgx.Tx, itemID, itemDir, sourceID string, sidecars []byte, orig *movedOriginal) error {
 	src, err := library.SourceByID(ctx, tx, sourceID)
 	if err != nil {
 		return err
+	}
+	if src != nil {
+		if err := h.paths().KeepFolderOf(ctx, tx, src); err != nil {
+			return err
+		}
 	}
 	var path *string
 	name := ""
@@ -642,7 +648,7 @@ func (h *Handlers) takeIn(ctx context.Context, itemID, itemDir, want string, v *
 		}
 		return nil, err
 	}
-	if err := recordTheSource(ctx, tx, itemID, itemDir, in.SourceID, sidecars, orig); err != nil {
+	if err := h.recordTheSource(ctx, tx, itemID, itemDir, in.SourceID, sidecars, orig); err != nil {
 		return nil, err
 	}
 	if _, err := sourceprobe.Fill(ctx, tx, itemID, sourceFromManifest(in.Source)); err != nil {

@@ -122,31 +122,38 @@ func (p Paths) LibraryPathOf(path string) string {
 
 // AddSource takes the original at path in as a source of the item: a new
 // sourceId, present, with its name, its place (absolute, and as the record
-// names it), its size and its quick hash.
+// names it), its size and its quick hash, and the library folder it lies in
+// (KeepFolder).
 func (p Paths) AddSource(ctx context.Context, q Querier, itemID, path string, size int64, qh1 string) (*Source, error) {
 	var lib *string
 	if l := p.LibraryPathOf(path); l != "" {
 		lib = &l
 	}
-	return sourceRow(ctx, q, `INSERT INTO com_nalet_katalog_itemsources
+	s, err := sourceRow(ctx, q, `INSERT INTO com_nalet_katalog_itemsources
 		(id, item_id, filename, arrivalpath, librarypath, sizebytes, qh1, state)
 		VALUES (gen_random_uuid()::varchar, $1, $2, $3, $4, $5, $6, 'present')
 		RETURNING `+sourceCols, itemID, filepath.Base(path), path, lib, size, qh1)
+	if err != nil {
+		return nil, err
+	}
+	return s, p.KeepFolder(ctx, q, s.ID, false, path)
 }
 
 // MoveSource notes that the original of the source s lies at path now: a
-// moved arrival. While its record is not written, its name and its place as
-// the record will name them follow.
+// moved arrival, of the library folder it lies in now. While its record is not
+// written, its name and its place as the record will name them follow.
 func (p Paths) MoveSource(ctx context.Context, q Querier, s *Source, path string) error {
 	var lib *string
 	if l := p.LibraryPathOf(path); l != "" {
 		lib = &l
 	}
-	_, err := q.Exec(ctx, `UPDATE com_nalet_katalog_itemsources SET arrivalpath = $2,
+	if _, err := q.Exec(ctx, `UPDATE com_nalet_katalog_itemsources SET arrivalpath = $2,
 			filename = CASE WHEN recordedat IS NULL THEN $3 ELSE filename END,
 			librarypath = CASE WHEN recordedat IS NULL THEN $4 ELSE librarypath END, modifiedat = now()
-		WHERE id = $1`, s.ID, path, filepath.Base(path), lib)
-	return err
+		WHERE id = $1`, s.ID, path, filepath.Base(path), lib); err != nil {
+		return err
+	}
+	return p.KeepFolder(ctx, q, s.ID, true, path)
 }
 
 // Refix notes the size and quick hash of the original of a source whose

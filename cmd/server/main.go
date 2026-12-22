@@ -238,6 +238,18 @@ func run() error {
 	if err := st.EnsureLibraries(bgCtx); err != nil {
 		log.Printf("catalog: migrations db/migrations/061_libraries.sql, 062_first_libraries.sql and 063_library_moves.sql are not all in place and could not be applied: %v; without 061 and 062 titles have no library, and without 063 no library can be changed", err)
 	}
+	// The library folder each original was taken in from (migration 065). The
+	// rows from before it get theirs where it is certain, in the background.
+	if err := st.EnsureSourceFolders(bgCtx); err != nil {
+		log.Printf("catalog: migration db/migrations/065_source_folders.sql is missing and could not be applied: %v; no original names the folder it came from until it is", err)
+	}
+	go func() {
+		if n, err := library.PathsOf(cfg).KnownFolders(bgCtx, st.Pool()); err != nil {
+			log.Printf("catalog: the folders the originals came from could not all be kept, the next start goes on: %v", err)
+		} else if n > 0 {
+			log.Printf("catalog: %d originals name the folder they came from now", n)
+		}
+	}()
 	// An item the scanner made before it wrote its own name into the row has
 	// it in its record alone: the row follows the record (bounded, in the
 	// background).
