@@ -573,6 +573,8 @@ var operations = []struct{ doc, calls string }{
 	{`mutation { decideSupersededOriginal(sourceId: "s-held", decision: KEEP) { itemId source { decision } } }`, ""},
 	{`{ libraries { id name folders { name titles } } }`, ""},
 	{`{ library(id: "movies") { id kind isFirst titles } }`, ""},
+	{`{ libraryCount }`, ""},
+	{`{ defaultFolder }`, ""},
 	{`mutation { createLibrary(name: "Kids", kind: SHOWS) { id } }`, ""},
 	{`mutation { updateLibrary(id: "movies", scanMode: MANUAL) { id scanMode } }`, ""},
 	{`mutation { moveTitles(itemIds: ["m1"], library: "movies") }`, ""},

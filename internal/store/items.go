@@ -37,8 +37,11 @@ type ItemFilter struct {
 	// series, season or album), those that have an original on disk (true)
 	// or none (false), as SizesOf says it of each
 	HasOriginal *bool
-	Limit       int32
-	Offset      int32
+	// IDs, when not nil: the items of these ids alone, MaxMovedTitles at most
+	// whatever Limit says
+	IDs    []string
+	Limit  int32
+	Offset int32
 }
 
 func clampLimit(n int32) int32 {
@@ -99,6 +102,9 @@ func (s *Store) ListItems(ctx context.Context, f ItemFilter) ([]*model.ItemRow, 
 		}
 		where = append(where, hasOriginalFilter(*f.HasOriginal, sources, covers))
 	}
+	if f.IDs != nil {
+		add("id = ANY($%d)", f.IDs)
+	}
 
 	q := `SELECT ` + itemViewCols + ` FROM katalogservice_items`
 	if len(where) > 0 {
@@ -106,6 +112,9 @@ func (s *Store) ListItems(ctx context.Context, f ItemFilter) ([]*model.ItemRow, 
 	}
 	q += " ORDER BY createdat DESC"
 	limit := clampLimit(f.Limit)
+	if f.IDs != nil {
+		limit = MaxMovedTitles
+	}
 	args = append(args, limit)
 	q += fmt.Sprintf(" LIMIT $%d", len(args))
 	if f.Offset > 0 {

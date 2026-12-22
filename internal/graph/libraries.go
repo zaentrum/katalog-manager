@@ -49,6 +49,8 @@ var libraryRefusals = map[string]struct {
 	store.RefusedFolderLimit: {http.StatusConflict, "A library has 20 folders at most."},
 	store.RefusedFolderDefault: {http.StatusConflict,
 		"A first library keeps the default folder. Delete the library instead, once it is empty."},
+	store.RefusedLibraryChanged: {http.StatusConflict,
+		"This library was changed meanwhile. Nothing was changed now. Look at it again."},
 	store.RefusedLayoutFolders: {http.StatusConflict,
 		"The library layout takes files from the arrivals folder alone. Take these folders out of their libraries first: “{}”."},
 }
@@ -109,6 +111,46 @@ func (l *libraryOpResolver) Folders() []*libraryFolderResolver {
 		out = append(out, &libraryFolderResolver{f: l.m.Folders[i], l: l})
 	}
 	return out
+}
+
+// FolderNames are the names of the folders.
+func (l *libraryOpResolver) FolderNames(ctx context.Context) ([]string, error) {
+	out := make([]string, 0, len(l.m.Folders))
+	for _, f := range l.Folders() {
+		name, err := f.Name(ctx)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, name)
+	}
+	return out, nil
+}
+
+// Folder is the library's folder of that id, else of that name; null for none.
+func (l *libraryOpResolver) Folder(ctx context.Context, args struct{ Folder string }) (*libraryFolderResolver, error) {
+	folders := l.Folders()
+	for _, f := range folders {
+		if f.f.ID == args.Folder {
+			return f, nil
+		}
+	}
+	for _, f := range folders {
+		name, err := f.Name(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if name == args.Folder {
+			return f, nil
+		}
+	}
+	return nil, nil
+}
+
+func (l *libraryOpResolver) Fingerprint() string { return l.m.Fingerprint() }
+
+// UnchangedSince reports whether the library still has the fingerprint.
+func (l *libraryOpResolver) UnchangedSince(args struct{ Fingerprint *string }) bool {
+	return args.Fingerprint != nil && *args.Fingerprint == l.m.Fingerprint()
 }
 
 type libraryFolderResolver struct {
@@ -180,10 +222,16 @@ func (f *libraryFolderResolver) UnreachableReason() *string      { return f.f.Un
 // Name is the folder as the catalog writes it: media:/media.
 func (f *libraryFolderResolver) Name(ctx context.Context) (string, error) {
 	volume, path, _, err := f.place(ctx)
-	if err != nil || volume == nil {
-		return path, err
+	return folderName(volume, path), err
+}
+
+// folderName is a folder as the catalog writes it: media:/media, or its whole
+// path when it lies on no volume.
+func folderName(volume *string, path string) string {
+	if volume == nil {
+		return path
 	}
-	return *volume + ":" + path, nil
+	return *volume + ":" + path
 }
 
 func (f *libraryFolderResolver) Volume(ctx context.Context) (*string, error) {
@@ -265,6 +313,25 @@ func (r *Resolver) Library(ctx context.Context, args struct{ ID graphql.ID }) (*
 		return nil, err
 	}
 	return &libraryOpResolver{m: all[0], r: r}, nil
+}
+
+// LibraryCount is how many libraries there are.
+func (r *Resolver) LibraryCount(ctx context.Context) (int32, error) {
+	if err := r.allow(ctx, "Query.libraryCount"); err != nil {
+		return 0, err
+	}
+	all, err := r.store.Libraries(ctx, "")
+	return int32(len(all)), err
+}
+
+// DefaultFolder is the name of the default folder, also while no library has
+// it.
+func (r *Resolver) DefaultFolder(ctx context.Context) (string, error) {
+	if err := r.allow(ctx, "Query.defaultFolder"); err != nil {
+		return "", err
+	}
+	volume, path, _, err := r.defaultFolder(ctx)
+	return folderName(volume, path), err
 }
 
 // ---- folderChoices ----
@@ -352,17 +419,18 @@ func (r *Resolver) scanLibrary(ctx context.Context, l *store.Library) {
 // AddLibraryFolder adds the folder at path on the volume to the library, and
 // starts a scan of it. It changes no title, but with moveTitles.
 func (r *Resolver) AddLibraryFolder(ctx context.Context, args struct {
-	Library    graphql.ID
-	Volume     string
-	Path       string
-	MoveTitles *bool
+	Library     graphql.ID
+	Volume      string
+	Path        string
+	MoveTitles  *bool
+	Fingerprint *string
 }) (*libraryOpResolver, error) {
 	if err := r.allow(ctx, "Mutation.addLibraryFolder"); err != nil {
 		return nil, err
 	}
 	by := auth.Actor(ctx, "katalog-manager")
 	l, moved, err := r.store.AddLibraryFolder(ctx, string(args.Library),
-		r.newFolder(args.Volume, args.Path, derefBool(args.MoveTitles)), by)
+		r.newFolder(args.Volume, args.Path, derefBool(args.MoveTitles)), by, store.Seen{Fingerprint: args.Fingerprint})
 	if err != nil {
 		return nil, libraryError(err)
 	}
@@ -374,14 +442,16 @@ func (r *Resolver) AddLibraryFolder(ctx context.Context, args struct {
 // RemoveLibraryFolder takes the folder out of the library. No title and no
 // file changes.
 func (r *Resolver) RemoveLibraryFolder(ctx context.Context, args struct {
-	Library graphql.ID
-	Folder  graphql.ID
+	Library     graphql.ID
+	Folder      graphql.ID
+	Fingerprint *string
 }) (*libraryOpResolver, error) {
 	if err := r.allow(ctx, "Mutation.removeLibraryFolder"); err != nil {
 		return nil, err
 	}
 	by := auth.Actor(ctx, "katalog-manager")
-	l, was, err := r.store.RemoveLibraryFolder(ctx, string(args.Library), string(args.Folder), by)
+	l, was, err := r.store.RemoveLibraryFolder(ctx, string(args.Library), string(args.Folder), by,
+		store.Seen{Fingerprint: args.Fingerprint})
 	if err != nil {
 		return nil, libraryError(err)
 	}
@@ -433,13 +503,15 @@ func (r *Resolver) UpdateLibrary(ctx context.Context, args struct {
 	Name         *string
 	ScanMode     *string
 	ScanInterval *int32
+	Fingerprint  *string
 }) (*libraryOpResolver, error) {
 	if err := r.allow(ctx, "Mutation.updateLibrary"); err != nil {
 		return nil, err
 	}
 	by := auth.Actor(ctx, "katalog-manager")
 	l, err := r.store.UpdateLibrary(ctx, string(args.ID),
-		store.LibraryChange{Name: args.Name, ScanMode: lower(args.ScanMode), ScanInterval: args.ScanInterval}, by)
+		store.LibraryChange{Name: args.Name, ScanMode: lower(args.ScanMode), ScanInterval: args.ScanInterval}, by,
+		store.Seen{Fingerprint: args.Fingerprint})
 	if err != nil {
 		return nil, libraryError(err)
 	}
@@ -448,14 +520,18 @@ func (r *Resolver) UpdateLibrary(ctx context.Context, args struct {
 }
 
 func (r *Resolver) DeleteLibrary(ctx context.Context, args struct {
-	ID           graphql.ID
-	MoveTitlesTo *graphql.ID
+	ID             graphql.ID
+	MoveTitlesTo   *graphql.ID
+	Fingerprint    *string
+	ToFingerprint  *string
+	ExpectedTitles *int32
 }) (bool, error) {
 	if err := r.allow(ctx, "Mutation.deleteLibrary"); err != nil {
 		return false, err
 	}
 	by := auth.Actor(ctx, "katalog-manager")
-	moved, err := r.store.DeleteLibrary(ctx, string(args.ID), idStr(args.MoveTitlesTo), by)
+	moved, err := r.store.DeleteLibrary(ctx, string(args.ID), idStr(args.MoveTitlesTo), by,
+		store.Seen{Fingerprint: args.Fingerprint, ToFingerprint: args.ToFingerprint, Titles: args.ExpectedTitles})
 	if err != nil {
 		return false, libraryError(err)
 	}
@@ -468,8 +544,9 @@ func (r *Resolver) DeleteLibrary(ctx context.Context, args struct {
 }
 
 func (r *Resolver) MoveTitles(ctx context.Context, args struct {
-	ItemIds []graphql.ID
-	Library graphql.ID
+	ItemIds     []graphql.ID
+	Library     graphql.ID
+	Fingerprint *string
 }) (int32, error) {
 	if err := r.allow(ctx, "Mutation.moveTitles"); err != nil {
 		return 0, err
@@ -482,7 +559,7 @@ func (r *Resolver) MoveTitles(ctx context.Context, args struct {
 		ids[i] = string(id)
 	}
 	by := auth.Actor(ctx, "katalog-manager")
-	moved, err := r.store.MoveTitles(ctx, ids, string(args.Library))
+	moved, err := r.store.MoveTitles(ctx, ids, string(args.Library), store.Seen{Fingerprint: args.Fingerprint})
 	if err != nil {
 		return 0, libraryError(err)
 	}

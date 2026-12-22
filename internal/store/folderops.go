@@ -116,11 +116,14 @@ func moveTitlesUnder(ctx context.Context, tx pgx.Tx, l *Library, p *FolderPlace)
 
 // AddLibraryFolder adds the folder f to the library id, by by. Without
 // f.MoveTitles it changes no title; it answers how many movies and series
-// moved.
-func (s *Store) AddLibraryFolder(ctx context.Context, id string, f NewFolder, by string) (out *Library, moved int32, err error) {
+// moved. It is done while the library is as seen.
+func (s *Store) AddLibraryFolder(ctx context.Context, id string, f NewFolder, by string, seen ...Seen) (out *Library, moved int32, err error) {
 	err = s.onLibraries(ctx, func(tx pgx.Tx) error {
 		l, err := theLibrary(ctx, tx, id)
 		if err != nil {
+			return err
+		}
+		if err := l.changed(whatWasSeen(seen).Fingerprint); err != nil {
 			return err
 		}
 		if moved, err = addFolder(ctx, tx, l, f, by); err != nil {
@@ -141,11 +144,15 @@ func (s *Store) AddLibraryFolder(ctx context.Context, id string, f NewFolder, by
 // RemoveLibraryFolder takes the folder out of the library id, by by: the
 // catalog looks there no more. The titles made from its files stay in their
 // library, with their files, and an original keeps the folder's id. The
-// default folder is not taken out. It answers the folder too.
-func (s *Store) RemoveLibraryFolder(ctx context.Context, id, folder, by string) (out *Library, was *LibraryFolder, err error) {
+// default folder is not taken out. It answers the folder too. It is done while
+// the library is as seen.
+func (s *Store) RemoveLibraryFolder(ctx context.Context, id, folder, by string, seen ...Seen) (out *Library, was *LibraryFolder, err error) {
 	err = s.onLibraries(ctx, func(tx pgx.Tx) error {
 		l, err := theLibrary(ctx, tx, id)
 		if err != nil {
+			return err
+		}
+		if err := l.changed(whatWasSeen(seen).Fingerprint); err != nil {
 			return err
 		}
 		i := slices.IndexFunc(l.Folders, func(f LibraryFolder) bool { return f.ID == folder })

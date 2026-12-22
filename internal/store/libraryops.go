@@ -373,8 +373,9 @@ type LibraryChange struct {
 	ScanInterval   *int32
 }
 
-// UpdateLibrary changes the library id, by by. Its id and kind never change.
-func (s *Store) UpdateLibrary(ctx context.Context, id string, c LibraryChange, by string) (*Library, error) {
+// UpdateLibrary changes the library id, by by, while it is as seen. Its id and
+// kind never change.
+func (s *Store) UpdateLibrary(ctx context.Context, id string, c LibraryChange, by string, seen ...Seen) (*Library, error) {
 	var out *Library
 	err := s.onLibraries(ctx, func(tx pgx.Tx) error {
 		was, err := oneLibrary(ctx, tx, id)
@@ -383,6 +384,9 @@ func (s *Store) UpdateLibrary(ctx context.Context, id string, c LibraryChange, b
 		}
 		if was == nil || id == "" {
 			return &LibraryRefused{Code: RefusedNotFound, What: "unknown library: " + id}
+		}
+		if err := was.changed(whatWasSeen(seen).Fingerprint); err != nil {
+			return err
 		}
 		if c.Name != nil {
 			name, err := libraryName(*c.Name)
@@ -426,8 +430,9 @@ func kindOf(ctx context.Context, tx pgx.Tx, id, lock string) (string, error) {
 // its row, so that its id is not given again. It holds no title then: it was
 // empty, or its titles go into the library moveTo of its kind, all or
 // nothing, and with them the default folder, if it has it. No title and no file is deleted. It answers how many movies and
-// series moved.
-func (s *Store) DeleteLibrary(ctx context.Context, id string, moveTo *string, by string) (moved int32, err error) {
+// series moved. It is done while both libraries are as seen.
+func (s *Store) DeleteLibrary(ctx context.Context, id string, moveTo *string, by string, seen ...Seen) (moved int32, err error) {
+	saw := whatWasSeen(seen)
 	err = s.onLibraries(ctx, func(tx pgx.Tx) error {
 		// Each series before its seasons, those before the episodes, and the
 		// titles before the library: the order a title made under one of them
@@ -440,9 +445,17 @@ func (s *Store) DeleteLibrary(ctx context.Context, id string, moveTo *string, by
 		if err != nil {
 			return err
 		}
+		// No title joins or leaves it from here on: its row and its titles are
+		// locked.
+		if err := asSeen(ctx, tx, id, saw.Fingerprint, saw.Titles); err != nil {
+			return err
+		}
 		if moveTo != nil && *moveTo != id {
 			other, err := kindOf(ctx, tx, *moveTo, "FOR KEY SHARE")
 			if err != nil {
+				return err
+			}
+			if err := asSeen(ctx, tx, *moveTo, saw.ToFingerprint, nil); err != nil {
 				return err
 			}
 			if other != kind {
@@ -487,8 +500,9 @@ func (s *Store) DeleteLibrary(ctx context.Context, id string, moveTo *string, by
 // MoveTitles moves the movies and the series ids into the library to, all or
 // nothing: a movie into a movies library, a series with its seasons and
 // episodes into a shows library. It answers how many moved, a series with
-// what is in it counted once, and one that is there already not at all.
-func (s *Store) MoveTitles(ctx context.Context, ids []string, to string) (moved int32, err error) {
+// what is in it counted once, and one that is there already not at all. It is
+// done while the library is as seen.
+func (s *Store) MoveTitles(ctx context.Context, ids []string, to string, seen ...Seen) (moved int32, err error) {
 	ids = slices.Clone(ids)
 	slices.Sort(ids)
 	ids = slices.Compact(ids)
@@ -513,6 +527,9 @@ func (s *Store) MoveTitles(ctx context.Context, ids []string, to string) (moved 
 		}
 		kind, err := kindOf(ctx, tx, to, "FOR KEY SHARE")
 		if err != nil {
+			return err
+		}
+		if err := asSeen(ctx, tx, to, whatWasSeen(seen).Fingerprint, nil); err != nil {
 			return err
 		}
 		for _, id := range ids {

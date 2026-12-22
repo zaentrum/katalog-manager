@@ -215,8 +215,9 @@ type itemsArgs struct {
 	Genre  *string
 	Year   *int32
 	Search *string
-	// HasOriginal is items' alone.
+	// HasOriginal and Ids are items' alone.
 	HasOriginal *bool
+	Ids         *[]graphql.ID
 	Limit       *int32
 	Offset      *int32
 }
@@ -233,8 +234,15 @@ func (r *Resolver) Items(ctx context.Context, args itemsArgs) ([]*itemResolver, 
 	if err := r.allow(ctx, "Query.items"); err != nil {
 		return nil, err
 	}
+	var ids []string
+	if args.Ids != nil {
+		ids = make([]string, len(*args.Ids))
+		for i, id := range *args.Ids {
+			ids[i] = string(id)
+		}
+	}
 	return r.listItems(ctx, store.ItemFilter{
-		Type: args.Type, Genre: args.Genre, Year: args.Year, Search: args.Search, HasOriginal: args.HasOriginal,
+		Type: args.Type, Genre: args.Genre, Year: args.Year, Search: args.Search, HasOriginal: args.HasOriginal, IDs: ids,
 		Limit: deref32(args.Limit), Offset: deref32(args.Offset),
 	})
 }

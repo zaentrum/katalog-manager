@@ -1198,8 +1198,9 @@ type Query {
   # The items, newest first, of type, genre and year, whose title holds
   # search, and with hasOriginal those whose Item.hasOriginal is that (never
   # a series, a season or an album, whose hasOriginal is null): at most limit
-  # (1 to 200, else 50), from offset.
-  items(type: String, genre: String, year: Int, search: String, hasOriginal: Boolean, limit: Int, offset: Int): [Item!]!
+  # (1 to 200, else 50), from offset. With ids the items of these ids alone,
+  # 500 at most whatever limit says; an id that is no item's is left out.
+  items(type: String, genre: String, year: Int, search: String, hasOriginal: Boolean, ids: [ID!], limit: Int, offset: Int): [Item!]!
   movies(genre: String, year: Int, search: String, limit: Int, offset: Int): [Item!]!
   series(genre: String, year: Int, search: String, limit: Int, offset: Int): [Item!]!
   episodes(seriesId: ID, seasonId: ID, limit: Int, offset: Int): [Item!]!
@@ -2312,7 +2313,9 @@ enum ScanMode {
 # A library. Its id is what a token names: it is given when the library is
 # made, never changes, and is never given again. isFirst: it has the default
 # folder, so the default folder's titles of its kind go into it. titles: its
-# movies, or its series.
+# movies, or its series. fingerprint names what an admin set of it, its name,
+# its scan mode and interval and its folders: it is another once one of them
+# changes, and the same while titles come and go.
 type Library {
   id: ID!
   name: String!
@@ -2323,6 +2326,13 @@ type Library {
   # minutes, used with SCHEDULE
   scanInterval: Int!
   isFirst: Boolean!
+  # the names of its folders
+  folderNames: [String!]!
+  # its folder of this id, else of this name; null for none
+  folder(folder: String!): LibraryFolder
+  fingerprint: String!
+  # whether it still has this fingerprint; false without one
+  unchangedSince(fingerprint: String): Boolean!
 }
 
 # A folder of a library. name is the folder as the catalog writes it,
@@ -2376,7 +2386,10 @@ type InLibrary {
 extend type Query {
   # every library, by name; none on a catalog older than migration 061
   libraries: [Library!]!
+  libraryCount: Int!
   library(id: ID!): Library
+  # the name of the default folder, also while no library has it
+  defaultFolder: String!
   # The folders to choose a library's from: without volume the volumes, with it
   # the folders in the one at path (its top without path). canAdd is said for
   # the library forLibrary, without it for a new one. A hidden folder and a
@@ -2388,6 +2401,11 @@ extend type Query {
 extend type Mutation {
   # Each of these is refused with CATALOG_BUSY too, nothing changed, when other
   # writers held the same titles three times in a row.
+  #
+  # fingerprint, where one takes it, is the Library.fingerprint the caller was
+  # shown of the library it changes: when that is another by now, the change is
+  # refused with LIBRARY_CHANGED, nothing changed. Without it nothing is
+  # compared.
   #
   # Makes a library. Without id it is made of the name ("Kids movies" gives
   # kids-movies, with a number added when that is taken); without scanMode it
@@ -2408,29 +2426,32 @@ extend type Mutation {
   # FOLDER_RESERVED (a place of the platform's own), FOLDER_OUTSIDE (it leads
   # out of its volume), FOLDER_ARRIVALS (with the v2 layout, outside the
   # arrivals), FOLDER_LIMIT (20).
-  addLibraryFolder(library: ID!, volume: String!, path: String!, moveTitles: Boolean): Library!
+  addLibraryFolder(library: ID!, volume: String!, path: String!, moveTitles: Boolean, fingerprint: String): Library!
   # Takes a folder, by its id, out of a library. Its titles and its files stay
   # as they are. It is scanned no more, but for one inside the default folder
   # (LibraryFolder.insideDefault): its files are the default folder's then, and
   # the next scan makes the new ones titles of the first libraries.
   # Refused: NOT_FOUND, FOLDER_DEFAULT.
-  removeLibraryFolder(library: ID!, folder: ID!): Library!
+  removeLibraryFolder(library: ID!, folder: ID!, fingerprint: String): Library!
   # Changes what it is given of a library's name, scan mode and interval.
   # Refused: NOT_FOUND, LIBRARY_NAME, LIBRARY_NAME_TAKEN, SCAN_INTERVAL.
-  updateLibrary(id: ID!, name: String, scanMode: ScanMode, scanInterval: Int): Library!
+  updateLibrary(id: ID!, name: String, scanMode: ScanMode, scanInterval: Int, fingerprint: String): Library!
   # Deletes a library that is empty, or with moveTitlesTo, a library of its
   # kind that its titles move to, all or nothing. It frees the library's
   # folders and deletes no title and no file. The catalog never gives its id
   # again. A first library may be deleted too: the one its titles move to gets
   # the default folder; without one the catalog makes another first library
   # when it meets a file or a title of its kind that has no library.
+  # toFingerprint is the fingerprint of moveTitlesTo, expectedTitles the titles
+  # the caller was shown of the library: where one is another by now, that is
+  # refused with LIBRARY_CHANGED too.
   # Refused: NOT_FOUND, LIBRARY_NOT_EMPTY, LIBRARY_KIND.
-  deleteLibrary(id: ID!, moveTitlesTo: ID): Boolean!
+  deleteLibrary(id: ID!, moveTitlesTo: ID, fingerprint: String, toFingerprint: String, expectedTitles: Int): Boolean!
   # Moves movies and series, 500 at most, into a library of their kind, a
   # series with its seasons and episodes, all or nothing. No file moves.
   # Answers how many movies and series moved; one that is there already is
   # not counted.
   # Refused: NOT_FOUND, LIBRARY_KIND, TITLE_NOT_MOVABLE (a season or an
   # episode), TOO_MANY.
-  moveTitles(itemIds: [ID!]!, library: ID!): Int!
+  moveTitles(itemIds: [ID!]!, library: ID!, fingerprint: String): Int!
 }
