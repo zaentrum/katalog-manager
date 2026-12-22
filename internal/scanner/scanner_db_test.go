@@ -9,10 +9,67 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/zaentrum/katalog-manager/internal/config"
 	"github.com/zaentrum/katalog-manager/internal/processing"
 	"github.com/zaentrum/katalog-manager/internal/store/storetest"
 )
+
+// A file a replace deletes while the scan that met it waits to write its row
+// makes no title.
+func TestAScanMakesNoTitleOfAFileThatWentMeanwhile(t *testing.T) {
+	ctx := context.Background()
+	st := storetest.Open(t)
+	root := t.TempDir()
+	file := filepath.Join(root, "Sintel (2010).mkv")
+	if err := os.WriteFile(file, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	beside, err := pgx.ConnectConfig(ctx, st.Pool().Config().ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer beside.Close(ctx)
+	tx, err := beside.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `LOCK TABLE com_nalet_katalog_playbackassets IN SHARE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	s := New(st, config.Config{NFSRoot: root}, processing.New(st.Pool()), nil)
+	done := make(chan scanResult, 1)
+	go func() {
+		res, err := s.walk(ctx, func() {})
+		if err != nil {
+			t.Error(err)
+		}
+		done <- res
+	}()
+	waiting := false
+	for end := time.Now().Add(20 * time.Second); !waiting && time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted
+			AND relation = 'com_nalet_katalog_playbackassets'::regclass)`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !waiting {
+		t.Error("the scan did not wait to write its row")
+	}
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if res := <-done; res.itemsInserted != 0 || res.failed != 0 {
+		t.Errorf("the scan made %d titles, %d files failed", res.itemsInserted, res.failed)
+	}
+	if n := storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_items`); n != 0 {
+		t.Errorf("%d titles of a file that is gone", n)
+	}
+}
 
 // The subtitle files beside a film are recorded, each with the language its
 // name gives and a label, and none is the default: not the first the

@@ -166,7 +166,7 @@ func TestAnOldFileReachedByAnotherPathStays(t *testing.T) {
 			p := filepath.Join(f.dir, "media", "Away.mkv")
 			link(t, filepath.Join(f.dir, "extras", "Away.mkv"), p)
 			f.alsoAt(t, p)
-		}, "is missing or empty"},
+		}, "whose folder is not there"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newReplacing(t)
@@ -277,7 +277,8 @@ func waits(t *testing.T, on *pgx.Conn, kind string, n int) {
 		var got int
 		if err := on.QueryRow(context.Background(), `SELECT count(*) FROM pg_locks l WHERE NOT l.granted AND l.locktype = $1
 			AND l.pid IN (SELECT pid FROM pg_locks h WHERE h.granted AND h.relation::regclass::text LIKE '%com_nalet_katalog%'
-				UNION SELECT l.pid WHERE $1 = 'advisory' OR l.relation = to_regclass('com_nalet_katalog_playbackassets'))`, kind).
+				UNION SELECT l.pid WHERE $1 = 'advisory' OR l.relation IN (
+				to_regclass('com_nalet_katalog_playbackassets'), to_regclass('com_nalet_katalog_itemsources')))`, kind).
 			Scan(&got); err != nil {
 			t.Fatal(err)
 		}
@@ -321,6 +322,14 @@ func TestTheOldFileIsAskedForOnceMoreAsItGoes(t *testing.T) {
 			if err := os.Rename(f.write(t, "elsewhere.mkv", 77), f.old); err != nil {
 				t.Error(err)
 			}
+			_ = tx.Rollback(context.Background())
+		}, says: "it changed meanwhile"},
+		"it is written where it lies": {then: func(t *testing.T, f *replacing, tx pgx.Tx) {
+			f.write(t, "media/"+filepath.Base(f.old), 1001)
+			_ = tx.Rollback(context.Background())
+		}, says: "it changed meanwhile"},
+		"it is written where it lies, as long as it was": {then: func(t *testing.T, f *replacing, tx pgx.Tx) {
+			f.write(t, "media/"+filepath.Base(f.old), 1000)
 			_ = tx.Rollback(context.Background())
 		}, says: "it changed meanwhile"},
 		"the other never ends": {wait: 200 * time.Millisecond, says: "whether the catalog holds it still could not be read: "},

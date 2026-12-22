@@ -496,6 +496,11 @@ func (s *Service) replaceSource(ctx, asked context.Context, in graph.ReplaceSour
 		src.itemID, by); err != nil {
 		return res, err
 	}
+	// With its row written no other replace deletes the file (deleteUnheld
+	// waits for the row); one that did before is seen here.
+	if _, err := os.Stat(arrival); err != nil {
+		return res, graph.RefuseSource(codeSourceBusy, "the file %s went meanwhile: the title keeps the one it has: %v", arrival, err)
+	}
 	if err := tx.Commit(ctx); err != nil {
 		// Whether it was committed is read again: a commit whose answer was
 		// lost may have been.

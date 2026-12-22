@@ -121,14 +121,20 @@ func (n name) is(real string, fi os.FileInfo) (bool, error) {
 }
 
 // reachedBy reports whether whoever opens path comes by the name n: it is n, or
-// a link that leads to it, over other links maybe. gone is where the way ends
-// when there is nothing.
+// a link that leads to it, over other links maybe. gone is where the file would
+// be, the links to it followed, when there is nothing. What is not there and may
+// be out of reach is an error (endOf).
 func (n name) reachedBy(path string) (reached bool, gone string, err error) {
+	from := ""
 	for range linksAtMost {
 		slash := strings.LastIndexByte(path, filepath.Separator)
 		dir, err := filepath.EvalSymlinks(path[:slash+1])
 		if notThere(err) {
-			return false, path, nil
+			if from != "" {
+				return false, "", fmt.Errorf("the link %s leads to %s, whose folder is not there", from, path)
+			}
+			gone, err := endOf(path)
+			return false, gone, err
 		}
 		if err != nil {
 			return false, "", err
@@ -139,7 +145,8 @@ func (n name) reachedBy(path string) (reached bool, gone string, err error) {
 		real := filepath.Join(dir, path[slash+1:])
 		fi, err := os.Lstat(real)
 		if notThere(err) {
-			return false, path, nil
+			_, err := endOf(dir)
+			return false, real, err
 		}
 		if err != nil {
 			return false, "", err
@@ -157,9 +164,45 @@ func (n name) reachedBy(path string) (reached bool, gone string, err error) {
 		if !filepath.IsAbs(to) {
 			to = dir + string(filepath.Separator) + to // not cleaned: ".." after a link leads out of its folder
 		}
-		path = to
+		from, path = real, to
 	}
 	return false, "", errors.New("too many links")
+}
+
+// endOf is where path, at which nothing lies, would be, the links above it
+// followed. It is an error when what lay there may be out of reach and not gone:
+// a folder's link above it leads nowhere, or the last folder there is on the way
+// is empty, as a disk that is not mounted leaves the one it is mounted on.
+func endOf(path string) (string, error) {
+	if strings.Contains(path, "/../") {
+		return "", fmt.Errorf("where %s leads cannot be told", path)
+	}
+	below := ""
+	for at := filepath.Clean(path); ; at = filepath.Dir(at) {
+		_, err := os.Lstat(at)
+		if notThere(err) && at != filepath.Dir(at) {
+			below = filepath.Join(filepath.Base(at), below)
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		real, err := filepath.EvalSymlinks(at)
+		if notThere(err) {
+			return "", fmt.Errorf("the link %s leads nowhere", at)
+		}
+		if err != nil {
+			return "", err
+		}
+		if fi, err := os.Stat(real); err != nil || !fi.IsDir() {
+			return filepath.Join(real, below), err
+		}
+		some, err := holdsSome(real)
+		if err == nil && !some {
+			err = fmt.Errorf("the folder %s is empty, its disk not mounted, it seems", at)
+		}
+		return filepath.Join(real, below), err
+	}
 }
 
 // catalogFile is a file the catalog has: an asset's of the item, its extra's
@@ -179,11 +222,13 @@ func (c catalogFile) String() string {
 	return "a file of item " + c.item
 }
 
-// tablesOfFiles are the tables catalogFiles reads that the catalog has.
+// tablesOfFiles are the tables catalogFiles reads that the catalog has, in the
+// order they are locked: an original's source before its asset, as who writes
+// both writes them.
 func tablesOfFiles(ctx context.Context, q store.Querier) ([]string, error) {
 	rows, err := q.Query(ctx, `SELECT name FROM unnest($1::text[]) WITH ORDINALITY AS t(name, n)
 		WHERE to_regclass(name) IS NOT NULL ORDER BY n`,
-		[]string{"com_nalet_katalog_playbackassets", store.SourcesTable, "com_nalet_katalog_itemextras"})
+		[]string{store.SourcesTable, "com_nalet_katalog_playbackassets", "com_nalet_katalog_itemextras"})
 	if err != nil {
 		return nil, err
 	}
@@ -239,11 +284,12 @@ type outOfReach struct {
 }
 
 // heldByPath says which of files reaches the name n by its path, or of which
-// it cannot be told, "" when none does. cur is the title's new file, and away
-// the folders the catalog's files lie in that are not there: what is not found
-// in one is not gone.
-func (n name) heldByPath(files []catalogFile, cur string, away outOfReach) string {
-	held, unsure := make([]bool, len(files)), make([]error, len(files))
+// it cannot be told, "" when none does. cur is the title's new file, and look
+// tells the folders the catalog's files lie in that are not there: what is not
+// found in one is not gone. It is asked after the files, so that a disk that
+// went away while they were looked at is away.
+func (n name) heldByPath(files []catalogFile, cur string, look func() (outOfReach, error)) string {
+	held, unsure, gones := make([]bool, len(files)), make([]error, len(files)), make([]string, len(files))
 	var all sync.WaitGroup
 	next := make(chan int)
 	for range min(looksAtOnce, len(files)) {
@@ -251,20 +297,7 @@ func (n name) heldByPath(files []catalogFile, cur string, away outOfReach) strin
 		go func() {
 			defer all.Done()
 			for i := range next {
-				var gone string
-				if held[i], gone, unsure[i] = n.reachedBy(files[i].path); gone == "" {
-					continue
-				}
-				for _, dir := range away.dirs {
-					if underRoot(dir, files[i].path) || underRoot(dir, gone) {
-						unsure[i] = fmt.Errorf("%s is missing or empty, its disk not mounted, it seems", dir)
-					}
-				}
-				for _, path := range []string{files[i].path, gone} {
-					if folder := unmountedOf(away.volumes, path); folder != "" {
-						unsure[i] = fmt.Errorf("the volume of the library's folder %s is not mounted", folder)
-					}
-				}
+				held[i], gones[i], unsure[i] = n.reachedBy(files[i].path)
 			}
 		}()
 	}
@@ -273,6 +306,25 @@ func (n name) heldByPath(files []catalogFile, cur string, away outOfReach) strin
 	}
 	close(next)
 	all.Wait()
+	away, err := look()
+	if err != nil {
+		return err.Error()
+	}
+	for i, gone := range gones {
+		if gone == "" {
+			continue
+		}
+		for _, dir := range away.dirs {
+			if underRoot(dir, files[i].path) || underRoot(resolvedRoot(dir), gone) {
+				unsure[i] = fmt.Errorf("%s is missing or empty, its disk not mounted, it seems", dir)
+			}
+		}
+		for _, path := range []string{files[i].path, gone} {
+			if folder := unmountedOf(away.volumes, path); folder != "" {
+				unsure[i] = fmt.Errorf("the volume of the library's folder %s is not mounted", folder)
+			}
+		}
+	}
 	for i, c := range files {
 		switch {
 		case !held[i]:
@@ -308,14 +360,18 @@ func (s *Service) deleteUnheld(ctx context.Context, q beginner, src source, real
 		return "it leads to a folder", nil // whose files are reached by it
 	}
 	n := name{real, key}
-	var away outOfReach
-	if away.volumes, err = s.librariesFolders(ctx, q); err != nil {
-		return err.Error(), nil
+	mounts := slices.DeleteFunc(s.mountsOf(false, added), func(m *mount) bool { return m.path == s.cfg.PackagesRoot })
+	for _, m := range mounts {
+		m.there() // it notes the folder there is now, which has to be there still
 	}
-	for _, m := range s.mountsOf(false, added) {
-		if m.path != s.cfg.PackagesRoot && !m.there() {
-			away.dirs = append(away.dirs, m.path)
+	away := func() (away outOfReach, err error) {
+		for _, m := range mounts {
+			if !m.there() {
+				away.dirs = append(away.dirs, m.path)
+			}
 		}
+		away.volumes, err = s.librariesFolders(ctx, q)
+		return away, err
 	}
 	if why := n.heldByPath(files, cur, away); why != "" {
 		return why, nil

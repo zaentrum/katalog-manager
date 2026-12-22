@@ -395,6 +395,12 @@ func (s *Scanner) newItem(ctx context.Context, path, typ, title string, year *in
 		itemID, path, size); err != nil {
 		return "", err
 	}
+	// With its row written no replace deletes the file as an old one (it
+	// waits for the row); one that did before is seen here.
+	if _, err := os.Stat(path); err != nil {
+		log.Printf("scanner: %s went meanwhile, no title is made of it: %v", path, err)
+		return "", nil
+	}
 	return itemID, tx.Commit(ctx)
 }
 
