@@ -223,9 +223,10 @@ func (s *Scanner) heartbeat(ctx context.Context, jobID string) func() {
 // visits. If the root does not exist it returns an empty result and nil error
 // (graceful no-op, like NfsScanner.scan).
 //
-// With the setting library.layout=v2 the root is ARRIVALS_ROOT, a folder whose
-// name begins with a dot is passed over as a dot file is, and every file is
-// told by its size and quick hash among the originals the library knows
+// A folder whose name begins with a dot is passed over as a dot file is, in an
+// added folder of a library (a volume's trash, say) and, with the setting
+// library.layout=v2, everywhere; then the root is ARRIVALS_ROOT, and every file
+// is told by its size and quick hash among the originals the library knows
 // (library.go).
 //
 // After the root come the folders of the libraries that lie outside it
@@ -280,8 +281,11 @@ func (s *Scanner) walk(ctx context.Context, beat func()) (scanResult, error) {
 			return nil
 		}
 		if d.IsDir() {
-			if lib != nil && path != root && strings.HasPrefix(d.Name(), ".") {
-				return fs.SkipDir
+			if path != root && strings.HasPrefix(d.Name(), ".") {
+				_, _, added := xs.folderOf(absOf(path))
+				if lib != nil || added {
+					return fs.SkipDir
+				}
 			}
 			return nil
 		}
@@ -394,6 +398,14 @@ func (s *Scanner) newItem(ctx context.Context, path, typ, title string, year *in
 	return itemID, tx.Commit(ctx)
 }
 
+// absOf is path made absolute, path itself where it cannot be.
+func absOf(path string) string {
+	if abs, err := filepath.Abs(path); err == nil {
+		return abs
+	}
+	return path
+}
+
 // processFile classifies one regular file and upserts the catalog rows for it.
 // Errors are swallowed (logged-equivalent) so the walk continues. lib is the
 // library's paths with library.layout=v2, nil otherwise.
@@ -421,10 +433,7 @@ func (s *Scanner) processFile(ctx context.Context, root, path string, d fs.DirEn
 
 	res.filesSeen++
 
-	absPath, err := filepath.Abs(path)
-	if err != nil {
-		absPath = path
-	}
+	absPath := absOf(path)
 	rel, err := filepath.Rel(root, path)
 	if err != nil {
 		rel = path

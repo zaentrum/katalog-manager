@@ -174,6 +174,54 @@ func TestLC5AShowsExtrasInALibrarysFolder(t *testing.T) {
 	}
 }
 
+// The name of a library's folder, and of one above it, makes no file in it an
+// extra, with the convention on and off; a folder of extras in it does.
+func TestLC5ALibrarysFolderIsNoFolderOfExtras(t *testing.T) {
+	for _, on := range []string{"on", "off"} {
+		t.Run(on, func(t *testing.T) {
+			st := storetest.Open(t)
+			f := newShare(t, st)
+			storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_settings (id, key, valuetext) VALUES ('x', 'extras.scan', $1)`, on)
+			archive := addVolume(t, f, "archive")
+			addFolderOn(t, f, "f-i", "interviews", "movies", "archive", "/Trailers/Interviews")
+			addFolderOn(t, f, "f-t", "trailers", "movies", "archive", "/old/Trailers")
+			first := writeTo(t, archive, "Trailers/Interviews/A Talk (2024).mkv")
+			writeTo(t, archive, "Trailers/Interviews/B/B Talk (2024).mkv")
+			writeTo(t, archive, "old/Trailers/C Film (2024).mkv")
+			writeTo(t, archive, "Trailers/Interviews/B/Trailers/B.mkv")
+			if res := f.scan(t); res.itemsInserted != 3 {
+				t.Errorf("the scan made %d titles of the libraries' folders, want 3:\n%s", res.itemsInserted, f.titles(t))
+			}
+			folder := filepath.Dir(first)
+			if why := NoTitleFile(first, folder); why != "" {
+				t.Errorf("a title is not given it: %s", why)
+			}
+			if NoTitleFile(first) == "" || NoTitleFile(filepath.Join(folder, "B/Trailers/B.mkv"), folder) == "" {
+				t.Error("an extra is taken for a title's file")
+			}
+		})
+	}
+}
+
+// A hidden folder in a library's folder is passed over, wherever that lies, as a
+// volume's trash is; in the default folder it is read as before.
+func TestLC5AHiddenFolderInALibrarysFolder(t *testing.T) {
+	st := storetest.Open(t)
+	f := newShare(t, st)
+	archive := addVolume(t, f, "archive")
+	addFolderOn(t, f, "f-a", "films", "movies", "archive", "/")
+	addFolder(t, st, "kids", "movies", "/media/kids")
+	writeTo(t, archive, "A Film (2024).mkv")
+	writeTo(t, archive, ".Trash-1000/files/Deleted Film (2024).mkv")
+	f.write(t, "kids/B Film (2024).mkv")
+	f.write(t, "kids/.trash/Deleted Film (2024).mkv")
+	f.write(t, ".more/C Film (2024).mkv")
+	if res := f.scan(t); res.itemsInserted != 3 || storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_playbackassets
+		WHERE path LIKE '%/Deleted%'`) != 0 {
+		t.Errorf("the scan made %d titles, want 3:\n%s", res.itemsInserted, f.titles(t))
+	}
+}
+
 // With the v2 layout a file arrives in the arrivals alone: a folder outside
 // them is not read, and said so.
 func TestLC5TheV2LayoutReadsNoFolderOutsideTheArrivals(t *testing.T) {

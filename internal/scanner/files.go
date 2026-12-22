@@ -20,7 +20,8 @@ import (
 // with the setting off too (one the scanner always took for a trailer). A
 // title whose file is such an extra loses it once a scan with the setting on
 // meets it, as a trailer once scanned as a title of its own does (extras.go).
-func NoTitleFile(path string) string {
+// added are the added folders of the libraries, whose own names say nothing.
+func NoTitleFile(path string, added ...string) string {
 	name := filepath.Base(path)
 	switch {
 	case strings.HasPrefix(name, "."):
@@ -30,7 +31,11 @@ func NoTitleFile(path string) string {
 	case !videoExts[strings.ToLower(filepath.Ext(name))]:
 		return "it is no video file a scan takes (" + videoExtList() + ")"
 	}
-	if x, ok := newWalkState(true).extraFileOf(path, name); ok {
+	xs := newWalkState(true)
+	for _, dir := range added {
+		xs.folders = append(xs.folders, libraryFolder{dir: dir})
+	}
+	if x, ok := xs.extraFileOf(path, name); ok {
 		return "it is an extra by the extras convention (" + x.kind + ")"
 	}
 	return ""

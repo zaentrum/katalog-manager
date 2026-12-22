@@ -1026,7 +1026,7 @@ func (s *Service) sourceFile(path string, v2 bool, added []string) (int64, strin
 	case !inside(target, true):
 		return 0, "", graph.RefuseSource(codeSourceRefused, "%s leads out of %s", path, named)
 	}
-	if why := scanner.NoTitleFile(path); why != "" {
+	if why := scanner.NoTitleFile(path, added...); why != "" {
 		return 0, "", graph.RefuseSource(codeSourceRefused, "%s is no title's file to a scan: %s", path, why)
 	}
 	return fi.Size(), target, nil

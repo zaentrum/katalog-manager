@@ -146,12 +146,18 @@ func (w *walkState) stems(dir string) []string {
 }
 
 // extraFileOf says whether the video file at absPath is an extra, and how:
-// with the convention off only a file the scanner always took for a trailer.
+// with the convention off only a file the scanner always took for a trailer. The
+// name of an added folder of a library, and of those above it, says nothing: a
+// library of interviews may lie in a folder Interviews.
 func (w *walkState) extraFileOf(absPath, name string) (extraFile, bool) {
 	dir := filepath.Dir(absPath)
 	stem := stripExt(name)
+	within, isFolder := absPath, false
+	if f, rel, ok := w.folderOf(absPath); ok {
+		within, isFolder = "/"+rel, f.dir == dir
+	}
 	if !w.on {
-		if isTrailerPath(absPath, name) {
+		if isTrailerPath(within, name) {
 			return extraFile{path: absPath, by: byTrailer, kind: "trailer"}, true
 		}
 		return extraFile{}, false
@@ -159,7 +165,7 @@ func (w *walkState) extraFileOf(absPath, name string) (extraFile, bool) {
 	// A file named as an episode (S01E02) is one, also in a folder named as
 	// a folder of extras: a show may be called Extras.
 	episode := hasEpisodeToken(name)
-	if kind, ok := folderKind(filepath.Base(dir)); ok && !episode && !seriesFolderNames[strings.ToLower(filepath.Base(filepath.Dir(dir)))] {
+	if kind, ok := folderKind(filepath.Base(dir)); ok && !isFolder && !episode && !seriesFolderNames[strings.ToLower(filepath.Base(filepath.Dir(dir)))] {
 		anchor := filepath.Dir(dir)
 		kind, title := folderExtra(stem, kind, w.stems(anchor))
 		return extraFile{path: absPath, by: byFolder, kind: kind, title: title, anchor: anchor}, true
@@ -170,7 +176,7 @@ func (w *walkState) extraFileOf(absPath, name string) (extraFile, bool) {
 	if kind, label, ok := parseKind(stem); ok && bareKinds[kind] && !episode {
 		return extraFile{path: absPath, by: byKind, kind: kind, title: extraTitle(kind, label), anchor: dir}, true
 	}
-	if isTrailerPath(absPath, name) {
+	if isTrailerPath(within, name) {
 		return extraFile{path: absPath, by: byTrailer, kind: "trailer", title: model.ExtraKindTitle("trailer"), anchor: dir}, true
 	}
 	return extraFile{}, false
