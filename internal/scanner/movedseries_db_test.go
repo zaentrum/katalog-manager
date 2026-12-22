@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -40,6 +41,13 @@ lines:
 		out = append(out, line)
 	}
 	return out
+}
+
+// inOrder is the lines of s, sorted by their bytes.
+func inOrder(s string) string {
+	lines := strings.Split(s, "\n")
+	slices.Sort(lines)
+	return strings.Join(lines, "\n")
 }
 
 // seriesID is the id of the one series of the title in the library.
@@ -95,7 +103,8 @@ func TestLC3TheNextEpisodeFollowsAMovedSeries(t *testing.T) {
 		"The Show series grown-ups - -",
 		"Third series shows - -",
 	}, "\n")
-	if got := f.titles(t); got != want {
+	// The order of the names is the database's collation's: compare without it.
+	if got := f.titles(t); inOrder(got) != inOrder(want) {
 		t.Errorf("the titles:\n%s\nwant:\n%s", got, want)
 	}
 }
