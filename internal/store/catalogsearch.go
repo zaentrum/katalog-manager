@@ -43,9 +43,15 @@ var catalogSearchFunctions = []string{
 const indexMarker = "--@index "
 
 // splitCatalogSearch splits 049 into the statement that comes before its
-// indexes (the functions) and its indexes, each with the statement after its
-// marker line.
+// indexes (the functions) and its indexes (splitIndexes).
 func splitCatalogSearch(sql string) (functions string, indexes []searchIndex, err error) {
+	return splitIndexes("049", sql)
+}
+
+// splitIndexes splits the migration numbered number, whose indexes are built
+// on their own, into what comes before them and its indexes, each with the
+// statement after its marker line.
+func splitIndexes(number, sql string) (before string, indexes []searchIndex, err error) {
 	var head strings.Builder
 	var cur *searchIndex
 	var body strings.Builder
@@ -73,11 +79,11 @@ func splitCatalogSearch(sql string) (functions string, indexes []searchIndex, er
 	for _, ix := range indexes {
 		if ix.name == "" || !strings.Contains(ix.build, " "+ix.name+" ") ||
 			!strings.HasPrefix(ix.build, "CREATE INDEX CONCURRENTLY IF NOT EXISTS ") {
-			return "", nil, fmt.Errorf("049: the statement after %q builds no index of that name", indexMarker+ix.name)
+			return "", nil, fmt.Errorf("%s: the statement after %q builds no index of that name", number, indexMarker+ix.name)
 		}
 	}
 	if len(indexes) == 0 {
-		return "", nil, errors.New("049: no index")
+		return "", nil, errors.New(number + ": no index")
 	}
 	return strings.TrimSpace(head.String()), indexes, nil
 }
@@ -203,30 +209,11 @@ func (s *Store) EnsureCatalogSearch(ctx context.Context, logf func(format string
 	if ready, err := s.CatalogSearchReady(ctx); err != nil || ready {
 		return err
 	}
-	conn, err := pgx.ConnectConfig(ctx, s.pool.Config().ConnConfig.Copy())
+	conn, done, err := s.buildingSession(ctx, catalogSearchLock)
 	if err != nil {
-		return fmt.Errorf("connect: %w", err)
-	}
-	defer conn.Close(context.Background())
-	if _, err := conn.Exec(ctx, `SET statement_timeout = 0`); err != nil {
 		return err
 	}
-	for {
-		var locked bool
-		if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock($1, hashtext(current_schema()))`,
-			catalogSearchLock).Scan(&locked); err != nil {
-			return err
-		}
-		if locked {
-			break
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(3 * time.Second):
-		}
-	}
-	defer conn.Exec(context.Background(), `SELECT pg_advisory_unlock($1, hashtext(current_schema()))`, catalogSearchLock)
+	defer done()
 
 	// Another instance may have built it all while this one waited.
 	if ok, err := searchFunctionsReady(ctx, conn); err != nil {
@@ -254,21 +241,70 @@ func (s *Store) EnsureCatalogSearch(ctx context.Context, logf func(format string
 			logf("catalog search (049): %s is left out: the catalog has no %s", ix.name, ix.needs)
 			continue
 		}
-		switch states[ix.name] {
-		case indexValid:
-			continue
-		case indexInvalid:
-			if _, err := conn.Exec(ctx, `DROP INDEX CONCURRENTLY IF EXISTS `+ix.name); err != nil {
-				return fmt.Errorf("drop the invalid %s: %w", ix.name, err)
-			}
-			logf("catalog search (049): dropped %s, which a build cut short had left invalid", ix.name)
+		ix.build = strings.ReplaceAll(ix.build, " gin_trgm_ops", " "+trgm+".gin_trgm_ops")
+		if err := buildIndex(ctx, conn, ix, states[ix.name], "catalog search (049)", logf); err != nil {
+			return err
 		}
-		build := strings.ReplaceAll(ix.build, " gin_trgm_ops", " "+trgm+".gin_trgm_ops")
-		start := time.Now()
-		if _, err := conn.Exec(ctx, build); err != nil {
-			return fmt.Errorf("build %s: %w", ix.name, err)
-		}
-		logf("catalog search (049): built %s in %s", ix.name, time.Since(start).Round(time.Millisecond))
 	}
+	return nil
+}
+
+// buildingSession is a connection of its own, outside the pool, to build
+// indexes on: without a statement timeout, and holding the advisory lock
+// (with the schema's hash), so that one instance builds at a time. Another
+// waits for it, asking every few seconds, so that it holds no snapshot a build
+// of the first would wait for. done releases the lock and closes it.
+func (s *Store) buildingSession(ctx context.Context, lock int) (conn *pgx.Conn, done func(), err error) {
+	conn, err = pgx.ConnectConfig(ctx, s.pool.Config().ConnConfig.Copy())
+	if err != nil {
+		return nil, nil, fmt.Errorf("connect: %w", err)
+	}
+	closing := func() { conn.Close(context.Background()) }
+	if _, err := conn.Exec(ctx, `SET statement_timeout = 0`); err != nil {
+		closing()
+		return nil, nil, err
+	}
+	for {
+		var locked bool
+		if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock($1, hashtext(current_schema()))`,
+			lock).Scan(&locked); err != nil {
+			closing()
+			return nil, nil, err
+		}
+		if locked {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			closing()
+			return nil, nil, ctx.Err()
+		case <-time.After(3 * time.Second):
+		}
+	}
+	return conn, func() {
+		_, _ = conn.Exec(context.Background(), `SELECT pg_advisory_unlock($1, hashtext(current_schema()))`, lock)
+		closing()
+	}, nil
+}
+
+// buildIndex builds the index ix, which is in state: nothing where it is
+// valid, and an invalid one dropped first (CONCURRENTLY too). what starts each
+// line said through logf.
+func buildIndex(ctx context.Context, conn *pgx.Conn, ix searchIndex, state indexState, what string,
+	logf func(format string, args ...any)) error {
+	switch state {
+	case indexValid:
+		return nil
+	case indexInvalid:
+		if _, err := conn.Exec(ctx, `DROP INDEX CONCURRENTLY IF EXISTS `+ix.name); err != nil {
+			return fmt.Errorf("drop the invalid %s: %w", ix.name, err)
+		}
+		logf("%s: dropped %s, which a build cut short had left invalid", what, ix.name)
+	}
+	start := time.Now()
+	if _, err := conn.Exec(ctx, ix.build); err != nil {
+		return fmt.Errorf("build %s: %w", ix.name, err)
+	}
+	logf("%s: built %s in %s", what, ix.name, time.Since(start).Round(time.Millisecond))
 	return nil
 }
