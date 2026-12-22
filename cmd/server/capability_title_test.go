@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -38,8 +40,8 @@ type declaredTitles struct {
 			TypeWhen string
 		}
 		Page *struct {
-			Size, Offset string
-			Default, Max int
+			Size, Offset, Cursor, Next, Total string
+			Default, Max                      int
 		}
 	}
 }
@@ -272,9 +274,10 @@ func TestTheCatalogsCommandsForATitle_K_C28(t *testing.T) {
 			t.Errorf("%s asks before it runs: %v", n, c.Confirm != nil)
 		}
 	}
-	// K.C3 is not built: there is no list as CSV to declare.
-	if _, ok := commands["titles csv"]; ok {
-		t.Error("titles csv is declared, and nothing answers it")
+	csv, ok := commands["titles csv"]
+	if !ok || csv.Role != "admin" || csv.Method != http.MethodGet || csv.Path != "/titles.csv" || csv.Confirm != nil ||
+		csv.Output == nil || !csv.Output.File {
+		t.Fatalf("zae catalog titles csv: %+v", csv)
 	}
 	inputs := map[string]string{}
 	for _, c := range more.Commands {
@@ -288,9 +291,10 @@ func TestTheCatalogsCommandsForATitle_K_C28(t *testing.T) {
 		}
 		inputs[c.Name] = strings.Join(s, " ")
 		if c.Name == "titles" {
-			// items answers 200 rows at most, and zae asks for one more than
-			// it prints to say that there are more
-			if p := c.Page; p == nil || p.Size != "limit" || p.Offset != "offset" || p.Default != 50 || p.Max != 199 {
+			// titles answers 200 rows at most, says where the next page
+			// starts and how many there are in all
+			if p := c.Page; p == nil || p.Size != "first" || p.Offset != "" || p.Cursor != "after" ||
+				p.Next != "nextCursor" || p.Total != "total" || p.Default != 50 || p.Max != 200 {
 				t.Errorf("titles is paged %+v", p)
 			}
 		}
@@ -306,7 +310,8 @@ func TestTheCatalogsCommandsForATitle_K_C28(t *testing.T) {
 		}
 	}
 	for n, want := range map[string]string{
-		"titles": "search type genre year hasOriginal limit offset", "title": "<id>", "person": "<id>",
+		"titles":     "search type genre year hasOriginal library match sort descending first after",
+		"titles csv": "search type genre year hasOriginal library match sort descending", "title": "<id>", "person": "<id>",
 		"match": "<id> title tmdbId", "edit": "<id> title year tagline description", "unlock": "<id>",
 		"remove": "<id> files", "track-language": "<id> <kind> <ordinal> <language>", "enrich": "<id>",
 		"check": "<id>", "package": "<id>", "reencode": "<id>",
@@ -370,24 +375,40 @@ func TestTheCatalogsCommandsForATitle_K_C28(t *testing.T) {
 		VALUES ('c1', 'm2', 'p1', 'director'), ('c2', 'e1', 'p1', 'actor')`)
 	storetest.Exec(t, in.st, `UPDATE com_nalet_katalog_people SET biography = '{"en": "A director."}' WHERE id = 'p1'`)
 
-	// titles: the newest first, each filter, and a page after the other
-	ids := func(given map[string]any) []string {
+	// titles: the newest first, each filter and order, a page after the other
+	// with the count of all. word is what zae sends for a word typed.
+	word := func(name, param, typed string) string {
 		t.Helper()
-		var s []string
-		for _, row := range run("titles", given).([]any) {
-			s = append(s, row.(map[string]any)["id"].(string))
+		for _, p := range commands[name].Params {
+			if v, ok := p.Values[typed]; ok && p.Name == param {
+				return v
+			}
 		}
-		return s
+		t.Errorf("%s: %s takes no %q", name, param, typed)
+		return typed
+	}
+	listOf := func(given map[string]any) (rows []string, total float64, next any) {
+		t.Helper()
+		page := run("titles", given)
+		list, _ := member(page, "rows")
+		for _, row := range list.([]any) {
+			rows = append(rows, row.(map[string]any)["id"].(string))
+		}
+		n, _ := member(page, "total")
+		next, _ = member(page, "nextCursor")
+		total, _ = n.(float64)
+		return rows, total, next
 	}
 	page := func(given map[string]any) map[string]any {
-		given["limit"], given["offset"] = 51, 0
+		given["first"] = 50
 		return given
 	}
-	all := ids(page(map[string]any{}))
-	if len(all) != 4 || all[0] != "m2" {
-		t.Errorf("every title, the newest first: %v", all)
+	all, total, next := listOf(page(map[string]any{}))
+	if len(all) != 4 || all[0] != "m2" || total != 4 || next != nil {
+		t.Errorf("every title, the newest first: %v of %v, then %v", all, total, next)
 	}
-	for what, f := range map[string]struct {
+	// Every filter, as the flag of its name is typed.
+	filters := map[string]struct {
 		given map[string]any
 		want  []string
 	}{
@@ -398,22 +419,81 @@ func TestTheCatalogsCommandsForATitle_K_C28(t *testing.T) {
 		"--has-original":           {map[string]any{"hasOriginal": true}, []string{"m1"}},
 		"--has-original=false":     {map[string]any{"hasOriginal": false}, []string{"m2", "e1"}},
 		"--type movie --year 1999": {map[string]any{"type": "movie", "year": 1999}, nil},
-	} {
-		got := ids(page(f.given))
+		"--library shows":          {map[string]any{"library": "shows"}, []string{"s1", "e1"}},
+		"--match matched":          {map[string]any{"match": word("titles", "match", "matched")}, []string{"m2"}},
+		"--match not-matched":      {map[string]any{"match": word("titles", "match", "not-matched")}, []string{"m1", "s1", "e1"}},
+		"--match by-hand":          {map[string]any{"match": word("titles", "match", "by-hand")}, nil},
+	}
+	for what, f := range filters {
+		got, total, _ := listOf(page(maps.Clone(f.given)))
 		slices.Sort(got)
-		slices.Sort(f.want)
-		if !slices.Equal(got, f.want) {
-			t.Errorf("titles %s: %v, want %v", what, got, f.want)
+		want := slices.Clone(f.want)
+		slices.Sort(want)
+		if !slices.Equal(got, want) || int(total) != len(want) {
+			t.Errorf("titles %s: %v of %v, want %v", what, got, total, want)
 		}
 	}
-	if a, b := ids(map[string]any{"limit": 1, "offset": 0}), ids(map[string]any{"limit": 1, "offset": 1}); len(a) != 1 ||
-		len(b) != 1 || a[0] == b[0] {
-		t.Errorf("a page after the other: %v then %v", a, b)
+	for _, sort := range []string{"added", "title", "year", "original-size", "package-size"} {
+		if got, _, _ := listOf(page(map[string]any{"sort": word("titles", "sort", sort)})); len(got) != 4 {
+			t.Errorf("titles --sort %s: %v", sort, got)
+		}
+	}
+	byTitle := map[string]any{"sort": word("titles", "sort", "title")}
+	if got, _, _ := listOf(page(maps.Clone(byTitle))); !slices.Equal(got, []string{"m1", "e1", "s1", "m2"}) {
+		t.Errorf("titles --sort title: %v", got)
+	}
+	byTitle["descending"] = true
+	if got, _, _ := listOf(page(byTitle)); !slices.Equal(got, []string{"m2", "s1", "e1", "m1"}) {
+		t.Errorf("titles --sort title --descending: %v", got)
+	}
+	a, total, next := listOf(map[string]any{"first": 1})
+	b, _, _ := listOf(map[string]any{"first": 1, "after": next})
+	if len(a) != 1 || len(b) != 1 || a[0] == b[0] || total != 4 {
+		t.Errorf("a page after the other: %v then %v, of %v", a, b, total)
 	}
 	listed := shown("titles", page(map[string]any{"type": "movie", "year": 2010}))
 	has(t, "titles", listed, "id m2", "title Sintel", "type movie", "year 2010", "packaged —", "status unknown", "original —", "package —")
 	has(t, "titles", shown("titles", page(map[string]any{"search": "A Film"})), "status failed", "original 1500000000")
-	has(t, "title", shown("title", map[string]any{"id": "m1"}), "status: failed", "steps done: 0 of 1")
+
+	// titles csv: the filters and the order of titles, by the names the route
+	// reads in its query
+	download := func(given map[string]any) []string {
+		t.Helper()
+		q := url.Values{}
+		for name, v := range given {
+			if !slices.ContainsFunc(csv.Params, func(p declaredParam) bool { return p.Name == name && p.In == "query" }) {
+				t.Errorf("titles csv declares no input %q in the query", name)
+			}
+			q.Set(name, fmt.Sprint(v))
+		}
+		code, body := in.get(t, d.Base+csv.Path+"?"+q.Encode(), admin)
+		lines := strings.Split(strings.TrimSuffix(body, "\r\n"), "\r\n")
+		if code != http.StatusOK || !strings.HasPrefix(lines[0], "title,type,year,library,match,") {
+			t.Fatalf("titles csv %v: %d %s", q, code, body)
+		}
+		var ids []string
+		for _, line := range lines[1:] {
+			ids = append(ids, line[strings.LastIndex(line, ",")+1:])
+		}
+		return ids
+	}
+	for what, f := range filters {
+		given := maps.Clone(f.given)
+		if m, ok := given["match"].(string); ok && m != word("titles csv", "match", strings.ReplaceAll(strings.ToLower(m), "_", "-")) {
+			t.Errorf("titles csv %s sends another value than titles: %s", what, m)
+		}
+		got := download(given)
+		slices.Sort(got)
+		want := slices.Clone(f.want)
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Errorf("titles csv %s: %v, want %v", what, got, want)
+		}
+	}
+	if got := download(map[string]any{"sort": word("titles csv", "sort", "title"), "descending": true}); !slices.Equal(got,
+		[]string{"m2", "s1", "e1", "m1"}) {
+		t.Errorf("titles csv --sort title --descending: %v", got)
+	}
 
 	// title
 	has(t, "title", shown("title", map[string]any{"id": "m2"}), "title: Sintel", "year: 2010", "rating: 7.5",

@@ -138,7 +138,8 @@ the admin's sign-in, each one a GraphQL operation or a route of this service:
 
 | Command | Calls |
 |---|---|
-| `zae catalog titles` | `items` |
+| `zae catalog titles` | `titles` |
+| `zae catalog titles csv` | `GET /api/manage/titles.csv` |
 | `zae catalog title <id>`, `person <id>` | `item`, `person` |
 | `zae catalog match <id>`, `enrich <id>` | `identify`, `enrichOne` |
 | `zae catalog edit <id>`, `unlock <id>` | `updateItem` |
@@ -194,6 +195,7 @@ account, whose token carries the addon role. Everyone else signed in is a
 | GraphQL `triggerScan` | admin, service account |
 | GraphQL `replaceSource` | admin, service account, an addon `library.replace.clients` names (`deleteOldFile: true` an admin's or such an addon's) |
 | `GET /api/manage/stream` (the console's live stream) | admin |
+| `GET /api/manage/titles.csv` (and `/titles.csv`) | admin |
 | `GET /.well-known/zaentrum-capability-v2.json` (what the service declares to the CLI) | anyone, without a sign-in |
 | `GET /api/artwork/...`, `/api/manage/artwork/...` (also a person's portrait) | any signed-in caller, or a stream token; a capped viewer, or one limited to some libraries, is answered for a title it may not be served as for a title there is not |
 | `GET /api/play/...`, `GET /api/subtitles/...` | any signed-in caller; a capped or limited viewer as for the artwork |
@@ -2861,6 +2863,43 @@ file as its film's extra. With the setting off, a file the scanner
 always took for a trailer is skipped and no extra is taken in. Whatever the
 setting, the scanner writes no trailer asset rows (`kind = 'trailer'`) any
 more, and deletes the one a file it meets has.
+
+## The list of titles
+
+`titles` is a page of the catalog's items, filtered, sorted and counted, as
+[the console's chapter](https://github.com/zaentrum/zaentrum/blob/main/spec/catalog/console.md)
+sets out; `items`, the newest first from an offset, stays beside it.
+
+- **Filters**: `search`, held by the title or the sort title whatever its case,
+  every character taken as it is; `type`, `genre`, `year` and `hasOriginal` as
+  `items` takes them; `library`, a library's id; `match`, `MATCHED` (the title
+  has TMDB's id), `NOT_MATCHED` or `BY_HAND` (nothing records that yet, so no
+  title has it). An episode's match is its series'. The titles whose file is
+  gone can't be picked yet, and no search reads an original title, which the
+  catalog doesn't keep.
+- **Orders**: `ADDED` (the default), `TITLE` (the sort title, else the title,
+  in ICU's root collation, whatever the database's), `YEAR`, `ORIGINAL_SIZE`,
+  `PACKAGE_SIZE`; `descending` left out puts the newest, the largest and A
+  first. An item without the value comes last either way, and items that tie
+  keep the order they were added in.
+- **Pages**: `first`, 1 to 200 rows, else 50, after `after`, a `nextCursor` of
+  the same filters and order. A cursor names the last row, not a place in the
+  list, so what is added or removed meanwhile neither repeats a row nor skips
+  one. Any other value is refused with why. `total` counts every item the
+  filters match.
+
+`GET /api/manage/titles.csv` takes the same filters and order by the same
+names and answers every item they match: `title`, `type`, `year`, `library`
+(its name), `match`, `has_original`, `original_bytes`, `package_bytes`,
+`packaged`, `status` (the pipeline's), `added` (RFC 3339, UTC), `id`; empty
+for a fact an item doesn't have, and a `'` before a text a spreadsheet would
+take for a formula. It is written as it is read, from one view of the catalog,
+and cut off rather than ended short. The file is `titles-<UTC time>.csv`.
+
+A page of the order by `ADDED` or `TITLE` is read from an index
+(`db/migrations/067_title_pages.sql`), built `CONCURRENTLY` in the background
+after startup. The list needs a PostgreSQL built with ICU, as the official
+images are.
 
 ## Libraries
 

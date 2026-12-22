@@ -11,24 +11,28 @@
       "path": "/query",
       "role": "admin",
       "body": {
-        "query": "query Catalog($type: String, $genre: String, $year: Int, $search: String, $hasOriginal: Boolean, $limit: Int, $offset: Int) { items(type: $type, genre: $genre, year: $year, search: $search, hasOriginal: $hasOriginal, limit: $limit, offset: $offset) { id type title year isPackaged overallStatus { overallStatus } originalBytes packageBytes } }",
+        "query": "query Catalog($search: String, $type: String, $genre: String, $year: Int, $hasOriginal: Boolean, $library: ID, $match: TitleMatch, $sort: TitleSort, $descending: Boolean, $first: Int, $after: String) { titles(search: $search, type: $type, genre: $genre, year: $year, hasOriginal: $hasOriginal, library: $library, match: $match, sort: $sort, descending: $descending, first: $first, after: $after) { rows { id type title year isPackaged overallStatus { overallStatus } originalBytes packageBytes } total nextCursor } }",
         "variables": {
+          "search": "{search}",
           "type": "{type}",
           "genre": "{genre}",
           "year": "{year}",
-          "search": "{search}",
           "hasOriginal": "{hasOriginal}",
-          "limit": "{limit}",
-          "offset": "{offset}"
+          "library": "{library}",
+          "match": "{match}",
+          "sort": "{sort}",
+          "descending": "{descending}",
+          "first": "{first}",
+          "after": "{after}"
         },
-        "result": "items"
+        "result": "titles"
       },
       "params": [
         {
           "name": "search",
           "in": "body",
           "type": "string",
-          "summary": "titles whose title holds this"
+          "summary": "titles whose title or sort title holds this"
         },
         {
           "name": "type",
@@ -61,23 +65,62 @@
           "summary": "titles with an original on disk; --has-original=false for those with none"
         },
         {
-          "name": "limit",
+          "name": "library",
+          "in": "body",
+          "type": "string",
+          "summary": "titles of this library, by its id"
+        },
+        {
+          "name": "match",
+          "in": "body",
+          "type": "string",
+          "summary": "titles by their match, an episode's its series'",
+          "values": {
+            "matched": "MATCHED",
+            "not-matched": "NOT_MATCHED",
+            "by-hand": "BY_HAND"
+          }
+        },
+        {
+          "name": "sort",
+          "in": "body",
+          "type": "string",
+          "summary": "the order; added without",
+          "values": {
+            "added": "ADDED",
+            "title": "TITLE",
+            "year": "YEAR",
+            "original-size": "ORIGINAL_SIZE",
+            "package-size": "PACKAGE_SIZE"
+          }
+        },
+        {
+          "name": "descending",
+          "in": "body",
+          "type": "bool",
+          "summary": "the direction; left out, the newest, the largest and A come first"
+        },
+        {
+          "name": "first",
           "in": "body",
           "type": "int"
         },
         {
-          "name": "offset",
+          "name": "after",
           "in": "body",
-          "type": "int"
+          "type": "string"
         }
       ],
       "page": {
-        "size": "limit",
+        "size": "first",
         "default": 50,
-        "max": 199,
-        "offset": "offset"
+        "max": 200,
+        "cursor": "after",
+        "next": "nextCursor",
+        "total": "total"
       },
       "output": {
+        "items": "rows",
         "columns": [
           {
             "heading": "id",
@@ -128,6 +171,90 @@
             }
           }
         ]
+      }
+    },
+    {
+      "name": "titles csv",
+      "summary": "write every title the filters match as CSV",
+      "method": "GET",
+      "path": "/titles.csv",
+      "role": "admin",
+      "params": [
+        {
+          "name": "search",
+          "in": "query",
+          "type": "string",
+          "summary": "titles whose title or sort title holds this"
+        },
+        {
+          "name": "type",
+          "in": "query",
+          "type": "string",
+          "summary": "titles of this type; all without",
+          "values": [
+            "movie",
+            "series",
+            "episode",
+            "album"
+          ]
+        },
+        {
+          "name": "genre",
+          "in": "query",
+          "type": "string",
+          "summary": "titles of this genre, by its name"
+        },
+        {
+          "name": "year",
+          "in": "query",
+          "type": "int",
+          "summary": "titles of this year"
+        },
+        {
+          "name": "hasOriginal",
+          "in": "query",
+          "type": "bool",
+          "summary": "titles with an original on disk; --has-original=false for those with none"
+        },
+        {
+          "name": "library",
+          "in": "query",
+          "type": "string",
+          "summary": "titles of this library, by its id"
+        },
+        {
+          "name": "match",
+          "in": "query",
+          "type": "string",
+          "summary": "titles by their match, an episode's its series'",
+          "values": {
+            "matched": "MATCHED",
+            "not-matched": "NOT_MATCHED",
+            "by-hand": "BY_HAND"
+          }
+        },
+        {
+          "name": "sort",
+          "in": "query",
+          "type": "string",
+          "summary": "the order; added without",
+          "values": {
+            "added": "ADDED",
+            "title": "TITLE",
+            "year": "YEAR",
+            "original-size": "ORIGINAL_SIZE",
+            "package-size": "PACKAGE_SIZE"
+          }
+        },
+        {
+          "name": "descending",
+          "in": "query",
+          "type": "bool",
+          "summary": "the direction; left out, the newest, the largest and A come first"
+        }
+      ],
+      "output": {
+        "file": true
       }
     },
     {
