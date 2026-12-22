@@ -283,12 +283,21 @@ func newInstanceWith(t *testing.T, pipeline func(*store.Store) graph.Pipeline) *
 // pipeline), each made of the instance's store and configuration; and,
 // with compliance, the library's compliance check, whose rework goes
 // through the pipeline's queue.
+// titleActions is what packages, validates and removes titles.
+type titleActions interface {
+	graph.Packager
+	graph.Validator
+	graph.Remover
+}
+
 type wiring struct {
 	pipeline   func(*store.Store) graph.Pipeline
 	extras     func(*store.Store, config.Config) *extras.Service
 	events     *events.Producer
 	sources    func(*store.Store, config.Config, graph.Pipeline) graph.SourceReplacer
 	compliance bool
+	// actions packages, validates and removes titles in place of the fakes.
+	actions func(*store.Store, config.Config) titleActions
 }
 
 func newInstanceWired(t *testing.T, w wiring) *instance {
@@ -348,6 +357,10 @@ func newInstanceWired(t *testing.T, w wiring) *instance {
 	deps := rest.Deps{Store: st, Cfg: cfg, Steps: processing.New(st.Pool()), Events: w.events, Extras: taker, Reencode: reencode}
 	if r, ok := pipe.(*retry.Service); ok {
 		deps.Analyses = r
+	}
+	if w.actions != nil {
+		a := w.actions(st, cfg)
+		services.Packager, services.Validator, services.Remover = a, a, a
 	}
 	var check *compliance.Service
 	var list *library.RetireList
