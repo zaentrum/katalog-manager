@@ -37,12 +37,14 @@ type Paths struct {
 	Work     string // WORK_ROOT
 	Arrivals string // ARRIVALS_ROOT: the files that arrive, the scan root
 	Extras   string // EXTRAS_ROOT: the extras' files taken in by the API
+
+	cfg *config.Config // where the libraries' folders lie (folders.go)
 }
 
 // PathsOf are the paths cfg configures for the v2 layout (config.Roots).
 func PathsOf(cfg config.Config) Paths {
 	r := cfg.Roots(true)
-	return Paths{Root: r.Library, Work: r.Work, Arrivals: r.Arrivals, Extras: r.Extras}
+	return Paths{Root: r.Library, Work: r.Work, Arrivals: r.Arrivals, Extras: r.Extras, cfg: &cfg}
 }
 
 // The library's top folders: the record of movies, of series (and their

@@ -419,15 +419,14 @@ func TestLC3IgnoredFoldersAreSaidOnceAScan(t *testing.T) {
 	st := storetest.Open(t)
 	f := newShare(t, st)
 	addFolder(t, st, "kids", "shows", "/media")
-	addFolder(t, st, "old", "movies", "/elsewhere")
 	addFolder(t, st, "good", "movies", "/media/good")
-	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_libraryfolders (id, library_id, volume, path) VALUES ('x', 'old', 'archive', '/films')`)
+	addFolderOn(t, f, "x", "old", "movies", "archive", "/films")
 	f.write(t, "A Film (2024).mkv")
 	f.write(t, "Another Film (2024).mkv")
 	f.write(t, "good/Third Film (2024).mkv")
 	said := logged(t)
 	f.scan(t)
-	got := linesOf(said, "media:/media (kids)", "media:/elsewhere (old)", "archive:/films (old)")
+	got := linesOf(said, "media:/media (kids): it is or holds the default folder", "archive:/films (old): its volume is not mounted")
 	if len(got) != 1 || strings.Contains(got[0], "good") || len(linesOf(said, "archive:/films")) != 1 {
 		t.Errorf("the log says of the folders:\n%s", said)
 	}

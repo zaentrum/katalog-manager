@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"time"
 
 	"github.com/zaentrum/katalog-manager/db/migrations"
 )
@@ -40,18 +41,25 @@ func LibraryKind(typ string) string {
 const MediaVolume = "media"
 
 // AddedFolder is a folder of a library besides the default folder: a volume
-// and a path inside it, with its library and that library's kind.
+// and a path inside it, with its library, that library's name and kind, and
+// when it was added.
 type AddedFolder struct {
-	LibraryID, Kind, Volume, Path string
+	ID, LibraryID, Library, Kind, Volume, Path string
+	CreatedAt                                  time.Time
 }
 
+// Name is the folder as the catalog writes it: archive:/films.
+func (f AddedFolder) Name() string { return f.Volume + ":" + f.Path }
+
 // AddedFolders are the folders the libraries have besides the default folder;
-// none on a catalog without migration 061.
-func (s *Store) AddedFolders(ctx context.Context) ([]AddedFolder, error) {
-	if ok, err := librariesReady(ctx, s.pool); err != nil || !ok {
+// none on a catalog without migration 061. Where each lies says
+// library.AddedFolders.
+func AddedFolders(ctx context.Context, q Querier) ([]AddedFolder, error) {
+	if ok, err := librariesReady(ctx, q); err != nil || !ok {
 		return nil, err
 	}
-	rows, err := s.pool.Query(ctx, `SELECT l.id, l.kind, f.volume, f.path FROM com_nalet_katalog_libraryfolders f
+	rows, err := q.Query(ctx, `SELECT f.id, l.id, l.name, l.kind, f.volume, f.path, f.createdat
+		FROM com_nalet_katalog_libraryfolders f
 		JOIN com_nalet_katalog_libraries l ON l.id = f.library_id AND l.deletedat IS NULL
 		WHERE NOT f.isdefault AND f.volume IS NOT NULL AND f.path IS NOT NULL ORDER BY f.volume, f.path`)
 	if err != nil {
@@ -61,7 +69,7 @@ func (s *Store) AddedFolders(ctx context.Context) ([]AddedFolder, error) {
 	var out []AddedFolder
 	for rows.Next() {
 		var f AddedFolder
-		if err := rows.Scan(&f.LibraryID, &f.Kind, &f.Volume, &f.Path); err != nil {
+		if err := rows.Scan(&f.ID, &f.LibraryID, &f.Library, &f.Kind, &f.Volume, &f.Path, &f.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, f)

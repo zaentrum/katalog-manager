@@ -46,6 +46,32 @@ func TestTheRootsOfAnExtrasFileWithTheV2Layout(t *testing.T) {
 	}
 }
 
+// Change L.C5 of the specification: an extra's file lies in any library's
+// folder, on whichever volume; with the v2 layout in the arrivals alone.
+func TestLC5AnExtrasFileInALibrarysFolder(t *testing.T) {
+	f := newFixture(t)
+	f.cfg.LibraryVolumes = map[string]string{"archive": f.dir + "/archive"}
+	f.svc = New(f.st, f.cfg, policy, events.ProducerOn(f.w))
+	storetest.Exec(t, f.st, `INSERT INTO com_nalet_katalog_libraries (id, name, kind) VALUES ('films', 'Films', 'movies')`)
+	storetest.Exec(t, f.st, `INSERT INTO com_nalet_katalog_libraryfolders (id, library_id, volume, path)
+		VALUES ('f', 'films', 'archive', '/films')`)
+	ctx := asAdmin()
+	path := f.write(t, "archive/films/one-trailer.mkv", 100)
+	if res, err := f.svc.AddExtra(ctx, graph.AddExtraRequest{ItemID: film, Path: path, Kind: "trailer"}); err != nil || !res.Created {
+		t.Fatalf("an extra in a library's folder: %+v, %v", res, err)
+	}
+	add := func(rel, says string) {
+		t.Helper()
+		_, err := f.svc.AddExtra(ctx, graph.AddExtraRequest{ItemID: film, Path: f.write(t, rel, 200), Kind: "teaser"})
+		if r := refusal(t, err); r.Status != http.StatusBadRequest || !strings.Contains(r.Message, says) {
+			t.Errorf("%s: %d %s, want 400 saying %q", rel, r.Status, r.Message, says)
+		}
+	}
+	add("archive/other/teaser.mkv", "is not under the media root, LIBRARY_ROOT, EXTRAS_ROOT or a library's folder")
+	storetest.Exec(t, f.st, `INSERT INTO com_nalet_katalog_settings (id, key, valuetext) VALUES ('l', 'library.layout', 'v2')`)
+	add("archive/films/teaser.mkv", "is not under ARRIVALS_ROOT or EXTRAS_ROOT")
+}
+
 // The roots follow the layout the settings say when an extra is taken in:
 // with none set, a service that runs on through a switch of the layout takes
 // an extra's file from the legacy layout's extras' folder, then from the v2

@@ -1,0 +1,24 @@
+-- 065_source_folders.sql — the library folder each original was taken in from (idempotent, after 040).
+--
+-- com_nalet_katalog_itemsources.folder_id
+--   default  the default folder, the one the service scans of itself: one
+--            folder, also where two libraries have it, and also after a change
+--            of the library's layout, which gives it another place
+--   an id    the added folder of that id (com_nalet_katalog_libraryfolders,
+--            061). It is kept when the folder is taken out of its library, so
+--            it may name a row there is no more
+--   null     not known, which is not the default folder: an original recorded
+--            before this migration, or one that lay in no library's folder
+--
+-- Once an original is in its version's folder nothing else says where it came
+-- from. A new episode in the default folder goes to the moved series that has
+-- an episode from the default folder, and is told by this.
+--
+-- It adds a column that may be null and has no default: no row is written and
+-- no index built, so the lock it takes on the table is held for an instant,
+-- whatever the table holds. The rows there are get theirs from the service,
+-- which knows where the folders lie, a few at a time after it started
+-- (library.Paths.KnownFolders). There is no foreign key: an id outlives its
+-- folder. Nothing of a title is marked changed.
+-- Lowercase identifiers, like every com_nalet_katalog_* table.
+ALTER TABLE com_nalet_katalog_itemsources ADD COLUMN IF NOT EXISTS folder_id VARCHAR(36);

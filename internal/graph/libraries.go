@@ -161,12 +161,12 @@ func (f *libraryFolderResolver) Titles(ctx context.Context) (int32, error) {
 	}
 	var except []string
 	if f.f.Default {
-		added, err := f.l.r.store.AddedFolders(ctx)
+		added, err := library.AddedFolders(ctx, f.l.r.store.Pool(), f.l.r.cfg)
 		if err != nil {
 			return 0, err
 		}
-		for _, a := range added {
-			if inner := filepath.Join(f.l.r.cfg.Share, a.Path); a.Volume == store.MediaVolume && library.Within(dir, inner) {
+		for _, inner := range library.FolderDirs(added) {
+			if library.Within(dir, inner) {
 				except = append(except, inner)
 			}
 		}

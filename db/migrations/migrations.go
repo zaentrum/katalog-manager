@@ -17,8 +17,9 @@
 // store.EnsurePictureAreas, store.EnsureChapterReads,
 // store.EnsureSupersededSources, store.EnsureSupersededDecisions,
 // store.EnsureSourceCaptions, store.EnsureCaptionsWaiting, which applies
-// 059 after 058, store.EnsureCaptionsSpan, which applies 060 after 058, and
-// store.EnsureLibraries, which applies 061, then 062, then 063).
+// 059 after 058, store.EnsureCaptionsSpan, which applies 060 after 058,
+// store.EnsureLibraries, which applies 061, then 062, then 063, and
+// store.EnsureSourceFolders).
 // It applies 035, which drops what is left of a retired integration, at every
 // start when any of that is there (store.DropRetiredJobTables), and 049, the
 // catalog search, in the background after startup, one statement at a time:

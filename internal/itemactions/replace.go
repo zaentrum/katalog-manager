@@ -86,10 +86,11 @@ type source struct {
 //     too, while it does (SOURCE_COVERS): no replace of a file of several
 //     episodes is designed yet.
 //   - The new file is an absolute path of an existing regular file of its
-//     own — no link — under the media root and outside the package store, as
-//     written and with the links of its folders followed, that a scan takes
-//     for a title's file (scanner.NoTitleFile). A path that is the title's
-//     file already changes nothing.
+//     own — no link — under the media root or in an added folder of a
+//     library, and outside the package store, as written and with the links of
+//     its folders followed, that a scan takes for a title's file
+//     (scanner.NoTitleFile). A path that is the title's file already changes
+//     nothing.
 //   - It is no file of the catalog yet, as written nor as its folders' links
 //     lead: not another asset row's, of this title or another, nor a live
 //     extra's, nor an original's the library keeps (SOURCE_CONFLICT, naming
@@ -383,7 +384,11 @@ func (s *Service) replaceSource(ctx, asked context.Context, in graph.ReplaceSour
 			return res, graph.RefuseSource(codeSourceBusy, "%s", why)
 		}
 	}
-	size, resolved, refused := s.sourceFile(path, v2)
+	added, err := s.addedFolders(ctx)
+	if err != nil {
+		return res, graph.RefuseSource(codeSourceBusy, "%v", err)
+	}
+	size, resolved, refused := s.sourceFile(path, v2, added)
 	if refused != nil {
 		return res, refused
 	}
@@ -966,15 +971,19 @@ func sources(rows pgx.Rows, err error) ([]source, error) {
 // sourceFile checks that path, absolute and clean, names a file a title's
 // source may be, and answers its size and the path its folders' links lead
 // to: an existing regular file of its own — no link — inside the media root
-// and outside the package store, as written and with the links of its
-// folders followed (a folder inside the media root that leads out of it is
+// or an added folder of a library (added; with the v2 layout inside the
+// arrivals alone) and outside the package store, as written and with the links
+// of its folders followed (a folder inside one that leads out of them is
 // refused, as for an extra's file), that a scan takes for a title's file. A
 // file that could not be read is refused as busy: a later ask may read it.
-func (s *Service) sourceFile(path string, v2 bool) (int64, string, *graph.SourceRefused) {
-	roots, named := []string{s.cfg.NFSRoot}, "the media root"
-	if v2 {
+func (s *Service) sourceFile(path string, v2 bool, added []string) (int64, string, *graph.SourceRefused) {
+	roots, named := append([]string{s.cfg.NFSRoot}, added...), "the media root"
+	switch {
+	case v2:
 		p := library.PathsOf(s.cfg)
 		roots, named = []string{p.Arrivals, p.ReplaceDir()}, "ARRIVALS_ROOT or .work/replace"
+	case len(added) > 0:
+		named = "the media root or a library's folder"
 	}
 	inside := func(p string, resolve bool) bool {
 		pkgs := s.cfg.PackagesRoot
@@ -1133,23 +1142,34 @@ func forgetTheOldFile(ctx context.Context, tx pgx.Tx, itemID string) error {
 
 // dropOldFile deletes the title's old file once the title has its new one,
 // when asked, with the legacy layout: as RemoveItem deletes a title's files,
-// only under the media root (its root guard), with the links of its folders
+// only under the media root or in a folder of a library (its root guard), with
+// the links of its folders
 // followed too, and never under the package store, and only one nothing of the
 // catalog is any more (no asset row, no live extra) and the new file does not
 // lead to (a link to it); the folders it leaves empty go, up to the root or a
 // library's folder. It says what became of the file, also when it was not
 // asked to go.
 func (s *Service) dropOldFile(ctx context.Context, old, cur string, asked bool) (bool, string) {
-	root := s.cfg.NFSRoot
 	if old == "" {
 		return false, "the title had no file"
 	}
+	added, foldersErr := s.addedFolders(ctx)
+	root, in, named := s.cfg.NFSRoot, "under ", "the media root"
 	media := underRoot(root, old)
+	for _, dir := range added {
+		if !media && underRoot(dir, old) {
+			root, in, named, media = dir, "in ", "a library's folder", true
+		}
+	}
 	switch {
+	case !media && foldersErr != nil:
+		return false, "the old file stays: " + foldersErr.Error()
 	case !asked && media:
-		return false, "the old file stays, under the media root: the next scan takes it in as a title of its own unless it is moved out of it or deleted"
+		return false, "the old file stays, " + in + named + ": the next scan takes it in as a title of its own unless it is moved out of it or deleted"
 	case !asked:
 		return false, "the old file stays"
+	case !media && len(added) > 0:
+		return false, "the old file is kept: it is neither under the media root nor in a library's folder"
 	case !media:
 		return false, "the old file is kept: it is not under the media root"
 	case underRoot(s.cfg.PackagesRoot, old):
@@ -1172,7 +1192,7 @@ func (s *Service) dropOldFile(ctx context.Context, old, cur string, asked bool) 
 	case at.real == "":
 		return false, "the old file was gone already"
 	case out:
-		return false, "the old file is kept: it leads out of the media root"
+		return false, "the old file is kept: it leads out of " + named
 	case underRoot(resolvedRoot(s.cfg.PackagesRoot), at.real):
 		return false, "the old file is kept: it leads into the package store"
 	}
@@ -1191,8 +1211,8 @@ func (s *Service) dropOldFile(ctx context.Context, old, cur string, asked bool) 
 		}
 		return false, "the old file could not be deleted: " + err.Error()
 	}
-	if added, err := s.addedFolders(ctx); err != nil {
-		log.Printf("replaceSource: the folders %s left empty stay: %v", old, err)
+	if foldersErr != nil {
+		log.Printf("replaceSource: the folders %s left empty stay: %v", old, foldersErr)
 	} else {
 		pruneAbove(at, added)
 	}

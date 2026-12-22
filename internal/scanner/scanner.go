@@ -30,6 +30,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -226,6 +227,9 @@ func (s *Scanner) heartbeat(ctx context.Context, jobID string) func() {
 // name begins with a dot is passed over as a dot file is, and every file is
 // told by its size and quick hash among the originals the library knows
 // (library.go).
+//
+// After the root come the folders of the libraries that lie outside it
+// (walkFolder).
 func (s *Scanner) walk(ctx context.Context, beat func()) (scanResult, error) {
 	var res scanResult
 	links := s.linkRecorder()
@@ -238,9 +242,19 @@ func (s *Scanner) walk(ctx context.Context, beat func()) (scanResult, error) {
 		lib, root = &p, p.Arrivals
 	}
 
+	abs, err := filepath.Abs(root)
+	if err != nil {
+		return res, err
+	}
+	folders, err := s.addedFolders(ctx, abs, lib != nil)
+	if err != nil {
+		return res, fmt.Errorf("the libraries' folders could not be read: %w", err)
+	}
+	// Root missing/unreadable: warn-equivalent no-op, no error; the added
+	// folders outside it are walked all the same.
 	info, statErr := os.Stat(root)
-	if statErr != nil || !info.IsDir() {
-		// Root missing/unreadable: warn-equivalent no-op, no error.
+	rootThere := statErr == nil && info.IsDir()
+	if !rootThere && !slices.ContainsFunc(folders, func(f libraryFolder) bool { return f.outside }) {
 		return res, nil
 	}
 
@@ -249,14 +263,13 @@ func (s *Scanner) walk(ctx context.Context, beat func()) (scanResult, error) {
 		return res, fmt.Errorf("whether the catalog links the episodes a file covers could not be read: %w", err)
 	}
 	xs := newWalkState(s.extrasOn(ctx))
-	xs.covers, xs.v2 = covers, lib != nil
-	if xs.root, err = filepath.Abs(root); err != nil {
-		return res, err
+	xs.covers, xs.v2, xs.root, xs.folders = covers, lib != nil, abs, folders
+	if xs.v2 {
+		if xs.folderIDs, err = store.SourceFoldersReady(ctx, s.st.Pool()); err != nil {
+			return res, fmt.Errorf("whether the catalog keeps the originals' folders could not be read: %w", err)
+		}
 	}
-	if xs.folders, err = s.addedFolders(ctx, root); err != nil {
-		return res, fmt.Errorf("the libraries' folders could not be read: %w", err)
-	}
-	walkErr := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+	visit := func(path string, d fs.DirEntry, err error) error {
 		beat()
 		if err != nil {
 			// Per-entry errors (e.g. unreadable dir) are skipped, not fatal —
@@ -277,15 +290,24 @@ func (s *Scanner) walk(ctx context.Context, beat func()) (scanResult, error) {
 		s.processFile(ctx, root, path, d, &res, xs, lib)
 		links.see(ctx, path, d)
 		return nil
-	})
+	}
+	var walkErr error
+	if rootThere {
+		walkErr = filepath.WalkDir(root, visit)
+	}
 	// The extras once every title's file is in: a trailer is walked before
 	// the film it names ("Sintel-trailer.mkv" before "Sintel.mkv"). So are
 	// the episodes a file covers besides its first: an episode's own file may
 	// be walked after the file that covers it ("S05E19-20.mkv" before
 	// "S05E20.mkv"), and wins.
-	if walkErr == nil && xs.on {
+	if walkErr == nil && rootThere && xs.on {
 		s.takeExtras(ctx, root, xs.found)
 		s.reconcileExtras(ctx, root)
+	}
+	for _, f := range folders {
+		if walkErr == nil && f.outside {
+			s.walkFolder(ctx, f, xs, &res, visit)
+		}
 	}
 	if walkErr == nil {
 		s.linkCovered(ctx, xs, &res)

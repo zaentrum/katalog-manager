@@ -136,7 +136,7 @@ func (s *Service) layout(ctx context.Context) (bool, library.Settings, error) {
 // how a refusal names them (config.Roots): with library.layout=v2,
 // ARRIVALS_ROOT (beside its title, as the scanner's convention finds it) and
 // EXTRAS_ROOT; with the legacy layout the media root, LIBRARY_ROOT and
-// EXTRAS_ROOT, as before.
+// EXTRAS_ROOT, as before, and the added folders of the libraries.
 func (s *Service) fileRoots(ctx context.Context) (bool, []string, string, error) {
 	v2, _, err := s.layout(ctx)
 	if err != nil {
@@ -146,7 +146,18 @@ func (s *Service) fileRoots(ctx context.Context) (bool, []string, string, error)
 	if v2 {
 		return true, []string{r.Arrivals, r.Extras}, "ARRIVALS_ROOT or EXTRAS_ROOT", nil
 	}
-	return false, []string{s.cfg.NFSRoot, r.Library, r.Extras}, "the media root, LIBRARY_ROOT or EXTRAS_ROOT", nil
+	roots, named := []string{s.cfg.NFSRoot, r.Library, r.Extras}, "the media root, LIBRARY_ROOT or EXTRAS_ROOT"
+	if s.st == nil {
+		return false, roots, named, nil
+	}
+	added, err := library.AddedFolders(ctx, s.st.Pool(), s.cfg)
+	if err != nil {
+		return false, nil, "", err
+	}
+	if dirs := library.FolderDirs(added); len(dirs) > 0 {
+		roots, named = append(roots, dirs...), "the media root, LIBRARY_ROOT, EXTRAS_ROOT or a library's folder"
+	}
+	return false, roots, named, nil
 }
 
 // packageDir is the folder of the extra id's package in the package store:

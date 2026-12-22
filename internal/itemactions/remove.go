@@ -26,10 +26,10 @@ import (
 // every path validated to live UNDER its configured root — a corrupted path
 // row must never turn into an rm outside the library — and a package only in
 // a folder named by its item's or its extra's id. The item's extras go with
-// it: their files under the media root or EXTRAS_ROOT (never a library
-// record's, which is written once), their packages in packages/extras/ and
-// the transcoder's handoffs left in the inbox. With the library's v2 layout
-// the files are the originals the item still has, where they arrived
+// it: their files under the media root, in a library's folder or under
+// EXTRAS_ROOT (never a library record's, which is written once), their packages
+// in packages/extras/ and the transcoder's handoffs left in the inbox. With the
+// library's v2 layout the files are the originals the item still has, where they arrived
 // (presentArrivals) or in its versions' folders (recordedOriginals), and the
 // packages are its folder in the record and its entries in the work folder
 // (libraryFolders), and the package store's folders of before. An original in
@@ -145,7 +145,7 @@ func (r *removal) footprint(ctx context.Context, tx pgx.Tx, it removedItem, back
 		}
 	}
 	if r.deleteFiles {
-		if err := r.s.mediaOf(ctx, tx, f, extras, r.v2); err != nil {
+		if err := r.s.mediaOf(ctx, tx, f, extras, r.v2, r.added); err != nil {
 			return nil, err
 		}
 	}
@@ -237,8 +237,9 @@ func (r *removal) keepOwn(ctx context.Context, tx pgx.Tx, f *footprint, extras [
 			}
 		}
 		// its files are those in the roots a removal with the files deletes in
+		roots := append(r.s.mediaRoots(r.added), r.s.cfg.Roots(false).Extras)
 		paths = slices.DeleteFunc(paths, func(path string) bool {
-			return !underRoot(r.s.cfg.NFSRoot, path) && !underRoot(r.s.cfg.Roots(false).Extras, path)
+			return !slices.ContainsFunc(roots, func(root string) bool { return underRoot(root, path) })
 		})
 	}
 	for _, path := range paths {
@@ -381,9 +382,17 @@ func (f *footprint) addMedia(root, path, stop string) error {
 	return err
 }
 
+// mediaRoots are the folders the titles' files lie in with the legacy layout:
+// the media root, then the added folders of the libraries.
+func (s *Service) mediaRoots(added []string) []string {
+	return append([]string{s.cfg.NFSRoot}, added...)
+}
+
 // mediaOf reads the files of the item of f a removal with deleteFiles
-// deletes.
-func (s *Service) mediaOf(ctx context.Context, tx pgx.Tx, f *footprint, extras []*model.Extra, v2 bool) error {
+// deletes; added are the added folders of the libraries. With the legacy
+// layout a title's file that lies in none of them, as one of a folder taken
+// out of its library or on a volume that is not mounted, stays, and is noted.
+func (s *Service) mediaOf(ctx context.Context, tx pgx.Tx, f *footprint, extras []*model.Extra, v2 bool, added []string) error {
 	roots := map[string]string{} // of each file
 	if v2 {
 		arrivals, err := s.presentArrivals(ctx, tx, f.id, extras, roots)
@@ -422,12 +431,16 @@ func (s *Service) mediaOf(ctx context.Context, tx pgx.Tx, f *footprint, extras [
 		return nil
 	}
 	rows, err := tx.Query(ctx, `
-		SELECT DISTINCT path FROM com_nalet_katalog_playbackassets
-		WHERE item_id = $1 AND path IS NOT NULL`, f.id)
+		SELECT path, COALESCE(bool_or(isprimary), false) FROM com_nalet_katalog_playbackassets
+		WHERE item_id = $1 AND path IS NOT NULL GROUP BY path`, f.id)
 	if err != nil {
 		return err
 	}
-	paths, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	type file struct {
+		path string
+		own  bool // the title's file, not a package's row
+	}
+	paths, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (p file, err error) { return p, row.Scan(&p.path, &p.own) })
 	if err != nil {
 		return err
 	}
@@ -439,18 +452,25 @@ func (s *Service) mediaOf(ctx context.Context, tx pgx.Tx, f *footprint, extras [
 		f.named = append(f.named, path)
 		return f.addMedia(root, path, root)
 	}
+	media := s.mediaRoots(added)
 	for _, p := range paths {
-		// Only paths inside the media root — packaged manifests live under
-		// the packages root and are covered by the package-dir removal.
-		if err := add(s.cfg.NFSRoot, p); err != nil {
-			return err
+		// Only paths inside the media root or a library's folder — packaged
+		// manifests live under the packages root and are covered by the
+		// package-dir removal.
+		for _, root := range media {
+			if err := add(root, p.path); err != nil {
+				return err
+			}
+		}
+		if roots[p.path] == "" && p.own && !underRoot(s.cfg.PackagesRoot, p.path) {
+			f.notes = append(f.notes, note{p.path, fmt.Sprintf("media: %s lies in no library's folder: it stays", p.path)})
 		}
 	}
 	for _, x := range extras {
 		if x.SourcePath == nil {
 			continue
 		}
-		for _, root := range []string{s.cfg.NFSRoot, s.cfg.Roots(false).Extras} {
+		for _, root := range append(slices.Clone(media), s.cfg.Roots(false).Extras) {
 			if err := add(root, *x.SourcePath); err != nil {
 				return err
 			}
@@ -1431,23 +1451,14 @@ func underRoot(root, path string) bool {
 	return strings.HasPrefix(path, root+string(filepath.Separator))
 }
 
-// addedFolders are the folders the libraries have on the media volume besides
-// the default folder.
+// addedFolders are the folders the libraries have besides the default folder,
+// on the volumes that are mounted.
 func (s *Service) addedFolders(ctx context.Context) ([]string, error) {
-	if s.cfg.Share == "" {
-		return nil, nil
-	}
-	added, err := s.st.AddedFolders(ctx)
+	added, err := library.AddedFolders(ctx, s.st.Pool(), s.cfg)
 	if err != nil {
 		return nil, fmt.Errorf("the libraries' folders could not be read: %w", err)
 	}
-	var out []string
-	for _, f := range added {
-		if f.Volume == store.MediaVolume {
-			out = append(out, filepath.Join(s.cfg.Share, f.Path))
-		}
-	}
-	return out, nil
+	return library.FolderDirs(added), nil
 }
 
 // pruneAbove removes the folders the deletion of at left empty, up to its

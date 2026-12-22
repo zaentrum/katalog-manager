@@ -115,10 +115,11 @@ type walkState struct {
 	// folders are the added folders of the libraries, whose files' kind the
 	// library says (folders.go).
 	folders []libraryFolder
-	// root is the folder the walk walks, absolute, and v2 whether it is the
-	// arrivals of the library's v2 layout.
-	root string
-	v2   bool
+	// root is the default folder, which the walk walks first, absolute, and v2
+	// whether it is the arrivals of the library's v2 layout. folderIDs says that
+	// the originals' folders are kept (migration 065).
+	root          string
+	v2, folderIDs bool
 }
 
 func newWalkState(on bool) *walkState {

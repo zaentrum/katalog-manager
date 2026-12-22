@@ -47,6 +47,9 @@ func OpenInTimeZone(t testing.TB, tz string) *store.Store {
 	if err := st.EnsureLibraries(context.Background()); err != nil {
 		t.Fatalf("apply the libraries migrations: %v", err)
 	}
+	if err := st.EnsureSourceFolders(context.Background()); err != nil {
+		t.Fatalf("apply the source folders migration: %v", err)
+	}
 	return st
 }
 

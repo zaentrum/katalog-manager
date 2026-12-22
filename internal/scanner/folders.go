@@ -3,9 +3,10 @@ package scanner
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"log"
+	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -26,9 +27,12 @@ import (
 const noEpisodeNumber = "The file's name numbers no episode. Name it like “Pioneer One S01E02”."
 
 // libraryFolder is an added folder of a library, as the walk meets it: the
-// folder's path, its library and that library's kind.
+// folder's path, its library and that library's kind, and its name in the log.
+// outside says that it lies outside the default folder, whose walk does not
+// meet it.
 type libraryFolder struct {
-	dir, library, kind string
+	dir, library, kind, name string
+	outside                  bool
 }
 
 // fileType is the type of the item a file of the folder is made: an audio
@@ -43,38 +47,72 @@ func (f libraryFolder) fileType(isAudio bool) string {
 	return "movie"
 }
 
-// addedFolders are the added folders whose files a walk of root tells by
-// their library's kind, the longest path first: those of the media volume,
-// which lies at the share, inside root. One that is root or
-// holds it says nothing: the files of the default folder are what their names
-// say. One line of the log names those whose files the walk does not take into
-// their library: these, those of another volume, and those outside root.
-func (s *Scanner) addedFolders(ctx context.Context, root string) ([]libraryFolder, error) {
-	share := s.cfg.Share
-	added, err := s.st.AddedFolders(ctx)
-	if err != nil {
-		return nil, err
-	}
-	root, err = filepath.Abs(root)
+// addedFolders are the added folders a scan reads as their libraries', the
+// longest path first: those inside root, the default folder, and those outside
+// it, on whichever volume, which the scan walks after it. One line of the log
+// names those it does not read: one on a volume that is not mounted; one that is
+// root or holds it, as the files of the default folder are what their names say;
+// and with the v2 layout (v2) one outside the arrivals, where nothing arrives.
+func (s *Scanner) addedFolders(ctx context.Context, root string, v2 bool) ([]libraryFolder, error) {
+	added, err := library.AddedFolders(ctx, s.st.Pool(), s.cfg)
 	if err != nil {
 		return nil, err
 	}
 	var out []libraryFolder
 	var ignored []string
 	for _, f := range added {
-		dir := filepath.Join(share, f.Path)
-		if share == "" || f.Volume != store.MediaVolume || !library.Within(root, dir) {
-			ignored = append(ignored, f.Volume+":"+f.Path+" ("+f.LibraryID+")")
+		dir, why := f.Dir, ""
+		if dir != "" {
+			if dir, err = filepath.Abs(dir); err != nil {
+				return nil, err
+			}
+		}
+		inside := dir != "" && library.Within(root, dir)
+		switch {
+		case dir == "":
+			why = "its volume is not mounted"
+		case dir == root || library.Within(dir, root):
+			why = "it is or holds the default folder"
+		case v2 && !inside:
+			why = "it is outside the arrivals"
+		}
+		if why != "" {
+			ignored = append(ignored, f.Name()+" ("+f.LibraryID+"): "+why)
 			continue
 		}
-		out = append(out, libraryFolder{dir: dir, library: f.LibraryID, kind: f.Kind})
+		out = append(out, libraryFolder{dir: dir, library: f.LibraryID, kind: f.Kind, name: f.Name(), outside: !inside})
 	}
 	if len(ignored) > 0 {
-		log.Printf("scanner: %d folders of libraries are not read as theirs, the scan reads those inside %s alone: %s",
-			len(ignored), root, strings.Join(ignored, ", "))
+		log.Printf("scanner: %d folders of libraries are not read as theirs: %s", len(ignored), strings.Join(ignored, "; "))
 	}
-	sort.SliceStable(out, func(i, j int) bool { return len(out[i].dir) > len(out[j].dir) })
 	return out, nil
+}
+
+// walkFolder walks an added folder outside the default folder, where every file
+// is what its library's kind says. A folder that is not there, or cannot be
+// read, is passed over with a line in the log, and what the catalog knows of
+// its files stays: so it does of one without a file, as the folder of a volume
+// that is not mounted there is empty.
+func (s *Scanner) walkFolder(ctx context.Context, f libraryFolder, xs *walkState, res *scanResult, visit fs.WalkDirFunc) {
+	if _, err := os.ReadDir(f.dir); err != nil {
+		log.Printf("scanner: the folder %s of the library %s is passed over, it can't be read: %v", f.name, f.library, err)
+		return
+	}
+	seen, found := res.filesSeen, len(xs.found)
+	if err := filepath.WalkDir(f.dir, visit); err != nil {
+		log.Printf("scanner: the folder %s of the library %s could not be read to its end: %v", f.name, f.library, err)
+		return
+	}
+	if !xs.on {
+		return
+	}
+	// A show's extras are told by the folder named series above the show's,
+	// which the library's folder itself may be.
+	s.takeExtras(ctx, filepath.Dir(f.dir), xs.found[found:])
+	xs.found = xs.found[:found]
+	if res.filesSeen > seen {
+		s.reconcileExtras(ctx, f.dir)
+	}
 }
 
 // folderOf is the added folder the file at path lies in, and the file's path
@@ -101,12 +139,14 @@ func (w *walkState) folderOf(path string) (folder libraryFolder, rel string, ok 
 // Another library may hold a series of the same name that is not the default
 // folder's; so an episode of it has to be: one with a file, by the places the
 // catalog knows of it, in the default folder and in no added folder. An original
-// the v2 layout took into the library has no such place left; it counts where
-// nothing says otherwise: it is known in no added folder, and its library has
-// none. One whose year is known and more than one from year, the year the
-// show's folder names (0: none), is another show of the name: enrichment often
-// gives a series the year next to its folder's. The first library's of another
-// year is taken where none fits, as a show of one library is found by its name.
+// the v2 layout took into the library has no such place left; the folder kept
+// with it says it then (migration 065). Where that is unknown, or of a folder
+// taken out of its library since, it counts where nothing says otherwise: it is
+// known in no added folder, and its library has none. One whose year is known
+// and more than one from year, the year the show's folder names (0: none), is
+// another show of the name: enrichment often gives a series the year next to
+// its folder's. The first library's of another year is taken where none fits,
+// as a show of one library is found by its name.
 //
 // Of several the one made under the name comes before one that only has it as
 // its sort title, then the one made first, then the lowest id. No move, scan or
@@ -121,11 +161,18 @@ func (s *Scanner) defaultSeries(ctx context.Context, pool *pgxpool.Pool, xs *wal
 		name, order = "(i.scantitle = $1 OR i.sorttitle = $1)", "(i.scantitle = $1) DESC NULLS LAST, "
 	}
 	places := `SELECT a.path FROM com_nalet_katalog_playbackassets a WHERE a.item_id = e.id`
+	kept := ""
 	if xs.v2 {
 		places += ` UNION ALL SELECT o.arrivalpath FROM com_nalet_katalog_itemsources o
 				WHERE o.item_id = e.id AND o.arrivalpath IS NOT NULL
 			UNION ALL SELECT $3 || o.librarypath FROM com_nalet_katalog_itemsources o
 				WHERE o.item_id = e.id AND o.librarypath IS NOT NULL`
+	}
+	if xs.v2 && xs.folderIDs {
+		kept = ` UNION ALL SELECT o.folder_id = '` + store.DefaultFolder + `', EXISTS (SELECT 1 FROM com_nalet_katalog_libraryfolders d
+				WHERE d.id = o.folder_id AND NOT d.isdefault) FROM com_nalet_katalog_itemsources o
+			WHERE o.item_id = e.id AND o.folder_id IS NOT NULL AND o.librarypath IS NULL
+				AND (o.arrivalpath IS NULL OR NOT starts_with(o.arrivalpath, $3))`
 	}
 	var id string
 	err := pool.QueryRow(ctx, `SELECT i.id FROM com_nalet_katalog_items i
@@ -135,9 +182,10 @@ func (s *Scanner) defaultSeries(ctx context.Context, pool *pgxpool.Pool, xs *wal
 			SELECT 1 FROM (SELECT i.id UNION ALL
 					SELECT s.id FROM com_nalet_katalog_items s WHERE s.parent_id = i.id AND s.type = 'season') of(id)
 				JOIN com_nalet_katalog_items e ON e.parent_id = of.id AND e.type = 'episode'
-				CROSS JOIN LATERAL (SELECT bool_or(starts_with(p.path, $3) AND NOT p.added) AS here, bool_or(p.added) AS added
+				CROSS JOIN LATERAL (SELECT bool_or(k.here) AS here, bool_or(k.added) AS added FROM (
+					SELECT starts_with(p.path, $3) AND NOT p.added, p.added
 					FROM (SELECT f.path, EXISTS (SELECT 1 FROM unnest($4::text[]) d(dir) WHERE starts_with(f.path, d.dir)) AS added
-						FROM (`+places+`) f(path)) p) w
+						FROM (`+places+`) f(path)) p`+kept+`) k(here, added)) w
 			WHERE w.here OR (NOT w.added AND NOT EXISTS (SELECT 1 FROM com_nalet_katalog_libraryfolders o
 				WHERE o.library_id = i.library_id AND NOT o.isdefault))))
 		ORDER BY ($5 <> 0 AND i.year IS NOT NULL AND abs(i.year - $5) > 1), (i.library_id IS NULL OR i.library_id = $2) DESC, `+order+`i.createdat, i.id LIMIT 1`,
