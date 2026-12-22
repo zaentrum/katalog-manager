@@ -2,12 +2,14 @@ package rest
 
 import (
 	"context"
-	"encoding/csv"
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"mime"
 	"net/http"
+	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -23,6 +25,10 @@ var titleColumns = []string{"title", "type", "year", "library", "match", "has_or
 // titlesFlushEvery is how many rows are written before they are sent on.
 const titlesFlushEvery = 500
 
+// titleParameters are the query parameters of the titles' CSV.
+var titleParameters = []string{"search", "type", "genre", "year", "hasOriginal", "library", "match", "sort",
+	"descending"}
+
 // getTitlesCSV serves GET /api/manage/titles.csv, for admins, as GraphQL's
 // titles is: every title the filters match, not a page, in the order asked, as
 // CSV (RFC 4180, UTF-8, a header row of titleColumns), written as it is read,
@@ -33,10 +39,23 @@ const titlesFlushEvery = 500
 // left out. The file is named by when it was made, in UTC
 // (Content-Disposition, "titles-2026-11-15T1343Z.csv"). A fact a title does
 // not have is empty; numbers are whole, a time is RFC 3339 in UTC. 400 for a
-// filter or an order it doesn't take. A CSV that can't be read to its end is
-// cut off, never ended as if it were whole.
+// parameter it does not know, and for a filter or an order it doesn't take. A
+// CSV that can't be read to its end is cut off, never ended as if it were
+// whole.
 func (h *Handlers) getTitlesCSV(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "the query could not be read: "+err.Error())
+		return
+	}
+	// A filter named wrongly would answer every title as if it were meant.
+	for _, name := range slices.Sorted(maps.Keys(q)) {
+		if !slices.Contains(titleParameters, name) {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("%q is no parameter of titles.csv, which takes %s",
+				name, strings.Join(titleParameters, ", ")))
+			return
+		}
+	}
 	f := store.TitleFilter{Search: q.Get("search"), Type: q.Get("type"), Genre: q.Get("genre"),
 		Library: q.Get("library"), Match: strings.ToUpper(strings.TrimSpace(q.Get("match")))}
 	o := store.TitleOrder{Sort: strings.ToUpper(strings.TrimSpace(q.Get("sort")))}
@@ -60,8 +79,7 @@ func (h *Handlers) getTitlesCSV(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	cw := csv.NewWriter(w)
-	cw.UseCRLF = true
+	cw := csvtext.NewWriter(w)
 	rc := http.NewResponseController(w)
 	name := "titles-" + time.Now().UTC().Format("2006-01-02T1504Z") + ".csv"
 	started, written := false, 0
@@ -71,21 +89,22 @@ func (h *Handlers) getTitlesCSV(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
 		w.Header().Set("Cache-Control", "no-store")
 		w.WriteHeader(http.StatusOK)
-		_ = cw.Write(titleColumns) // an error shows at the next Flush
+		_ = cw.Write(titleColumns) // an error shows at the next call
 	}
-	err := h.d.Store.EachTitle(reqCtx(r), f, o, start, func(t store.TitleRecord) error {
+	err = h.d.Store.EachTitle(reqCtx(r), f, o, start, func(t store.TitleRecord) error {
 		if err := cw.Write(titleRecord(t)); err != nil {
 			return err
 		}
 		if written++; written%titlesFlushEvery == 0 {
-			cw.Flush()
+			if err := cw.Flush(); err != nil {
+				return err
+			}
 			_ = rc.Flush()
 		}
-		return cw.Error()
+		return nil
 	})
 	if err == nil {
-		cw.Flush()
-		err = cw.Error()
+		err = cw.Flush()
 	}
 	if err == nil {
 		return

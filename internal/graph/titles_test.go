@@ -132,4 +132,13 @@ func TestTitles(t *testing.T) {
 			t.Errorf("after %q: %v, want %q", vars, errs, says)
 		}
 	}
+	// A cursor it does not take has a code; a filter it does not take has none.
+	res := schema.Exec(as(admin), query, "", map[string]any{"after": "nonsense"})
+	if len(res.Errors) != 1 || res.Errors[0].Extensions["code"] != "BAD_CURSOR" {
+		t.Errorf("the code of a cursor it can't take: %v", res.Errors)
+	}
+	res = schema.Exec(as(admin), query, "", map[string]any{"library": "a\u0000b"})
+	if len(res.Errors) != 1 || res.Errors[0].Extensions != nil {
+		t.Errorf("a filter it can't take: %v", res.Errors)
+	}
 }

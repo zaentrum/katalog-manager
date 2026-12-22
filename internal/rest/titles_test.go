@@ -1,11 +1,16 @@
 package rest
 
 import (
+	"bytes"
 	"encoding/csv"
+	"errors"
+	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -108,6 +113,11 @@ func TestTheTitlesCSV(t *testing.T) {
 		"hasOriginal=maybe": `hasOriginal is \"maybe\": true or false`,
 		"descending=most":   `descending is \"most\": true or false`,
 		"search=a%00b":      `search holds a character that no title can hold`,
+		// A filter named wrongly is refused, not read as no filter.
+		"original=true":       `\"original\" is no parameter of titles.csv, which takes search, type, genre, year, hasOriginal, library, match, sort, descending`,
+		"type=movie&Search=x": `\"Search\" is no parameter of titles.csv`,
+		"q=":                  `\"q\" is no parameter of titles.csv`,
+		"type=movie;year=1":   `the query could not be read`,
 	} {
 		w := get(query)
 		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), says) || w.Header().Get("Content-Disposition") != "" {
@@ -151,6 +161,89 @@ func TestTheTitlesCSVThatCannotBeRead(t *testing.T) {
 	if cut != http.ErrAbortHandler || !strings.Contains(body, "Film 40000 ") || strings.Contains(body, ",i1\r\n") {
 		t.Errorf("a read that fails midway: panic %v after %d bytes, status %d", cut, len(body), broken.Code)
 	}
+}
+
+// A cell is as the title is, a carriage return in it too, and one that begins
+// with a line feed or a full-width equals sign has a ' before it.
+func TestTheTitlesCSVKeepsItsCells(t *testing.T) {
+	st := storetest.Open(t)
+	storetest.Exec(t, st, `CREATE VIEW katalogservice_itemoverallstatus AS SELECT id AS item_id,
+		'complete'::varchar AS overallstatus FROM com_nalet_katalog_items`)
+	titles := []string{"a\rb", "c\r\nd", "\n=1+1", "\uff1d1+1", "\t=1", "\r=1"}
+	for i, title := range titles {
+		storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_items (id, type, title, createdat, modifiedat)
+			VALUES ($1, 'movie', $2, timestamp '2026-01-01' + $3 * interval '1 second', now())`,
+			fmt.Sprint("i", i), title, i)
+	}
+	w := httptest.NewRecorder()
+	New(Deps{Store: st}).getTitlesCSV(w, httptest.NewRequest(http.MethodGet, "/titles.csv?descending=false", nil))
+	body := w.Body.String()
+	for _, cell := range []string{"\r\n\"a\rb\",movie", "\r\n\"c\r\nd\",movie", "\r\n\"'\n=1+1\",movie",
+		"\r\n'\uff1d1+1,movie", "\r\n'\t=1,movie", "\r\n\"'\r=1\",movie"} {
+		if !strings.Contains(body, cell) {
+			t.Errorf("no record %q in %q", cell, body)
+		}
+	}
+}
+
+// A response that takes no more ends the CSV and its reading, and is cut off:
+// while titles are still to be read, and at the last bytes of one that is
+// read.
+func TestTheTitlesCSVThatCannotBeWritten(t *testing.T) {
+	st := storetest.Open(t)
+	storetest.Exec(t, st, `CREATE VIEW katalogservice_itemoverallstatus AS SELECT id AS item_id,
+		'complete'::varchar AS overallstatus FROM com_nalet_katalog_items`)
+	h := New(Deps{Store: st})
+	said := &bytes.Buffer{}
+	out := log.Writer()
+	log.SetOutput(said)
+	t.Cleanup(func() { log.SetOutput(out) })
+	write := func(take int) (cut any) {
+		defer func() { cut = recover() }()
+		h.getTitlesCSV(&full{header: http.Header{}, take: take}, httptest.NewRequest(http.MethodGet, "/titles.csv", nil))
+		return nil
+	}
+
+	// A CSV that fits the writer's buffer fails as its end is sent.
+	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_items (id, type, title, createdat, modifiedat)
+		VALUES ('one', 'movie', 'One', '2026-01-01', now())`)
+	if cut := write(0); cut != http.ErrAbortHandler {
+		t.Errorf("a failure at the end: panic %v", cut)
+	}
+
+	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_items (id, type, title, createdat, modifiedat)
+		SELECT 'i' || n, 'movie', 'Film ' || n, timestamp '2026-01-01' + n * interval '1 second', now()
+		FROM generate_series(1, 5000) n`)
+	said.Reset()
+	if cut := write(10_000); cut != http.ErrAbortHandler {
+		t.Errorf("a failure midway: panic %v", cut)
+	}
+	// Some rows were written, and far from all were read.
+	m := regexp.MustCompile(`was cut off after (\d+) rows: ` + errFull.Error()).FindStringSubmatch(said.String())
+	if m == nil {
+		t.Fatalf("what was said: %q", said.String())
+	}
+	if rows, _ := strconv.Atoi(m[1]); rows == 0 || rows > 1000 {
+		t.Errorf("the reading went on for %d rows", rows)
+	}
+}
+
+var errFull = errors.New("no more is taken")
+
+// full is a response that takes so many bytes and no more.
+type full struct {
+	header http.Header
+	take   int
+}
+
+func (f *full) Header() http.Header { return f.header }
+func (f *full) WriteHeader(int)     {}
+func (f *full) Write(p []byte) (int, error) {
+	if len(p) > f.take {
+		return 0, errFull
+	}
+	f.take -= len(p)
+	return len(p), nil
 }
 
 // breaking is a response that calls once before it takes its first bytes.

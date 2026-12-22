@@ -80,13 +80,36 @@ type TitleOrder struct {
 }
 
 // TitleRefused is a filter, an order or a cursor the list does not take, with
-// why, in a sentence.
-type TitleRefused struct{ Reason string }
+// why, in a sentence. Code is its GraphQL code: titleBadCursor for a cursor,
+// none for the others.
+type TitleRefused struct{ Code, Reason string }
 
 func (e *TitleRefused) Error() string { return e.Reason }
 
+// Extensions are the GraphQL error's extensions: its code, where it has one.
+func (e *TitleRefused) Extensions() map[string]any {
+	if e.Code == "" {
+		return nil
+	}
+	return map[string]any{"code": e.Code}
+}
+
+// titleBadCursor is the code of a cursor the list does not take.
+const titleBadCursor = "BAD_CURSOR"
+
 func refusedTitles(format string, args ...any) error {
 	return &TitleRefused{Reason: fmt.Sprintf(format, args...)}
+}
+
+func refusedCursor(reason string) error {
+	return &TitleRefused{Code: titleBadCursor, Reason: reason}
+}
+
+// searchForm is the SQL of the text expr as a search compares it: lowercase
+// whatever the database's locale, and one sigma, since a capital sigma becomes
+// another one at the end of a word than inside it.
+func searchForm(expr string) string {
+	return "translate(lower(" + expr + " COLLATE " + TitleCollation + "), 'ς', 'σ')"
 }
 
 // titleSearchColumns are what a search reads. The catalog keeps no original
@@ -260,8 +283,7 @@ func (s *Store) titleQueryOf(ctx context.Context, f TitleFilter, o TitleOrder) (
 		p := q.arg(f.Search)
 		held := make([]string, len(titleSearchColumns))
 		for i, col := range titleSearchColumns {
-			held[i] = "strpos(lower(" + col + " COLLATE " + TitleCollation + "), lower(" + p + "::text COLLATE " +
-				TitleCollation + ")) > 0"
+			held[i] = "strpos(" + searchForm(col) + ", " + searchForm(p+"::text") + ") > 0"
 		}
 		q.where = append(q.where, "("+strings.Join(held, " OR ")+")")
 	}
@@ -362,8 +384,10 @@ func cursorValue(v, typ string) bool {
 		if v == "infinity" || v == "-infinity" {
 			return true
 		}
-		_, err := time.Parse(cursorTime, v)
-		return err == nil
+		// time.Parse takes a comma before the fraction and the year 0, which
+		// the database does not.
+		at, err := time.Parse(cursorTime, v)
+		return err == nil && at.Year() >= 1 && !strings.Contains(v, ",")
 	}
 	return false
 }
@@ -375,17 +399,17 @@ func (q *titleQuery) after(cursor string) error {
 	if cursor == "" {
 		return nil
 	}
-	foreign := refusedTitles("after is no cursor of the list of titles: pass the nextCursor of a page")
+	foreign := refusedCursor("after is no cursor of the list of titles: pass the nextCursor of a page")
 	var c titleCursor
 	b, err := base64.RawURLEncoding.DecodeString(cursor)
 	if err != nil || json.Unmarshal(b, &c) != nil || c.List != titleCursorList {
 		return foreign
 	}
 	if c.V != titleCursorV {
-		return refusedTitles("after is a cursor of another version of the list of titles: start from the first page again")
+		return refusedCursor("after is a cursor of another version of the list of titles: start from the first page again")
 	}
 	if c.Of != q.of() {
-		return refusedTitles("after is a cursor of other filters or another order: pass the nextCursor of a page of these")
+		return refusedCursor("after is a cursor of other filters or another order: pass the nextCursor of a page of these")
 	}
 	if c.ID == "" || !cursorValue(c.ID, "text") || !cursorValue(c.Key, q.keyType) || q.tie != "" && !cursorValue(c.Tie, "timestamp") {
 		return foreign

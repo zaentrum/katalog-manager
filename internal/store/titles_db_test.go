@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zaentrum/katalog-manager/internal/store"
 	"github.com/zaentrum/katalog-manager/internal/store/storetest"
@@ -214,8 +215,13 @@ func TestTitlesSearch(t *testing.T) {
 		aTitle{id: "d", title: "It's 1000 times; DROP TABLE"},
 		aTitle{id: "e", title: "ÄRGER in Zürich"},
 		aTitle{id: "f", title: "The Harbour", sortTitle: "Harbour, The"},
+		aTitle{id: "g", title: "ΟΔΟΣ"},
+		aTitle{id: "h", title: "ΟΔΟΣΤΡΩΜΑ"},
 	)
 	for search, want := range map[string]string{
+		// A capital sigma is another letter lowercase at the end of a word than
+		// inside it: both are one to a search.
+		"οδοσ": "g h", "οδος": "g h", "ΟΔΟΣ": "g h", "ΟΔΟΣΤ": "h",
 		"%": "a", "100%": "a", "_": "b", "e_c": "b", `\`: "c", `k\s`: "c", "'": "d", "; drop": "d", "'; --": "",
 		"ärger": "e", "zÜrich": "e", "harbour, the": "f", "THE HARBOUR": "f", "  harbour  ": "f", "e%e": "", "snake case": "",
 		"100": "a d",
@@ -458,11 +464,14 @@ func TestTitlesRefusals(t *testing.T) {
 		"a key of words":  {film, o, with(`"k":"2001"`, `"k":"2001; drop"`), foreign},
 		"a time of words": {film, o, with(`"a":"2026-01-01T00:00:00"`, `"a":"yesterday"`), foreign},
 		"no id":           {film, o, with(`"i":"m2"`, `"i":""`), foreign},
+		// What reads as a time here and not to the database.
+		"a comma in a time": {film, o, with(`"a":"2026-01-01T00:00:00"`, `"a":"2026-01-01T00:00:00,5"`), foreign},
+		"the year 0":        {film, o, with(`"a":"2026-01-01T00:00:00"`, `"a":"0000-01-01T00:00:00"`), foreign},
 	} {
 		_, err := st.Titles(context.Background(), c.f, c.o, 1, c.after)
 		var refused *store.TitleRefused
-		if !errors.As(err, &refused) || refused.Reason != c.want {
-			t.Errorf("%s: %v, want %q", name, err, c.want)
+		if !errors.As(err, &refused) || refused.Reason != c.want || refused.Extensions()["code"] != "BAD_CURSOR" {
+			t.Errorf("%s: %v, want %q as BAD_CURSOR", name, err, c.want)
 		}
 	}
 	for want, c := range map[string]struct {
@@ -481,6 +490,97 @@ func TestTitlesRefusals(t *testing.T) {
 		if !errors.As(err, &refused) || refused.Reason != want {
 			t.Errorf("%+v %+v: %v, want %q", c.f, c.o, err, want)
 		}
+	}
+}
+
+// The count and the page are read from one view of the catalog: a title added
+// between the two is in neither.
+func TestTitlesCountAndPageOfOneReading(t *testing.T) {
+	st := openTitles(t)
+	addTitles(t, st, aTitle{id: "a", title: "First", added: "2026-01-01 00:00:00", original: 1})
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	// The page of a size order reads the originals and the count does not: a
+	// lock on them holds the reading between the two.
+	held, err := st.Pool().Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = held.Rollback(context.Background()) }()
+	if _, err := held.Exec(ctx, `LOCK TABLE com_nalet_katalog_itemsources IN ACCESS EXCLUSIVE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	type answer struct {
+		p   store.TitlePage
+		err error
+	}
+	read := make(chan answer, 1)
+	go func() {
+		p, err := st.Titles(ctx, store.TitleFilter{}, store.TitleOrder{Sort: store.TitlesByOriginalSize}, 10, "")
+		read <- answer{p, err}
+	}()
+	for storetest.Count(t, st, `SELECT count(*) FROM pg_locks
+		WHERE relation = to_regclass('com_nalet_katalog_itemsources') AND NOT granted`) == 0 {
+		select {
+		case a := <-read:
+			t.Fatalf("the page did not wait for the originals: %+v %v", a.p, a.err)
+		case <-ctx.Done():
+			t.Fatal("the reading never came to the originals")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	if _, err := st.Pool().Exec(ctx, `INSERT INTO com_nalet_katalog_items (id, type, title, createdat)
+		VALUES ('b', 'movie', 'Meanwhile', '2026-01-02')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := held.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	a := <-read
+	if a.err != nil {
+		t.Fatal(a.err)
+	}
+	if got := pageIDs(a.p); a.p.Total != 1 || !slices.Equal(got, []string{"a"}) {
+		t.Errorf("a title added between the count and the page: %v of %d, want a of 1", got, a.p.Total)
+	}
+}
+
+// The CSV names no library that is deleted, as an item answers none.
+func TestEveryTitleOfADeletedLibraryNamesNone(t *testing.T) {
+	st := openTitles(t)
+	titlesToFilter(t, st)
+	named := func() map[string]string {
+		out := map[string]string{}
+		for _, r := range records(t, st, store.TitleFilter{}, store.TitleOrder{}) {
+			if r.Library != nil {
+				out[r.ID] = *r.Library
+			}
+		}
+		return out
+	}
+	if got := named(); got["m1"] == "" || got["s1"] == "" {
+		t.Fatalf("the libraries named: %v", got)
+	}
+	storetest.Exec(t, st, `UPDATE com_nalet_katalog_libraries SET deletedat = now() WHERE id = 'movies'`)
+	if got := named(); got["m1"] != "" || got["m2"] != "" || got["s1"] == "" {
+		t.Errorf("with the movies' library deleted: %v", got)
+	}
+}
+
+// An end to the writing ends the reading.
+func TestEveryTitleStopsAtTheErrorOfARow(t *testing.T) {
+	st := openTitles(t)
+	titlesToFilter(t, st)
+	records(t, st, store.TitleFilter{}, store.TitleOrder{}) // the status view
+	full := errors.New("full")
+	rows := 0
+	err := st.EachTitle(context.Background(), store.TitleFilter{}, store.TitleOrder{}, func() {},
+		func(store.TitleRecord) error {
+			rows++
+			return full
+		})
+	if !errors.Is(err, full) || rows != 1 {
+		t.Errorf("after %d rows: %v", rows, err)
 	}
 }
 

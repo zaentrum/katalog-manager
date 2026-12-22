@@ -2870,8 +2870,9 @@ more, and deletes the one a file it meets has.
 [the console's chapter](https://github.com/zaentrum/zaentrum/blob/main/spec/catalog/console.md)
 sets out; `items`, the newest first from an offset, stays beside it.
 
-- **Filters**: `search`, held by the title or the sort title whatever its case,
-  every character taken as it is; `type`, `genre`, `year` and `hasOriginal` as
+- **Filters**: `search`, held by the title or the sort title whatever its case
+  (the two lowercase sigmas of Greek are one), every character taken as it is;
+  `type`, `genre`, `year` and `hasOriginal` as
   `items` takes them; `library`, a library's id; `match`, `MATCHED` (the title
   has TMDB's id), `NOT_MATCHED` or `BY_HAND` (nothing records that yet, so no
   title has it). An episode's match is its series'. The titles whose file is
@@ -2885,16 +2886,20 @@ sets out; `items`, the newest first from an offset, stays beside it.
 - **Pages**: `first`, 1 to 200 rows, else 50, after `after`, a `nextCursor` of
   the same filters and order. A cursor names the last row, not a place in the
   list, so what is added or removed meanwhile neither repeats a row nor skips
-  one. Any other value is refused with why. `total` counts every item the
-  filters match.
+  one. A title whose title or year changes between two pages can be missing or
+  come twice in the list by it, and so can one whose size on disk changes in a
+  list by size. Any other value is refused with why, a cursor with the code
+  `BAD_CURSOR`. `total` counts every item the filters match.
 
 `GET /api/manage/titles.csv` takes the same filters and order by the same
 names and answers every item they match: `title`, `type`, `year`, `library`
 (its name), `match`, `has_original`, `original_bytes`, `package_bytes`,
 `packaged`, `status` (the pipeline's), `added` (RFC 3339, UTC), `id`; empty
 for a fact an item doesn't have, and a `'` before a text a spreadsheet would
-take for a formula. It is written as it is read, from one view of the catalog,
-and cut off rather than ended short. The file is `titles-<UTC time>.csv`.
+take for a formula. A parameter it doesn't know is refused, so that a filter
+named wrongly never answers every item. It is written as it is read, from one
+view of the catalog, and cut off rather than ended short. The file is
+`titles-<UTC time>.csv`.
 
 A page of the order by `ADDED` or `TITLE` is read from an index
 (`db/migrations/067_title_pages.sql`), built `CONCURRENTLY` in the background

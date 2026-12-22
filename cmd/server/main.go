@@ -284,9 +284,6 @@ func run() error {
 	// all there, so they are built in the background, with the service up:
 	// a build CONCURRENTLY waits for the transactions that began before it.
 	go ensureCatalogSearch(bgCtx, st)
-	// The indexes the list of titles reads its pages from (migration 067),
-	// built in the background too.
-	go ensureTitleIndexes(bgCtx, st)
 
 	svc, err := wire(bgCtx, cfg, st)
 	if err != nil {
@@ -493,6 +490,9 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store) (*service, er
 		} else if n > 0 {
 			log.Printf("catalog: %d scans a previous process left running are failed (%s)", n, scanner.InterruptedReason)
 		}
+		// The indexes the list of titles reads its pages from (migration 067),
+		// built with the service up: the list answers without them.
+		go ensureTitleIndexes(ctx, st)
 		// Background workers (lifetime = server) share ctx, cancelled on shutdown.
 		// Keep the people and titles the catalog holds fresh from TMDB's change
 		// lists, without crawling TMDB: every TMDB_REFRESH_INTERVAL (default 24h),
