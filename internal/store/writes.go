@@ -145,9 +145,6 @@ var ErrRecordedIdentity = errors.New("a recorded item keeps its identity")
 // ErrBusy.
 func (s *Store) UpdateItem(ctx context.Context, id string, w ItemWrite) (i *model.Item, err error) {
 	err = Again(func() error {
-		if err := s.ByHand(ctx, id); err != nil {
-			return err
-		}
 		i, err = s.updateItem(ctx, id, w)
 		return err
 	})
@@ -174,6 +171,10 @@ func (s *Store) updateItem(ctx context.Context, id string, w ItemWrite) (*model.
 					ErrRecordedIdentity, id, derefOr(parent, "no parent"))
 			}
 		}
+	}
+	// Refused by nothing any more, it is a person's.
+	if err := s.ByHand(ctx, id); err != nil {
+		return nil, err
 	}
 	// With the files beside titles (migration 071) the fields an admin sets
 	// are noted, so that a title's details file does not change them.

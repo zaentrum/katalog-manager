@@ -26,15 +26,10 @@ func HandedOverReady(ctx context.Context, q Querier) (bool, error) {
 }
 
 // EnsureHandedOver applies db/migrations/073_handed_over_identity.sql when one
-// of its columns is missing. The check comes first for the reason EnsurePeople
-// gives.
+// of its columns is missing, under the migrations' lock, giving way to the
+// readers and writers of the titles in turns (applyLockedInTurns).
 func (s *Store) EnsureHandedOver(ctx context.Context) error {
-	ready, err := HandedOverReady(ctx, s.pool)
-	if err != nil || ready {
-		return err
-	}
-	_, err = s.pool.Exec(ctx, migrations.HandedOverIdentity)
-	return err
+	return s.applyLockedInTurns(ctx, HandedOverReady, migrations.HandedOverIdentity)
 }
 
 // NamedBy notes, in q, what the names, series and numbers of the items ids

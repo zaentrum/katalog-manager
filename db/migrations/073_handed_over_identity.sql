@@ -21,10 +21,11 @@
 --               enrichment replaces them, and does not add to them
 --
 -- Lowercase identifiers, like every com_nalet_katalog_* table. Adding the
--- columns rewrites nothing: a default is a constant.
-ALTER TABLE com_nalet_katalog_itemexternalids
-  ADD COLUMN IF NOT EXISTS setby VARCHAR(20);
+-- columns rewrites nothing: a default is a constant. The titles come before
+-- their ids, as whoever writes both takes them.
 ALTER TABLE com_nalet_katalog_items
   ADD COLUMN IF NOT EXISTS namedby VARCHAR(20),
   ADD COLUMN IF NOT EXISTS handedover BOOLEAN NOT NULL DEFAULT false,
   ADD COLUMN IF NOT EXISTS rematch BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE com_nalet_katalog_itemexternalids
+  ADD COLUMN IF NOT EXISTS setby VARCHAR(20);
