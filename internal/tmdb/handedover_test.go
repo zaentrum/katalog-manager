@@ -196,6 +196,37 @@ func TestAMatchLeavesWhatOthersSaid(t *testing.T) {
 	}
 }
 
+// A match becomes a title's only while nobody gave the title an id: one found by
+// its name writes nothing beside an id it was handed over with, and one found by
+// that id none beside another of TMDB's.
+func TestAMatchIsClaimedOnlyWhileNobodyGaveAnID(t *testing.T) {
+	const id = "f1000000-0000-4000-8000-000000000001"
+	for name, c := range map[string]struct {
+		handed []string
+		byName bool
+		want   bool
+		ids    string
+	}{
+		"by its name, and it has none":          {byName: true, want: true, ids: "tmdb 99 file"},
+		"by its name, and it has an IMDb id":    {handed: []string{"imdb", "tt1"}, byName: true, ids: "imdb tt1 handover"},
+		"by its IMDb id":                        {handed: []string{"imdb", "tt1"}, want: true, ids: "imdb tt1 handover | tmdb 99"},
+		"by its IMDb id, and it has a TMDB id":  {handed: []string{"tmdb", "12"}, ids: "tmdb 12 handover"},
+		"by its name, and it is the one it has": {handed: []string{"tmdb", "99"}, byName: true, want: true, ids: "tmdb 99 handover"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			st := storetest.Open(t)
+			s := newTestService(t, st, newFakeTMDB(t), "en-US")
+			aScanned(t, st, id, "movie", "A Film", "")
+			if c.handed != nil {
+				handOver(t, st, id, c.handed...)
+			}
+			if got := s.claim(context.Background(), id, 99, c.byName); got != c.want || idsBy(t, st, id) != c.ids {
+				t.Errorf("claimed: %v, ids %s; want %v, %s", got, idsBy(t, st, id), c.want, c.ids)
+			}
+		})
+	}
+}
+
 // A person who matches a title has the last word: over the ids it was handed
 // over with, and over a hand-over that comes later.
 func TestAPersonsMatchIsAPersons(t *testing.T) {
