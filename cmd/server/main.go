@@ -261,6 +261,10 @@ func run() error {
 	if err := st.EnsureCollections(bgCtx); err != nil {
 		log.Printf("catalog: migration db/migrations/070_collections.sql is missing and could not be applied: %v; the catalog keeps no collection until it is", err)
 	}
+	// What is kept of the files beside titles (migration 071).
+	if err := st.EnsureSidecarFiles(bgCtx); err != nil {
+		log.Printf("catalog: migration db/migrations/071_sidecar_files.sql is missing and could not be applied: %v; no file beside a title is read until it is", err)
+	}
 	go func() {
 		if n, err := library.PathsOf(cfg).KnownFolders(bgCtx, st.Pool()); err != nil {
 			log.Printf("catalog: the folders the originals came from could not all be kept, the next start goes on: %v", err)
@@ -403,7 +407,7 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store) (*service, er
 	extrasSvc := extras.New(st, cfg, cfg.RetryPolicy(), eventProducer)
 	// The scanner takes a title's extras in by their names behind the
 	// setting extras.scan, and sends their triggers.
-	scan := scanner.New(st, cfg, steps, eventProducer).WithExtras(extrasSvc)
+	scan := scanner.New(st, cfg, steps, eventProducer).WithExtras(extrasSvc).WithEnrichment(enricher)
 	actions := itemactions.New(st, cfg, steps, eventProducer)
 	// The library's compliance check: every movie and episode held against
 	// the rules the transcoder and the packager report, in the background,

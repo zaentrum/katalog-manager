@@ -93,6 +93,9 @@ type Scanner struct {
 	// extras sends the triggers of the extras the scanner takes in; nil:
 	// they wait for the sweep.
 	extras ExtraSender
+	// enrichment is asked again for a title whose details file no longer gives
+	// a field (details.go); nil: its next refresh gives the field its value.
+	enrichment Refresher
 	// life ends with stop, and running are the scans at work (Stop).
 	life    context.Context
 	stop    context.CancelFunc
@@ -373,6 +376,10 @@ func (s *Scanner) walkScan(ctx context.Context, sc *scan) (scanResult, error) {
 	if xs.marks, err = s.st.LibraryScansReady(ctx); err != nil {
 		return res, fmt.Errorf("whether the catalog keeps the files of a scan could not be read: %w", err)
 	}
+	xs.details = s.detailsOf(ctx, sc)
+	// What the files no longer give is enrichment's again, also of a walk
+	// that does not get to its end.
+	defer s.askEnrichment(xs)
 	if of != nil && of.First && of.Kind != store.LibraryOfMovies {
 		// The files of no library, songs, go with the first movies library's scan.
 		all, err := s.st.Libraries(ctx, "")
@@ -739,6 +746,14 @@ func (s *Scanner) processFile(ctx context.Context, root, path string, d fs.DirEn
 		// failure must not abort ingestion.
 		_ = s.steps.Upsert(ctx, itemID, "scan", processing.StatusDone, nil, nil)
 
+		// What the details files beside it say, before enrichment is asked.
+		if isVideo {
+			s.readDetails(ctx, xs, res, itemID, typ, absPath)
+			if typ == "episode" && parentID != nil {
+				s.showDetails(ctx, xs, res, *parentID, itemID, absPath)
+			}
+		}
+
 		// Event-driven trigger: a brand-new item enters the pipeline. Emit
 		// discovered -> the enricher consumes it (replaces the old poll ticker).
 		// Only on INSERT — a re-scan of an existing file must not re-fire.
@@ -773,13 +788,20 @@ func (s *Scanner) processFile(ctx context.Context, root, path string, d fs.DirEn
 			s.refix(ctx, *lib, itemID, absPath, info.Size())
 		}
 		s.meetKnown(ctx, xs, res, known, absPath, d, info)
+		// Its title's details files, by the type the title has.
+		if isVideo && known.primary {
+			s.readDetails(ctx, xs, res, itemID, known.typ, absPath)
+			if known.typ == "episode" {
+				s.showDetails(ctx, xs, res, "", itemID, absPath)
+			}
+		}
 	}
 
 	if typ == "episode" && isVideo {
 		s.coverEpisodes(ctx, xs, itemID, absPath, numbers, numbered, title, year)
 	}
 	if isVideo {
-		s.scanSidecars(ctx, pool, path, itemID)
+		s.sidecarSubtitles(ctx, pool, path, itemID, xs.list(filepath.Dir(path)))
 	}
 }
 
@@ -954,20 +976,17 @@ func (s *Scanner) resolveSeriesParent(ctx context.Context, pool *pgxpool.Pool, x
 // the default unless forced. A row an earlier scan marked default is so no
 // longer.
 func (s *Scanner) scanSidecars(ctx context.Context, pool *pgxpool.Pool, videoPath, itemID string) {
+	s.sidecarSubtitles(ctx, pool, videoPath, itemID, newWalkState(false).list(filepath.Dir(videoPath)))
+}
+
+// sidecarSubtitles is scanSidecars with the video's folder read already.
+func (s *Scanner) sidecarSubtitles(ctx context.Context, pool *pgxpool.Pool, videoPath, itemID string, listing *dirListing) {
 	videoBase := stripExt(filepath.Base(videoPath))
 	dir := filepath.Dir(videoPath)
 	if dir == "" {
 		return
 	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return
-	}
-	for _, e := range entries {
-		if e.IsDir() {
-			continue
-		}
-		name := e.Name()
+	for _, name := range listing.names {
 		lang, ok := sidecarName(videoBase, name)
 		if !ok {
 			continue

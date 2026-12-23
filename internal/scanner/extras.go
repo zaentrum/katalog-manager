@@ -109,6 +109,12 @@ type walkState struct {
 	found []extraFile
 	// videos are the video files of each folder by their stems, read once.
 	videos map[string][]string
+	// listings are the files of the folders the walk is in (list), read again
+	// once for the second look (listedAgain), and details what it keeps of the
+	// details files beside titles, nil when it reads none (details.go).
+	listings    map[string]*dirListing
+	listedAgain bool
+	details     *detailsState
 	// covers says the catalog has migration 045; coversSaid that the walk
 	// said once it has not; covering are the files of several episodes it
 	// met, linked once it is through.

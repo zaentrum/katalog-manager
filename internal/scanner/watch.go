@@ -402,8 +402,8 @@ func (s *Scanner) foldersToWatch(ctx context.Context, of string) (dirs, skip []s
 }
 
 // watched reports whether a scan looks at a file of that name, or at the video
-// a subtitle file is named as.
+// a subtitle or details file is of.
 func watched(name string) bool {
 	ext := strings.ToLower(filepath.Ext(name))
-	return videoExts[ext] || audioExts[ext] || subExts[ext] || processing.IsDiscImage(name)
+	return videoExts[ext] || audioExts[ext] || subExts[ext] || ext == detailsExt || processing.IsDiscImage(name)
 }

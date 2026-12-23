@@ -198,8 +198,10 @@ func (s *Scanner) readable(ctx context.Context, path string, res *scanResult, it
 // knownFile is the asset at a path, as a scan compares its file with it.
 type knownFile struct {
 	id, item, kind string
-	size           *int64
-	primary        bool
+	// typ is the type of the item.
+	typ     string
+	size    *int64
+	primary bool
 	// modified and missing are nil without migration 066, too.
 	modified, missing *time.Time
 }
@@ -211,9 +213,11 @@ func (s *Scanner) fileAt(ctx context.Context, xs *walkState, path string) (*know
 		late = "filemodifiedat, missingsince"
 	}
 	var k knownFile
-	err := s.st.Pool().QueryRow(ctx, `SELECT id, item_id, COALESCE(kind, 'primary'), sizebytes, COALESCE(isprimary, false), `+late+`
-		FROM com_nalet_katalog_playbackassets WHERE path = $1 ORDER BY isprimary DESC NULLS LAST, id LIMIT 1`, path).
-		Scan(&k.id, &k.item, &k.kind, &k.size, &k.primary, &k.modified, &k.missing)
+	err := s.st.Pool().QueryRow(ctx, `SELECT id, item_id, COALESCE(kind, 'primary'),
+			COALESCE((SELECT i.type FROM com_nalet_katalog_items i WHERE i.id = a.item_id), ''),
+			sizebytes, COALESCE(isprimary, false), `+late+`
+		FROM com_nalet_katalog_playbackassets a WHERE path = $1 ORDER BY isprimary DESC NULLS LAST, id LIMIT 1`, path).
+		Scan(&k.id, &k.item, &k.kind, &k.typ, &k.size, &k.primary, &k.modified, &k.missing)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -503,6 +507,10 @@ func (s *Scanner) walkPaths(ctx context.Context, dir, name string, xs *walkState
 	for _, p := range paths {
 		info, err := os.Lstat(p)
 		switch {
+		case isDetails(p) && (info == nil || !info.IsDir()):
+			// Its titles' videos, also of a file that went: nothing of the
+			// catalog lies at it.
+			err = s.detailsReported(ctx, xs, p, one)
 		case library.NotThere(err):
 			xs.went[p] = true
 			continue
