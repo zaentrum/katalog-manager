@@ -350,11 +350,12 @@ func TestIngestByIdentityIsIdempotent(t *testing.T) {
 	}
 }
 
-// An ingest by identity is refused (409), naming the item that holds it, and
-// writes nothing: an identity that contradicts what the catalog holds of the
-// path (another series than the episode's, other numbers, another type, a
-// movie another id or another movie's identity, an episode's own id another
-// one), and a title the library holds already as another item (an episode of
+// An ingest by identity is refused (409) and writes nothing: an identity that
+// contradicts what the path was handed over as (another series than the
+// episode's, other numbers, another type, a movie another id or another
+// movie's identity, an episode's own id another one), which names no item, for
+// that one plays the file; and, naming the item that holds it, a title the
+// library holds already as another item (an episode of
 // that series, season and number with a file of its own, or covered by
 // another's file; a movie of that identity with a file). An episode of those
 // numbers with no file holds none, and is made anew, as the scanner makes it.
@@ -403,8 +404,9 @@ func TestIngestRefusesWhatContradictsTheCatalog(t *testing.T) {
 			mvID, "it names movie " + otherMovie},
 	} {
 		code, answer := f.ingest(t, c.body)
-		if code != http.StatusConflict || answer["itemId"] != c.itemID || !strings.Contains(fmt.Sprint(answer["error"]), c.says) {
-			t.Errorf("%s: %d %v, want 409 naming %s, saying %q", name, code, answer, c.itemID, c.says)
+		if says := fmt.Sprint(answer["error"]); code != http.StatusConflict || keysOf(answer) != "error" ||
+			!strings.Contains(says, "is item "+c.itemID) || !strings.Contains(says, c.says) {
+			t.Errorf("%s: %d %v, want 409 of %s without its id apart, saying %q", name, code, answer, c.itemID, c.says)
 		}
 	}
 

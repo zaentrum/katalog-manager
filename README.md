@@ -724,9 +724,11 @@ the base schema in the order of their numbers, and each is idempotent:
   row from before), and of each title what its name, series and numbers come
   from (`namedby`, the same), whether it was handed over (`handedover`), and
   whether enrichment replaces what an old match left of it (`rematch`). Applied
-  at startup after 072; it rewrites no table. Without it an identity handed over
-  second is dropped, as before.
-
+  at startup after 072; it rewrites no table. It locks the titles and then
+  their ids for an instant, waiting for each a few seconds at a time, so that
+  whoever reads or writes them is not held up; where they are in use throughout
+  it is left to the next start. Without it an identity handed over second is
+  dropped, as before.
 ## Track languages
 
 A source's audio and subtitle streams are tagged with a language or not, and
@@ -2708,23 +2710,27 @@ the rows:
   `episodeEnd` too, and covers the episodes of its parent's series.
 - **A movie** gets a row for each of its ids: it arrives matched, not found
   by its title.
-- **Refused (409)**, with `{"error", "itemId"}` naming the item that holds
-  it, and nothing written:
-  - an identity that contradicts what the catalog holds of the path: a title
-    there of another type; an episode of other numbers, or of another series
-    than the identity's; a movie other than the identity's; an episode's own
-    id of a source another. A series or a movie is the identity's when the
-    first source that finds one finds it, or, when the identity finds none,
-    when it holds no other id of a source the identity names. What a scan
-    gave the title by its file's name contradicts nothing
-    ([below](#a-file-a-scan-took-first)); nothing else is relinked;
-  - a title the library holds already as another item: an episode of that
+- **Refused (409)**, with `{"error"}` and nothing written:
+  - an identity that contradicts what the path was handed over as before: a
+    title there of another type; an episode of other numbers, or of another
+    series than the identity's; a movie other than the identity's; an
+    episode's own id of a source another. A series or a movie is the
+    identity's when the first source that finds one finds it, or, when the
+    identity finds none, when it holds no other id of a source the identity
+    names. The answer has no `itemId`: the title plays the very file that was
+    handed over, which is no copy to delete. A title a scan made is answered
+    as it is instead ([below](#a-file-a-scan-took-first));
+  - a title the library holds already as another item, which `itemId` names:
+    an episode of that
     series, season and number with a file of its own (a playback row but a
     trailer's), or one another's file covers; a movie the identity finds,
     with a file. Replacing a held title's file is another decision
     (`replaceSource`), never an ingest's. An episode of those numbers with no
     file holds none: the file becomes an episode of its own, as a scanned
     one does.
+- **To be made again (503)**, with `{"error"}` and nothing written: someone
+  else is changing the title at the path, or removed it, while its file is
+  handed over. The same ingest a moment later goes through.
 
 Ingests are taken in one at a time, each in one transaction, and one onto a
 file at a time, as `replaceSource` takes one: a series is made once, however
@@ -2743,7 +2749,10 @@ locks a scan and an ingest take on the path:
   packages, the collections it is in and what others keep of it.
 - **Its ids** are those handed over. The ids its name matched go when the
   identity confirms none of them, or names another TMDB id, and with them the
-  texts, genres, credits, trailers and images of that match.
+  texts, genres, credits, trailers and images of that match. Its age rating
+  goes at once, also of a title that is locked or was changed by hand: until
+  the title is rated by its own certifications it is unrated, and served to no
+  one held to an age. An age an admin set (`min_age_override`) stays.
 - **Its texts** are the body's, unless the match its name found is the
   identity's, and it is looked up again by its ids: by its TMDB id, or by TMDB's
   title of its IMDb or TheTVDB id, and never by its name again. One TMDB does
@@ -2754,7 +2763,9 @@ locks a scan and an ingest take on the path:
 - **An episode's series** is the identity's. The series it is in takes the ids
   when it has none, or when the file's name alone made and matched it, for no
   other file; it gets them beside its own when these are of other sources. Else
-  the episode moves, to the series that has the identity or one made of it. A
+  the episode moves, to the series that has the identity or one made of it. It
+  moves too when the scan made a show the catalog had a second time, by another
+  spelling, and its name matched both to one id: to the one made first. A
   series a scan made that is empty then is removed (`removed` is sent), unless
   it is recorded, is in a collection, has extras or was changed by hand.
 - **Its numbers, and the episodes its file covers** (`episodeEnd`), are the
@@ -2762,10 +2773,13 @@ locks a scan and an ingest take on the path:
 - **What a person did stays.** Texts that are locked, or were changed by hand,
   stay, and the title only gets its ids. An id a person matched, one handed over
   before, and one from before migration 073, whose origin nobody knows, are
-  replaced by none: an identity that contradicts them is refused (409; where it
-  names the title by another of its ids, the answer says so instead), as is an episode
-  that would leave its series or change its numbers when it is locked, changed
-  by hand or recorded in the library (`item.json`).
+  replaced by none. An episode that is locked or was changed by hand keeps its
+  series and its numbers, and one recorded in the library (`item.json`) its
+  series: it takes other numbers within it.
+- **A title that may not become what it is handed over as stays as it is**,
+  every part of it: the answer is 200, `created: false`, with the reason in
+  `notTakenOver`. The file is in the library, and plays, as another title than
+  the one handed over: an admin sets it right.
 - **An extra** a scan took the file for is removed when the file is handed over
   as a title. One that was registered stays.
 

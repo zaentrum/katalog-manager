@@ -26,8 +26,10 @@ import (
 // always, and with it what others hold of it, its packages, the lists it is in
 // and where someone stopped watching. What a person set, and what is recorded
 // in the library, gives way to nothing: where that contradicts the hand-over,
-// it is refused, as it is where nothing says where the title's identity came
-// from.
+// the title stays as it is and the answer says why, as it does where nothing
+// says where the title's identity came from. It is no refusal: who hands a file
+// over may delete it when it is told that the library holds its title already,
+// and the title plays that very file.
 //
 //   - ids: a title without any gets those handed over; those the file's name
 //     matched give way to them, with the texts and images of a match they do
@@ -83,15 +85,23 @@ var (
 	errMeanwhile = errors.New("the title was changed meanwhile")
 )
 
+// contradicted says how the title at the body's path contradicts the hand-over:
+// what that wrote is undone.
+type contradicted struct{ why string }
+
+func (c contradicted) Error() string { return c.why }
+
 // ingestHeld answers an ingest of a path the catalog holds already: itemId,
 // created false. A file that was gone is back. What the body names the title by
-// takes the place of what the file's name gave it (takeOver); a body that
-// contradicts what the title is by then is refused (409, contradiction), and
-// changes nothing. The answer names the series of an episode handed over by its
-// series' identity (seriesId), the episodes its file covers besides it
-// (covered) when the body says where its file ends, what was taken over
-// (takenOver) and why something was not (notTakenOver). It is called with no
-// transaction open.
+// takes the place of what the file's name gave it (takeOver). A body that
+// contradicts what the title is by then changes nothing: that is said
+// (notTakenOver) of a title a scan made, and refused (409) of one handed over
+// before, naming no item, for the item is the one that plays the file. The
+// answer names the series of an episode handed over by its series' identity
+// (seriesId), the episodes its file covers besides it (covered) when the body
+// says where its file ends, what was taken over (takenOver) and why something
+// was not (notTakenOver). A title someone else is changing is 503: handed over
+// again it goes through. It is called with no transaction open.
 func (h *Handlers) ingestHeld(ctx context.Context, w http.ResponseWriter, req *ingestRequest, in identities, held string, v2 bool) {
 	// The title's file, put back where it was, is gone no more.
 	if err := h.d.Store.FileIsBack(ctx, held); err != nil {
@@ -109,7 +119,7 @@ func (h *Handlers) ingestHeld(ctx context.Context, w http.ResponseWriter, req *i
 		err = store.Again(func() error {
 			return pgx.BeginFunc(ctx, h.d.Store.Pool(), func(tx pgx.Tx) (err error) {
 				t = &takenOver{}
-				if answer, ref, err = h.heldIn(ctx, tx, req, in, t, v2); err == nil && ref != nil {
+				if answer, ref, err = h.heldIn(ctx, tx, req, in, held, t, v2); err == nil && ref != nil {
 					err = errRefused
 				}
 				return err
@@ -124,7 +134,7 @@ func (h *Handlers) ingestHeld(ctx context.Context, w http.ResponseWriter, req *i
 		writeJSON(w, ref.status, ref.body)
 		return
 	case errors.Is(err, errMeanwhile), errors.Is(err, store.ErrBusy):
-		writeError(w, http.StatusConflict, "the title of "+req.Path+" is being changed: hand it over again")
+		writeError(w, http.StatusServiceUnavailable, "the title of "+req.Path+" is being changed: hand it over again")
 		return
 	case err != nil:
 		writeError(w, http.StatusInternalServerError, "ingest failed: "+err.Error())
@@ -135,39 +145,70 @@ func (h *Handlers) ingestHeld(ctx context.Context, w http.ResponseWriter, req *i
 }
 
 // heldIn is ingestHeld in tx: the answer, or a refusal, with which nothing is to
-// be written.
-func (h *Handlers) heldIn(ctx context.Context, tx pgx.Tx, req *ingestRequest, in identities, t *takenOver, v2 bool) (map[string]any, *refusal, error) {
+// be written. found is the title the path was found to be before.
+func (h *Handlers) heldIn(ctx context.Context, tx pgx.Tx, req *ingestRequest, in identities, found string, t *takenOver, v2 bool) (map[string]any, *refusal, error) {
 	if err := lockIngest(ctx, tx, req.Path); err != nil {
 		return nil, nil, err
 	}
-	var held string
-	switch err := tx.QueryRow(ctx, `SELECT item_id FROM com_nalet_katalog_playbackassets WHERE path = $1 LIMIT 1`, req.Path).
-		Scan(&held); {
-	case errors.Is(err, pgx.ErrNoRows):
-		return nil, &refusal{status: http.StatusConflict, body: map[string]any{"error": "the title of " + req.Path +
-			" was removed while its file was handed over: hand it over again"}}, nil
-	case err != nil:
+	held, err := titleAt(ctx, tx, req.Path, found, v2)
+	if err != nil {
 		return nil, nil, err
+	}
+	if held == "" {
+		return nil, &refusal{status: http.StatusServiceUnavailable, body: map[string]any{"error": "the title of " + req.Path +
+			" was removed while its file was handed over: hand it over again"}}, nil
 	}
 	ready, err := store.HandedOverReady(ctx, tx)
 	if err != nil {
 		return nil, nil, err
 	}
+	before := false // it was handed over before
 	if ready {
-		if ref, err := h.takeOver(ctx, tx, req, in, held, t, v2); err != nil || ref != nil {
-			return nil, ref, err
+		if err := tx.QueryRow(ctx, `SELECT handedover FROM com_nalet_katalog_items WHERE id = $1`, held).Scan(&before); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				err = errMeanwhile
+			}
+			return nil, nil, err
 		}
+	}
+	// What contradicts the title is undone alone, and the answer is read of the
+	// title as it stays.
+	var ref *refusal
+	var no contradicted
+	err = pgx.BeginFunc(ctx, tx, func(tx pgx.Tx) error {
+		if ready {
+			if ref, err = h.takeOver(ctx, tx, req, in, held, t, v2); err != nil || ref != nil {
+				return err
+			}
+		}
+		known, err := store.IdentitiesOf(ctx, tx, []string{held})
+		if err != nil {
+			return err
+		}
+		if known[held].Type == "" {
+			return errMeanwhile
+		}
+		why, err := contradiction(ctx, tx, req, in, held, known[held])
+		if err == nil && why != "" {
+			err = contradicted{why}
+		}
+		return err
+	})
+	switch {
+	case ref != nil:
+		return nil, ref, nil
+	case errors.As(err, &no) && before:
+		return nil, &refusal{status: http.StatusConflict, body: map[string]any{"error": no.why}}, nil
+	case errors.As(err, &no):
+		*t = takenOver{why: []string{no.why}}
+	case err != nil:
+		return nil, nil, err
 	}
 	known, err := store.IdentitiesOf(ctx, tx, []string{held})
 	if err != nil {
 		return nil, nil, err
 	}
 	cur := known[held]
-	if why, err := contradiction(ctx, tx, req, in, held, cur); err != nil {
-		return nil, nil, err
-	} else if why != "" {
-		return nil, heldAs(held, why), nil
-	}
 	answer := map[string]any{"itemId": held, "created": false}
 	if len(in.series) > 0 {
 		answer["seriesId"] = cur.SeriesID
@@ -190,6 +231,25 @@ func (h *Handlers) heldIn(ctx context.Context, tx pgx.Tx, req *ingestRequest, in
 		answer["notTakenOver"] = strings.Join(t.why, "; ")
 	}
 	return answer, nil, nil
+}
+
+// titleAt is the title whose file lies at path, "" when there is none. An
+// original that moved there took its title along (ingestKnown), also a title
+// whose playback row is not of that original: that is found.
+func titleAt(ctx context.Context, tx pgx.Tx, path, found string, v2 bool) (string, error) {
+	var id string
+	err := tx.QueryRow(ctx, `SELECT item_id FROM com_nalet_katalog_playbackassets WHERE path = $1 LIMIT 1`, path).Scan(&id)
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return id, err
+	}
+	if !v2 {
+		return "", nil
+	}
+	src, err := library.SourceAt(ctx, tx, path)
+	if err != nil || src == nil || src.ItemID != found {
+		return "", err
+	}
+	return found, nil
 }
 
 // lockIngest holds, until tx ends, the path (which a scan, a replace and a
@@ -397,8 +457,15 @@ func keys(m map[string]store.SetBy) []string {
 // that it is the title the body is of, whose sort title, description and lock
 // are its alone, and not its series nor an episode its file covers. What a
 // details file beside it gives stays, unless the body locks the title: it comes
-// before a name and a match.
+// before a name and a match. The age rating of an old match goes at once,
+// whoever set the texts: until the title is rated again no one held to an age
+// is served it, and what a person rated it (min_age_override) stays.
 func (h *Handlers) handed(ctx context.Context, tx pgx.Tx, it *heldTitle, req *ingestRequest, got idsTaken, again, own bool, t *takenOver) error {
+	if got.dropped {
+		if err := h.d.Store.DropRating(ctx, tx, it.id); err != nil {
+			return err
+		}
+	}
 	unmatched := it.step != processing.StatusDone && it.step != processing.StatusInProgress
 	lock := own && req.MetadataLocked != nil && *req.MetadataLocked
 	if it.byName() && (again || unmatched || lock) {
@@ -581,10 +648,10 @@ func (h *Handlers) takeEpisode(ctx context.Context, tx pgx.Tx, req *ingestReques
 				t.why = append(t.why, fmt.Sprintf("episode %s has its series and numbers from elsewhere than its file's name, and keeps them", it.id))
 			}
 			return nil, nil // contradiction says so of an identity
-		case it.recorded:
-			why := fmt.Sprintf("%s is item %s, which is recorded in the library as %s of series %s, by its file's name: a recorded item keeps its place",
-				req.Path, it.id, episodeCode(it.season, it.episode), it.series)
-			return heldAs(it.id, why), nil
+		case it.recorded && !to.stays:
+			// Its number may change, its series may not.
+			return nil, contradicted{fmt.Sprintf("%s is item %s, which is recorded in the library as %s of series %s, by its file's name: a recorded item keeps its series",
+				req.Path, it.id, episodeCode(it.season, it.episode), it.series)}
 		}
 		if len(in.series) > 0 && to.series != "" {
 			if ref, err := heldEpisode(ctx, tx, to.series, *req.SeasonNumber, *req.EpisodeNumber, it.id); err != nil || ref != nil {
@@ -704,6 +771,10 @@ func placeOf(ctx context.Context, tx pgx.Tx, req *ingestRequest, in identities, 
 	case from == nil && len(there) == 0:
 		return place{made: true}, nil
 	case from != nil && slices.Contains(there, from.id):
+		if from.id != there[0] && from.byName() && !settled(from.ids) && it.byName() {
+			// The scan made the show a second time: it is one from now on.
+			return place{series: there[0], parent: there[0]}, nil
+		}
 		stays.reidentify = !settled(from.ids)
 		return stays, nil
 	case len(there) > 0:
@@ -765,14 +836,20 @@ func handedIDs(ctx context.Context, tx pgx.Tx, id string, ids map[string]string)
 // moveEpisode puts the episode it where to says, by the body's numbers, and with
 // it the episodes made for its file to cover, as many after it as they were. One
 // of these whose number the series has already, or that is not the scan's own, is
-// left where it is, covered no more; it answers those.
+// left where it is, covered no more; it answers those. Within its series an
+// episode keeps its parent, and a recorded one is numbered anew too.
 func moveEpisode(ctx context.Context, tx pgx.Tx, req *ingestRequest, it *heldTitle, to place, covered []library.CoveredEpisode) ([]string, error) {
-	put := func(id string, season, episode int32) error {
-		_, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_items SET parent_id = $2, seasonnumber = $3, episodenumber = $4, modifiedat = now()
-			WHERE id = $1`, id, to.parent, season, episode)
+	put := func(e *heldTitle, season, episode int32) error {
+		parent := to.parent
+		if to.stays {
+			parent = e.parent
+		}
+		_, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_items SET parent_id = NULLIF($2, ''), seasonnumber = $3, episodenumber = $4,
+				modifiedat = now()
+			WHERE id = $1`, e.id, parent, season, episode)
 		return err
 	}
-	if err := put(it.id, *req.SeasonNumber, *req.EpisodeNumber); err != nil {
+	if err := put(it, *req.SeasonNumber, *req.EpisodeNumber); err != nil {
 		return nil, err
 	}
 	left := []string{}
@@ -781,7 +858,7 @@ func moveEpisode(ctx context.Context, tx pgx.Tx, req *ingestRequest, it *heldTit
 		if err != nil {
 			return nil, err
 		}
-		goes := e.namedBy == store.ByFile && !e.locked && !e.recorded && it.episode != nil && c.Episode != nil
+		goes := e.namedBy == store.ByFile && !e.locked && (!e.recorded || to.stays) && it.episode != nil && c.Episode != nil
 		n := int32(0)
 		if goes {
 			n = *req.EpisodeNumber + *c.Episode - *it.episode
@@ -792,7 +869,7 @@ func moveEpisode(ctx context.Context, tx pgx.Tx, req *ingestRequest, it *heldTit
 			goes = !slices.ContainsFunc(has, func(o library.Numbered) bool { return o.By == nil || *o.By != it.id })
 		}
 		if goes {
-			err = put(c.ID, *req.SeasonNumber, n)
+			err = put(e, *req.SeasonNumber, n)
 		} else {
 			left = append(left, c.ID)
 			_, err = library.Unlink(ctx, tx, []string{c.ID}, "covers it no more: it was handed over as another episode")

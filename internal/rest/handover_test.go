@@ -134,7 +134,6 @@ func TestAScannedMovieTakesTheIdentityItIsHandedOverWith(t *testing.T) {
 	const ofScan, ofBody, ofMatch = "Film|-|2024|", "The Film|What it is about|2023|", "Matched|Of the match|2024|"
 	for name, c := range map[string]struct {
 		before    func(t *testing.T, f *scanning, id string)
-		code      int
 		ids       string
 		texts     string
 		took      string
@@ -167,13 +166,13 @@ func TestAScannedMovieTakesTheIdentityItIsHandedOverWith(t *testing.T) {
 			}
 		}, ids: handed, texts: "My Film|-|2024|person", took: "ids", why: "changed by hand", step: "-"},
 		"matched by a person": {before: func(t *testing.T, f *scanning, id string) { f.matched(t, id, "person", "tmdb", "99") },
-			code: http.StatusConflict, ids: "tmdb 99 person", texts: ofMatch + "file", step: "done"},
+			ids: "tmdb 99 person", texts: ofMatch + "file", why: "which is tmdb 99, not 12345", step: "done"},
 		"matched by a person, with an id of its name's match": {before: func(t *testing.T, f *scanning, id string) {
 			f.matched(t, id, "file", "imdb", "tt0111161")
 			f.matched(t, id, "person", "tmdb", "99")
 		}, ids: "imdb tt0111161 file, tmdb 99 person", texts: ofMatch + "handover", why: "another tmdb id, 99", step: "done"},
 		"ids nobody knows the origin of": {before: func(t *testing.T, f *scanning, id string) { f.matched(t, id, "", "imdb", "tt0000099") },
-			code: http.StatusConflict, ids: "imdb tt0000099", texts: ofMatch + "file", step: "done"},
+			ids: "imdb tt0000099", texts: ofMatch + "file", why: "which is imdb tt0000099, not tt0111161", step: "done"},
 		"ids of another source": {before: func(t *testing.T, f *scanning, id string) { f.matched(t, id, "", "tvdb", "7") },
 			ids: "tvdb 7", texts: ofMatch + "handover", why: "none of a source", step: "done"},
 	} {
@@ -194,11 +193,8 @@ func TestAScannedMovieTakesTheIdentityItIsHandedOverWith(t *testing.T) {
 			body := map[string]any{"path": path, "type": "movie", "title": "The Film", "year": 2023, "description": "What it is about",
 				"identity": map[string]any{"tmdb": "12345", "imdb": "tt0111161"}}
 			code, answer := f.ingest(t, body)
-			if c.code == 0 {
-				c.code = http.StatusOK
-			}
-			if code != c.code || answer["itemId"] != id || code == http.StatusOK && answer["created"] != false {
-				t.Fatalf("the hand-over: %d %v; want %d and %s, not made", code, answer, c.code, id)
+			if code != http.StatusOK || answer["itemId"] != id || answer["created"] != false {
+				t.Fatalf("the hand-over: %d %v; want 200 and %s, not made", code, answer, id)
 			}
 			if got := list(answer["takenOver"]); got != c.took {
 				t.Errorf("taken over: %q, want %q", got, c.took)
@@ -232,7 +228,7 @@ func TestAScannedMovieTakesTheIdentityItIsHandedOverWith(t *testing.T) {
 			// Again, and a scan after it.
 			was := f.idsBy(t, id) + f.texts(t, id)
 			code, answer = f.ingest(t, body)
-			if code != c.code || answer["takenOver"] != nil {
+			if code != http.StatusOK || answer["takenOver"] != nil {
 				t.Errorf("again: %d %v", code, answer)
 			}
 			f.scan(t)
@@ -350,7 +346,7 @@ func TestAScannedEpisodeGoesToTheSeriesItIsHandedOverBy(t *testing.T) {
 		files         func(t *testing.T, f *scanning) // besides the episode's
 		before        func(t *testing.T, f *scanning, series, id string)
 		number        int
-		code          int
+		stays         string // why nothing changes, "409" when it is refused for another title
 		series        string // "same", "there", "new"
 		ids           string // the scan's series' after it, "gone" when it is removed
 		took, why     string
@@ -385,18 +381,52 @@ func TestAScannedEpisodeGoesToTheSeriesItIsHandedOverBy(t *testing.T) {
 		}, series: "there", took: "series texts", why: "changed by hand", events: 1, matchReplaced: true},
 		"another number": {number: 5, series: "same", ids: "tmdb 1 handover", took: "ids texts numbers", events: 2, matchReplaced: true},
 		"a number another file is": {files: func(t *testing.T, f *scanning) { f.file(t, "series/Show/Show.S01E05.mkv") }, number: 5,
-			code: http.StatusConflict, series: "same", took: ""},
+			stays: "409"},
 		"a locked episode": {files: exists, before: func(t *testing.T, f *scanning, _, id string) {
 			storetest.Exec(t, f.st, `UPDATE com_nalet_katalog_items SET metadatalocked = true WHERE id = $1`, id)
-		}, code: http.StatusConflict, series: "same"},
+		}, stays: "which the identity does not name"},
 		"an episode changed by hand": {files: exists, before: func(t *testing.T, f *scanning, _, id string) {
 			if err := f.st.ByHand(t.Context(), id); err != nil {
 				t.Fatal(err)
 			}
-		}, code: http.StatusConflict, series: "same"},
+		}, stays: "which the identity does not name"},
 		"an episode recorded in the library": {files: exists, before: func(t *testing.T, f *scanning, _, id string) {
 			storetest.Exec(t, f.st, `UPDATE com_nalet_katalog_items SET recordedat = now() WHERE id = $1`, id)
-		}, code: http.StatusConflict, series: "same"},
+		}, stays: "keeps its series"},
+		"the scan made the show a second time": {files: exists, before: func(t *testing.T, f *scanning, series, _ string) {
+			f.matched(t, series, "file", "tmdb", "1")
+		}, series: "there", ids: "gone", took: "series texts", events: 1, matchReplaced: true},
+		"the scan made the show a second time, with another episode": {files: func(t *testing.T, f *scanning) { exists(t, f); other(t, f) },
+			before: func(t *testing.T, f *scanning, series, _ string) { f.matched(t, series, "file", "tmdb", "1") },
+			series: "there", ids: "tmdb 1 file", took: "series texts", events: 1, matchReplaced: true},
+		"the show a second time, a person's match": {files: exists, before: func(t *testing.T, f *scanning, series, _ string) {
+			f.matched(t, series, "person", "tmdb", "1")
+		}, series: "same", ids: "tmdb 1 person", took: "texts"},
+		"the show a second time, changed by hand": {files: exists, before: func(t *testing.T, f *scanning, series, _ string) {
+			f.matched(t, series, "file", "tmdb", "1")
+			if err := f.st.ByHand(t.Context(), series); err != nil {
+				t.Fatal(err)
+			}
+		}, series: "same", ids: "tmdb 1 handover", took: "texts"},
+		"the show a second time, its episode changed by hand": {files: exists, before: func(t *testing.T, f *scanning, series, id string) {
+			f.matched(t, series, "file", "tmdb", "1")
+			if err := f.st.ByHand(t.Context(), id); err != nil {
+				t.Fatal(err)
+			}
+		}, series: "same", ids: "tmdb 1 handover"},
+		"the series is there, and the scan's is recorded": {files: exists, before: func(t *testing.T, f *scanning, series, _ string) {
+			storetest.Exec(t, f.st, `UPDATE com_nalet_katalog_items SET recordedat = now() WHERE id = $1`, series)
+		}, series: "there", took: "series texts", why: "recorded in the library", events: 1, matchReplaced: true},
+		"the series is there, and the scan's has extras": {files: exists, before: func(t *testing.T, f *scanning, series, _ string) {
+			storetest.Exec(t, f.st, `INSERT INTO com_nalet_katalog_itemextras (id, item_id, kind, title, registeredby, sourcepath)
+				VALUES ('x', $1, 'featurette', 'The Making', 'api', '/m/making.mkv')`, series)
+		}, series: "there", took: "series texts", why: "it has extras", events: 1, matchReplaced: true},
+		"the series is there, and a person matched the scan's": {files: exists, before: func(t *testing.T, f *scanning, series, _ string) {
+			f.matched(t, series, "person", "tvdb", "7")
+		}, series: "there", ids: "tvdb 7 person", took: "series texts", why: "its ids are not", events: 1, matchReplaced: true},
+		"the series is there, and the scan's is of an origin nobody knows": {files: exists, before: func(t *testing.T, f *scanning, series, _ string) {
+			storetest.Exec(t, f.st, `UPDATE com_nalet_katalog_items SET namedby = NULL WHERE id = $1`, series)
+		}, series: "there", took: "series texts", why: "not of the file's name alone", events: 1, matchReplaced: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newScanning(t, false)
@@ -414,9 +444,12 @@ func TestAScannedEpisodeGoesToTheSeriesItIsHandedOverBy(t *testing.T) {
 			f.k.take()
 			n := max(c.number, 1)
 			code, answer := f.ingest(t, episodeBody(path, "The Show", map[string]any{"tmdb": "1"}, 1, n))
-			if c.code != 0 {
-				if code != c.code || answer["takenOver"] != nil {
-					t.Errorf("%d %v, want %d", code, answer, c.code)
+			if c.stays != "" {
+				why, _ := answer["notTakenOver"].(string)
+				if c.stays == "409" && (code != http.StatusConflict || answer["itemId"] == id || answer["itemId"] == nil) ||
+					c.stays != "409" && (code != http.StatusOK || answer["itemId"] != id || answer["seriesId"] != series || !strings.Contains(why, c.stays)) ||
+					answer["takenOver"] != nil {
+					t.Errorf("%d %v, want it to stay: %s", code, answer, c.stays)
 				}
 				if got := f.place(t, id); got != series+" S1E1" || f.idsBy(t, series) != "" || len(f.sent(t, events.TopicDiscovered)) > 0 {
 					t.Errorf("refused, and yet %s, ids %q, or an event is sent", got, f.idsBy(t, series))
@@ -577,7 +610,7 @@ func TestAScanAndHandOversAtOnceEndWithTheIdentityHandedOver(t *testing.T) {
 						if w.Code == http.StatusOK {
 							return
 						}
-						if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "hand it over again") || try == 20 {
+						if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "hand it over again") || try == 20 {
 							t.Errorf("round %d, instance %d, file %d: %d %s", round, n, i, w.Code, w.Body)
 							return
 						}
@@ -675,5 +708,11 @@ func TestAHandOverBeforeTheMigrationChangesNothing(t *testing.T) {
 	code, answer := f.ingest(t, map[string]any{"path": path, "type": "movie", "title": "The Film", "identity": map[string]any{"tmdb": "5"}})
 	if code != http.StatusOK || keysOf(answer) != "created itemId" || externalIDs(t, f.st, f.titleOf(t, path)) != "" {
 		t.Errorf("%d %v", code, answer)
+	}
+	// One that contradicts it neither: nobody knows whether it was handed over.
+	storetest.Exec(t, f.st, `INSERT INTO com_nalet_katalog_itemexternalids (id, item_id, source, externalid) VALUES ('x', $1, 'tmdb', '99')`, f.titleOf(t, path))
+	code, answer = f.ingest(t, map[string]any{"path": path, "type": "movie", "title": "The Film", "identity": map[string]any{"tmdb": "5"}})
+	if code != http.StatusOK || keysOf(answer) != "created itemId notTakenOver" || externalIDs(t, f.st, f.titleOf(t, path)) != "tmdb 99" {
+		t.Errorf("a contradiction: %d %v, ids %q", code, answer, externalIDs(t, f.st, f.titleOf(t, path)))
 	}
 }
