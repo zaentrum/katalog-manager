@@ -708,6 +708,14 @@ the base schema in the order of their numbers, and each is idempotent:
   index waits for the writes on its table a few seconds at a time, so that later writes are not
   held up, and a table written throughout leaves the migration to the next start. Without it no
   file beside a title is read.
+- `072_film_series.sql` makes two empty tables for the
+  [collections of series of films](#collections-of-series-of-films):
+  `com_nalet_katalog_filmseriesreads` (the films TMDB was asked for their series, by which id and
+  when) and `com_nalet_katalog_filmseries` (the series whose name, text and pictures were asked
+  for, and when). They hold nothing a person set and are filled again by asking. The roles that
+  may read and write the titles may do the same to them. Applied at startup after 070, waiting for
+  the titles a few seconds at a time; without it, or without 070, a film's series is kept with its
+  ids and the catalog makes no collection.
 
 ## Track languages
 
@@ -3333,9 +3341,9 @@ episode or a track is in none.
   title and no file is deleted by anything here.
 - **A collection the catalog made** becomes one made by hand at an admin's
   first change of its name, its description, its titles or their order;
-  `releaseCollection` hands it back. What changes nothing does not. The
-  catalog makes none yet: that, and setting one anew once it is handed back,
-  comes with its making of collections from films' metadata.
+  `releaseCollection` hands it back, and within a minute the catalog sets its
+  films, its name, its description and its pictures anew. What changes nothing
+  does not.
 - **A collection of a series of films that an admin deletes** is not made again:
   the catalog keeps the series' id, when and by whom.
 - **One read**: the titles of an answer, their number and its fingerprint are of
@@ -3356,7 +3364,43 @@ episode or a track is in none.
   token, cached as a title's artwork; 404 without one. Whoever is no admin,
   and whoever is capped or limited to some libraries, is given those of a
   collection only when two or more of its titles may be served to them, and
-  is answered for any other as for one there is not. Nothing writes them yet.
+  is answered for any other as for one there is not. The catalog gives those of
+  the collections it makes; an admin can't choose one yet.
+
+### Collections of series of films
+
+TMDB says which series of films a film belongs to. Enrichment keeps its id with
+the film's other ids, source `tmdb-collection`, a locked title's too, and the
+catalog makes a collection of every series it holds two films of.
+
+- **What is in it**: the films of the series, whatever library they are in, by
+  year, those of one year by the day of their release, a film without a year
+  last; the first 500. Two copies of a film are both in it and count as one
+  film.
+- **Its name, description and pictures** are TMDB's, in `TMDB_LANGUAGE`, a
+  poster and a backdrop. They are read when it is made, when it is handed back
+  and, at most once a day, when one of its films is enriched. What TMDB does not
+  say stays as it is.
+- **When**: as a film is enriched, and in a pass a minute, which one instance
+  runs at a time and which finds a film deleted, given another type or matched
+  anew, a year corrected and a collection handed back. Fewer than two films left:
+  the collection goes, and it is made again once there are two.
+- **Films matched before** the catalog kept their series are asked for by that
+  pass, 30 a minute at most, one request each: 10,000 films take about 5.6
+  hours. What was asked is kept, so a restart goes on where it was. Each
+  collection costs one request more and up to two pictures.
+- **While TMDB does not answer** nothing the catalog has goes. A pass stops
+  asking after three films in a row, and what did not come is asked for again
+  after an hour. Films leave and join the collections there are all the same,
+  also without a key.
+- **An admin's word stays**: one made by hand, by a change of it, is not touched
+  and gets no second one beside it, and one that was deleted is not made again.
+- **A name another collection has** already: none is made, and it is tried again
+  every hour; one that is there keeps the name it has.
+- **The record**: `collection` in a film's `metadata.json` names the series
+  (`tmdbCollection`) and, while the film is in the collection of it, the
+  collection's name and the film's place (`order`); null for a film of no
+  series. Where a film left, its place can stay empty.
 
 ## One file, several episodes
 
