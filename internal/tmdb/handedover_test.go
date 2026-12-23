@@ -2,6 +2,10 @@ package tmdb
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"testing"
 	"time"
 
@@ -582,6 +586,62 @@ func TestAPersonsMatchWinsOverAHandOverMeanwhile(t *testing.T) {
 			is(t, st, <-done, c.ids, c.isNow)
 		})
 	}
+	t.Run("while its words are searched, and OMDb finds them", func(t *testing.T) {
+		st, f, s := setup(t)
+		s.omdb = newOMDbClient(func() string { return "omdb-test-key" })
+		omdb := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]string{"Title": "Spring Shorts", "Year": "2019", "Plot": "About Spring Shorts",
+				"imdbID": "tt0000001", "Type": "movie", "Response": "True"})
+		}))
+		t.Cleanup(omdb.Close)
+		u, _ := url.Parse(omdb.URL)
+		s.omdb.http = &http.Client{Transport: toServer{u}}
+		arrived, release := f.hold("/3/search/movie")
+		defer release()
+		done := make(chan string, 1)
+		go func() {
+			status, _, _ := s.IdentifyOne(ctx, id, "Spring Shorts", nil)
+			done <- status
+		}()
+		<-arrived
+		handed(t, st.Pool(), map[string]string{"tmdb": "12", "imdb": "tt0000012"})
+		release()
+		is(t, st, <-done, "imdb tt0000001", "Spring Shorts")
+	})
+	t.Run("nobody sees half of the match", func(t *testing.T) {
+		st, _, s := setup(t)
+		storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_itemexternalids (id, item_id, source, externalid, setby) VALUES ('x', $1, 'tmdb', '7', 'file')`, id)
+		tx, err := st.Pool().Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		var pid int
+		if err := tx.QueryRow(ctx, `SELECT pg_backend_pid() FROM com_nalet_katalog_itemexternalids WHERE id = 'x' FOR UPDATE`).Scan(&pid); err != nil {
+			t.Fatal(err)
+		}
+		pinned := int64(99)
+		done := make(chan error, 1)
+		go func() {
+			_, err := s.identifying(ctx, id, &pinned)
+			done <- err
+		}()
+		for end := time.Now().Add(30 * time.Second); storetest.Count(t, st, `SELECT count(*) FROM pg_stat_activity
+			WHERE wait_event_type = 'Lock' AND $1 = ANY(pg_blocking_pids(pid))`, pid) == 0; time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatal("the match never waits")
+			}
+		}
+		if by := column(t, st, `SELECT namedby FROM com_nalet_katalog_items WHERE id = $1`, id); by != "file" {
+			t.Errorf("while its ids are written it is named by %s", by)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; err != nil || idsBy(t, st, id) != "tmdb 99 person" {
+			t.Errorf("%v, its ids %s", err, idsBy(t, st, id))
+		}
+	})
 	t.Run("the match as it is written", func(t *testing.T) {
 		st, _, s := setup(t)
 		pinned := int64(99)

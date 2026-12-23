@@ -123,6 +123,31 @@ func TestARefusalNamesTheItemWhenNoTitlePlaysTheFile(t *testing.T) {
 	}
 }
 
+// The file handed over is the one the item in the way plays, though its size was
+// kept wrong, or an extra's: no item is named.
+func TestARefusalNamesNoItemForAFileOfTheLibrary(t *testing.T) {
+	for name, extra := range map[string]bool{"the item's own, of another size": false, "an extra's": true} {
+		t.Run(name, func(t *testing.T) {
+			f := newScanning(t, false)
+			body := film(f.write(t, "Film.mkv", "one"), "5")
+			body["sizeBytes"] = 12345
+			_, first := f.ingest(t, body)
+			file := body["path"].(string)
+			if extra {
+				file = f.write(t, "Trailer.mkv", "a trailer")
+				storetest.Exec(t, f.st, `INSERT INTO com_nalet_katalog_itemextras (id, item_id, kind, title, sourcepath, registeredby)
+					VALUES ('extra', $1, 'trailer', 'Trailer', $2, 'api')`, first["itemId"], file)
+			}
+			link := filepath.Join(filepath.Dir(file), "Again.mkv")
+			if err := os.Link(file, link); err != nil {
+				t.Fatal(err)
+			}
+			code, a := f.ingest(t, film(link, "5"))
+			namesNobody(t, code, a, "a title of the library has this very file")
+		})
+	}
+}
+
 // While a refusal is made the catalog changes: a title comes to play the file
 // handed over by a name of its own, the item in the way is removed, or whoever
 // writes the catalog's files does not come to an end. None is named then.

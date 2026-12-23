@@ -27,13 +27,14 @@ const playedAtMost = 5000
 // playedSQL reads the files that may be the one of the size @size at @path, by
 // the table they are kept in: those at the path, those of the size or of one
 // nobody noted, and those of @item whatever their size. A package's manifest is
-// one at its own path alone, and of an extra no size is kept.
+// one at its own path alone.
 var playedSQL = map[string]string{
 	"com_nalet_katalog_playbackassets": `SELECT path FROM com_nalet_katalog_playbackassets WHERE path = @path
 		OR path IS NOT NULL AND COALESCE(kind, 'primary') <> 'packaged' AND (sizebytes IS NULL OR sizebytes = @size OR item_id = @item)`,
 	store.SourcesTable: `SELECT arrivalpath FROM ` + store.SourcesTable + ` WHERE arrivalpath IS NOT NULL
 		AND state NOT IN ('deleted', 'removed') AND (arrivalpath = @path OR sizebytes = @size OR item_id = @item)`,
-	"com_nalet_katalog_itemextras": `SELECT sourcepath FROM com_nalet_katalog_itemextras WHERE sourcepath IS NOT NULL AND removedat IS NULL`,
+	"com_nalet_katalog_itemextras": `SELECT sourcepath FROM com_nalet_katalog_itemextras WHERE sourcepath IS NOT NULL AND removedat IS NULL
+		AND (sourcepath = @path OR sourcesize IS NULL OR sourcesize = @size OR item_id = @item)`,
 }
 
 // Unplayed reports, "" for yes, whether it is certain that no title of the
