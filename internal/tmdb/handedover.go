@@ -193,20 +193,30 @@ func (s *Service) inTxOf(ctx context.Context, id string, do func(tx pgx.Tx) erro
 
 // claim makes tmdbID the title's TMDB id, found by its name (byName) or by an id
 // it was handed over with, unless it was given another since, or, found by the
-// name, any: it answers false then.
+// name, any: it answers false then. One a person's words found takes the place of
+// what the title was handed over as since (overrule).
 func (s *Service) claim(ctx context.Context, id string, tmdbID int64, byName bool) bool {
 	ext := strconv.FormatInt(tmdbID, 10)
 	if !s.handedReady(ctx) {
 		s.upsertExternalID(ctx, id, "tmdb", ext)
 		return true
 	}
+	person := byName && byWords(ctx)
 	var by *string
-	if byName && !isByPerson(ctx) {
-		file := store.ByFile
-		by = &file
+	if byName {
+		from := store.ByFile
+		if person {
+			from = store.ByPerson
+		}
+		by = &from
 	}
 	ok := false
 	if err := s.inTxOf(ctx, id, func(tx pgx.Tx) error {
+		if person {
+			if err := overrule(ctx, tx, id, ext); err != nil {
+				return err
+			}
+		}
 		var have *string
 		var others bool
 		if err := tx.QueryRow(ctx, `SELECT (array_agg(e.externalid ORDER BY e.id) FILTER (WHERE e.source = 'tmdb'))[1],
@@ -230,6 +240,19 @@ func (s *Service) claim(ctx context.Context, id string, tmdbID int64, byName boo
 		return true // as before: the title's texts are its match's
 	}
 	return ok
+}
+
+// overrule has a match a person's words found, of the TMDB id ext, "" for none,
+// count for more in tx than the ids the title id was handed over with while it
+// was searched: another TMDB id goes, and the other ids give way to the match's.
+func overrule(ctx context.Context, tx pgx.Tx, id, ext string) error {
+	if _, err := tx.Exec(ctx, `DELETE FROM com_nalet_katalog_itemexternalids
+		WHERE item_id = $1 AND setby = 'handover' AND source = 'tmdb' AND btrim(externalid) <> $2`, id, ext); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_itemexternalids SET setby = CASE WHEN source = 'tmdb' THEN 'person' END
+		WHERE item_id = $1 AND setby = 'handover'`, id)
+	return err
 }
 
 // keepExternalID keeps an id a title's match names (its IMDb id, an episode's
@@ -337,8 +360,37 @@ func (c *client) find(ctx context.Context, source, ext, kind string) (int64, err
 // matchOf finds the TMDB id a movie or a series (kind) is looked up by: the one
 // it has, the one of the ids it was handed over with, or, when it was handed
 // over with none, the one its name finds. Without one it answers how the lookup
-// ends.
+// ends. A person's words are searched whatever it is handed over with
+// meanwhile, and that is what it is only when they find nothing.
 func (s *Service) matchOf(ctx context.Context, id, kind, title string, year *int, replace bool) (tmdbID int64, status, message string) {
+	search := s.tmdb.searchMovie
+	if kind != "movie" {
+		search = func(ctx context.Context, title string, year *int) (id int64, ok, answered bool) {
+			id, ok = s.tmdb.searchTv(ctx, title, year)
+			return id, ok, false // a film alone leaves a series of films
+		}
+	}
+	words := byWords(ctx) && !s.matched(ctx, id)
+	if words {
+		found, ok, answered := search(ctx, title, year)
+		if ok {
+			if !s.claim(ctx, id, found, true) {
+				return 0, statusAgain, ""
+			}
+			return found, "", ""
+		}
+		if s.omdb.enabled() {
+			if res, _ := s.omdb.byTitle(ctx, title, year, kind); res != nil {
+				if s.handedReady(ctx) {
+					if err := s.inTxOf(ctx, id, func(tx pgx.Tx) error { return overrule(ctx, tx, id, "") }); err != nil {
+						log.Printf("tmdb: that %s is matched by hand could not be kept: %v", id, err)
+					}
+				}
+				status, message = s.omdbMatch(ctx, id, kind, res, replace, answered)
+				return 0, status, message
+			}
+		}
+	}
 	tmdbID, ok := s.existingTmdbID(ctx, id)
 	if ok {
 		return tmdbID, "", ""
@@ -352,10 +404,11 @@ func (s *Service) matchOf(ctx context.Context, id, kind, title string, year *int
 		return 0, statusFailed, msg
 	case by.by:
 		tmdbID, ok = by.tmdbID, by.tmdbID != 0
-	case kind == "movie":
-		tmdbID, ok, answered = s.tmdb.searchMovie(ctx, title, year)
+	case words: // searched already
+		s.markStatus(ctx, id, "not_found", nil)
+		return 0, statusNotFound, ""
 	default:
-		tmdbID, ok = s.tmdb.searchTv(ctx, title, year)
+		tmdbID, ok, answered = search(ctx, title, year)
 	}
 	if ok {
 		if !s.claim(ctx, id, tmdbID, !by.by) {
@@ -383,35 +436,67 @@ func (s *Service) matchOf(ctx context.Context, id, kind, title string, year *int
 	return 0, statusNotFound, ""
 }
 
-// byPerson marks a context an operator's match runs with.
+// byPerson marks a context a title is searched in by a person's words.
 type byPerson struct{}
 
-func isByPerson(ctx context.Context) bool { return ctx.Value(byPerson{}) != nil }
+func byWords(ctx context.Context) bool { return ctx.Value(byPerson{}) != nil }
 
-// identifying notes that a person matches the title id, before it is looked up:
-// what it was handed over with or matched to by its name stands in the way of
-// nothing any more.
-func (s *Service) identifying(ctx context.Context, id string) context.Context {
-	if s.handedReady(ctx) {
+// matched reports whether the title has a TMDB id that is not one it was handed
+// over with: of a title a person's words are searched for, what they found.
+func (s *Service) matched(ctx context.Context, id string) (is bool) {
+	if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM com_nalet_katalog_itemexternalids e
+		WHERE e.item_id = $1 AND e.source = 'tmdb' AND COALESCE(to_jsonb(e)->>'setby', '') <> 'handover')`, id).Scan(&is); err != nil {
+		log.Printf("tmdb: whether %s has a match could not be read: %v", id, err)
+	}
+	return is
+}
+
+// identifying makes the title id the one a person matches it to, before it is
+// looked up: the TMDB id given, or, with none, the one the person's words find
+// (the context answered says so). What it was handed over with or matched to by
+// its name stands in the way of nothing any more. It is one transaction, so
+// that a hand-over at the same time comes before it, and gives way, or after
+// it, and finds a person's match.
+func (s *Service) identifying(ctx context.Context, id string, tmdbID *int64) (context.Context, error) {
+	searched := ctx
+	if tmdbID == nil {
+		searched = context.WithValue(ctx, byPerson{}, true)
+	}
+	if !s.handedReady(ctx) {
+		if tmdbID != nil {
+			s.upsertExternalID(ctx, id, "tmdb", strconv.FormatInt(*tmdbID, 10))
+		} else {
+			s.clearExternalID(ctx, id, "tmdb")
+		}
+		return searched, nil
+	}
+	return searched, s.inTxOf(ctx, id, func(tx pgx.Tx) error {
 		for _, sql := range []string{
 			`UPDATE com_nalet_katalog_items SET namedby = 'person', rematch = false WHERE id = $1`,
 			`UPDATE com_nalet_katalog_itemexternalids SET setby = NULL WHERE item_id = $1 AND setby IS NOT NULL`,
+			`DELETE FROM com_nalet_katalog_itemexternalids WHERE item_id = $1 AND source = 'tmdb'`,
 		} {
-			if _, err := s.pool.Exec(ctx, sql, id); err != nil {
-				log.Printf("tmdb: that %s is matched by hand could not be kept: %v", id, err)
+			if _, err := tx.Exec(ctx, sql, id); err != nil {
+				return err
 			}
 		}
-	}
-	return context.WithValue(ctx, byPerson{}, true)
+		if tmdbID == nil {
+			return nil
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO com_nalet_katalog_itemexternalids (id, item_id, source, externalid, setby)
+			VALUES (gen_random_uuid()::varchar, $1, 'tmdb', $2, 'person')`, id, strconv.FormatInt(*tmdbID, 10))
+		return err
+	})
 }
 
-// identified notes that the title's TMDB id is the one a person matched it to.
+// identified notes that the title's TMDB id is the one a person matched it to,
+// unless it was handed over with it since.
 func (s *Service) identified(ctx context.Context, id string) {
 	if !s.handedReady(ctx) {
 		return
 	}
 	if _, err := s.pool.Exec(ctx, `UPDATE com_nalet_katalog_itemexternalids SET setby = 'person'
-		WHERE item_id = $1 AND (source = 'tmdb' OR setby = 'file')`, id); err != nil {
+		WHERE item_id = $1 AND (source = 'tmdb' AND setby IS DISTINCT FROM 'handover' OR setby = 'file')`, id); err != nil {
 		log.Printf("tmdb: that %s was matched by hand could not be kept: %v", id, err)
 	}
 }

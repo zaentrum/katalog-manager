@@ -494,6 +494,111 @@ func TestAPersonsMatchIsAPersons(t *testing.T) {
 	}
 }
 
+// A hand-over that comes while a person matches the title takes nothing from the
+// match: one that is written as the person's is waits and gives way; one that
+// comes while the person's words are searched for gives way to what they find,
+// and is what the title is when they find nothing.
+func TestAPersonsMatchWinsOverAHandOverMeanwhile(t *testing.T) {
+	const id = "f1000000-0000-4000-8000-000000000001"
+	ctx := context.Background()
+	setup := func(t *testing.T) (*store.Store, *fakeTMDB, *Service) {
+		st := storetest.Open(t)
+		f := twoFilms(t)
+		aScanned(t, st, id, "movie", "A Film", "")
+		return st, f, newTestService(t, st, f, "en-US")
+	}
+	// handed is a hand-over by ids of a title that has none and is a person's.
+	handed := func(t *testing.T, q store.Querier, ids map[string]string) {
+		t.Helper()
+		if err := store.HandExternalIDs(ctx, q, id, ids); err != nil {
+			t.Error(err)
+		}
+		if _, err := q.Exec(ctx, `UPDATE com_nalet_katalog_items SET handedover = true, rematch = true WHERE id = $1`, id); err != nil {
+			t.Error(err)
+		}
+	}
+	is := func(t *testing.T, st *store.Store, status, ids, title string) {
+		t.Helper()
+		if got := idsBy(t, st, id); status != statusDone || got != ids || textsOf(t, st, id) != title+"|About "+title {
+			t.Errorf("%s, its ids %s, it is %s; want %s, %s", status, got, textsOf(t, st, id), ids, title)
+		}
+	}
+	for name, words := range map[string]bool{"pinned": false, "by words": true} {
+		t.Run(name+", a hand-over being written", func(t *testing.T) {
+			st, _, s := setup(t)
+			tx, err := st.Pool().Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			var pid int
+			if err := tx.QueryRow(ctx, `SELECT pg_backend_pid() FROM com_nalet_katalog_items WHERE id = $1 FOR NO KEY UPDATE`, id).Scan(&pid); err != nil {
+				t.Fatal(err)
+			}
+			handed(t, tx, map[string]string{"tmdb": "12", "imdb": "tt0000012"})
+			pinned := int64(99)
+			done := make(chan string, 1)
+			go func() {
+				tmdbID := &pinned
+				if words {
+					tmdbID = nil
+				}
+				status, _, _ := s.IdentifyOne(ctx, id, "A Film", tmdbID)
+				done <- status
+			}()
+			for end := time.Now().Add(30 * time.Second); storetest.Count(t, st, `SELECT count(*) FROM pg_stat_activity
+				WHERE wait_event_type = 'Lock' AND $1 = ANY(pg_blocking_pids(pid))`, pid) == 0; time.Sleep(5 * time.Millisecond) {
+				if time.Now().After(end) {
+					t.Fatal("the match never waits")
+				}
+			}
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			is(t, st, <-done, "imdb tt0000099 | tmdb 99 person", "By Its Name")
+		})
+	}
+	for name, c := range map[string]struct {
+		handed            map[string]string
+		title, ids, isNow string
+	}{
+		"by its TMDB id":                   {map[string]string{"tmdb": "12", "imdb": "tt0000012"}, "A Film", "imdb tt0000099 | tmdb 99 person", "By Its Name"},
+		"by its IMDb id":                   {map[string]string{"imdb": "tt0000012"}, "A Film", "imdb tt0000099 | tmdb 99 person", "By Its Name"},
+		"as what they find":                {map[string]string{"tmdb": "99"}, "A Film", "imdb tt0000099 | tmdb 99 person", "By Its Name"},
+		"by its TMDB id, nothing is found": {map[string]string{"tmdb": "12"}, "Nothing Like It", "imdb tt0000012 | tmdb 12 handover", "The Film"},
+	} {
+		t.Run("while its words are searched, "+name, func(t *testing.T) {
+			st, f, s := setup(t)
+			arrived, release := f.hold("/3/search/movie")
+			defer release()
+			done := make(chan string, 1)
+			go func() {
+				status, _, _ := s.IdentifyOne(ctx, id, c.title, nil)
+				done <- status
+			}()
+			<-arrived
+			handed(t, st.Pool(), c.handed)
+			release()
+			is(t, st, <-done, c.ids, c.isNow)
+		})
+	}
+	t.Run("the match as it is written", func(t *testing.T) {
+		st, _, s := setup(t)
+		pinned := int64(99)
+		if _, err := s.identifying(ctx, id, &pinned); err != nil {
+			t.Fatal(err)
+		}
+		if got := idsBy(t, st, id); got != "tmdb 99 person" {
+			t.Errorf("before it is looked up it has the ids %s", got)
+		}
+		handed(t, st.Pool(), map[string]string{"tmdb": "12"})
+		s.identified(ctx, id)
+		if got := idsBy(t, st, id); got != "tmdb 12 handover" {
+			t.Errorf("handed over since, by the ids %s: no person's", got)
+		}
+	})
+}
+
 // An episode that is handed over as another series' or of another number while
 // its series' episodes are looked up is looked up as what it is.
 func TestAnEpisodeMovedWhileItsSeriesIsLookedUpIsWhatItIs(t *testing.T) {

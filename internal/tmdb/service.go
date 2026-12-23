@@ -221,12 +221,8 @@ func (s *Service) IdentifyOne(ctx context.Context, id, titleOverride string, tmd
 	if typed != "" {
 		title = typed
 	}
-	ctx = s.identifying(ctx, id)
-	if tmdbID != nil {
-		s.upsertExternalID(ctx, id, "tmdb", strconv.FormatInt(*tmdbID, 10))
-		s.identified(ctx, id)
-	} else {
-		s.clearExternalID(ctx, id, "tmdb")
+	if ctx, err = s.identifying(ctx, id, tmdbID); err != nil {
+		return "", "", fmt.Errorf("match item %s: %w", id, err)
 	}
 	status, msg := s.enrich(ctx, id, typ, title, year, rematch)
 	s.identified(ctx, id)
