@@ -705,6 +705,8 @@ func TestTheFilmsMatchedBeforeAreAsked_L_C13(t *testing.T) {
 		t.Fatal(err)
 	}
 	unread("another id of it failed", 10, "c=13")
+	storetest.Exec(t, st, `UPDATE com_nalet_katalog_filmseriesreads SET triedat = now() - interval '61 minutes'`)
+	unread("answered meanwhile, an hour later", 10, "c=13")
 }
 
 // What was read of a series is asked for again as a film of it is enriched,
