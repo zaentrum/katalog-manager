@@ -8,19 +8,40 @@
 --   modifiedat  when it was last modified as it was read; NULL: it is read again
 --   readat      when it was read
 --   readable    whether it could be read
+--   plaintext   it is plain text and no XML: listed once, not at every scan
 --   gave        what it gave, the values that kept to their rules; of a file that
 --               can no longer be read, what it gave before
 --
 -- com_nalet_katalog_handfields: a field of a title an admin set by hand, which
--- the title's own row does not say: title, year, description and rating set
--- with updateItem, genres with setItemGenres, neither of which locks the title.
--- A file beside the title does not change such a field.
+-- the title's own row does not say: title, sorttitle, year, description and
+-- rating set with updateItem, genres with setItemGenres, neither of which locks
+-- the title. Neither a file beside the title nor enrichment changes such a field.
 --
--- It makes two empty tables and one index, on the genres' link table by title:
+-- com_nalet_katalog_beforefiles: the name and year a title had before a file
+-- first gave it one, and what the file gave. Enrichment searches by the former,
+-- and the title has it again once no file gives another.
+--
+-- Where the catalog holds titles already, the setting scan.sidecars is made and
+-- is off: an update changes no title until an admin switches the reading on. A
+-- catalog without titles has no such setting, and the reading is on. That is
+-- decided once, as the tables are made: a setting that is there stays.
+--
+-- It makes three empty tables and one index, on the genres' link table by title:
 -- a scan reads and writes a title's genres as it reads its file, which without
--- the index reads the whole table each time. It changes no row and no column:
+-- the index reads the whole table each time. It changes no title and no column:
 -- a service from before it runs on beside it. Lowercase identifiers, like every
 -- com_nalet_katalog_* table.
+
+DO $$
+BEGIN
+  IF to_regclass('com_nalet_katalog_sidecarfiles') IS NULL THEN
+    INSERT INTO com_nalet_katalog_settings (id, createdat, modifiedat, key, valuetext, valuetype, description)
+    SELECT gen_random_uuid()::varchar, now(), now(), 'scan.sidecars', 'off', 'string',
+      'Whether a scan reads the details files beside titles: on or off.'
+    WHERE EXISTS (SELECT 1 FROM com_nalet_katalog_items)
+      AND NOT EXISTS (SELECT 1 FROM com_nalet_katalog_settings WHERE key = 'scan.sidecars');
+  END IF;
+END $$;
 
 CREATE TABLE IF NOT EXISTS com_nalet_katalog_sidecarfiles (
   item_id VARCHAR(36) NOT NULL,
@@ -30,6 +51,7 @@ CREATE TABLE IF NOT EXISTS com_nalet_katalog_sidecarfiles (
   modifiedat TIMESTAMPTZ,
   readat TIMESTAMPTZ NOT NULL,
   readable BOOLEAN NOT NULL,
+  plaintext BOOLEAN NOT NULL DEFAULT false,
   gave JSONB NOT NULL DEFAULT '{}',
   PRIMARY KEY (item_id, role, path));
 
@@ -38,6 +60,14 @@ CREATE TABLE IF NOT EXISTS com_nalet_katalog_handfields (
   field VARCHAR(30) NOT NULL,
   PRIMARY KEY (item_id, field));
 
+CREATE TABLE IF NOT EXISTS com_nalet_katalog_beforefiles (
+  item_id VARCHAR(36) NOT NULL PRIMARY KEY,
+  title TEXT NOT NULL,
+  sorttitle TEXT,
+  year INTEGER,
+  filetitle TEXT,
+  fileyear INTEGER);
+
 CREATE INDEX IF NOT EXISTS idx_itemgenres_item ON com_nalet_katalog_itemgenres (item_id);
 
 -- Each role's rights on the items, on these tables too, as 061 gives them on the
@@ -45,7 +75,7 @@ CREATE INDEX IF NOT EXISTS idx_itemgenres_item ON com_nalet_katalog_itemgenres (
 DO $$
 DECLARE r record; t text;
 BEGIN
-  FOREACH t IN ARRAY ARRAY['com_nalet_katalog_sidecarfiles', 'com_nalet_katalog_handfields'] LOOP
+  FOREACH t IN ARRAY ARRAY['com_nalet_katalog_sidecarfiles', 'com_nalet_katalog_handfields', 'com_nalet_katalog_beforefiles'] LOOP
     FOR r IN SELECT DISTINCT a.privilege_type AS may,
         CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END AS who
       FROM pg_class c, LATERAL aclexplode(COALESCE(c.relacl, acldefault('r', c.relowner))) a

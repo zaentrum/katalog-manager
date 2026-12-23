@@ -186,9 +186,9 @@ func (s *Store) updateItem(ctx context.Context, id string, w ItemWrite) (*model.
 			return nil, err
 		}
 		defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-		err = tx.QueryRow(ctx, `SELECT title, year, description, rating, COALESCE(metadatalocked, false)
+		err = tx.QueryRow(ctx, `SELECT title, sorttitle, year, description, rating, COALESCE(metadatalocked, false)
 			FROM com_nalet_katalog_items WHERE id = $1 FOR UPDATE`, id).
-			Scan(&was.title, &was.year, &was.description, &was.rating, &was.locked)
+			Scan(&was.title, &was.sorttitle, &was.year, &was.description, &was.rating, &was.locked)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, nil
 		}
@@ -241,13 +241,13 @@ func (s *Store) updateItem(ctx context.Context, id string, w ItemWrite) (*model.
 	return &i, nil
 }
 
-// itemTexts is what an item holds of the fields a details file can give, as it
-// was before a write.
+// itemTexts is what an item holds of the fields a details file can give, and its
+// sort title, which a file's title brings along, as it was before a write.
 type itemTexts struct {
-	title, description *string
-	year               *int32
-	rating             *float64
-	locked             bool
+	title, sorttitle, description *string
+	year                          *int32
+	rating                        *float64
+	locked                        bool
 }
 
 // changedBy are the fields w gives another value than the item had: what an
@@ -256,6 +256,9 @@ func (t itemTexts) changedBy(w ItemWrite) []string {
 	var out []string
 	if w.Title != nil && (t.title == nil || *w.Title != *t.title) {
 		out = append(out, details.Title)
+	}
+	if w.SortTitle != nil && *w.SortTitle != derefOr(t.sorttitle, "") {
+		out = append(out, HandSortTitle)
 	}
 	if w.Year != nil && (t.year == nil || *w.Year != *t.year) {
 		out = append(out, details.Year)

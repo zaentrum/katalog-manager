@@ -234,9 +234,10 @@ func (w *walkState) folderOf(path string) (folder libraryFolder, rel string, ok 
 // its folder's. The first library's of another year is taken where none fits,
 // as a show of one library is found by its name.
 //
-// Of several the one made under the name comes before one that only has it as
-// its sort title, then the one made first, then the lowest id. No move, scan or
-// enrichment changes these of a series, so every scan takes the same one.
+// The sort title counts only for a series without a scan title. Of several the
+// one made under the name comes before one that only has it as its sort title,
+// then the one made first, then the lowest id. No move, scan or enrichment
+// changes these of a series, so every scan takes the same one.
 func (s *Scanner) defaultSeries(ctx context.Context, q store.Querier, xs *walkState, sort string, year int, first string, byScanTitle bool) (string, error) {
 	added := []string{}
 	for _, f := range xs.folders {
@@ -244,7 +245,7 @@ func (s *Scanner) defaultSeries(ctx context.Context, q store.Querier, xs *walkSt
 	}
 	name, order := "i.sorttitle = $1", ""
 	if byScanTitle {
-		name, order = "(i.scantitle = $1 OR i.sorttitle = $1)", "(i.scantitle = $1) DESC NULLS LAST, "
+		name, order = "(i.scantitle = $1 OR i.scantitle IS NULL AND i.sorttitle = $1)", "(i.scantitle = $1) DESC NULLS LAST, "
 	}
 	places := `SELECT a.path FROM com_nalet_katalog_playbackassets a WHERE a.item_id = e.id`
 	kept := ""

@@ -410,7 +410,9 @@ func (s *Scanner) detailsFile(ctx context.Context, xs *walkState, res *scanResul
 	if err == nil {
 		modified := info.ModTime().Truncate(time.Microsecond)
 		if prior != nil && prior.Modified != nil && prior.Size == info.Size() && prior.Modified.Equal(modified) {
-			if !prior.Readable {
+			// Plain text under a details file's name, a release's note, is
+			// listed by the scan that read it and by no other.
+			if !prior.Readable && !prior.PlainText {
 				unreadable()
 			}
 			return nil, false
@@ -430,6 +432,7 @@ func (s *Scanner) detailsFile(ctx context.Context, xs *walkState, res *scanResul
 				res.tryAgain(path)
 				return nil, true
 			}
+			rec.PlainText = errors.Is(err, details.ErrPlainText)
 		}
 	}
 	unreadable()

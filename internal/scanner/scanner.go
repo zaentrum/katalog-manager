@@ -901,9 +901,11 @@ func (s *Scanner) resolveSeriesParent(ctx context.Context, pool *pgxpool.Pool, x
 	}
 
 	// A series is found by the name the scanner made it under (scantitle,
-	// migration 046) before its sort title: enrichment gives a series the
-	// reference database's title, and a file of the same folder scanned
-	// after that would otherwise make the show another series. The series
+	// migration 046): enrichment gives a series the reference database's
+	// title, and a file of the same folder scanned after that would
+	// otherwise make the show another series. The sort title finds a series
+	// without a scan title only, since a details file may give a series
+	// another show's title, and the two shows would become one. The series
 	// made under the name comes first; without 046, the sort title alone.
 	byScanTitle, _ := s.st.SeriesScanTitleReady(ctx)
 	find := func(q store.Querier) (id string, err error) {
@@ -916,7 +918,8 @@ func (s *Scanner) resolveSeriesParent(ctx context.Context, pool *pgxpool.Pool, x
 		}
 		find := `SELECT id FROM com_nalet_katalog_items WHERE type = 'series' AND sorttitle = $1` + in + ` LIMIT 1`
 		if byScanTitle {
-			find = `SELECT id FROM com_nalet_katalog_items WHERE type = 'series' AND (scantitle = $1 OR sorttitle = $1)` + in + `
+			find = `SELECT id FROM com_nalet_katalog_items WHERE type = 'series'
+				AND (scantitle = $1 OR scantitle IS NULL AND sorttitle = $1)` + in + `
 				ORDER BY (scantitle = $1) DESC NULLS LAST, createdat, id LIMIT 1`
 		}
 		if err := q.QueryRow(ctx, find, args...).Scan(&id); !errors.Is(err, pgx.ErrNoRows) {

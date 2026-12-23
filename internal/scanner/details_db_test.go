@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf16"
 
+	"github.com/zaentrum/katalog-manager/db/migrations"
 	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/model"
 	"github.com/zaentrum/katalog-manager/internal/store"
@@ -226,6 +227,15 @@ func TestLC9AnUnchangedFileIsNotReadAgain(t *testing.T) {
 	if got := f.says(t, harborMKV); !strings.HasPrefix(got, "Other Words|") {
 		t.Errorf("a file of another time was not read: %q", got)
 	}
+	// Another size alone is another file too, as a copy that keeps times makes.
+	f.put(t, harborNFO, nfo("movie", `<title>Words Of A Longer Kind</title>`))
+	if err := os.Chtimes(p, later, later); err != nil {
+		t.Fatal(err)
+	}
+	f.scan(t)
+	if got := f.says(t, harborMKV); !strings.HasPrefix(got, "Words Of A Longer Kind|") {
+		t.Errorf("a file of another size was not read: %q", got)
+	}
 }
 
 // movie.nfo is the movie's where the folder holds no other title's video; an
@@ -381,11 +391,11 @@ func TestLC9WhoWins(t *testing.T) {
 	if _, err := f.st.UpdateItem(ctx, locked, store.ItemWrite{MetadataLocked: &yes}); err != nil {
 		t.Fatal(err)
 	}
-	title, year := "What A Person Typed", int32(1950)
+	title, year, rating := "What A Person Typed", int32(1950), 3.0
 	// A form sends back the description unchanged: that sets nothing.
 	empty := ""
 	if _, err := f.st.UpdateItem(ctx, typed, store.ItemWrite{Title: &title, SortTitle: &title, Year: &year,
-		Description: &empty, MetadataLocked: &no}); err != nil {
+		Rating: &rating, Description: &empty, MetadataLocked: &no}); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.st.SetItemGenres(ctx, typed, []string{"Typed Genre"}); err != nil {
@@ -397,7 +407,7 @@ func TestLC9WhoWins(t *testing.T) {
 	if got, want := says(t, f.st, locked), "Stone Well|stone well|-|-|-|-"; got != want {
 		t.Errorf("the locked title says %q, want %q", got, want)
 	}
-	const mine = "What A Person Typed|What A Person Typed|1950|A made-up keeper counts ships.|7.4|Typed Genre"
+	const mine = "What A Person Typed|What A Person Typed|1950|A made-up keeper counts ships.|3.0|Typed Genre"
 	if got := says(t, f.st, typed); got != mine {
 		t.Errorf("the typed title says %q, want %q", got, mine)
 	}
@@ -406,7 +416,7 @@ func TestLC9WhoWins(t *testing.T) {
 	f.remove(t, "Locked/Stone Well.nfo")
 	f.scan(t)
 	if got := f.asked(asked); got != typed {
-		t.Errorf("enrichment asked %q, want %q (its description and rating alone)", got, typed)
+		t.Errorf("enrichment asked %q, want %q (its description alone)", got, typed)
 	}
 	f.put(t, "Locked/Stone Well.nfo", nfo("movie", movieBody))
 	f.put(t, "Typed/Iron Gate.nfo", nfo("movie", movieBody))
@@ -481,14 +491,73 @@ func TestLC9AFileThatComesChangesAndGoes(t *testing.T) {
 	if got := f.asked(asked); got != id {
 		t.Errorf("enrichment asked %q, want %q", got, id)
 	}
-	// The title keeps its values until enrichment gives others.
-	if got, _, _ := strings.Cut(says(t, f.st, id), "|"); got != "Only A Title Now" {
+	// Title and year are the scanner's again at once; what else the file gave
+	// stays until enrichment gives others.
+	if got, want := says(t, f.st, id), "Invented Harbor|invented harbor|2001|A made-up keeper counts ships.|7.4|Western"; got != want {
+		t.Errorf("says %q, want %q", got, want)
+	}
+}
+
+// A show's folder that went takes its file with it: what it alone gave is
+// enrichment's again.
+func TestLC9AShowsSecondFolderThatWent(t *testing.T) {
+	f, asked := sidecarShare(t)
+	f.put(t, "series/Salt Road/Salt Road S01E01.mkv", "1")
+	f.put(t, "tv/Salt Road/Salt Road S02E01.mkv", "2")
+	f.put(t, "series/Salt Road/tvshow.nfo", nfo("tvshow", `<title>Salt Road, The First</title>`))
+	f.put(t, "tv/Salt Road/tvshow.nfo", nfo("tvshow", `<plot>Only here.</plot>`))
+	f.scan(t)
+	if got := f.asked(asked); got != "" {
+		t.Fatalf("enrichment asked %q", got)
+	}
+	var series string
+	if err := f.st.Pool().QueryRow(context.Background(), `SELECT id FROM com_nalet_katalog_items WHERE type = 'series'`).Scan(&series); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(f.root, "tv", "Salt Road")); err != nil {
+		t.Fatal(err)
+	}
+	f.scan(t)
+	if got, want := f.records(t), "details series/Salt Road/tvshow.nfo readable"; got != want {
+		t.Errorf("records %q, want %q", got, want)
+	}
+	if got := f.asked(asked); got != series {
+		t.Errorf("enrichment asked %q, want %q", got, series)
+	}
+}
+
+// A details file that comes while a scan runs, its video still being written,
+// is read at the scan's second look: the folder is listed again for it.
+func TestLC9AFileThatComesDuringAScan(t *testing.T) {
+	f, _ := sidecarShare(t)
+	storetest.Exec(t, f.st, `UPDATE com_nalet_katalog_settings SET valuetext = '2s' WHERE key = 'scan.settle'`)
+	old := filepath.Join(f.root, "Reels/Amber Reel.mkv")
+	f.put(t, "Reels/Amber Reel.mkv", "1")
+	past := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(old, past, past); err != nil {
+		t.Fatal(err)
+	}
+	f.put(t, "Reels/Birch Reel.mkv", "2")
+	came := false
+	if _, err := f.s.walk(context.Background(), func() {
+		if !came && storetest.Count(t, f.st, `SELECT count(*) FROM com_nalet_katalog_items`) == 1 {
+			came = true
+			f.put(t, "Reels/Birch Reel.nfo", nfo("movie", `<title>Came Meanwhile</title>`))
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !came {
+		t.Fatal("the file did not come during the scan")
+	}
+	if got, _, _ := strings.Cut(f.says(t, "Reels/Birch Reel.mkv"), "|"); got != "Came Meanwhile" {
 		t.Errorf("title %q", got)
 	}
 }
 
 // Files that cannot be read are named among the scan's files, stop nothing,
-// and are not written again by the next scan.
+// and are not written again by the next scan. Plain text under a details
+// file's name, or nothing at all, is named once for each change of it.
 func TestLC9FilesThatCannotBeRead(t *testing.T) {
 	f := newShare(t, storetest.Open(t))
 	addFolder(t, f.st, "films", "movies", "/media/films")
@@ -560,14 +629,25 @@ func TestLC9FilesThatCannotBeRead(t *testing.T) {
 		t.Errorf("%d records unreadable, want %d", n, len(want))
 	}
 	// The scan's list names each with its reason, and again at the next scan,
-	// which writes nothing of them.
+	// which writes nothing of them: all but the empty one and the plain text,
+	// which the scan that read them named.
 	before := f.written(t)
 	_, again := f.scanned(t, "films")
-	if n := strings.Count(again, model.ScanDetailsUnreadable); n != len(want) {
-		t.Errorf("the second scan lists %d, want %d:\n%s", n, len(want), again)
+	if n := strings.Count(again, model.ScanDetailsUnreadable); n != len(want)-2 {
+		t.Errorf("the second scan lists %d, want %d:\n%s", n, len(want)-2, again)
+	}
+	if strings.Contains(again, "plain.nfo") || strings.Contains(again, "empty.nfo") {
+		t.Errorf("plain text named again:\n%s", again)
 	}
 	if after := f.written(t); after != before {
 		t.Errorf("a second scan wrote:\n%s\nbefore:\n%s", after, before)
+	}
+	// Changed, the note is named once more.
+	f.put(t, "films/plain.nfo", "another note, and a longer one than before")
+	_, changed := f.scanned(t, "films")
+	_, after := f.scanned(t, "films")
+	if !strings.Contains(changed, "plain.nfo") || strings.Contains(after, "plain.nfo") {
+		t.Errorf("a changed note:\n%s\nthen:\n%s", changed, after)
 	}
 }
 
@@ -733,12 +813,80 @@ func TestLC9ADeletedTitleForgetsItsFiles(t *testing.T) {
 	}
 }
 
+// sidecarSetting is the catalog's rows of scan.sidecars, their values.
+func sidecarSetting(t *testing.T, st *store.Store) string {
+	t.Helper()
+	var s string
+	if err := st.Pool().QueryRow(context.Background(), `SELECT COALESCE(string_agg(COALESCE(valuetext, '-'), ','), '')
+		FROM com_nalet_katalog_settings WHERE key = $1`, library.SettingScanSidecars).Scan(&s); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+const dropSidecarTables = `DROP TABLE com_nalet_katalog_sidecarfiles, com_nalet_katalog_handfields, com_nalet_katalog_beforefiles`
+
+// A new installation reads the files beside titles; one that holds titles
+// when it gets the change does not until an admin says so.
+func TestLC9TheSettingWhereTitlesExist(t *testing.T) {
+	ctx := context.Background()
+	t.Run("an empty catalog", func(t *testing.T) {
+		st := storetest.Open(t)
+		if got := sidecarSetting(t, st); got != "" {
+			t.Errorf("the setting is %q, want none", got)
+		}
+		if on, err := library.ScanSidecars(ctx, st.Pool()); err != nil || !on {
+			t.Errorf("read as %v %v, want on", on, err)
+		}
+	})
+	t.Run("a value set before", func(t *testing.T) {
+		st := storetest.Open(t)
+		storetest.Exec(t, st, dropSidecarTables)
+		storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_items (id, type, title) VALUES ('t1', 'movie', 'A Title')`)
+		storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_settings (id, key, valuetext) VALUES ('s9', $1, 'on')`,
+			library.SettingScanSidecars)
+		if err := st.EnsureSidecarFiles(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got := sidecarSetting(t, st); got != "on" {
+			t.Errorf("the setting is %q, want the admin's on", got)
+		}
+	})
+	t.Run("switched on by an admin, then started again", func(t *testing.T) {
+		st := storetest.Open(t)
+		storetest.Exec(t, st, dropSidecarTables)
+		storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_items (id, type, title) VALUES ('t1', 'movie', 'A Title')`)
+		if err := st.EnsureSidecarFiles(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got := sidecarSetting(t, st); got != "off" {
+			t.Fatalf("the setting is %q, want off", got)
+		}
+		if _, err := st.SetSettingByKey(ctx, library.SettingScanSidecars, "on"); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.EnsureSidecarFiles(ctx); err != nil {
+			t.Fatal(err)
+		}
+		storetest.Exec(t, st, migrations.SidecarFiles)
+		if got := sidecarSetting(t, st); got != "on" {
+			t.Errorf("the setting is %q, want on", got)
+		}
+		// Removed altogether, the migration run again does not bring it back.
+		storetest.Exec(t, st, `DELETE FROM com_nalet_katalog_settings WHERE key = $1`, library.SettingScanSidecars)
+		storetest.Exec(t, st, migrations.SidecarFiles)
+		if got := sidecarSetting(t, st); got != "" {
+			t.Errorf("the setting is %q, want none", got)
+		}
+	})
+}
+
 // The migration runs on a catalog that holds titles, changes none of them, and
 // runs again; without it a scan reads no file and fails at nothing.
 func TestLC9TheMigrationRunsOnACatalogWithTitles(t *testing.T) {
 	ctx := context.Background()
 	f, _ := sidecarShare(t)
-	storetest.Exec(t, f.st, `DROP TABLE com_nalet_katalog_sidecarfiles, com_nalet_katalog_handfields`)
+	storetest.Exec(t, f.st, dropSidecarTables)
 	storetest.Exec(t, f.st, `DROP INDEX idx_itemgenres_item`)
 	f.put(t, harborMKV, "video")
 	f.put(t, harborNFO, nfo("movie", movieBody))
@@ -767,6 +915,17 @@ func TestLC9TheMigrationRunsOnACatalogWithTitles(t *testing.T) {
 	if n := storetest.Count(t, f.st, `SELECT count(*) FROM pg_indexes
 		WHERE schemaname = current_schema() AND indexname = 'idx_itemgenres_item'`); n != 1 {
 		t.Errorf("%d indexes of the genres by title", n)
+	}
+	// It held a title: nothing is read until the setting is switched on.
+	f.scan(t)
+	if got := f.records(t); got != "" {
+		t.Errorf("off, and recorded %q", got)
+	}
+	if got := says(t, f.st, id); got != before {
+		t.Errorf("off, and says %q, was %q", got, before)
+	}
+	if _, err := f.st.SetSettingByKey(ctx, library.SettingScanSidecars, "on"); err != nil {
+		t.Fatal(err)
 	}
 	f.scan(t)
 	if got := f.records(t); got != "details "+harborNFO+" readable" {

@@ -144,7 +144,8 @@ const (
 )
 
 // SettingScanSidecars is whether a scan reads the files beside a title: on,
-// the default, or off.
+// the default, or off. Migration 071 writes off where the catalog holds titles
+// already.
 const SettingScanSidecars = "scan.sidecars"
 
 // ScanSidecarsOn reads a value of scan.sidecars. Only a value that says off
