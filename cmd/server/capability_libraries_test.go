@@ -217,7 +217,7 @@ func TestTheCatalogDeclaresTheLibrariesCommands_K_C32_L_C18(t *testing.T) {
 		}
 	}
 	for name := range c.commands {
-		if word, _, _ := strings.Cut(name, " "); slices.Contains([]string{"collection", "collections", "export"}, word) {
+		if word, _, _ := strings.Cut(name, " "); word == "export" || strings.HasPrefix(name, "collections artwork") {
 			t.Errorf("zae catalog %s is declared, and its operation is not built", name)
 		}
 	}

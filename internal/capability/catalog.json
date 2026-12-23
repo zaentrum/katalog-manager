@@ -1673,6 +1673,796 @@
       }
     },
     {
+      "name": "collections",
+      "summary": "the collections, by name",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "query Collections($search: String, $by: CollectionMaker, $sort: CollectionSort, $descending: Boolean, $first: Int, $after: String) { collections(search: $search, by: $by, sort: $sort, descending: $descending, first: $first, after: $after) { rows { id name titles madeBy modifiedAt } total nextCursor } }",
+        "variables": {
+          "search": "{search}",
+          "by": "{by}",
+          "sort": "{sort}",
+          "descending": "{descending}",
+          "first": "{first}",
+          "after": "{after}"
+        },
+        "result": "collections"
+      },
+      "params": [
+        {
+          "name": "search",
+          "in": "body",
+          "type": "string",
+          "summary": "words the name holds"
+        },
+        {
+          "name": "by",
+          "in": "body",
+          "type": "string",
+          "summary": "the collections the catalog made, or those made by hand",
+          "values": {
+            "catalog": "CATALOG",
+            "hand": "HAND"
+          }
+        },
+        {
+          "name": "sort",
+          "in": "body",
+          "type": "string",
+          "summary": "what orders them; the name without",
+          "values": {
+            "name": "NAME",
+            "titles": "TITLES",
+            "changed": "CHANGED"
+          }
+        },
+        {
+          "name": "descending",
+          "in": "body",
+          "type": "bool",
+          "summary": "the other way round"
+        },
+        {
+          "name": "first",
+          "in": "body",
+          "type": "int"
+        },
+        {
+          "name": "after",
+          "in": "body",
+          "type": "string"
+        }
+      ],
+      "page": {
+        "size": "first",
+        "default": 50,
+        "max": 200,
+        "cursor": "after",
+        "next": "nextCursor"
+      },
+      "output": {
+        "sections": [
+          {
+            "fields": [
+              {
+                "label": "collections",
+                "path": "total",
+                "format": "count"
+              }
+            ]
+          },
+          {
+            "when": {
+              "path": "rows",
+              "set": true
+            },
+            "items": "rows",
+            "columns": [
+              {
+                "heading": "id",
+                "path": "id"
+              },
+              {
+                "heading": "name",
+                "path": "name"
+              },
+              {
+                "heading": "titles",
+                "path": "titles",
+                "format": "count"
+              },
+              {
+                "heading": "made by",
+                "path": "madeBy",
+                "values": {
+                  "CATALOG": "the catalog",
+                  "HAND": "by hand"
+                }
+              },
+              {
+                "heading": "changed",
+                "path": "modifiedAt",
+                "format": "date"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "collection",
+      "summary": "a collection, with its titles in order",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "query Collection($id: ID!) { collection(id: $id) { id name description madeBy items { id title type year } } }",
+        "variables": {
+          "id": "{id}"
+        },
+        "result": "collection"
+      },
+      "params": [
+        {
+          "name": "id",
+          "in": "body",
+          "type": "string",
+          "summary": "the collection's id",
+          "required": true,
+          "positional": true
+        }
+      ],
+      "output": {
+        "sections": [
+          {
+            "when": {
+              "path": "id",
+              "set": false
+            },
+            "lines": [
+              {
+                "text": "unknown collection: {input.id}"
+              }
+            ]
+          },
+          {
+            "when": {
+              "path": "id",
+              "set": true
+            },
+            "fields": [
+              {
+                "label": "collection",
+                "path": "name"
+              },
+              {
+                "label": "description",
+                "path": "description",
+                "when": {
+                  "path": "description",
+                  "set": true
+                }
+              },
+              {
+                "label": "made by",
+                "path": "madeBy",
+                "values": {
+                  "CATALOG": "the catalog",
+                  "HAND": "by hand"
+                }
+              }
+            ]
+          },
+          {
+            "when": {
+              "path": "items",
+              "set": true
+            },
+            "items": "items",
+            "columns": [
+              {
+                "heading": "id",
+                "path": "id"
+              },
+              {
+                "heading": "title",
+                "path": "title"
+              },
+              {
+                "heading": "type",
+                "path": "type"
+              },
+              {
+                "heading": "year",
+                "path": "year"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "collections add",
+      "summary": "makes a collection; its titles are added with collections add-titles",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "mutation AddCollection($name: String!, $description: String) { createCollection(name: $name, description: $description) { id name description } }",
+        "variables": {
+          "name": "{name}",
+          "description": "{description}"
+        },
+        "result": "createCollection"
+      },
+      "params": [
+        {
+          "name": "name",
+          "in": "body",
+          "type": "string",
+          "summary": "the collection's name, 120 characters at most",
+          "required": true,
+          "positional": true
+        },
+        {
+          "name": "description",
+          "in": "body",
+          "type": "string",
+          "summary": "what it is, 2000 characters at most"
+        }
+      ],
+      "output": {
+        "sections": [
+          {
+            "lines": [
+              {
+                "text": "Collection created"
+              }
+            ]
+          },
+          {
+            "fields": [
+              {
+                "label": "name",
+                "path": "name"
+              },
+              {
+                "label": "id",
+                "path": "id"
+              },
+              {
+                "label": "description",
+                "path": "description",
+                "when": {
+                  "path": "description",
+                  "set": true
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "collections set",
+      "summary": "changes what it is given of a collection",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "mutation SetCollection($id: ID!, $name: String, $description: String, $fingerprint: String) { updateCollection(id: $id, name: $name, description: $description, fingerprint: $fingerprint) { name description unchanged: unchangedSince(fingerprint: $fingerprint) } }",
+        "variables": {
+          "id": "{id}",
+          "name": "{name}",
+          "description": "{description}",
+          "fingerprint": "{plan.collection.seen}"
+        },
+        "result": "updateCollection"
+      },
+      "params": [
+        {
+          "name": "id",
+          "in": "body",
+          "type": "string",
+          "summary": "the collection's id",
+          "required": true,
+          "positional": true
+        },
+        {
+          "name": "name",
+          "in": "body",
+          "type": "string",
+          "summary": "its new name, 120 characters at most"
+        },
+        {
+          "name": "description",
+          "in": "body",
+          "type": "string",
+          "summary": "its new description, 2000 characters at most"
+        }
+      ],
+      "confirm": {
+        "plan": {
+          "body": {
+            "query": "query Collection($id: ID!) { collection(id: $id) { name description seen: fingerprint } }",
+            "variables": {
+              "id": "{id}"
+            }
+          },
+          "output": {
+            "sections": [
+              {
+                "when": {
+                  "path": "collection",
+                  "set": false
+                },
+                "lines": [
+                  {
+                    "text": "unknown collection: {input.id}"
+                  }
+                ]
+              },
+              {
+                "when": {
+                  "path": "collection",
+                  "set": true
+                },
+                "title": "now",
+                "fields": [
+                  {
+                    "label": "name",
+                    "path": "collection.name"
+                  },
+                  {
+                    "label": "description",
+                    "path": "collection.description",
+                    "when": {
+                      "path": "collection.description",
+                      "set": true
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "stop": {
+          "path": "collection",
+          "set": false
+        }
+      },
+      "output": {
+        "sections": [
+          {
+            "lines": [
+              {
+                "text": "Collection saved",
+                "when": {
+                  "path": "unchanged",
+                  "is": [
+                    false
+                  ]
+                }
+              },
+              {
+                "text": "nothing to change",
+                "when": {
+                  "path": "unchanged",
+                  "is": [
+                    true
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "fields": [
+              {
+                "label": "name",
+                "path": "name"
+              },
+              {
+                "label": "description",
+                "path": "description",
+                "when": {
+                  "path": "description",
+                  "set": true
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "collections remove",
+      "summary": "deletes a collection; its titles stay",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "mutation RemoveCollection($id: ID!, $fingerprint: String) { deleteCollection(id: $id, fingerprint: $fingerprint) }",
+        "variables": {
+          "id": "{id}",
+          "fingerprint": "{plan.collection.seen}"
+        }
+      },
+      "params": [
+        {
+          "name": "id",
+          "in": "body",
+          "type": "string",
+          "summary": "the collection's id",
+          "required": true,
+          "positional": true
+        }
+      ],
+      "confirm": {
+        "plan": {
+          "body": {
+            "query": "query Collection($id: ID!) { collection(id: $id) { name titles seen: fingerprint } }",
+            "variables": {
+              "id": "{id}"
+            }
+          },
+          "output": {
+            "sections": [
+              {
+                "when": {
+                  "path": "collection",
+                  "set": false
+                },
+                "lines": [
+                  {
+                    "text": "unknown collection: {input.id}"
+                  }
+                ]
+              },
+              {
+                "when": {
+                  "path": "collection",
+                  "set": true
+                },
+                "fields": [
+                  {
+                    "label": "collection",
+                    "path": "collection.name"
+                  },
+                  {
+                    "label": "titles",
+                    "path": "collection.titles",
+                    "format": "count"
+                  }
+                ]
+              },
+              {
+                "when": {
+                  "path": "collection",
+                  "set": true
+                },
+                "lines": [
+                  {
+                    "text": "The collection goes. Its titles stay in the library."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "stop": {
+          "path": "collection",
+          "set": false
+        }
+      },
+      "output": {
+        "lines": [
+          {
+            "text": "Collection deleted"
+          }
+        ]
+      }
+    },
+    {
+      "name": "collections add-titles",
+      "summary": "puts movies and shows at the end of a collection",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "mutation AddToCollection($id: ID!, $titles: [ID!]!) { addToCollection(id: $id, itemIds: $titles) { name added titles } }",
+        "variables": {
+          "id": "{id}",
+          "titles": "{titles}"
+        },
+        "result": "addToCollection"
+      },
+      "params": [
+        {
+          "name": "id",
+          "in": "body",
+          "type": "string",
+          "summary": "the collection's id",
+          "required": true,
+          "positional": true
+        },
+        {
+          "name": "titles",
+          "in": "body",
+          "type": "list",
+          "summary": "the ids of the movies and shows, in their order",
+          "required": true,
+          "positional": true
+        }
+      ],
+      "output": {
+        "sections": [
+          {
+            "lines": [
+              {
+                "text": "1 title added",
+                "when": {
+                  "path": "added",
+                  "is": [
+                    1
+                  ]
+                }
+              },
+              {
+                "text": "{added|count} titles added",
+                "when": {
+                  "path": "added",
+                  "not": [
+                    0,
+                    1
+                  ]
+                }
+              },
+              {
+                "text": "nothing to change",
+                "when": {
+                  "path": "added",
+                  "is": [
+                    0
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "fields": [
+              {
+                "label": "collection",
+                "path": "name"
+              },
+              {
+                "label": "titles",
+                "path": "titles",
+                "format": "count"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "collections remove-title",
+      "summary": "takes a title out of a collection; the title stays",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "mutation RemoveFromCollection($id: ID!, $title: ID!) { removeFromCollection(id: $id, itemId: $title) { name titles } }",
+        "variables": {
+          "id": "{id}",
+          "title": "{title}"
+        },
+        "result": "removeFromCollection"
+      },
+      "params": [
+        {
+          "name": "id",
+          "in": "body",
+          "type": "string",
+          "summary": "the collection's id",
+          "required": true,
+          "positional": true
+        },
+        {
+          "name": "title",
+          "in": "body",
+          "type": "string",
+          "summary": "the title's id",
+          "required": true,
+          "positional": true
+        }
+      ],
+      "output": {
+        "sections": [
+          {
+            "lines": [
+              {
+                "text": "1 title removed"
+              }
+            ]
+          },
+          {
+            "fields": [
+              {
+                "label": "collection",
+                "path": "name"
+              },
+              {
+                "label": "titles",
+                "path": "titles",
+                "format": "count"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "collections move",
+      "summary": "puts a title at a place of a collection's order",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "mutation MoveInCollection($id: ID!, $title: ID!, $position: Int!) { moveInCollection(id: $id, itemId: $title, position: $position) { name items { id title } } }",
+        "variables": {
+          "id": "{id}",
+          "title": "{title}",
+          "position": "{position}"
+        },
+        "result": "moveInCollection"
+      },
+      "params": [
+        {
+          "name": "id",
+          "in": "body",
+          "type": "string",
+          "summary": "the collection's id",
+          "required": true,
+          "positional": true
+        },
+        {
+          "name": "title",
+          "in": "body",
+          "type": "string",
+          "summary": "the title's id",
+          "required": true,
+          "positional": true
+        },
+        {
+          "name": "position",
+          "in": "body",
+          "type": "int",
+          "summary": "its place, 1 for the first; past the end is the end",
+          "required": true,
+          "positional": true
+        }
+      ],
+      "output": {
+        "sections": [
+          {
+            "fields": [
+              {
+                "label": "collection",
+                "path": "name"
+              }
+            ]
+          },
+          {
+            "items": "items",
+            "columns": [
+              {
+                "heading": "id",
+                "path": "id"
+              },
+              {
+                "heading": "title",
+                "path": "title"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "collections hand-back",
+      "summary": "hands a collection made from a series of films back to the catalog",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "mutation HandBack($id: ID!, $fingerprint: String) { releaseCollection(id: $id, fingerprint: $fingerprint) { name madeBy } }",
+        "variables": {
+          "id": "{id}",
+          "fingerprint": "{plan.collection.seen}"
+        },
+        "result": "releaseCollection"
+      },
+      "params": [
+        {
+          "name": "id",
+          "in": "body",
+          "type": "string",
+          "summary": "the collection's id",
+          "required": true,
+          "positional": true
+        }
+      ],
+      "confirm": {
+        "plan": {
+          "body": {
+            "query": "query Collection($id: ID!) { collection(id: $id) { name madeBy seen: fingerprint } }",
+            "variables": {
+              "id": "{id}"
+            }
+          },
+          "output": {
+            "sections": [
+              {
+                "when": {
+                  "path": "collection",
+                  "set": false
+                },
+                "lines": [
+                  {
+                    "text": "unknown collection: {input.id}"
+                  }
+                ]
+              },
+              {
+                "when": {
+                  "path": "collection",
+                  "set": true
+                },
+                "fields": [
+                  {
+                    "label": "collection",
+                    "path": "collection.name"
+                  },
+                  {
+                    "label": "made by",
+                    "path": "collection.madeBy",
+                    "values": {
+                      "CATALOG": "the catalog",
+                      "HAND": "by hand"
+                    }
+                  }
+                ]
+              },
+              {
+                "when": {
+                  "path": "collection",
+                  "set": true
+                },
+                "lines": [
+                  {
+                    "text": "The catalog sets this collection's name, description and titles again. The changes made by hand to them go."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "stop": {
+          "path": "collection",
+          "set": false
+        }
+      },
+      "output": {
+        "lines": [
+          {
+            "text": "Collection handed back"
+          }
+        ]
+      }
+    },
+    {
       "name": "libraries",
       "summary": "the libraries, by name",
       "method": "POST",

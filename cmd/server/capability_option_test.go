@@ -31,6 +31,8 @@ func TestACommandThatNeedsAnOptionSaysSo_K_C32(t *testing.T) {
 		"rules check",          // every title
 		"rework matching",      // every title of the rules
 		"retry all",            // every failed step
+		"collections add",      // its name is given
+		"collections set",      // changes nothing, and says so
 		"libraries add",        // its name and kind are given
 		"libraries set",        // changes nothing, and says so
 		"libraries remove",     // a library that is empty
