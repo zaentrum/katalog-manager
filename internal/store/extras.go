@@ -185,6 +185,32 @@ type ExtraWrite struct {
 	SourceQH1    string
 	RegisteredBy string
 	By           string // who takes it in
+	// Still is asked once the extra is written, before it is committed, whether
+	// its file is there as it was (library.Still): its error takes the extra
+	// back, and is the answer. nil for none.
+	Still func() error
+}
+
+// writeNaming runs write, which writes the extra of the file at path, in a
+// transaction that takes the path as an ingest, a scan and a deletion take it,
+// and takes back what it wrote when still says that the file is not there.
+func (s *Store) writeNaming(ctx context.Context, path string, still func() error, write func(q querier) (*model.Extra, error)) (*model.Extra, error) {
+	var x *model.Extra
+	err := Again(func() error {
+		return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) (err error) {
+			if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('com_nalet_katalog_playbackassets:' || $1))`, path); err != nil {
+				return err
+			}
+			if x, err = write(tx); err != nil || x == nil || still == nil {
+				return err
+			}
+			return still()
+		})
+	})
+	if err != nil {
+		return nil, err
+	}
+	return x, nil
 }
 
 // AddExtra takes an extra in, waiting to be sent (pending, due now), unless
@@ -201,14 +227,16 @@ func (s *Store) AddExtra(ctx context.Context, w ExtraWrite) (*model.Extra, bool,
 	}
 	by := clip(strings.TrimSpace(w.By), 255)
 	for range 2 { // a second time when the extra in the way is removed meanwhile
-		x, err := extraRow(ctx, s.pool, `INSERT INTO `+extrasTable+` AS x
+		x, err := s.writeNaming(ctx, w.SourcePath, w.Still, func(q querier) (*model.Extra, error) {
+			return extraRow(ctx, q, `INSERT INTO `+extrasTable+` AS x
 			(id, item_id, kind, title, language, seasonnumber, sourcepath, sourcesize, sourceqh1, registeredby,
 			 state, createdat, createdby, modifiedat, modifiedby)
 			VALUES (gen_random_uuid()::varchar, $1, $2, $3, $4, $5, $6, $7, $8, $9, 'pending', now(), $10, now(), $10)
 			ON CONFLICT (sourcepath) WHERE removedat IS NULL AND sourcepath IS NOT NULL DO NOTHING
 			RETURNING `+xCols,
-			w.ItemID, w.Kind, clip(strings.TrimSpace(w.Title), 255), w.Language, w.SeasonNumber, w.SourcePath,
-			w.SourceSize, w.SourceQH1, w.RegisteredBy, by)
+				w.ItemID, w.Kind, clip(strings.TrimSpace(w.Title), 255), w.Language, w.SeasonNumber, w.SourcePath,
+				w.SourceSize, w.SourceQH1, w.RegisteredBy, by)
+		})
 		if err != nil || x != nil {
 			return x, x != nil, err
 		}
@@ -678,6 +706,8 @@ type ExtraSource struct {
 	Path string
 	Size int64
 	QH1  string
+	// Still is asked as an ExtraWrite's is; nil for none.
+	Still func() error
 }
 
 // UpdateExtraSource records where the scanner finds the file of the extra id,
@@ -699,7 +729,8 @@ func (s *Store) UpdateExtraSource(ctx context.Context, id string, src ExtraSourc
 }
 
 func (s *Store) updateExtraSource(ctx context.Context, id string, src ExtraSource, by string) (*model.Extra, error) {
-	return extraRow(ctx, s.pool, `UPDATE `+extrasTable+` x SET
+	return s.writeNaming(ctx, src.Path, src.Still, func(q querier) (*model.Extra, error) {
+		return extraRow(ctx, q, `UPDATE `+extrasTable+` x SET
 			sourcepath = $2::text, sourcesize = $3::bigint, sourceqh1 = $4::text,
 			hidden = CASE WHEN x.state = 'missing' THEN false ELSE x.hidden END,
 			state = CASE
@@ -719,7 +750,8 @@ func (s *Store) updateExtraSource(ctx context.Context, id string, src ExtraSourc
 		WHERE x.id = $1 AND x.removedat IS NULL
 		  AND (x.state = 'missing' OR NOT same.file OR x.sourcepath IS DISTINCT FROM $2::text)
 		RETURNING `+xCols,
-		id, src.Path, src.Size, src.QH1, clip(strings.TrimSpace(by), 255))
+			id, src.Path, src.Size, src.QH1, clip(strings.TrimSpace(by), 255))
+	})
 }
 
 // MovableExtras lists the item's extras that are not removed whose file has

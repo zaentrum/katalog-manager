@@ -516,11 +516,13 @@ func (s *Scanner) takeExtra(ctx context.Context, x extraFile, itemID string, sea
 			return cur, nil
 		}
 	}
+	was, _ := os.Stat(x.path)
 	size, qh1, err := extras.QH1(x.path)
 	if err != nil {
 		return nil, err
 	}
-	src := store.ExtraSource{Path: x.path, Size: size, QH1: qh1}
+	still := func() error { return library.Still(x.path, was) }
+	src := store.ExtraSource{Path: x.path, Size: size, QH1: qh1, Still: still}
 	if cur != nil {
 		return s.st.UpdateExtraSource(ctx, cur.ID, src, deletedByScanner)
 	}
@@ -538,7 +540,7 @@ func (s *Scanner) takeExtra(ctx context.Context, x extraFile, itemID string, sea
 		}
 	}
 	ex, _, err := s.st.AddExtra(ctx, store.ExtraWrite{ItemID: itemID, Kind: x.kind, Title: x.title, SeasonNumber: season,
-		SourcePath: x.path, SourceSize: size, SourceQH1: qh1, RegisteredBy: model.ExtraByScanner, By: deletedByScanner})
+		SourcePath: x.path, SourceSize: size, SourceQH1: qh1, RegisteredBy: model.ExtraByScanner, By: deletedByScanner, Still: still})
 	var conflict *store.ExtraConflict
 	if errors.As(err, &conflict) {
 		logf("scanner: %v", err)

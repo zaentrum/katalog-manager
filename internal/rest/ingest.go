@@ -872,6 +872,7 @@ func (h *Handlers) ingestKnown(w http.ResponseWriter, r *http.Request, path stri
 			"): another file took its place, and it is no title of its own", "itemId": k.ItemID})
 		return "", true
 	}
+	was, _ := os.Stat(path)
 	size, qh1, err := library.QH1(path)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "there is no file to take in at "+path+": "+err.Error())
@@ -893,17 +894,15 @@ func (h *Handlers) ingestKnown(w http.ResponseWriter, r *http.Request, path stri
 					return "", true
 				}
 			}
-			old := ""
-			if k.ArrivalPath != nil {
-				old = *k.ArrivalPath
-			}
-			if _, err := pool.Exec(ctx, `UPDATE com_nalet_katalog_playbackassets SET path = $3, sourceid = $2
-				WHERE item_id = $1 AND COALESCE(kind, 'primary') = 'primary' AND (sourceid = $2 OR (sourceid IS NULL AND path = $4))`,
-				k.ItemID, k.ID, path, old); err != nil {
-				writeError(w, http.StatusInternalServerError, "ingest failed: "+err.Error())
+			switch err := h.paths().Follow(ctx, pool, k, path, was); {
+			case errors.Is(err, library.ErrNotStill):
+				writeError(w, http.StatusConflict, "item "+k.ItemID+" does not follow its original to "+path+": "+err.Error())
 				return "", true
-			}
-			if err := h.paths().MoveSource(ctx, pool, k, path); err != nil {
+			case errors.Is(err, library.ErrFollowed), errors.Is(err, store.ErrBusy):
+				writeJSON(w, http.StatusConflict, map[string]any{"error": path + " is the original of item " + k.ItemID +
+					", and could not be followed there: " + err.Error() + ": hand it over again", "itemId": k.ItemID})
+				return "", true
+			case err != nil:
 				writeError(w, http.StatusInternalServerError, "ingest failed: "+err.Error())
 				return "", true
 			}

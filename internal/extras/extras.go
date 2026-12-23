@@ -174,15 +174,18 @@ func (s *Service) AddExtra(ctx context.Context, in graph.AddExtraRequest) (graph
 	if own != nil {
 		return res, graph.Refused(http.StatusBadRequest, codeRefused, "%s is the file of item %s, no extra", path, *own)
 	}
+	was, _ := os.Stat(path)
 	size, qh1, err := QH1(path)
 	if err != nil {
 		return res, graph.Refused(http.StatusBadRequest, codeRefused, "%s cannot be read: %v", path, err)
 	}
 	x, created, err := s.st.AddExtra(ctx, store.ExtraWrite{ItemID: item.id, Kind: kind, Title: title, Language: language,
 		SeasonNumber: in.SeasonNumber, SourcePath: path, SourceSize: size, SourceQH1: qh1, RegisteredBy: model.ExtraByAPI,
-		By: auth.Actor(ctx, "katalog-manager")})
+		By: auth.Actor(ctx, "katalog-manager"), Still: func() error { return library.Still(path, was) }})
 	var conflict *store.ExtraConflict
 	switch {
+	case errors.Is(err, library.ErrNotStill):
+		return res, graph.Refused(http.StatusBadRequest, codeRefused, "%s went while it was taken in, and is no extra: %v", path, err)
 	case errors.As(err, &conflict):
 		r := graph.Refused(http.StatusConflict, codeConflict, "%s is extra %s of item %s already", path,
 			conflict.Extra.ID, conflict.Extra.ItemID)

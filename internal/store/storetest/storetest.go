@@ -351,12 +351,44 @@ func Writing(t testing.TB, st *store.Store) {
 	t.Fatal("no one wrote an asset")
 }
 
+// Paused has whoever writes a row of table wait with it, written and not
+// committed, until release is called; written is until someone does.
+func Paused(t testing.TB, st *store.Store, table string) (written, release func()) {
+	t.Helper()
+	const gate = `hashtext('paused/' || current_schema())`
+	Exec(t, st, `CREATE FUNCTION paused() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+		PERFORM pg_advisory_xact_lock_shared(`+gate+`);
+		RETURN NULL;
+	END $$`)
+	Exec(t, st, `CREATE TRIGGER paused AFTER INSERT OR UPDATE ON `+table+` FOR EACH ROW EXECUTE FUNCTION paused()`)
+	tx, err := st.Pool().Begin(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	release = func() { _ = tx.Rollback(context.Background()) }
+	t.Cleanup(release)
+	if _, err := tx.Exec(context.Background(), `SELECT pg_advisory_xact_lock(`+gate+`)`); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		t.Helper()
+		for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+			if Count(t, st, `SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
+				AND objid::bigint = `+gate+`::bigint & 4294967295`) > 0 {
+				return
+			}
+		}
+		t.Fatalf("no one wrote a row of %s", table)
+	}, release
+}
+
 // Waiting is until a session waits for a table of the test catalog's.
 func Waiting(t testing.TB, st *store.Store) {
 	t.Helper()
 	for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
 		if Count(t, st, `SELECT count(*) FROM pg_locks WHERE NOT granted AND relation IN (
-			to_regclass('com_nalet_katalog_playbackassets'), to_regclass('com_nalet_katalog_itemsources'))`) > 0 {
+			to_regclass('com_nalet_katalog_playbackassets'), to_regclass('com_nalet_katalog_itemsources'),
+			to_regclass('com_nalet_katalog_itemextras'))`) > 0 {
 			return
 		}
 	}

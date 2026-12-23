@@ -40,6 +40,7 @@ type fixity struct {
 // taken care of: moved, or left alone; nil with false when it cannot be read,
 // and the walk passes over it for now.
 func (s *Scanner) knownArrival(ctx context.Context, lib library.Paths, path string, res *scanResult) (*fixity, bool) {
+	was, _ := os.Stat(path)
 	size, qh1, err := library.QH1(path)
 	if err != nil {
 		logf("scanner: %s cannot be read, and is passed over: %v", path, err)
@@ -71,7 +72,7 @@ func (s *Scanner) knownArrival(ctx context.Context, lib library.Paths, path stri
 				res.passes(ctx, path, model.ScanCopy, &k.ItemID)
 				return f, true
 			}
-			s.moved(ctx, lib, k, path, res)
+			s.moved(ctx, lib, k, path, was, res)
 			return f, true
 		case library.SourceRetiring, library.SourceDeleted:
 			when := "now"
@@ -95,24 +96,18 @@ func (s *Scanner) knownArrival(ctx context.Context, lib library.Paths, path stri
 }
 
 // moved has the title of the source k follow its original to path: its
-// primary asset and its source name the new place, and the subtitle files
-// beside it are paired.
-func (s *Scanner) moved(ctx context.Context, lib library.Paths, k *library.Source, path string, res *scanResult) {
+// primary asset and its source name the new place (library.Follow), and the
+// subtitle files beside it are paired. One that is not there any more once they
+// do, or that something else became of meanwhile, is left to the next scan.
+func (s *Scanner) moved(ctx context.Context, lib library.Paths, k *library.Source, path string, was os.FileInfo, res *scanResult) {
 	pool := s.st.Pool()
 	old := ""
 	if k.ArrivalPath != nil {
 		old = *k.ArrivalPath
 	}
-	// The asset loses what it kept of the old place, when it was last modified
-	// and that it was gone (migration 066, file_replaced).
-	if _, err := pool.Exec(ctx, `UPDATE com_nalet_katalog_playbackassets SET path = $3, sourceid = $2
-		WHERE item_id = $1 AND COALESCE(kind, 'primary') = 'primary' AND (sourceid = $2 OR (sourceid IS NULL AND path = $4))`,
-		k.ItemID, k.ID, path, old); err != nil {
-		logf("scanner: the original of item %s moved to %s, and its asset could not follow: %v", k.ItemID, path, err)
-		return
-	}
-	if err := lib.MoveSource(ctx, pool, k, path); err != nil {
-		logf("scanner: the original of item %s moved to %s, and its source could not follow: %v", k.ItemID, path, err)
+	if err := lib.Follow(ctx, pool, k, path, was); err != nil {
+		logf("scanner: the original of item %s moved to %s, and the item could not follow, the next scan sees what is there: %v",
+			k.ItemID, path, err)
 		return
 	}
 	logf("scanner: the original of item %s moved from %s to %s", k.ItemID, old, path)

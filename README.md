@@ -2641,7 +2641,9 @@ pipeline runs. It knows nothing of how the file got there.
 - **Idempotent on the path:** the same file again is its title, `created:
   false`, and nothing happens.
 - **A file that goes meanwhile**, deleted with the title that had it by another
-  path say, is made no title of (409).
+  path say, is made no title of (409); nor does the title of an original that
+  moved follow it to a place where it is no more (409): its asset and its source
+  name the old place still. A scan leaves such a file to the next one.
 
 The answer is the catalog's ids. `seriesId` answers an episode handed over
 by its series' identity, `covered` one whose body says where its file ends:
@@ -2918,6 +2920,7 @@ title (katalog-api lists the extras that play under `include=extras`).
 - **Idempotent on the file:** the same file again for the same title is its
   extra (`created: false`); for another title it is refused. A removed
   extra's file may be taken in again, as a new extra.
+- **A file that goes meanwhile** is made no extra of (400).
 
 The answer is 201 for an extra taken in, 200 for the one the file was
 already:
