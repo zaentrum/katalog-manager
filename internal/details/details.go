@@ -38,6 +38,10 @@ const (
 	// maxText is how much of one value of a single line is kept while it is
 	// read: longer than any rule allows.
 	maxText = 8 << 10
+	// maxDescription is how many characters of a plot a title takes. The
+	// catalog's search indexes a description, and PostgreSQL indexes no
+	// text of more than about 1 MiB.
+	maxDescription = 10_000
 )
 
 // The roots a details file may start with, by the type of title it is of.
@@ -150,6 +154,11 @@ type File struct {
 // ErrUnreadable is a file that breaks the rules of a details file.
 var ErrUnreadable = errors.New("no details file")
 
+// ErrPlainText is, beside ErrUnreadable, a file that is no XML at all: what it
+// holds does not begin with a tag, as the note of a release under a details
+// file's name does not.
+var ErrPlainText = errors.New("plain text")
+
 func unreadable(format string, args ...any) error {
 	return fmt.Errorf("%w: "+format, append([]any{ErrUnreadable}, args...)...)
 }
@@ -163,10 +172,15 @@ func Parse(data []byte) (File, error) {
 	if err != nil {
 		return File{}, err
 	}
+	if first := bytes.TrimLeft(data, " \t\r\n"); len(first) == 0 || first[0] != '<' {
+		return File{}, fmt.Errorf("%w: it is %w, not XML", ErrUnreadable, ErrPlainText)
+	}
 	d := xml.NewDecoder(bytes.NewReader(data))
 	d.CharsetReader = func(label string, r io.Reader) (io.Reader, error) {
-		if transcoded {
-			return r, nil // already UTF-8, whatever it says
+		// Already UTF-8, whatever it says: it was turned into it, or it says
+		// UTF-16 and is none, as the declaration before this could be read.
+		if transcoded || wide(label) && utf8.Valid(data) {
+			return r, nil
 		}
 		enc, err := htmlindex.Get(strings.TrimSpace(label))
 		if err != nil {
@@ -197,6 +211,13 @@ func Parse(data []byte) (File, error) {
 			}
 		}
 	}
+}
+
+// wide reports whether the encoding named label writes a character in two bytes
+// or more.
+func wide(label string) bool {
+	l := strings.ToLower(strings.TrimSpace(label))
+	return strings.HasPrefix(l, "utf-16") || strings.HasPrefix(l, "utf16") || strings.HasPrefix(l, "ucs-2")
 }
 
 // text is data as UTF-8 where its byte order mark says it is UTF-16, without the
@@ -385,6 +406,9 @@ func (x values) gave(root string) Gave {
 	}
 	for _, v := range x.plot {
 		if p := strings.TrimSpace(strings.ReplaceAll(clean(v), "\r\n", "\n")); p != "" {
+			if utf8.RuneCountInString(p) > maxDescription {
+				p = strings.TrimSpace(string([]rune(p)[:maxDescription]))
+			}
 			g.Description = p
 			break
 		}
@@ -402,10 +426,11 @@ func (x values) gave(root string) Gave {
 }
 
 // ratingValue is the rating: <rating> when it holds a number; else the rating of
-// <ratings> marked as the default, else the first, on a scale of 10.
+// <ratings> marked as the default, else the first, on a scale of 10. A rating of
+// 0 is none: programs write it for a title nobody has rated.
 func (x values) ratingValue() *float64 {
 	for _, v := range x.rating {
-		if n, ok := number(strings.TrimSpace(v)); ok {
+		if n, ok := number(strings.TrimSpace(v)); ok && math.Round(n*10) > 0 {
 			return score(n)
 		}
 	}
@@ -429,12 +454,14 @@ func (x values) ratingValue() *float64 {
 	return score(n * 10 / chosen.max)
 }
 
-// score is n to one decimal, nil when it is not from 0 to 10.
+// score is n to one decimal, nil when it is not above 0 and at most 10.
 func score(n float64) *float64 {
 	if !(n >= 0 && n <= 10) {
 		return nil
 	}
-	n = math.Round(n*10) / 10
+	if n = math.Round(n*10) / 10; n == 0 {
+		return nil
+	}
 	return &n
 }
 

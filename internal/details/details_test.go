@@ -76,7 +76,17 @@ func TestLC9TheRulesOfEachField(t *testing.T) {
 		{"year of premiered", "<premiered>2004-05-06</premiered>", func(g Gave) any { return *g.Year }, int32(2004)},
 		{"a bad year, premiered", "<year>soon</year><premiered>2004</premiered>", func(g Gave) any { return *g.Year }, int32(2004)},
 		{"a movie's aired says no year", "<aired>2004-05-06</aired>", func(g Gave) any { return g.Year }, (*int32)(nil)},
-		{"rating 0", "<rating>0</rating>", func(g Gave) any { return *g.Rating }, 0.0},
+		{"rating 0 is none", "<rating>0</rating>", func(g Gave) any { return g.Rating }, (*float64)(nil)},
+		{"a rating that rounds to 0 is none", "<rating>0.04</rating>", func(g Gave) any { return g.Rating }, (*float64)(nil)},
+		{"rating 0, then ratings", "<rating>0.0</rating><ratings><rating><value>7</value></rating></ratings>",
+			func(g Gave) any { return *g.Rating }, 7.0},
+		{"a default rating of 0", "<ratings><rating><value>0</value></rating></ratings>",
+			func(g Gave) any { return g.Rating }, (*float64)(nil)},
+		{"rating 0.1", "<rating>0.1</rating>", func(g Gave) any { return *g.Rating }, 0.1},
+		{"a long plot is cut", "<plot>" + strings.Repeat("é", maxDescription+1) + "</plot>",
+			func(g Gave) any { return g.Description }, strings.Repeat("é", maxDescription)},
+		{"a plot of the most", "<plot>" + strings.Repeat("é", maxDescription) + "</plot>",
+			func(g Gave) any { return len([]rune(g.Description)) }, maxDescription},
 		{"rating 10", "<rating>10.0</rating>", func(g Gave) any { return *g.Rating }, 10.0},
 		{"rating 10.1", "<rating>10.1</rating>", func(g Gave) any { return g.Rating }, (*float64)(nil)},
 		{"rating -1", "<rating>-1</rating>", func(g Gave) any { return g.Rating }, (*float64)(nil)},
@@ -145,7 +155,10 @@ func TestLC9OtherEncodings(t *testing.T) {
 	for name, c := range map[string]struct {
 		in   []byte
 		want string
-	}{"latin-1": {[]byte(latin), "Café"}, "cp1252": {[]byte(cp), "Café “A”"}, "UTF-16 BE": {be, "Bëta"}} {
+	}{"latin-1": {[]byte(latin), "Café"}, "cp1252": {[]byte(cp), "Café “A”"}, "UTF-16 BE": {be, "Bëta"},
+		"UTF-8 that says UTF-16": {[]byte(`<?xml version="1.0" encoding="utf-16"?><movie><title>Bëta</title></movie>`), "Bëta"},
+		"with its mark": {[]byte("\xef\xbb\xbf" + `<?xml version="1.0" encoding="UTF-16"?><movie><title>Bëta</title></movie>`),
+			"Bëta"}} {
 		f, err := Parse(c.in)
 		if err != nil || f.Gave.Title != c.want {
 			t.Errorf("%s: %q %v, want %q", name, f.Gave.Title, err, c.want)
@@ -178,8 +191,14 @@ func TestLC9FilesThatCannotBeRead(t *testing.T) {
 		"too big":            "<movie>" + strings.Repeat(" ", MaxSize) + "</movie>",
 	} {
 		started := time.Now()
-		if f, err := Parse([]byte(in)); !errors.Is(err, ErrUnreadable) {
+		f, err := Parse([]byte(in))
+		if !errors.Is(err, ErrUnreadable) {
 			t.Errorf("%s: %+v %v, want unreadable", name, f, err)
+		}
+		// Plain text is what does not begin with a tag, and nothing else.
+		if plain := name == "nothing" || name == "white space" || name == "text"; errors.Is(err, ErrPlainText) != plain &&
+			name != "an odd UTF-16" && name != "UTF-32" {
+			t.Errorf("%s: plain text %v, want %v (%v)", name, !plain, plain, err)
 		}
 		if took := time.Since(started); took > 5*time.Second {
 			t.Errorf("%s took %s", name, took)
