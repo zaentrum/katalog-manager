@@ -139,19 +139,23 @@ func (s *Service) named(ctx context.Context, by string) context.Context {
 }
 
 // dropNameIDs takes away the ids a lookup by the title's name left beside those
-// it was handed over with.
+// it was handed over with, and those of an episode that has another place than
+// its file's name gave it.
 func (s *Service) dropNameIDs(ctx context.Context, id string) {
 	if _, err := s.pool.Exec(ctx, `DELETE FROM com_nalet_katalog_itemexternalids d WHERE d.item_id = $1
 		AND to_jsonb(d)->>'setby' = 'file'
-		AND EXISTS (SELECT 1 FROM com_nalet_katalog_itemexternalids e WHERE e.item_id = $1 AND `+setByOthers+`)`, id); err != nil {
+		AND (EXISTS (SELECT 1 FROM com_nalet_katalog_itemexternalids e WHERE e.item_id = $1 AND `+setByOthers+`)
+			OR EXISTS (SELECT 1 FROM com_nalet_katalog_items i WHERE i.id = $1 AND i.type = 'episode' AND to_jsonb(i)->>'namedby' <> 'file'))`,
+		id); err != nil {
 		log.Printf("tmdb: the ids %s was matched to by its name could not be dropped: %v", id, err)
 	}
 }
 
 // dropOldMatch drops what an old match left of a title that has no match now:
-// its genres, credits, trailers, images, certification and language. Its texts
-// are those it was handed over with.
+// its ids, genres, credits, trailers, images, certification and language. Its
+// texts are those it was handed over with.
 func (s *Service) dropOldMatch(ctx context.Context, id string) {
+	s.dropNameIDs(ctx, id)
 	for _, sql := range []string{
 		`DELETE FROM com_nalet_katalog_itemgenres WHERE item_id = $1`,
 		`UPDATE com_nalet_katalog_items SET certification = NULL, certification_country = NULL, min_age = NULL,
@@ -224,9 +228,13 @@ func (s *Service) claim(ctx context.Context, id string, tmdbID int64, byName boo
 // keepExternalID keeps an id a title's match names (its IMDb id, an episode's
 // own TMDB id) as the title's, in place of the one it holds of the source,
 // unless that was handed over or set by a person. One of a match made by the
-// file's name is of the file's name too, until the title is another's.
+// file's name is of the file's name too, until the title is looked up as
+// another's; so is one of a look-up by that name that the title was named
+// during (dropNameIDs).
 func (s *Service) keepExternalID(ctx context.Context, id, source, ext string) {
+	began, _ := ctx.Value(namedKey{}).(string)
 	const of = `CASE
+		WHEN $4 = 'file' AND i.namedby IS DISTINCT FROM 'file' THEN 'file'
 		WHEN i.type = 'episode' THEN CASE WHEN i.namedby = 'file' THEN 'file' END
 		WHEN NOT EXISTS (SELECT 1 FROM com_nalet_katalog_itemexternalids e WHERE e.item_id = i.id
 			AND (` + setByOthers + ` OR e.source = 'tmdb' AND e.setby IS NULL)) THEN 'file' END`
@@ -235,13 +243,13 @@ func (s *Service) keepExternalID(ctx context.Context, id, source, ext string) {
 				externalid = CASE WHEN `+setByOthers+` THEN e.externalid ELSE $3 END,
 				setby = CASE WHEN e.setby = 'file' THEN `+of+` ELSE e.setby END
 			FROM com_nalet_katalog_items i
-			WHERE i.id = e.item_id AND e.item_id = $1 AND e.source = $2`, id, source, ext)
+			WHERE i.id = e.item_id AND e.item_id = $1 AND e.source = $2`, id, source, ext, began)
 		if err != nil || tag.RowsAffected() > 0 {
 			return err
 		}
 		_, err = tx.Exec(ctx, `INSERT INTO com_nalet_katalog_itemexternalids (id, item_id, source, externalid, setby)
 			SELECT gen_random_uuid()::varchar, i.id, $2::varchar, $3::varchar, `+of+`
-			FROM com_nalet_katalog_items i WHERE i.id = $1`, id, source, ext)
+			FROM com_nalet_katalog_items i WHERE i.id = $1`, id, source, ext, began)
 		return err
 	}); err != nil {
 		log.Printf("tmdb: the %s id of %s could not be kept: %v", source, id, err)
@@ -418,6 +426,7 @@ func (s *Service) sweptEpisode(ctx context.Context, series, id string, season, n
 	}
 	s.applyEpisode(s.named(ctx, by), id, epd, replace || old)
 	if ours, _, now := is(); !ours || renamed(by, now) {
+		s.dropNameIDs(ctx, id)
 		s.enrich(ctx, id, "episode", "", nil, rematch)
 	}
 }

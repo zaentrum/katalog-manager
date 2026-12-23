@@ -117,6 +117,66 @@ func TestATitleHandedOverWhileItIsLookedUpIsTheOneHandedOver(t *testing.T) {
 	}
 }
 
+// Nothing of the other's ids stays either where the title handed over has none in
+// their place: neither of a film, nor of an episode TMDB does not know by its new
+// number, whether it moved while its series was looked up or before.
+func TestNoIDOfTheOldMatchStays(t *testing.T) {
+	const id, show, ep = "f1000000-0000-4000-8000-000000000001", "5e500000-0000-4000-8000-000000000001", "e0100000-0000-4000-8000-000000000001"
+	ctx := context.Background()
+	st := storetest.Open(t)
+	f := twoFilms(t)
+	f.details("movie/12", map[string]any{"imdb_id": ""})
+	f.tv(20, "One")
+	f.episode(20, 1, 1, 201, "Of One", "/one.jpg")
+	f.image("/one.jpg", []byte("still of one"))
+	s := newTestService(t, st, f, "en-US")
+	during := func(path, of string, change func()) {
+		t.Helper()
+		arrived, release := f.hold(path)
+		defer release()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			s.EnrichOne(ctx, of)
+		}()
+		<-arrived
+		change()
+		release()
+		<-done
+	}
+
+	aScanned(t, st, id, "movie", "A Film", "")
+	during("/3/movie/99", id, func() { handOver(t, st, id, "tmdb", "12") })
+	if got := idsBy(t, st, id); got != "tmdb 12 handover" {
+		t.Errorf("a film's ids: %s", got)
+	}
+
+	aScanned(t, st, show, "series", "Show", "")
+	handOver(t, st, show, "tmdb", "20")
+	renumber := func() {
+		storetest.Exec(t, st, `UPDATE com_nalet_katalog_items SET episodenumber = 7, namedby = 'handover', rematch = true WHERE id = $1`, ep)
+	}
+	for _, meanwhile := range []bool{true, false} {
+		storetest.Exec(t, st, `DELETE FROM com_nalet_katalog_items WHERE id = $1`, ep)
+		storetest.Exec(t, st, `DELETE FROM com_nalet_katalog_itemexternalids WHERE item_id = $1`, ep)
+		aScanned(t, st, ep, "episode", "Show", show)
+		storetest.Exec(t, st, `UPDATE com_nalet_katalog_items SET seasonnumber = 1, episodenumber = 1 WHERE id = $1`, ep)
+		if meanwhile {
+			during("/t/p/w500/one.jpg", show, renumber)
+		} else {
+			s.EnrichOne(ctx, show)
+			if got := idsBy(t, st, ep); got != "tmdb-episode 201 file" {
+				t.Fatalf("the episode's ids by its file's name: %s", got)
+			}
+			renumber()
+			s.EnrichOne(ctx, ep)
+		}
+		if got := idsBy(t, st, ep); got != "" {
+			t.Errorf("an episode renumbered meanwhile (%v) has the ids %s", meanwhile, got)
+		}
+	}
+}
+
 // A title handed over by an IMDb or TheTVDB id is looked up by it, never by a
 // name: TMDB's title of that id is its match, and when there is none it has
 // none, what its old match left is gone, and its texts are those it was handed
