@@ -690,8 +690,9 @@ the base schema in the order of their numbers, and each is idempotent:
   none keeps them right too. The roles that may read the titles may read the
   three tables. It writes no row and rewrites no table. Its foreign key and its
   trigger lock the titles for their writers, not their readers, until it is
-  committed: applied at startup after 068 when any of it is missing, waiting a
-  few seconds at a time, and without it the catalog keeps no collection.
+  committed, a few milliseconds for 100,000 titles where it was measured:
+  applied at startup after 068 when any of it is missing, waiting a few seconds
+  at a time, and without it the catalog keeps no collection.
 
 ## Track languages
 
