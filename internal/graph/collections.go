@@ -83,28 +83,19 @@ func (c *collectionResolver) picture(has bool, kind string) *string {
 	return &u
 }
 
+// Items are the titles of the read the collection is of.
 func (c *collectionResolver) Items(ctx context.Context) ([]*itemResolver, error) {
-	rows, err := c.s.CollectionTitles(ctx, c.m.ID)
+	rows, err := c.s.CollectionTitles(ctx, c.m.TitleIDs)
 	if err != nil {
 		return nil, err
 	}
 	return newItemResolvers(rows, c.s, c.lib), nil
 }
 
-func (c *collectionResolver) Fingerprint(ctx context.Context) (string, error) {
-	ids, err := c.s.CollectionTitleIDs(ctx, c.m.ID)
-	if err != nil {
-		return "", err
-	}
-	return c.m.Fingerprint(ids), nil
-}
+func (c *collectionResolver) Fingerprint() string { return c.m.Fingerprint() }
 
-func (c *collectionResolver) UnchangedSince(ctx context.Context, args struct{ Fingerprint *string }) (bool, error) {
-	if args.Fingerprint == nil {
-		return false, nil
-	}
-	now, err := c.Fingerprint(ctx)
-	return now == *args.Fingerprint, err
+func (c *collectionResolver) UnchangedSince(args struct{ Fingerprint *string }) bool {
+	return args.Fingerprint != nil && *args.Fingerprint == c.m.Fingerprint()
 }
 
 type collectionPageResolver struct {
@@ -276,7 +267,7 @@ func (r *Resolver) DeleteCollection(ctx context.Context, args struct {
 		return false, err
 	}
 	by := auth.Actor(ctx, "katalog-manager")
-	if err := r.store.DeleteCollection(ctx, string(args.ID), args.Fingerprint); err != nil {
+	if err := r.store.DeleteCollection(ctx, string(args.ID), by, args.Fingerprint); err != nil {
 		return false, collectionError(err)
 	}
 	log.Printf("collections: %s deleted by %s", args.ID, by)

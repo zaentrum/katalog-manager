@@ -58,11 +58,7 @@ func catalogs(t *testing.T, st *store.Store, id, name, series string, ids ...str
 // held is the ids of the titles of the collection id, in its order.
 func held(t *testing.T, st *store.Store, id string) string {
 	t.Helper()
-	ids, err := st.CollectionTitleIDs(context.Background(), id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return strings.Join(ids, " ")
+	return strings.Join(read(t, st, id).TitleIDs, " ")
 }
 
 func read(t *testing.T, st *store.Store, id string) *store.Collection {
@@ -168,7 +164,7 @@ func TestTheTitlesOfACollectionKeepTheirOrder_L_C12(t *testing.T) {
 		if got := held(t, st, id); got != order {
 			t.Errorf("the order is %q, want %q", got, order)
 		}
-		rows, err := st.CollectionTitles(ctx, id)
+		rows, err := st.CollectionTitles(ctx, read(t, st, id).TitleIDs)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -241,10 +237,10 @@ func TestTheTitlesOfACollectionKeepTheirOrder_L_C12(t *testing.T) {
 	_, err = st.MoveInCollection(ctx, "nothing", "a", 1, "admin-1", nil)
 	refused(t, err, store.RefusedNotFound, "moving in no collection")
 
-	if err := st.DeleteCollection(ctx, id, nil); err != nil {
+	if err := st.DeleteCollection(ctx, id, "admin-1", nil); err != nil {
 		t.Fatal(err)
 	}
-	refused(t, st.DeleteCollection(ctx, id, nil), store.RefusedNotFound, "deleting it again")
+	refused(t, st.DeleteCollection(ctx, id, "admin-1", nil), store.RefusedNotFound, "deleting it again")
 	if n := storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_collectionitems`); n != 0 {
 		t.Errorf("%d memberships of a deleted collection stay", n)
 	}
@@ -477,7 +473,7 @@ func TestACatalogsCollectionChangedByHandIsMadeByHand_L_C12(t *testing.T) {
 		if got := held(t, st, id); got != before {
 			t.Errorf("%s: handing back changed the titles to %q", what, got)
 		}
-		if err := st.DeleteCollection(ctx, id, nil); err != nil {
+		if err := st.DeleteCollection(ctx, id, "admin-1", nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -496,11 +492,7 @@ func TestAChangeOfACollectionThatChangedMeanwhileIsRefused_L_C12(t *testing.T) {
 	id := made(t, st, "Seen", "a", "b").ID
 	now := func() string {
 		t.Helper()
-		ids, err := st.CollectionTitleIDs(ctx, id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return read(t, st, id).Fingerprint(ids)
+		return read(t, st, id).Fingerprint()
 	}
 	name, words := "Seen twice", "Words."
 	var prints []string
@@ -547,7 +539,7 @@ func TestAChangeOfACollectionThatChangedMeanwhileIsRefused_L_C12(t *testing.T) {
 			_, err := st.ReleaseCollection(ctx, id, "x", &old)
 			return err
 		},
-		"delete": func() error { return st.DeleteCollection(ctx, id, &old) },
+		"delete": func() error { return st.DeleteCollection(ctx, id, "x", &old) },
 	} {
 		before := now()
 		refused(t, change(), store.RefusedCollectionChanged, what)
@@ -561,7 +553,7 @@ func TestAChangeOfACollectionThatChangedMeanwhileIsRefused_L_C12(t *testing.T) {
 		t.Error(err)
 	}
 	seen = now()
-	if err := st.DeleteCollection(ctx, id, &seen); err != nil {
+	if err := st.DeleteCollection(ctx, id, "x", &seen); err != nil {
 		t.Error(err)
 	}
 }
@@ -682,11 +674,7 @@ func TestTwoAdminsChangeACollectionAtOnce_L_C12(t *testing.T) {
 
 	t.Run("both change what they saw", func(t *testing.T) {
 		st, id := setup(t)
-		before, err := st.CollectionTitleIDs(ctx, id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		seen := read(t, st, id).Fingerprint(before)
+		seen := read(t, st, id).Fingerprint()
 		one, two := twoAtOnce(t, st,
 			func() error { _, err := st.AddToCollection(ctx, id, []string{"slow"}, "a", &seen); return err },
 			func() error { _, err := st.MoveInCollection(ctx, id, "m3", 1, "b", &seen); return err })
@@ -703,7 +691,7 @@ func TestTwoAdminsChangeACollectionAtOnce_L_C12(t *testing.T) {
 		st, id := setup(t)
 		one, two := twoAtOnce(t, st,
 			func() error { _, err := st.AddToCollection(ctx, id, []string{"slow"}, "a", nil); return err },
-			func() error { return st.DeleteCollection(ctx, id, nil) })
+			func() error { return st.DeleteCollection(ctx, id, "b", nil) })
 		if one != nil || two != nil {
 			t.Fatal(one, two)
 		}
@@ -919,12 +907,6 @@ func TestMigration070OnACatalogWithTitles_L_C12(t *testing.T) {
 	if of, err := st.CollectionsOf(ctx, []string{"a"}); err != nil || len(of) != 0 {
 		t.Error("a title's without the migration: ", of, err)
 	}
-	if rows, err := st.CollectionTitles(ctx, "x"); err != nil || rows != nil {
-		t.Error("its titles without the migration: ", rows, err)
-	}
-	if ids, err := st.CollectionTitleIDs(ctx, "x"); err != nil || ids != nil {
-		t.Error("their ids without the migration: ", ids, err)
-	}
 	if _, bytes, err := st.CollectionPicture(ctx, "x", "poster"); err != nil || bytes != nil {
 		t.Error("a picture without the migration: ", err)
 	}
@@ -934,7 +916,7 @@ func TestMigration070OnACatalogWithTitles_L_C12(t *testing.T) {
 	if _, err := st.CreateCollection(ctx, "Early", nil, "a"); !errors.Is(err, store.ErrNoCollections) {
 		t.Error("made without the migration: ", err)
 	}
-	if err := st.DeleteCollection(ctx, "x", nil); !errors.Is(err, store.ErrNoCollections) {
+	if err := st.DeleteCollection(ctx, "x", "a", nil); !errors.Is(err, store.ErrNoCollections) {
 		t.Error("deleted without the migration: ", err)
 	}
 
@@ -1017,7 +999,7 @@ func TestTheReadSideMayReadTheCollections_L_C12(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, table := range []string{"com_nalet_katalog_collections", "com_nalet_katalog_collectionitems",
-		"com_nalet_katalog_collectionartwork"} {
+		"com_nalet_katalog_collectionartwork", "com_nalet_katalog_collectionsdeleted"} {
 		if got, want := lines(t, st, `SELECT concat_ws(' ', has_table_privilege($1, $3, 'SELECT'),
 				has_table_privilege($1, $3, 'INSERT, UPDATE, DELETE'), has_table_privilege($2, $3, 'SELECT'))`, reader, other, table),
 			"t f f"; got != want {

@@ -60,8 +60,8 @@ func noCollection(what string) error { return &CollectionRefused{Code: RefusedNo
 // ErrNoCollections is a catalog without migration 070, which keeps none.
 var ErrNoCollections = errors.New("migration 070 (db/migrations/070_collections.sql) is not applied")
 
-// Collection is a collection, with how many titles it holds and whether it has
-// each picture.
+// Collection is a collection as one statement read it, with its titles and
+// whether it has each picture.
 type Collection struct {
 	ID, Name    string
 	Description *string
@@ -69,29 +69,41 @@ type Collection struct {
 	MadeBy string
 	// FilmSeries is the id of the series of films it was made of, nil for one
 	// an admin made.
-	FilmSeries       *string
-	ModifiedAt       time.Time
+	FilmSeries *string
+	ModifiedAt time.Time
+	// TitleIDs are its titles in its order, and Titles how many they are.
+	TitleIDs         []string
 	Titles           int32
 	Poster, Backdrop bool
 	// Added is how many titles AddToCollection added, in its answer alone.
 	Added *int32
 }
 
-// Fingerprint names what a collection is with the titles ids in their order:
-// its name, its description, who made it and those titles. It is another once
-// one of them changes.
-func (c *Collection) Fingerprint(ids []string) string {
-	return fingerprint([]any{c.ID, c.Name, c.Description, c.MadeBy, append([]string{}, ids...)})
+// Fingerprint names what a collection is: its name, its description, who made
+// it and its titles in their order. It is another once one of them changes.
+func (c *Collection) Fingerprint() string {
+	return fingerprint([]any{c.ID, c.Name, c.Description, c.MadeBy, append([]string{}, c.TitleIDs...)})
 }
 
+// collectionCols hold all a collection answers, its titles too: read by one
+// statement, so that an answer, and its fingerprint, is of one moment.
 const collectionCols = `c.id, c.name, c.description, c.madeby, c.filmseries, c.modifiedat,
-	(SELECT count(*)::int FROM com_nalet_katalog_collectionitems n WHERE n.collection_id = c.id),
+	ARRAY(SELECT n.item_id FROM com_nalet_katalog_collectionitems n WHERE n.collection_id = c.id
+		ORDER BY n.position, n.item_id),
 	EXISTS (SELECT 1 FROM com_nalet_katalog_collectionartwork a WHERE a.collection_id = c.id AND a.kind = 'poster'),
 	EXISTS (SELECT 1 FROM com_nalet_katalog_collectionartwork a WHERE a.collection_id = c.id AND a.kind = 'backdrop')`
 
-// fields are where collectionCols are read into.
-func (c *Collection) fields() []any {
-	return []any{&c.ID, &c.Name, &c.Description, &c.MadeBy, &c.FilmSeries, &c.ModifiedAt, &c.Titles, &c.Poster, &c.Backdrop}
+// scanCollection reads a row of collectionCols, and the columns after them into
+// more.
+func scanCollection(row pgx.Row, more ...any) (*Collection, error) {
+	c := &Collection{}
+	to := []any{&c.ID, &c.Name, &c.Description, &c.MadeBy, &c.FilmSeries, &c.ModifiedAt, &c.TitleIDs, &c.Poster,
+		&c.Backdrop}
+	if err := row.Scan(append(to, more...)...); err != nil {
+		return nil, err
+	}
+	c.Titles = int32(len(c.TitleIDs))
+	return c, nil
 }
 
 // collectionName is the order of the names: that of the titles' list.
@@ -109,21 +121,50 @@ func (s *Store) CollectionsReady(ctx context.Context) (bool, error) {
 	return ok, err
 }
 
-// collectionsReady reports whether all of migration 070 is in place: its last
-// table, and its trigger on the items.
+// collectionColumns are what migration 070 makes and the catalog reads or
+// writes: each table's columns.
+var collectionColumns = map[string][]string{
+	"com_nalet_katalog_collections": {"id", "name", "description", "madeby", "filmseries", "createdat", "createdby",
+		"modifiedat", "modifiedby"},
+	"com_nalet_katalog_collectionitems":    {"collection_id", "item_id", "position"},
+	"com_nalet_katalog_collectionartwork":  {"collection_id", "kind", "contenttype", "bytes", "url", "fetchedat"},
+	"com_nalet_katalog_collectionsdeleted": {"filmseries", "deletedat", "deletedby"},
+}
+
+// collectionsReady reports whether all of migration 070 is in place: every
+// column of its tables, its indexes and its trigger on the items.
 func collectionsReady(ctx context.Context, q querier) (ok bool, err error) {
-	err = q.QueryRow(ctx, `SELECT to_regclass('com_nalet_katalog_collectionartwork') IS NOT NULL
+	var tables, columns []string
+	for table, of := range collectionColumns {
+		for _, column := range of {
+			tables, columns = append(tables, table), append(columns, column)
+		}
+	}
+	err = q.QueryRow(ctx, `SELECT NOT EXISTS (SELECT 1 FROM unnest($1::text[], $2::text[]) AS want(rel, col)
+			WHERE NOT EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = to_regclass(want.rel)
+				AND a.attname = want.col AND NOT a.attisdropped))
+		AND to_regclass('idx_collections_name') IS NOT NULL AND to_regclass('idx_collections_filmseries') IS NOT NULL
+		AND to_regclass('idx_collectionitems_item') IS NOT NULL AND to_regclass('idx_collectionitems_order') IS NOT NULL
 		AND EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'item_leaves_collections'
-			AND tgrelid = to_regclass('com_nalet_katalog_items'))`).Scan(&ok)
+			AND tgrelid = to_regclass('com_nalet_katalog_items'))`, tables, columns).Scan(&ok)
 	return ok, err
 }
 
 // EnsureCollections applies db/migrations/070_collections.sql when any of it is
-// missing, waiting for the items a few seconds at a time, as their writers wait
-// behind it (applyLockedInTurns): still in use at the end, the next start tries.
-// Without it the catalog keeps no collection.
+// missing (collectionsReady), waiting for the items a few seconds at a time, as
+// their writers wait behind it (applyLockedInTurns): still in use at the end,
+// the next start tries. Without it the catalog keeps no collection. It fails
+// too where the migration ran and something is still missing: a table that is
+// there without one of its columns is made no second time.
 func (s *Store) EnsureCollections(ctx context.Context) error {
-	return s.applyLockedInTurns(ctx, collectionsReady, migrations.Collections)
+	if err := s.applyLockedInTurns(ctx, collectionsReady, migrations.Collections); err != nil {
+		return err
+	}
+	ok, err := collectionsReady(ctx, s.pool)
+	if err != nil || ok {
+		return err
+	}
+	return errors.New("a table of migration 070 is there without one of its columns")
 }
 
 // ---- reading ----
@@ -137,44 +178,22 @@ func (s *Store) Collection(ctx context.Context, id string) (*Collection, error) 
 }
 
 func collectionIn(ctx context.Context, q querier, id string) (*Collection, error) {
-	var c Collection
-	err := q.QueryRow(ctx, `SELECT `+collectionCols+` FROM com_nalet_katalog_collections c WHERE c.id = $1`, id).
-		Scan(c.fields()...)
+	c, err := scanCollection(q.QueryRow(ctx, `SELECT `+collectionCols+`
+		FROM com_nalet_katalog_collections c WHERE c.id = $1`, id))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
-	if err != nil {
-		return nil, err
-	}
-	return &c, nil
+	return c, err
 }
 
-// CollectionTitleIDs are the ids of the titles of the collection id, in its
-// order.
-func (s *Store) CollectionTitleIDs(ctx context.Context, id string) ([]string, error) {
-	if ok, err := s.CollectionsReady(ctx); err != nil || !ok {
-		return nil, err
-	}
-	return titleIDsOf(ctx, s.pool, id)
-}
-
-func titleIDsOf(ctx context.Context, q querier, id string) ([]string, error) {
-	rows, err := q.Query(ctx, `SELECT item_id FROM com_nalet_katalog_collectionitems WHERE collection_id = $1
-		ORDER BY position, item_id`, id)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, pgx.RowTo[string])
-}
-
-// CollectionTitles are the titles of the collection id, in its order.
-func (s *Store) CollectionTitles(ctx context.Context, id string) ([]*model.ItemRow, error) {
-	if ok, err := s.CollectionsReady(ctx); err != nil || !ok {
-		return nil, err
+// CollectionTitles are the titles ids, a collection's TitleIDs, in that order;
+// one deleted since that read is left out.
+func (s *Store) CollectionTitles(ctx context.Context, ids []string) ([]*model.ItemRow, error) {
+	if len(ids) == 0 {
+		return nil, nil
 	}
 	rows, err := s.pool.Query(ctx, `SELECT `+itemBaseCols+` FROM com_nalet_katalog_items i
-		JOIN com_nalet_katalog_collectionitems ci ON ci.item_id = i.id
-		WHERE ci.collection_id = $1 ORDER BY ci.position, ci.item_id`, id)
+		JOIN unnest($1::text[]) WITH ORDINALITY AS x(held, place) ON x.held = i.id ORDER BY x.place`, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -226,8 +245,8 @@ func (s *Store) CollectionsOf(ctx context.Context, ids []string) (map[string][]*
 	}
 	defer rows.Close()
 	for rows.Next() {
-		c := &Collection{}
-		if err := rows.Scan(c.fields()...); err != nil {
+		c, err := scanCollection(rows)
+		if err != nil {
 			return nil, err
 		}
 		for _, item := range of[c.ID] {
@@ -320,8 +339,9 @@ func (s *Store) Collections(ctx context.Context, f CollectionFilter) (out []*Col
 	defer rows.Close()
 	var values []float64
 	for rows.Next() {
-		c, v := &Collection{}, 0.0
-		if err := rows.Scan(append(c.fields(), &v)...); err != nil {
+		v := 0.0
+		c, err := scanCollection(rows, &v)
+		if err != nil {
 			return nil, 0, nil, err
 		}
 		out, values = append(out, c), append(values, v)
@@ -440,21 +460,17 @@ func lockCollection(ctx context.Context, tx pgx.Tx, id string) error {
 	return err
 }
 
-// readLocked is the collection id and its titles as tx, which locked it, reads
-// them, refused where it has not the fingerprint seen.
-func readLocked(ctx context.Context, tx pgx.Tx, id string, seen *string) (*Collection, []string, error) {
+// readLocked is the collection id as tx, which locked it, reads it, refused
+// where it has not the fingerprint seen.
+func readLocked(ctx context.Context, tx pgx.Tx, id string, seen *string) (*Collection, error) {
 	c, err := collectionIn(ctx, tx, id)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	ids, err := titleIDsOf(ctx, tx, id)
-	if err != nil {
-		return nil, nil, err
+	if seen != nil && *seen != c.Fingerprint() {
+		return nil, refusedCollection(RefusedCollectionChanged)
 	}
-	if seen != nil && *seen != c.Fingerprint(ids) {
-		return nil, nil, refusedCollection(RefusedCollectionChanged)
-	}
-	return c, ids, nil
+	return c, nil
 }
 
 // onCollection is an admin's change of the collection id, by by, while it is as
@@ -467,11 +483,11 @@ func (s *Store) onCollection(ctx context.Context, id, by string, seen *string,
 		if err := lockCollection(ctx, tx, id); err != nil {
 			return err
 		}
-		c, ids, err := readLocked(ctx, tx, id, seen)
+		c, err := readLocked(ctx, tx, id, seen)
 		if err != nil {
 			return err
 		}
-		madeBy, err := change(tx, c, ids)
+		madeBy, err := change(tx, c, c.TitleIDs)
 		if err != nil {
 			return err
 		}
@@ -670,17 +686,38 @@ func (s *Store) ReleaseCollection(ctx context.Context, id, by string, seen *stri
 	})
 }
 
-// DeleteCollection deletes the collection id, with its pictures; its titles
-// stay.
-func (s *Store) DeleteCollection(ctx context.Context, id string, seen *string) error {
+// DeleteCollection is an admin's deletion, by by, of the collection id, with
+// its pictures; its titles stay. Of one of a series of films the catalog keeps
+// that an admin deleted it (MayMakeCollection): it is not made again. What the
+// catalog itself removes (change L.C13) does not go through here.
+func (s *Store) DeleteCollection(ctx context.Context, id, by string, seen *string) error {
 	return s.inCollections(ctx, func(tx pgx.Tx) error {
 		if err := lockCollection(ctx, tx, id); err != nil {
 			return err
 		}
-		if _, _, err := readLocked(ctx, tx, id, seen); err != nil {
+		c, err := readLocked(ctx, tx, id, seen)
+		if err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `DELETE FROM com_nalet_katalog_collections WHERE id = $1`, id)
+		if c.FilmSeries != nil {
+			if _, err := tx.Exec(ctx, `INSERT INTO com_nalet_katalog_collectionsdeleted (filmseries, deletedby)
+				VALUES ($1, $2) ON CONFLICT (filmseries) DO UPDATE SET deletedat = now(), deletedby = excluded.deletedby`,
+				*c.FilmSeries, by); err != nil {
+				return err
+			}
+		}
+		_, err = tx.Exec(ctx, `DELETE FROM com_nalet_katalog_collections WHERE id = $1`, id)
 		return err
 	})
+}
+
+// MayMakeCollection reports, in tx, whether the catalog may make the collection
+// of the series of films filmSeries: none is there, and no admin deleted one.
+// It is for what makes collections from enrichment (change L.C13), asked in the
+// transaction that makes one; of two making one at once,
+// idx_collections_filmseries lets one.
+func MayMakeCollection(ctx context.Context, tx pgx.Tx, filmSeries string) (may bool, err error) {
+	err = tx.QueryRow(ctx, `SELECT NOT EXISTS (SELECT 1 FROM com_nalet_katalog_collectionsdeleted WHERE filmseries = $1)
+		AND NOT EXISTS (SELECT 1 FROM com_nalet_katalog_collections WHERE filmseries = $1)`, filmSeries).Scan(&may)
+	return may, err
 }

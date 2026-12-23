@@ -18,7 +18,10 @@
 --                                      rank, not its position;
 --   com_nalet_katalog_collectionartwork  a collection's poster and backdrop,
 --                                      one of each, and the address it was
---                                      fetched from, if it was.
+--                                      fetched from, if it was;
+--   com_nalet_katalog_collectionsdeleted  a series of films whose collection an
+--                                      admin deleted, when and by whom: the
+--                                      catalog makes none for it again.
 --
 -- A title goes from its collections as it leaves the catalog, whoever deletes
 -- it, a service from before this migration too (ON DELETE CASCADE), and as it
@@ -29,7 +32,7 @@
 -- What a role may do to the items it may do to these tables: the read side's
 -- role reads them, whatever its name.
 --
--- It makes three empty tables. The references to the items and the trigger on
+-- It makes four empty tables. The references to the items and the trigger on
 -- them keep the writers of the items out, not their readers, for an instant;
 -- while another session holds the table the service lets it wait 3 seconds,
 -- gives way and tries again (store.EnsureCollections). Set a lock_timeout when
@@ -61,6 +64,9 @@ CREATE TABLE IF NOT EXISTS com_nalet_katalog_collectionitems (
   position INTEGER NOT NULL,
   PRIMARY KEY (collection_id, item_id));
 CREATE INDEX IF NOT EXISTS idx_collectionitems_item ON com_nalet_katalog_collectionitems (item_id);
+-- Every answer of a collection reads its titles in their order, from here alone.
+CREATE INDEX IF NOT EXISTS idx_collectionitems_order ON com_nalet_katalog_collectionitems
+  (collection_id, position, item_id);
 
 CREATE TABLE IF NOT EXISTS com_nalet_katalog_collectionartwork (
   collection_id VARCHAR(36) NOT NULL
@@ -71,6 +77,13 @@ CREATE TABLE IF NOT EXISTS com_nalet_katalog_collectionartwork (
   url VARCHAR(2048),
   fetchedat TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY (collection_id, kind));
+
+-- The series of films whose collection an admin deleted: the catalog makes
+-- none for one of them again.
+CREATE TABLE IF NOT EXISTS com_nalet_katalog_collectionsdeleted (
+  filmseries VARCHAR(120) NOT NULL PRIMARY KEY,
+  deletedat TIMESTAMPTZ NOT NULL DEFAULT now(),
+  deletedby VARCHAR(255));
 
 -- A title that is no movie and no series any more is in no collection.
 CREATE OR REPLACE FUNCTION com_nalet_katalog_item_leaves_collections() RETURNS trigger
@@ -84,7 +97,7 @@ CREATE OR REPLACE TRIGGER item_leaves_collections AFTER UPDATE OF type ON com_na
   FOR EACH ROW WHEN (OLD.type IS DISTINCT FROM NEW.type AND lower(btrim(NEW.type)) NOT IN ('movie', 'series'))
   EXECUTE FUNCTION com_nalet_katalog_item_leaves_collections();
 
--- Each role's rights on the items, on the three tables too.
+-- Each role's rights on the items, on the four tables too.
 DO $$
 DECLARE r record;
 BEGIN
@@ -93,6 +106,6 @@ BEGIN
     FROM pg_class c, LATERAL aclexplode(COALESCE(c.relacl, acldefault('r', c.relowner))) a
     WHERE c.oid = 'com_nalet_katalog_items'::regclass AND a.privilege_type IN ('SELECT', 'INSERT', 'UPDATE', 'DELETE')
       AND a.grantee <> (SELECT t.relowner FROM pg_class t WHERE t.oid = 'com_nalet_katalog_collections'::regclass) LOOP
-    EXECUTE format('GRANT %s ON com_nalet_katalog_collections, com_nalet_katalog_collectionitems, com_nalet_katalog_collectionartwork TO %s', r.may, r.who);
+    EXECUTE format('GRANT %s ON com_nalet_katalog_collections, com_nalet_katalog_collectionitems, com_nalet_katalog_collectionartwork, com_nalet_katalog_collectionsdeleted TO %s', r.may, r.who);
   END LOOP;
 END $$;
