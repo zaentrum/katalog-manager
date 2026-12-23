@@ -325,6 +325,37 @@ func TestLC7AScanFromAheadOfTheClockCountsForNothing(t *testing.T) {
 	}
 }
 
+// A scan ends after the question's now() and before the question sees the table:
+// it counts, and the library is not scanned again at once. A transaction, whose
+// now() is that of its begin, holds the two apart.
+func TestLC7AScanThatEndsWhileItIsAskedCounts(t *testing.T) {
+	f, _ := films(t, sintel)
+	setMode(t, f.st, "films", "schedule", 30)
+	ctx := context.Background()
+	storetest.Exec(t, f.st, `INSERT INTO com_nalet_katalog_scanjobs (id, source, status, startedat, heartbeatat, library_id, scope, trigger)
+		VALUES ('runs', 'nfs', 'running', now(), now(), 'films', 'full', 'schedule')`)
+	question, err := f.st.Pool().Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = question.Rollback(ctx) }()
+	if _, err := question.Exec(ctx, `SELECT now()`); err != nil {
+		t.Fatal(err)
+	}
+	storetest.Exec(t, f.st, `UPDATE com_nalet_katalog_scanjobs SET status = 'done', finishedat = clock_timestamp() WHERE id = 'runs'`)
+	times, err := f.st.ScanTimes(ctx, question)
+	if err != nil {
+		t.Fatal(err)
+	}
+	is := times.Of[0]
+	if is.Runs || is.Ended == nil || !is.Ended.After(times.Now) {
+		t.Fatalf("at %s the library is %+v", times.Now, is)
+	}
+	if at, _, ok := library.NextScan(is, times.Now, library.Nightly{At: library.DefaultScanNightly}); !ok || !at.After(times.Now.Add(29*time.Minute)) {
+		t.Errorf("the next scan is at %s, %v; asked at %s", at, ok, times.Now)
+	}
+}
+
 // overlaps are the pairs of full scans the catalog started that ran at once.
 const overlaps = `SELECT count(*) FROM com_nalet_katalog_scanjobs a JOIN com_nalet_katalog_scanjobs b ON a.id < b.id
 	AND a.startedat < COALESCE(b.finishedat, 'infinity') AND b.startedat < COALESCE(a.finishedat, 'infinity')

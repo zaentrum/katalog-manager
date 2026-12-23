@@ -50,7 +50,9 @@ type ScanTimes struct {
 }
 
 // ScanTimes reads the times of the libraries' scans through q. A time that is
-// ahead of the clock, from before the clock was set back, counts for nothing.
+// ahead of the clock, from before the clock was set back, counts for nothing;
+// one less than a minute ahead counts, as a scan that ends while this is asked
+// ends after the now() of the question.
 // It needs the migrations 061 and 066.
 func (s *Store) ScanTimes(ctx context.Context, q Querier) (t ScanTimes, err error) {
 	if q == nil {
@@ -58,7 +60,7 @@ func (s *Store) ScanTimes(ctx context.Context, q Querier) (t ScanTimes, err erro
 	}
 	rows, err := q.Query(ctx, `WITH scans AS (
 			SELECT COALESCE(library_id, '') AS library, bool_or(status = 'running') AS runs,
-				max(finishedat) FILTER (WHERE scope = 'full' AND status <> 'running' AND finishedat <= now()) AS ended,
+				max(finishedat) FILTER (WHERE scope = 'full' AND status <> 'running' AND finishedat <= now() + interval '1 minute') AS ended,
 				bool_or(status = 'running' AND scope = 'full' AND trigger = ANY($1)) AS busy
 			FROM com_nalet_katalog_scanjobs WHERE scope IS NOT NULL GROUP BY 1),
 		known AS (
