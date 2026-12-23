@@ -696,6 +696,11 @@ the base schema in the order of their numbers, and each is idempotent:
   columns, its indexes or its trigger is missing, waiting a few seconds at a
   time, and without it the catalog keeps no collection. A table that is there
   without one of its columns is not made a second time, and the start says so.
+- `071_sidecar_files.sql` makes two empty tables, `com_nalet_katalog_sidecarfiles` (the files
+  read beside a title and what each gave) and `com_nalet_katalog_handfields` (the genres and
+  texts an admin set); see [Details beside the files](#details-beside-the-files). It touches
+  no other table and gives the roles that may read and write the titles the same on both.
+  Applied at startup; without it no file beside a title is read.
 
 ## Track languages
 
