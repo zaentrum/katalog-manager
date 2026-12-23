@@ -42,4 +42,9 @@ func TestARecordedItemKeepsItsIdentity(t *testing.T) {
 	if got := query(t, st, `mutation { updateItem(id: "m1", input: {type: "episode", parentId: "s2"}) { id } }`); !strings.Contains(got, "m1") {
 		t.Errorf("an item not recorded: %s", got)
 	}
+	resp := schema.Exec(as(admin), `mutation { updateItem(id: "m1", input: {title: "Another", parentId: "gone"}) { id } }`, "", nil)
+	if len(resp.Errors) != 1 || resp.Errors[0].Message != "parentId gone is no item of the catalog" || resp.Errors[0].Extensions["code"] != "NOT_FOUND" ||
+		storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_items WHERE id = 'm1' AND parent_id = 's2' AND title = 'Not Recorded'`) != 1 {
+		t.Errorf("a parent that is gone: %v", resp.Errors)
+	}
 }

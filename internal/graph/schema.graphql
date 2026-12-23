@@ -1601,7 +1601,8 @@ type Mutation {
   # updateItem keeps the title where input.title is blank, as where it is not
   # given: no item is left without a name.
   # updateItem and deleteItem are refused with CATALOG_BUSY, nothing changed,
-  # when other writers held the same titles three times in a row.
+  # when other writers held the same titles three times in a row. An
+  # input.parentId that is no item of the catalog is refused with NOT_FOUND.
   updateItem(id: ID!, input: ItemInput!): Item!
   # Remove an item from the catalog (a series cascades to its seasons and to
   # every episode, under it or under a season; a season to its episodes). File

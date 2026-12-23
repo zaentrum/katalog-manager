@@ -139,10 +139,33 @@ func InsertIngested(ctx context.Context, q Querier, w ItemWrite) (string, error)
 // its metadata instead (library.numbering of metadata.json).
 var ErrRecordedIdentity = errors.New("a recorded item keeps its identity")
 
+// ErrNoParent refuses to put an item under a parent the catalog does not have:
+// a hand-over can have removed the series a form was opened with.
+var ErrNoParent = errors.New("the parent is no item of the catalog")
+
+// parentThere holds in tx the parent the item id is to get, so that it does not
+// go before the item is under it; ErrNoParent when it is not there. One that is
+// not there and is the item's already changes nothing: nil.
+func parentThere(ctx context.Context, tx pgx.Tx, id, parent string) (*string, error) {
+	var is bool
+	err := tx.QueryRow(ctx, `SELECT true FROM com_nalet_katalog_items WHERE id = $1 FOR KEY SHARE`, parent).Scan(&is)
+	if err == nil {
+		return &parent, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
+	err = tx.QueryRow(ctx, `SELECT true FROM com_nalet_katalog_items WHERE id = $1 AND parent_id = $2 FOR NO KEY UPDATE`, id, parent).Scan(&is)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("%w: %s", ErrNoParent, parent)
+	}
+	return nil, err
+}
+
 // UpdateItem updates the provided (non-nil) fields and bumps modifiedat. A
 // recorded item (its item.json written) keeps its type and its parent:
-// ErrRecordedIdentity. One the database gives up three times as a deadlock is
-// ErrBusy.
+// ErrRecordedIdentity. A parent the catalog does not have is ErrNoParent. One
+// the database gives up three times as a deadlock is ErrBusy.
 func (s *Store) UpdateItem(ctx context.Context, id string, w ItemWrite) (i *model.Item, err error) {
 	err = Again(func() error {
 		i, err = s.updateItem(ctx, id, w)
@@ -172,24 +195,28 @@ func (s *Store) updateItem(ctx context.Context, id string, w ItemWrite) (*model.
 			}
 		}
 	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if w.ParentID != nil {
+		if w.ParentID, err = parentThere(ctx, tx, id, *w.ParentID); err != nil {
+			return nil, err
+		}
+	}
 	// Refused by nothing any more, it is a person's.
-	if err := s.ByHand(ctx, id); err != nil {
+	if err := byHand(ctx, tx, id); err != nil {
 		return nil, err
 	}
 	// With the files beside titles (migration 071) the fields an admin sets
 	// are noted, so that a title's details file does not change them.
-	sidecars, err := s.SidecarFilesReady(ctx, s.pool)
+	sidecars, err := s.SidecarFilesReady(ctx, tx)
 	if err != nil {
 		return nil, err
 	}
-	var q querier = s.pool
-	var tx pgx.Tx
 	var was itemTexts
 	if sidecars {
-		if tx, err = s.pool.Begin(ctx); err != nil {
-			return nil, err
-		}
-		defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 		err = tx.QueryRow(ctx, `SELECT title, sorttitle, year, description, rating, COALESCE(metadatalocked, false)
 			FROM com_nalet_katalog_items WHERE id = $1 FOR UPDATE`, id).
 			Scan(&was.title, &was.sorttitle, &was.year, &was.description, &was.rating, &was.locked)
@@ -199,10 +226,9 @@ func (s *Store) updateItem(ctx context.Context, id string, w ItemWrite) (*model.
 		if err != nil {
 			return nil, err
 		}
-		q = tx
 	}
 	var i model.Item
-	err = scanItemBase(q.QueryRow(ctx, `UPDATE com_nalet_katalog_items SET
+	err = scanItemBase(tx.QueryRow(ctx, `UPDATE com_nalet_katalog_items SET
 		type          = COALESCE($2, type),
 		title         = COALESCE($3, title),
 		sorttitle     = COALESCE($4, sorttitle),
@@ -238,9 +264,9 @@ func (s *Store) updateItem(ctx context.Context, id string, w ItemWrite) (*model.
 		if err := setHandFields(ctx, tx, id, was.changedBy(w)); err != nil {
 			return nil, err
 		}
-		if err := tx.Commit(ctx); err != nil {
-			return nil, err
-		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
 	}
 	return &i, nil
 }

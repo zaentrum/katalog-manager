@@ -46,11 +46,13 @@ func NamedBy(ctx context.Context, q Querier, by string, ids ...string) error {
 // ByHand notes that a person changes the item id, before the change is written:
 // a hand-over that comes later leaves its texts, series and numbers alone, and
 // so does the enrichment that would replace an old match's.
-func (s *Store) ByHand(ctx context.Context, id string) error {
-	if ok, err := HandedOverReady(ctx, s.pool); err != nil || !ok {
+func (s *Store) ByHand(ctx context.Context, id string) error { return byHand(ctx, s.pool, id) }
+
+func byHand(ctx context.Context, q Querier, id string) error {
+	if ok, err := HandedOverReady(ctx, q); err != nil || !ok {
 		return err
 	}
-	_, err := s.pool.Exec(ctx, `UPDATE com_nalet_katalog_items SET namedby = 'person', rematch = false
+	_, err := q.Exec(ctx, `UPDATE com_nalet_katalog_items SET namedby = 'person', rematch = false
 		WHERE id = $1 AND (namedby IS DISTINCT FROM 'person' OR rematch)`, id)
 	return err
 }

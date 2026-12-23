@@ -117,6 +117,71 @@ func TestTheHandedOverMigrationTakesTheTitlesBeforeTheirIDs(t *testing.T) {
 	}
 }
 
+// A title is not put under a parent that is gone, also one that goes while the
+// edit waits for it, and stays as it was: no person's. One it has already, and
+// that is gone, keeps nobody from changing the rest.
+func TestAnEditNamesNoParentThatIsGone(t *testing.T) {
+	const id, was, now = "e0100000-0000-4000-8000-000000000001", "5e500000-0000-4000-8000-000000000001", "5e500000-0000-4000-8000-000000000002"
+	parent, title := was, "Pilot"
+	edit := store.ItemWrite{Title: &title, ParentID: &parent}
+	setup := func(t *testing.T) *store.Store {
+		st := storetest.Open(t)
+		storetest.AddItem(t, st, was, "series", "Show", "")
+		storetest.AddItem(t, st, now, "series", "The Show", "")
+		storetest.AddItem(t, st, id, "episode", "Show", now)
+		storetest.Exec(t, st, `UPDATE com_nalet_katalog_items SET namedby = 'file'`)
+		return st
+	}
+	refused := func(t *testing.T, st *store.Store, err error) {
+		t.Helper()
+		if !errors.Is(err, store.ErrNoParent) {
+			t.Errorf("%v, want it refused", err)
+		}
+		if n := storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_items WHERE id = $1 AND parent_id = $2 AND title = 'Show'
+			AND namedby = 'file'`, id, now); n != 1 {
+			t.Error("it is not as it was")
+		}
+	}
+	t.Run("gone", func(t *testing.T) {
+		st := setup(t)
+		storetest.Exec(t, st, `DELETE FROM com_nalet_katalog_items WHERE id = $1`, was)
+		_, err := st.UpdateItem(t.Context(), id, edit)
+		refused(t, st, err)
+		storetest.Exec(t, st, `UPDATE com_nalet_katalog_items SET parent_id = $2 WHERE id = $1`, id, was)
+		if i, err := st.UpdateItem(t.Context(), id, edit); err != nil || i == nil || i.Title == nil || *i.Title != title {
+			t.Errorf("under the one it has: %v %v", i, err)
+		}
+	})
+	t.Run("going", func(t *testing.T) {
+		st := setup(t)
+		tx, err := st.Pool().Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(context.Background()) }()
+		if _, err := tx.Exec(t.Context(), `DELETE FROM com_nalet_katalog_items WHERE id = $1`, was); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() {
+			_, err := st.UpdateItem(context.Background(), id, edit)
+			done <- err
+		}()
+		waitsFor(t, st, tx)
+		if err := tx.Commit(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		refused(t, st, <-done)
+	})
+	t.Run("there", func(t *testing.T) {
+		st := setup(t)
+		if _, err := st.UpdateItem(t.Context(), id, edit); err != nil ||
+			storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_items WHERE id = $1 AND parent_id = $2 AND namedby = 'person'`, id, was) != 1 {
+			t.Errorf("a parent that is there: %v", err)
+		}
+	})
+}
+
 // An edit that is refused leaves the title as it was: it is no person's. One
 // that is made is.
 func TestARefusedEditMakesATitleNoPersons(t *testing.T) {

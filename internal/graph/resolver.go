@@ -832,6 +832,9 @@ func (r *Resolver) UpdateItem(ctx context.Context, args struct {
 	if errors.Is(err, store.ErrRecordedIdentity) {
 		return nil, Refused(http.StatusConflict, "IDENTITY_KEPT", "%s", err.Error())
 	}
+	if errors.Is(err, store.ErrNoParent) {
+		return nil, Refused(http.StatusNotFound, store.RefusedNotFound, "parentId %s is no item of the catalog", *write.ParentID)
+	}
 	if err != nil || it == nil {
 		return nil, busyError(err)
 	}
