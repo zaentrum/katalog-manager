@@ -277,8 +277,10 @@ func TestLC8LostReportsAreAFullScan(t *testing.T) {
 	l.w.Lose()
 	l.mu.Unlock()
 	since := l.is.Since
+	until(t, "said to be lost", func() bool { return watchesOf(t, f.st) == "films unavailable "+watchLost }, d)
+	d.s.clock = func(now time.Time) time.Time { return now.Add(61 * time.Second) }
 	until(t, "said to be watched anew", func() bool {
-		return storetest.Count(t, f.st, `SELECT count(*) FROM com_nalet_katalog_librarywatches WHERE since > $1`, since) == 1
+		return storetest.Count(t, f.st, `SELECT count(*) FROM com_nalet_katalog_librarywatches WHERE state = 'on' AND since > $1`, since) == 1
 	}, d)
 	if aWhile(t, d); full(t, f.st) != 1 || f.titlesOf(t, "films") != 1 {
 		t.Errorf("read in full again at once:\n%s", scansOf(t, f.st))
@@ -299,8 +301,10 @@ func TestLC8LostReportsAreAFullScan(t *testing.T) {
 	}
 	allEnd(t, f.st)
 	storetest.Exec(t, f.st, `ALTER TABLE com_nalet_katalog_libraryfolders RENAME COLUMN madeat TO createdat`)
+	until(t, "said to be lost", func() bool { return watchesOf(t, f.st) == "films unavailable "+watchLost }, d)
+	d.s.clock = func(now time.Time) time.Time { return now.Add(3 * time.Minute) }
 	until(t, "to be read in full", func() bool {
-		return storetest.Count(t, f.st, `SELECT count(*) FROM com_nalet_katalog_librarywatches WHERE since > $1`, since) == 1
+		return storetest.Count(t, f.st, `SELECT count(*) FROM com_nalet_katalog_librarywatches WHERE state = 'on' AND since > $1`, since) == 1
 	}, d)
 	if got := changes(t, f.st); len(got) != 1 || got[0] != "failed: " {
 		t.Errorf("the scans of changes are %v", got)
@@ -327,6 +331,8 @@ func TestLC8AFolderWhoseReportWasLostIsWatched(t *testing.T) {
 	}
 	since := d.watches["films"].is.Since
 	d.watches["films"].w.Lose()
+	until(t, "said to be lost", func() bool { return watchesOf(t, f.st) == "films unavailable "+watchLost }, d)
+	d.s.clock = func(now time.Time) time.Time { return now.Add(61 * time.Second) }
 	until(t, "watched anew", func() bool {
 		return storetest.Count(t, f.st, `SELECT count(*) FROM com_nalet_katalog_librarywatches WHERE state = 'on' AND since > $1`, since) == 1
 	}, d)
@@ -337,6 +343,75 @@ func TestLC8AFolderWhoseReportWasLostIsWatched(t *testing.T) {
 	until(t, "taken in", listedIn(t, f.st, lost+"/two.mkv"), d)
 	if aWhile(t, d); full(t, f.st) != 2 || opened.Load() != 2 {
 		t.Errorf("watched %d times; the scans are\n%s", opened.Load(), scansOf(t, f.st))
+	}
+}
+
+// A time a little before the loss, as two looks may tell it, does not end the
+// rest; a clock that was set back does.
+func TestLC8TheRestAfterALossAndTheClock(t *testing.T) {
+	now := time.Now()
+	var l losses
+	l.add(now, time.Hour)
+	for by, over := range map[time.Duration]bool{0: false, -time.Second: false, 59 * time.Second: false, time.Minute: true, -time.Hour: true} {
+		if l.over(now.Add(by)) != over {
+			t.Errorf("%s after the loss the rest is over: %v", by, !over)
+		}
+	}
+}
+
+// Reports are lost again and again: the folders are watched anew after a minute,
+// then after twice as long each time, at most as long as the library rests
+// between two full scans while it can't be watched. An hour without a loss makes
+// it a minute again.
+func TestLC8ReportsLostAgainAndAgainHaveTheFoldersRestLonger(t *testing.T) {
+	f, _ := watchedFilms(t, sintel)
+	opened := atomic.Int32{}
+	f.s.openWatch = func(ctx context.Context, dirs, skip []string, takes func(string) bool) (*folderwatch.Watch, error) {
+		opened.Add(1)
+		return folderwatch.Open(ctx, dirs, skip, takes)
+	}
+	d := watchOf(t, f.s)
+	begun(t, d)
+	// A scan of another library runs all the time, so that none is started of this
+	// one, whose last scan stays as long as is set below.
+	storetest.Exec(t, f.st, `INSERT INTO com_nalet_katalog_scanjobs (id, source, status, startedat, heartbeatat, library_id, scope, trigger)
+		VALUES ('other', 'nfs', 'running', now(), now(), 'other', 'full', 'schedule')`)
+	looks := func() {
+		for range 20 {
+			d.look(context.Background())
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	ahead := func(by time.Duration) { d.s.clock = func(now time.Time) time.Time { return now.Add(by) } }
+	for i, c := range []struct {
+		took, at, rests time.Duration // the last full scan, the clock at the loss, the folders
+	}{
+		{30 * time.Minute, 0, time.Minute},
+		{30 * time.Minute, 0, 2 * time.Minute},
+		{30 * time.Minute, 0, 4 * time.Minute},
+		{30 * time.Minute, 0, 8 * time.Minute},
+		{30 * time.Minute, 0, 16 * time.Minute},
+		{30 * time.Minute, 0, 32 * time.Minute},
+		{30 * time.Minute, 0, 64 * time.Minute},               // of 5 hours at most
+		{time.Minute, 0, time.Hour},                           // of an hour
+		{time.Minute, 119 * time.Minute, time.Hour},           // 59 minutes after the last rest
+		{time.Minute, (119 + 121) * time.Minute, time.Minute}, // 61 minutes after it
+	} {
+		ahead(c.at)
+		storetest.Exec(t, f.st, `UPDATE com_nalet_katalog_scanjobs SET startedat = finishedat - make_interval(secs => $1) WHERE id <> 'other'`, c.took.Seconds())
+		looks()
+		n := opened.Load()
+		d.watches["films"].w.Lose()
+		until(t, "said to be lost", func() bool { return watchesOf(t, f.st) == "films unavailable "+watchLost }, d)
+		ahead(c.at + c.rests - 20*time.Second)
+		if looks(); opened.Load() != n || watchesOf(t, f.st) != "films unavailable "+watchLost {
+			t.Fatalf("loss %d: watched anew before %s; the watches are\n%s", i+1, c.rests, watchesOf(t, f.st))
+		}
+		ahead(c.at + c.rests + time.Second)
+		until(t, fmt.Sprintf("watched anew %s after loss %d", c.rests, i+1), func() bool { return watchesOf(t, f.st) == "films on" }, d)
+		if opened.Load() != n+1 {
+			t.Errorf("loss %d: watched anew %d times", i+1, opened.Load()-n)
+		}
 	}
 }
 

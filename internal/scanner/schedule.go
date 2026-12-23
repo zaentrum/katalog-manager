@@ -146,10 +146,10 @@ func (d *schedule) startDue(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := d.watchFolders(ctx, q, times.Of); err != nil || times.Busy {
+	now := s.clock(times.Now).In(s.zone)
+	if err := d.watchFolders(ctx, q, times.Of, now); err != nil || times.Busy {
 		return err
 	}
-	now := s.clock(times.Now).In(s.zone)
 	var due *store.ScanTime
 	var since time.Time
 	for i, t := range times.Of {

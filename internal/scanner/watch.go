@@ -35,11 +35,43 @@ const (
 	watchSilent  = "The storage of %s doesn't report changes. The library is scanned at intervals instead."
 	watchTooMany = "The system can't watch this many folders. The library is scanned at intervals instead."
 	watchAway    = "A folder can't be reached. The library is scanned at intervals instead."
+	watchLost    = "Reports of changes were lost. The library is scanned at intervals instead."
 )
 
 // watchAgain is how long folders that can't be watched rest before it is tried
 // again, unless they change. A folder that is away is looked for each time.
 const watchAgain = time.Hour
+
+// Folders whose reports were lost are watched anew after lossWait, and after
+// twice as long each time it happens again: each new watch reads the name of
+// every folder. Once no report was lost for lossForgotten since they could be
+// watched again it is lossWait again.
+const (
+	lossWait      = time.Minute
+	lossForgotten = time.Hour
+)
+
+// losses is when reports were lost last, and how long the folders rest for it.
+type losses struct {
+	at   time.Time
+	rest time.Duration
+}
+
+// add takes a loss in. The folders rest no longer than most.
+func (l *losses) add(now time.Time, most time.Duration) {
+	if l.rest == 0 || now.Sub(l.at) >= l.rest+lossForgotten {
+		l.rest = lossWait
+	} else {
+		l.rest *= 2
+	}
+	l.at, l.rest = now, min(l.rest, most)
+}
+
+// over reports whether the folders have rested, or the clock was set back
+// meanwhile: by more than the little one look's time may lie before another's.
+func (l *losses) over(now time.Time) bool {
+	return now.Sub(l.at) >= l.rest || l.at.Sub(now) > lossWait
+}
 
 // watchKnown is how long a scan the schedule owes a library waits at most for
 // its watch to begin, so that one scan does for both.
@@ -58,10 +90,29 @@ type libraryWatch struct {
 	// catalog keeps of it.
 	is, said *store.LibraryWatch
 	w        *folderwatch.Watch
+	// at is the schedule's time as it looked last, and looked when that was; most
+	// is how long the folders rest at most after reports were lost: as long as the
+	// library does between two full scans while it can't be watched.
+	at, looked time.Time
+	most       time.Duration
 	// again are the files that a scan of reported paths could not take in or
 	// read: the next such scan tries them again. They start none, as they may
 	// fail each time.
 	again []string
+}
+
+// look keeps the schedule's time, and how long the library rests.
+func (l *libraryWatch) look(now time.Time, t store.ScanTime) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.at, l.looked, l.most = now, time.Now(), library.UnwatchedRest(t)
+}
+
+// time is the schedule's time now, and how long the folders rest at most.
+func (l *libraryWatch) time() (now time.Time, most time.Duration) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.at.Add(time.Since(l.looked)), l.most
 }
 
 // tryAgain keeps the paths for the next scan of reported ones.
@@ -89,8 +140,9 @@ func (l *libraryWatch) now(is *store.LibraryWatch, w *folderwatch.Watch) {
 }
 
 // watchFolders keeps, for each library of times that is watched, one watch, and
-// tells the catalog what each is. It starts the scans of what was reported.
-func (d *schedule) watchFolders(ctx context.Context, q store.Querier, times []store.ScanTime) error {
+// tells the catalog what each is. It starts the scans of what was reported. now
+// is the schedule's time.
+func (d *schedule) watchFolders(ctx context.Context, q store.Querier, times []store.ScanTime, now time.Time) error {
 	ready, err := d.s.st.LibraryWatchesReady(ctx, q)
 	if err != nil || !ready {
 		return err
@@ -122,6 +174,7 @@ func (d *schedule) watchFolders(ctx context.Context, q store.Querier, times []st
 		if is(t.Library) != nil && d.watches[t.Library] == nil {
 			of, stop := context.WithCancel(d.s.life)
 			l := &libraryWatch{library: t.Library, stop: stop, startup: first}
+			l.look(now, t)
 			d.watches[t.Library] = l
 			go d.s.keepWatch(of, l)
 		}
@@ -131,10 +184,11 @@ func (d *schedule) watchFolders(ctx context.Context, q store.Querier, times []st
 		settle = d.s.settleOf(ctx, q)
 	}
 	for id, l := range d.watches {
+		t := is(id)
+		l.look(now, *t)
 		l.mu.Lock()
 		now, said, w := l.is, l.said, l.w
 		l.mu.Unlock()
-		t := is(id)
 		t.Watch = now
 		if now == nil && said != nil {
 			if err := store.SetLibraryWatch(ctx, q, id, nil); err != nil {
@@ -194,12 +248,15 @@ func (d *schedule) dropWatches() {
 }
 
 // keepWatch watches the library's folders until ctx ends: anew when they are
-// others than they were or reports were lost, as a folder whose own report was
-// lost is not watched; and while they can't be watched again and again.
+// others than they were; after a rest when reports were lost (losses), as a
+// folder whose own report was lost is not watched; and while they can't be
+// watched again and again.
 func (s *Scanner) keepWatch(ctx context.Context, l *libraryWatch) {
 	var w *folderwatch.Watch
 	var of []string
 	var tried time.Time
+	var lost losses
+	rests := false // for the reports that were lost
 	defer func() {
 		l.now(nil, nil)
 		if w != nil {
@@ -227,19 +284,27 @@ func (s *Scanner) keepWatch(ctx context.Context, l *libraryWatch) {
 		}
 		key := slices.Concat(dirs, []string{""}, skip)
 		if w != nil {
-			lost := w.Lost()
-			if !lost && w.Err() == nil && !away && slices.Equal(key, of) && w.Same() {
+			rests = w.Lost()
+			if !rests && w.Err() == nil && !away && slices.Equal(key, of) && w.Same() {
 				continue
 			}
-			if lost {
-				logf("scanner: reports of what changed in the folders of the library %q were lost: they are watched anew, and scanned in full", l.library)
+			if rests {
+				lost.add(l.time())
+				logf("scanner: reports of what changed in the folders of the library %q were lost: they are watched anew in %s, and scanned in full then", l.library, lost.rest)
 			}
 			l.now(nil, nil)
 			w.Close()
 			w = nil
-		} else if why != "" && why != watchAway && slices.Equal(key, of) && time.Since(tried) < s.watchAgain {
+		} else if why != "" && why != watchAway && why != watchLost && slices.Equal(key, of) && time.Since(tried) < s.watchAgain {
 			continue
 		}
+		if now, _ := l.time(); rests && slices.Equal(key, of) && !lost.over(now) {
+			if why != watchLost && told(store.WatchUnavailable, watchLost) {
+				why = watchLost
+			}
+			continue
+		}
+		rests = false
 		said := why
 		of, tried, why = key, time.Now(), watchAway
 		if !away {

@@ -153,6 +153,15 @@ const (
 	failedAfter    = time.Hour
 )
 
+// UnwatchedRest is how long the library rests between two full scans while it
+// can't be watched; the least while it is not known how long the last took.
+func UnwatchedRest(t store.ScanTime) time.Duration {
+	if t.Ended == nil || t.Began == nil || t.Failed {
+		return unwatchedLeast
+	}
+	return max(unwatchedLeast, unwatchedTimes*t.Ended.Sub(*t.Began))
+}
+
 // unreported is when a watched library is scanned in full for what nothing
 // reported: again and again while it can't be watched, unless none is finished
 // yet or the last failed, and once after its watch began, as the service
@@ -168,7 +177,7 @@ func unreported(t store.ScanTime) (at time.Time, by model.ScanBy, ok bool) {
 		if t.Ended == nil || t.Began == nil || t.Failed {
 			return at, by, false
 		}
-		rest, by = max(unwatchedLeast, unwatchedTimes*t.Ended.Sub(*t.Began)), model.ScanBySchedule
+		rest, by = UnwatchedRest(t), model.ScanBySchedule
 	case t.Began != nil && !t.Began.Before(t.Watch.Since):
 		return at, by, false
 	default:
