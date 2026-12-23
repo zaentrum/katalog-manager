@@ -103,6 +103,9 @@ func (h *Handlers) Register(r chi.Router) {
 		// A person's portrait, read like a title's artwork, at both mount points.
 		r.Get("/api/artwork/person/{personId}/profile", h.getPersonProfile)
 		r.Get("/api/manage/artwork/person/{personId}/profile", h.getPersonProfile)
+		// A collection's poster or backdrop, the same.
+		r.Get("/api/artwork/collection/{collectionId}/{kind}", h.getCollectionArtwork)
+		r.Get("/api/manage/artwork/collection/{collectionId}/{kind}", h.getCollectionArtwork)
 		r.Get("/api/play/{itemId}", h.getPlay)
 		r.Get("/api/subtitles/items/{itemId}", h.listSubtitles)
 		r.Get("/api/subtitles/{subId}", h.getSubtitle)

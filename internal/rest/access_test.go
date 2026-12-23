@@ -45,6 +45,8 @@ var routes = []route{
 	{http.MethodGet, "/api/manage/artwork/m1/poster", "", "viewer"},
 	{http.MethodGet, "/api/artwork/person/p1/profile", "", "viewer"},
 	{http.MethodGet, "/api/manage/artwork/person/p1/profile", "", "viewer"},
+	{http.MethodGet, "/api/artwork/collection/c1/poster", "", "viewer"},
+	{http.MethodGet, "/api/manage/artwork/collection/c1/poster", "", "viewer"},
 	{http.MethodGet, "/api/play/m1", "", "viewer"},
 	{http.MethodGet, "/api/subtitles/items/m1", "", "viewer"},
 	{http.MethodGet, "/api/subtitles/sub1", "", "viewer"},
@@ -156,6 +158,12 @@ func TestEveryRouteIsForWhomItIsFor(t *testing.T) {
 	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_itemextras (id, item_id, kind, title, registeredby, sourcepath, state)
 		VALUES ($1, 'm1', 'teaser', 'Teaser', 'api', '/extras/m1/teaser.mov', 'queued')`, extraX1)
 	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_scanjobs (id, source, status) VALUES ('scan1', 'nfs', 'done')`)
+	// A collection a person gets: two of its titles are theirs to see.
+	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_collections (id, name) VALUES ('c1', 'Two Films')`)
+	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_collectionitems (collection_id, item_id, position)
+		VALUES ('c1', 'm1', 1), ('c1', 'm2', 2)`)
+	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_collectionartwork (collection_id, kind, contenttype, bytes)
+		VALUES ('c1', 'poster', 'image/jpeg', '\xffd8')`)
 	h, iss := server(t, st, cfg)
 
 	stream := streamToken("viewer-1", time.Now().Add(time.Hour))

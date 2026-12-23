@@ -38,17 +38,24 @@ type unratedPolicy struct {
 // rated above the cap, an unrated one while ratings.unrated_for_capped does
 // not say show, or one of a library that is not theirs.
 func (h *Handlers) hiddenFrom(r *http.Request, itemID string) (bool, error) {
-	p, _ := auth.PrincipalFrom(r.Context())
-	var limits store.ViewerLimits
-	age, capped := p.MaxRating()
-	if capped {
-		limits.MaxRating, limits.ShowUnrated = &age, h.showUnrated(reqCtx(r))
-	}
-	if limits.Libraries, limits.InLibraries = p.Libraries(); !capped && !limits.InLibraries {
+	limits, held := h.limitsOf(r)
+	if !held {
 		return false, nil
 	}
 	visible, err := h.d.Store.VisibleTo(reqCtx(r), itemID, limits)
 	return !visible, err
+}
+
+// limitsOf is what the caller of r is held to, and whether to anything: capped
+// at an age, or limited to some libraries.
+func (h *Handlers) limitsOf(r *http.Request) (limits store.ViewerLimits, held bool) {
+	p, _ := auth.PrincipalFrom(r.Context())
+	age, capped := p.MaxRating()
+	if capped {
+		limits.MaxRating, limits.ShowUnrated = &age, h.showUnrated(reqCtx(r))
+	}
+	limits.Libraries, limits.InLibraries = p.Libraries()
+	return limits, capped || limits.InLibraries
 }
 
 // perCaller says that the answer depends on who asks, so that a cache keeps it

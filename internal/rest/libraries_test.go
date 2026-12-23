@@ -126,6 +126,12 @@ var libraryRoutes = map[string]struct {
 	"GET /api/subtitles/items/{itemId}":       {seen: "/api/subtitles/items/m12", hidden: "/api/subtitles/items/m16", none: "/api/subtitles/items/nothing"},
 	"GET /api/subtitles/{subId}":              {seen: "/api/subtitles/sub-m12", hidden: "/api/subtitles/sub-m16", none: "/api/subtitles/nothing"},
 
+	// A collection's picture: two of its titles have to be the person's.
+	"GET /api/artwork/collection/{collectionId}/{kind}": {seen: "/api/artwork/collection/ours/poster",
+		hidden: "/api/artwork/collection/theirs/poster", none: "/api/artwork/collection/nothing/poster"},
+	"GET /api/manage/artwork/collection/{collectionId}/{kind}": {seen: "/api/manage/artwork/collection/ours/poster",
+		hidden: "/api/manage/artwork/collection/theirs/poster", none: "/api/manage/artwork/collection/nothing/poster"},
+
 	"GET /api/artwork/person/{personId}/profile":        {open: "a person's portrait names no title; the rating cap leaves it as well"},
 	"GET /api/manage/artwork/person/{personId}/profile": {open: "a person's portrait names no title; the rating cap leaves it as well"},
 	"GET /api/library/subtitles/languages":              {open: "a setting of the instance, no title"},
@@ -139,6 +145,17 @@ var libraryRoutes = map[string]struct {
 func TestEveryRouteIsHeldToTheLibraries(t *testing.T) {
 	st := storetest.Open(t)
 	placedTitles(t, st)
+	// Two collections: one with two films of the person's library, one with
+	// one of them and one of another.
+	storetest.AddItem(t, st, "m12b", "movie", "m12b", "")
+	storetest.Exec(t, st, `UPDATE com_nalet_katalog_items SET library_id = 'movies' WHERE id = 'm12b'`)
+	for id, titles := range map[string][2]string{"ours": {"m12", "m12b"}, "theirs": {"m12", "m16"}} {
+		storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_collections (id, name) VALUES ($1, $1)`, id)
+		storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_collectionitems (collection_id, item_id, position)
+			VALUES ($1, $2, 1), ($1, $3, 2)`, id, titles[0], titles[1])
+		storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_collectionartwork (collection_id, kind, contenttype, bytes)
+			VALUES ($1, 'poster', 'image/jpeg', convert_to($2, 'UTF8'))`, id, "poster with "+titles[1])
+	}
 	h, iss := server(t, st, testConfig(t.TempDir()))
 	limited := iss.Token(t, personOf(map[string]any{"libraries": []string{"movies"}}))
 

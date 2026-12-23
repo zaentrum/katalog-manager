@@ -9,6 +9,8 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/zaentrum/katalog-manager/internal/auth"
 )
 
 // How long a client may keep an image it was served: a person's portrait is
@@ -138,6 +140,48 @@ func (h *Handlers) getArtwork(w http.ResponseWriter, r *http.Request) {
 		ct = *contentType
 	}
 	w.Header().Set("Content-Type", ct)
+	w.Header().Set("Cache-Control", artworkCaching)
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(bytes)
+}
+
+// getCollectionArtwork serves a collection's poster or backdrop (migration
+// 070), cached as a title's artwork is: 404 where it has none. A caller who is
+// no admin, and one capped at an age or limited to some libraries, is given a
+// collection only when two or more of its titles may be served to them, and
+// is answered 404 for any other, as for one there is not.
+func (h *Handlers) getCollectionArtwork(w http.ResponseWriter, r *http.Request) {
+	perCaller(w)
+	id, kind := chi.URLParam(r, "collectionId"), chi.URLParam(r, "kind")
+	if kind != "poster" && kind != "backdrop" {
+		http.NotFound(w, r)
+		return
+	}
+	p, _ := auth.PrincipalFrom(r.Context())
+	if limits, held := h.limitsOf(r); held || !h.d.Cfg.Policy().IsAdmin(p) {
+		visible, err := h.d.Store.CollectionVisibleTo(reqCtx(r), id, limits)
+		if err != nil {
+			http.Error(w, "artwork lookup failed", http.StatusInternalServerError)
+			return
+		}
+		if !visible {
+			http.NotFound(w, r)
+			return
+		}
+	}
+	contentType, bytes, err := h.d.Store.CollectionPicture(reqCtx(r), id, kind)
+	if err != nil {
+		http.Error(w, "artwork lookup failed", http.StatusInternalServerError)
+		return
+	}
+	if len(bytes) == 0 {
+		http.NotFound(w, r)
+		return
+	}
+	if contentType == "" {
+		contentType = "image/jpeg"
+	}
+	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Cache-Control", artworkCaching)
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(bytes)
