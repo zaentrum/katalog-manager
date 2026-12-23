@@ -241,6 +241,7 @@ func TestAnEpisodeMovedWhileItsSeriesIsLookedUpIsWhatItIs(t *testing.T) {
 	for name, path := range map[string]string{"before it is written": "/3/tv/20/season/1/episode/1", "as it is written": "/t/p/w500/one.jpg"} {
 		t.Run(name, func(t *testing.T) {
 			storetest.Exec(t, st, `DELETE FROM com_nalet_katalog_items WHERE id = $1`, ep)
+			storetest.Exec(t, st, `DELETE FROM com_nalet_katalog_itemexternalids WHERE item_id = $1`, ep)
 			aScanned(t, st, ep, "episode", "Show", from)
 			storetest.Exec(t, st, `UPDATE com_nalet_katalog_items SET seasonnumber = 1, episodenumber = 1 WHERE id = $1`, ep)
 			arrived, release := f.hold(path)

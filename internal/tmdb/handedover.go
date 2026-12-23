@@ -224,19 +224,23 @@ func (s *Service) claim(ctx context.Context, id string, tmdbID int64, byName boo
 // keepExternalID keeps an id a title's match names (its IMDb id, an episode's
 // own TMDB id) as the title's, in place of the one it holds of the source,
 // unless that was handed over or set by a person. One of a match made by the
-// file's name is of the file's name too.
+// file's name is of the file's name too, until the title is another's.
 func (s *Service) keepExternalID(ctx context.Context, id, source, ext string) {
+	const of = `CASE
+		WHEN i.type = 'episode' THEN CASE WHEN i.namedby = 'file' THEN 'file' END
+		WHEN NOT EXISTS (SELECT 1 FROM com_nalet_katalog_itemexternalids e WHERE e.item_id = i.id
+			AND (` + setByOthers + ` OR e.source = 'tmdb' AND e.setby IS NULL)) THEN 'file' END`
 	if err := s.inTxOf(ctx, id, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_itemexternalids e SET externalid = CASE WHEN `+setByOthers+` THEN e.externalid ELSE $3 END
-			WHERE e.item_id = $1 AND e.source = $2`, id, source, ext)
+		tag, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_itemexternalids e SET
+				externalid = CASE WHEN `+setByOthers+` THEN e.externalid ELSE $3 END,
+				setby = CASE WHEN e.setby = 'file' THEN `+of+` ELSE e.setby END
+			FROM com_nalet_katalog_items i
+			WHERE i.id = e.item_id AND e.item_id = $1 AND e.source = $2`, id, source, ext)
 		if err != nil || tag.RowsAffected() > 0 {
 			return err
 		}
 		_, err = tx.Exec(ctx, `INSERT INTO com_nalet_katalog_itemexternalids (id, item_id, source, externalid, setby)
-			SELECT gen_random_uuid()::varchar, i.id, $2::varchar, $3::varchar, CASE
-				WHEN i.type = 'episode' THEN CASE WHEN i.namedby = 'file' THEN 'file' END
-				WHEN NOT EXISTS (SELECT 1 FROM com_nalet_katalog_itemexternalids e WHERE e.item_id = i.id
-					AND (`+setByOthers+` OR e.source = 'tmdb' AND e.setby IS NULL)) THEN 'file' END
+			SELECT gen_random_uuid()::varchar, i.id, $2::varchar, $3::varchar, `+of+`
 			FROM com_nalet_katalog_items i WHERE i.id = $1`, id, source, ext)
 		return err
 	}); err != nil {

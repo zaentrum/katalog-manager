@@ -341,7 +341,10 @@ func takeIDs(ctx context.Context, tx pgx.Tx, it *heldTitle, given map[string]str
 		for src, id := range given {
 			have, ok := it.ids[src]
 			if ok && have.ID != id && have.By != store.ByFile {
-				return got, nil // contradiction says so
+				// Either contradiction refuses the hand-over for it, or the
+				// answer says it.
+				t.why = append(t.why, fmt.Sprintf("%s %s has another %s id, %s, and its ids stay", it.typ, it.id, src, have.ID))
+				return got, nil
 			}
 			missing = missing || !ok
 		}

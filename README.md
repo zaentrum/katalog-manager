@@ -2759,7 +2759,8 @@ locks a scan and an ingest take on the path:
 - **What a person did stays.** Texts that are locked, or were changed by hand,
   stay, and the title only gets its ids. An id a person matched, one handed over
   before, and one from before migration 073, whose origin nobody knows, are
-  replaced by none: one that contradicts is refused (409), as is an episode
+  replaced by none: an identity that contradicts them is refused (409; where it
+  names the title by another of its ids, the answer says so instead), as is an episode
   that would leave its series or change its numbers when it is locked, changed
   by hand or recorded in the library (`item.json`).
 - **An extra** a scan took the file for is removed when the file is handed over
