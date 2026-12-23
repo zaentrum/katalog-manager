@@ -79,6 +79,8 @@ The surface is split deliberately:
   - `GET /api/artwork/person/{personId}/profile` — a person's primary
     portrait, authorized and cached like a title's artwork, with an `ETag` of
     its sha256 (`If-None-Match` gets a 304); 404 when they have none.
+  - `GET /api/artwork/collection/{id}/{kind}` — a collection's poster or
+    backdrop (see [Collections](#collections)).
   - `GET /api/play/{itemId}` — HTTP byte-range streaming.
   - `GET /api/subtitles/...` — VTT/SRT→VTT/passthrough.
   - `GET /api/analyze/items/{id}`, `PUT /api/analyze/items/{id}/steps/{step}`,
@@ -164,6 +166,10 @@ the admin's sign-in, each one a GraphQL operation or a route of this service:
 | `zae catalog extras add <id> <path>` | `addExtra` |
 | `zae catalog extras remove <extra>` | `removeExtra`; its plan `extra` |
 | `zae catalog extras package <extra>`, `extras package-all <id>` | `packageExtra`, `packageExtras` |
+| `zae catalog collections`, `collection <id>` | `collections`, `collection` |
+| `zae catalog collections add <name>`, `set <id>`, `remove <id>` | `createCollection`, `updateCollection`, `deleteCollection`; the plan of `set` and `remove` `collection` |
+| `zae catalog collections add-titles <id> <title>…`, `remove-title <id> <title>`, `move <id> <title> <position>` | `addToCollection`, `removeFromCollection`, `moveInCollection` |
+| `zae catalog collections hand-back <id>` | `releaseCollection`; its plan `collection` |
 | `zae catalog libraries`, `folders` | `libraries`, `libraryCount` and `defaultFolder`; `folderChoices` |
 | `zae catalog libraries add` | `createLibrary` |
 | `zae catalog libraries set <id>`, `remove <id>` | `updateLibrary`, `deleteLibrary`; their plan `library` |
@@ -175,9 +181,15 @@ the admin's sign-in, each one a GraphQL operation or a route of this service:
 | `zae catalog scans files <scan>` | `scanJob`, `scanFiles` |
 | `zae catalog scans csv <scan>` | `GET /api/manage/scans/{id}/files.csv` |
 
+`collections set`, `remove` and `hand-back` ask first and send the
+`fingerprint` of the collection their plan showed, so one changed since is not
+touched (`COLLECTION_CHANGED`; see [Collections](#collections)). The commands
+for a collection's pictures come with the choosing of pictures, which is not
+built.
+
 `scan` starts a full scan and asks nothing; a library being scanned answers
-with its running scan. `titles`, `scans` and `scans files` are read 50 at a
-time after a cursor and say how many there are in all, in a line of their own
+with its running scan. `titles`, `collections`, `scans` and `scans files` are
+read 50 at a time after a cursor and say how many there are in all, in a line of their own
 and not as the page's total: beside one, `zae` v0.6.9 reads no cursor and would
 stop after the first page. `ScanJob.took`
 (`42 s`, `3 min`) and `ScanFile.file`, the path after its folder for an added
@@ -270,6 +282,9 @@ library ids, names no library, and the service says the latter once in its
 log. A token without the claim is limited to none, and a catalog without
 migration 061 serves a limited person nothing. A title moved to another
 library is the other's from the next request.
+
+A collection's pictures are given to them only when two or more of its titles
+may be served to them (see [Collections](#collections)).
 
 A person's portrait is held to neither, and so may be kept by any cache. The
 answers about a title depend on who asks: they carry `Vary: Authorization`,
@@ -666,6 +681,17 @@ the base schema in the order of their numbers, and each is idempotent:
   (`com_nalet_katalog_first_library`, 061). Applied at startup after 066 when any of it is missing;
   without it no folder is watched, and a library with the scan mode `watch` is scanned every
   night alone.
+- `070_collections.sql` adds the [collections](#collections):
+  `com_nalet_katalog_collections`, their titles in order
+  (`com_nalet_katalog_collectionitems`) and their pictures
+  (`com_nalet_katalog_collectionartwork`), and a trigger that takes a title
+  given another type than `movie` or `series` out of its collections; a title
+  that is deleted leaves them by the foreign key, so an instance that knows of
+  none keeps them right too. The roles that may read the titles may read the
+  three tables. It writes no row and rewrites no table. Its foreign key and its
+  trigger lock the titles for their writers, not their readers, until it is
+  committed: applied at startup after 068 when any of it is missing, waiting a
+  few seconds at a time, and without it the catalog keeps no collection.
 
 ## Track languages
 
@@ -3191,6 +3217,49 @@ episodes to one of the kind `shows`; an item of another type to none.
   names the added folders it does not read, and why.
 - **The scan mode** says when the catalog scans the library by itself: as its files change, on
   a schedule, or never ([Scans by themselves](#scans-by-themselves)).
+
+## Collections
+
+A collection is up to 500 movies and series that belong together, in an order
+(migration 070). It has a name of 1 to 120 characters, which no other one has
+whatever the case of its letters, a description of 2,000 characters at most or
+none, a poster and a backdrop or none, and who made it: the catalog, of a
+series of films, or an admin (`hand`). A title may be in several. A season, an
+episode or a track is in none.
+
+- **The operations** are GraphQL's, an admin's: `collections` (by name, by the
+  number of titles or by when they changed; `search`, words the name holds; by
+  who made them; 50 a page, 200 at most) and `collection`, `createCollection`,
+  `updateCollection`, `addToCollection`, `removeFromCollection`,
+  `moveInCollection`, `releaseCollection` and `deleteCollection`, and
+  `Item.collections`, the collections a title is in.
+- **The order** is the admin's: titles are added at the end, `moveInCollection`
+  puts one at a place, 1 for the first, and a place past an end is that end.
+  Adding what is in it already changes nothing about that title.
+- **A title that is deleted**, or given another type than movie or series,
+  leaves its collections; the collection stays, also when it is empty. No
+  title and no file is deleted by anything here.
+- **A collection the catalog made** becomes one made by hand at an admin's
+  first change of its name, its description, its titles or their order;
+  `releaseCollection` hands it back. What changes nothing does not. The
+  catalog makes none yet: that, and setting one anew once it is handed back,
+  comes with its making of collections from films' metadata.
+- **Changed meanwhile**: two changes of one collection run one after the other.
+  Every change takes the `Collection.fingerprint` the caller was shown, which
+  is another once the name, the description, who made it or its titles or
+  their order change; where it is another by now, nothing changes
+  (`COLLECTION_CHANGED`). Without one nothing is compared.
+- **Refused** with a code and a sentence: `NOT_FOUND`, `COLLECTION_NAME`,
+  `COLLECTION_NAME_TAKEN`, `COLLECTION_DESCRIPTION`, `COLLECTION_TITLE_KIND`,
+  `COLLECTION_LIMIT`, `COLLECTION_NO_SERIES`, `COLLECTION_CHANGED`,
+  `BAD_CURSOR`, `CATALOG_BUSY`, and `UNAVAILABLE` for a change on a catalog
+  without migration 070, which lists none.
+- **Pictures**: `GET /api/artwork/collection/{collectionId}/poster` and
+  `…/backdrop` (also under `/api/manage`), with a bearer token or a stream
+  token, cached as a title's artwork; 404 without one. Whoever is no admin,
+  and whoever is capped or limited to some libraries, is given those of a
+  collection only when two or more of its titles may be served to them, and
+  is answered for any other as for one there is not. Nothing writes them yet.
 
 ## One file, several episodes
 
