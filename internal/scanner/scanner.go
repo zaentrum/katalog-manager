@@ -490,6 +490,10 @@ func (s *Scanner) walkScan(ctx context.Context, sc *scan) (scanResult, error) {
 	return res, ctx.Err()
 }
 
+// errSeriesGone says that the series a new episode was to go into was removed
+// since the scan found it.
+var errSeriesGone = errors.New("its series was removed meanwhile")
+
 // newItem records a new title of the file at path, its item and its primary
 // asset, in one transaction under the lock the ingest and replaceSource take
 // on the path, which it reads again first: a replace that takes this file
@@ -548,6 +552,16 @@ func (s *Scanner) newItem(ctx context.Context, path, typ, title string, year *in
 			return "", nil
 		}
 	}
+	// The series is held until the episode is in it: one a hand-over emptied
+	// and removed since the scan found it takes no episode.
+	if parentID != nil {
+		var one int
+		if err := tx.QueryRow(ctx, `SELECT 1 FROM com_nalet_katalog_items WHERE id = $1 FOR NO KEY UPDATE`, *parentID).Scan(&one); errors.Is(err, pgx.ErrNoRows) {
+			return "", errSeriesGone
+		} else if err != nil {
+			return "", err
+		}
+	}
 	var itemID string
 	cols, values := "id, type, title, sorttitle, year, parent_id, seasonnumber, episodenumber, createdby, createdat, modifiedat",
 		"gen_random_uuid()::varchar, $1, $2, $3, $4, $5, $6, $7, '"+createdByScanner+"', now(), now()"
@@ -558,6 +572,9 @@ func (s *Scanner) newItem(ctx context.Context, path, typ, title string, year *in
 	}
 	if err := tx.QueryRow(ctx, `INSERT INTO com_nalet_katalog_items (`+cols+`) VALUES (`+values+`) RETURNING id`, args...).
 		Scan(&itemID); err != nil {
+		return "", err
+	}
+	if err := store.NamedBy(ctx, tx, store.ByFile, itemID); err != nil {
 		return "", err
 	}
 	cols, values, args = "id, item_id, path, sizebytes, isprimary", "gen_random_uuid()::varchar, $1, $2, $3, true", []any{itemID, path, size}
@@ -727,6 +744,18 @@ func (s *Scanner) processFile(ctx context.Context, root, path string, d fs.DirEn
 		// is no new title: the next scan finds it that title's.
 		id, err := s.newItem(ctx, absPath, typ, title, year, parentID, seasonNumber, episodeNumber, size, lib != nil,
 			libraryID, xs.marks)
+		if errors.Is(err, errSeriesGone) {
+			// Its series is looked for again, or made again, once.
+			parentID, newSeriesID = nil, ""
+			if sid, created := s.resolveSeriesParent(ctx, pool, xs, show, libraryID); sid != "" {
+				parentID = &sid
+				if created {
+					newSeriesID = sid
+				}
+			}
+			id, err = s.newItem(ctx, absPath, typ, title, year, parentID, seasonNumber, episodeNumber, size, lib != nil,
+				libraryID, xs.marks)
+		}
 		if err != nil {
 			res.fail(absPath, err)
 			return
@@ -963,9 +992,11 @@ func (s *Scanner) resolveSeriesParent(ctx context.Context, pool *pgxpool.Pool, x
 		if id, err = find(tx); err != nil || id != "" {
 			return err
 		}
-		id, err = store.MakeSeriesIn(ctx, tx, title, year, &by, libraryID)
-		made = err == nil
-		return err
+		if id, err = store.MakeSeriesIn(ctx, tx, title, year, &by, libraryID); err != nil {
+			return err
+		}
+		made = true
+		return store.NamedBy(ctx, tx, store.ByFile, id)
 	}); err != nil {
 		return "", false
 	}

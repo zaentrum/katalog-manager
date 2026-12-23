@@ -270,6 +270,10 @@ func run() error {
 	if err := st.EnsureSidecarFiles(bgCtx); err != nil {
 		log.Printf("catalog: migration db/migrations/071_sidecar_files.sql is missing and could not be applied: %v; no file beside a title is read until it is", err)
 	}
+	// Where a title's identity comes from (migration 073).
+	if err := st.EnsureHandedOver(bgCtx); err != nil {
+		log.Printf("catalog: migration db/migrations/073_handed_over_identity.sql is missing and could not be applied: %v; a file a scan took first keeps the identity its name gave it until it is", err)
+	}
 	go func() {
 		if n, err := library.PathsOf(cfg).KnownFolders(bgCtx, st.Pool()); err != nil {
 			log.Printf("catalog: the folders the originals came from could not all be kept, the next start goes on: %v", err)
@@ -648,13 +652,21 @@ func ensureCatalogSearch(ctx context.Context, st *store.Store) {
 
 // recordItem writes the item's record, item.json, with the library's v2
 // layout, once it is enriched; an item that cannot be recorded yet is said in
-// the log, and its worker record says why (the packager's to fail with).
+// the log, and its worker record says why (the packager's to fail with). It
+// holds the item's lock, as whoever moves the item to another series does: the
+// record is of the series the item is in.
 func recordItem(ctx context.Context, st *store.Store, cfg config.Config, itemID string) {
 	set, err := library.ReadSettings(ctx, st.Pool())
 	if err != nil || !set.V2() {
 		return
 	}
-	if _, err := library.PathsOf(cfg).EnsureItemRecord(ctx, st.Pool(), itemID); err != nil {
+	if err := pgx.BeginFunc(ctx, st.Pool(), func(tx pgx.Tx) error {
+		if err := library.LockItem(ctx, tx, itemID); err != nil {
+			return err
+		}
+		_, err := library.PathsOf(cfg).EnsureItemRecord(ctx, tx, itemID)
+		return err
+	}); err != nil {
 		log.Printf("catalog: item %s is not recorded in the library: %v", itemID, err)
 	}
 }

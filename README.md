@@ -717,6 +717,15 @@ the base schema in the order of their numbers, and each is idempotent:
   and write the titles may do the same to them. Applied at startup after 070, waiting for
   the titles a few seconds at a time; without it, or without 070, a film's series is kept with its
   ids and the catalog makes no collection.
+- `073_handed_over_identity.sql` keeps where a title's identity comes from, so
+  that a file a scan took first gets the identity it is
+  [handed over](#a-file-a-scan-took-first) with: of each reference id
+  (`setby`: `file`, matched by the file's name; `handover`; `person`; none of a
+  row from before), and of each title what its name, series and numbers come
+  from (`namedby`, the same), whether it was handed over (`handedover`), and
+  whether enrichment replaces what an old match left of it (`rematch`). Applied
+  at startup after 072; it rewrites no table. Without it an identity handed over
+  second is dropped, as before.
 
 ## Track languages
 

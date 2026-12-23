@@ -1,0 +1,108 @@
+package store
+
+import (
+	"context"
+
+	"github.com/zaentrum/katalog-manager/db/migrations"
+)
+
+// Where a title's identity comes from (migration 073): its reference ids each
+// (setby), and its name, series and numbers together (namedby).
+const (
+	ByFile     = "file"     // the file's name, and what enrichment matched by it
+	ByHandOver = "handover" // POST /api/ingest named it
+	ByPerson   = "person"   // someone set it
+)
+
+// HandedOverReady reports whether migration 073 is in place in the catalog q
+// reads. Without it nothing is marked, and a title a scan made keeps what its
+// file's name gave it, as before.
+func HandedOverReady(ctx context.Context, q Querier) (bool, error) {
+	var ok bool
+	err := q.QueryRow(ctx, `SELECT count(*) = 4 FROM pg_attribute WHERE attnum > 0 AND NOT attisdropped
+		AND (attrelid = to_regclass('com_nalet_katalog_items') AND attname IN ('namedby', 'handedover', 'rematch')
+		  OR attrelid = to_regclass('com_nalet_katalog_itemexternalids') AND attname = 'setby')`).Scan(&ok)
+	return ok, err
+}
+
+// EnsureHandedOver applies db/migrations/073_handed_over_identity.sql when one
+// of its columns is missing. The check comes first for the reason EnsurePeople
+// gives.
+func (s *Store) EnsureHandedOver(ctx context.Context) error {
+	ready, err := HandedOverReady(ctx, s.pool)
+	if err != nil || ready {
+		return err
+	}
+	_, err = s.pool.Exec(ctx, migrations.HandedOverIdentity)
+	return err
+}
+
+// NamedBy notes, in q, what the names, series and numbers of the items ids
+// come from; nothing without migration 073.
+func NamedBy(ctx context.Context, q Querier, by string, ids ...string) error {
+	if ok, err := HandedOverReady(ctx, q); err != nil || !ok {
+		return err
+	}
+	_, err := q.Exec(ctx, `UPDATE com_nalet_katalog_items SET namedby = $2, handedover = handedover OR $2 = 'handover'
+		WHERE id = ANY($1)`, ids, by)
+	return err
+}
+
+// ByHand notes that a person changes the item id, before the change is written:
+// a hand-over that comes later leaves its texts, series and numbers alone, and
+// so does the enrichment that would replace an old match's.
+func (s *Store) ByHand(ctx context.Context, id string) error {
+	if ok, err := HandedOverReady(ctx, s.pool); err != nil || !ok {
+		return err
+	}
+	_, err := s.pool.Exec(ctx, `UPDATE com_nalet_katalog_items SET namedby = 'person', rematch = false
+		WHERE id = $1 AND (namedby IS DISTINCT FROM 'person' OR rematch)`, id)
+	return err
+}
+
+// SetBy is a reference id of an item and where it comes from; By is "" when
+// that is not known.
+type SetBy struct{ ID, By string }
+
+// ExternalIDsSetBy reads the reference ids of the item id with where each comes
+// from, by source. It needs migration 073.
+func ExternalIDsSetBy(ctx context.Context, q Querier, id string) (map[string]SetBy, error) {
+	rows, err := q.Query(ctx, `SELECT lower(btrim(source)), btrim(externalid), COALESCE(setby, '')
+		FROM com_nalet_katalog_itemexternalids WHERE item_id = $1 ORDER BY id`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]SetBy{}
+	for rows.Next() {
+		var src string
+		var v SetBy
+		if err := rows.Scan(&src, &v.ID, &v.By); err != nil {
+			return nil, err
+		}
+		if _, twice := out[src]; src != "" && v.ID != "" && !twice {
+			out[src] = v
+		}
+	}
+	return out, rows.Err()
+}
+
+// HandExternalIDs makes the ids given (each source to its id, as the catalog
+// keeps them) the item's as handed over, in q: each takes the place of the one
+// the item holds of its source. It needs migration 073.
+func HandExternalIDs(ctx context.Context, q Querier, id string, given map[string]string) error {
+	for src, ext := range given {
+		if ext == "" {
+			continue
+		}
+		if _, err := q.Exec(ctx, `DELETE FROM com_nalet_katalog_itemexternalids WHERE item_id = $1 AND lower(btrim(source)) = $2`,
+			id, src); err != nil {
+			return err
+		}
+		if _, err := q.Exec(ctx, `INSERT INTO com_nalet_katalog_itemexternalids (id, item_id, source, externalid, setby)
+			VALUES (gen_random_uuid()::varchar, $1, $2, $3, 'handover')`, id, src, ext); err != nil {
+			return err
+		}
+	}
+	return nil
+}

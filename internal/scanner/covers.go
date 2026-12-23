@@ -12,6 +12,7 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/model"
 	"github.com/zaentrum/katalog-manager/internal/processing"
+	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
 // One file of several episodes (library/covers.go): a file whose name numbers
@@ -32,8 +33,10 @@ import (
 
 // covering is a file of the walk that covers episodes besides its first, or
 // did: its holder, its place, the holder's parent and numbers, how many more
-// episodes its name numbers, and the title and year its name gives.
+// episodes its name numbers, the title and year its name gives, and whether
+// the holder was handed over.
 type covering struct {
+	handed               bool
 	holder, path, parent string
 	season, episode      int32
 	span                 int
@@ -64,14 +67,16 @@ func (s *Scanner) coverEpisodes(ctx context.Context, xs *walkState, holder, path
 	var typ string
 	var parent *string
 	var season, episode *int32
-	var did bool
+	var did, handed bool
 	if err := pool.QueryRow(ctx, `SELECT i.type, i.parent_id, i.seasonnumber, i.episodenumber,
-			EXISTS (SELECT 1 FROM com_nalet_katalog_items c WHERE c.coveredby = i.id)
-		FROM com_nalet_katalog_items i WHERE i.id = $1`, holder).Scan(&typ, &parent, &season, &episode, &did); err != nil {
+			EXISTS (SELECT 1 FROM com_nalet_katalog_items c WHERE c.coveredby = i.id),
+			COALESCE((to_jsonb(i)->>'handedover')::boolean, false)
+		FROM com_nalet_katalog_items i WHERE i.id = $1`, holder).Scan(&typ, &parent, &season, &episode, &did, &handed); err != nil {
 		logf("scanner: the episodes %s covers could not be read: %v", path, err)
 		return
 	}
-	if typ != "episode" || (span == 0 && !did) {
+	// What a hand-over said the file covers is not for its name to change.
+	if typ != "episode" || (span == 0 && !did) || (handed && did) {
 		return
 	}
 	if numbered && (season == nil || episode == nil) {
@@ -82,7 +87,7 @@ func (s *Scanner) coverEpisodes(ctx context.Context, xs *walkState, holder, path
 			return
 		}
 	}
-	c := covering{holder: holder, path: path, span: span, title: title, year: year}
+	c := covering{holder: holder, path: path, span: span, title: title, year: year, handed: handed}
 	if parent == nil || season == nil || episode == nil {
 		if span > 0 {
 			logf("scanner: %s covers episodes %d to %d, and episode %s has no series or numbers to find them by", path,
@@ -110,6 +115,10 @@ func (s *Scanner) linkCovered(ctx context.Context, xs *walkState, res *scanResul
 // more.
 func (s *Scanner) linkCovering(ctx context.Context, res *scanResult, c covering) {
 	pool := s.st.Pool()
+	if ok, err := c.stands(ctx, pool, ""); err != nil || !ok {
+		logf("scanner: %s was given another place since the scan met it, and the next scan links what it covers (%v)", c.path, err)
+		return
+	}
 	want := map[int32]bool{}
 	for n := 1; n <= c.span; n++ {
 		want[c.episode+int32(n)] = true
@@ -126,7 +135,10 @@ func (s *Scanner) linkCovering(ctx context.Context, res *scanResult, c covering)
 		}
 	}
 	if len(gone) > 0 {
-		if _, err := library.Unlink(ctx, pool, gone, "covers it no more: its name numbers it no more"); err != nil {
+		if err := s.inPlace(ctx, c, func(tx pgx.Tx) error {
+			_, err := library.Unlink(ctx, tx, gone, "covers it no more: its name numbers it no more")
+			return err
+		}); err != nil {
 			logf("scanner: the episodes %s covers no more could not be unlinked: %v", c.path, err)
 		} else {
 			logf("scanner: %s covers episodes %s no more", c.path, strings.Join(gone, ", "))
@@ -141,15 +153,51 @@ func (s *Scanner) linkCovering(ctx context.Context, res *scanResult, c covering)
 		return
 	}
 	for n := c.episode + 1; n <= c.episode+int32(c.span); n++ {
-		s.coverEpisode(ctx, res, c.holder, c.path, series, c.parent, c.season, n, c.title, c.year)
+		s.coverEpisode(ctx, res, c, series, n)
 	}
 }
 
-// coverEpisode links episode n of season of the series to the file at path
-// of the episode holder (see coverEpisodes), making it under parent (the
-// holder's) when the catalog has none.
-func (s *Scanner) coverEpisode(ctx context.Context, res *scanResult, holder, path, series, parent string, season, n int32,
-	title string, year *int32) {
+// errMovedOn says that the holder has another place than the scan met it in.
+var errMovedOn = errors.New("it was given another place since the scan met it")
+
+// stands reports whether the holder is still where the walk met it: under the
+// same parent, by the same numbers, and not handed over since. With a lock
+// (FOR NO KEY UPDATE) it stays there until q ends; its parent is locked before
+// it, as whoever moves it does.
+func (c covering) stands(ctx context.Context, q library.Querier, lock string) (bool, error) {
+	if lock != "" {
+		if _, err := q.Exec(ctx, `SELECT 1 FROM com_nalet_katalog_items WHERE id = $1 `+lock, c.parent); err != nil {
+			return false, err
+		}
+	}
+	var ok bool
+	err := q.QueryRow(ctx, `SELECT ($2 = '' OR i.parent_id = $2 AND i.seasonnumber = $3 AND i.episodenumber = $4)
+			AND COALESCE((to_jsonb(i)->>'handedover')::boolean, false) = $5
+		FROM com_nalet_katalog_items i WHERE i.id = $1 `+lock, c.holder, c.parent, c.season, c.episode, c.handed).Scan(&ok)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return ok, err
+}
+
+// inPlace runs do in a transaction that holds the holder where the walk met it;
+// errMovedOn when it is not there any more.
+func (s *Scanner) inPlace(ctx context.Context, c covering, do func(tx pgx.Tx) error) error {
+	return pgx.BeginFunc(ctx, s.st.Pool(), func(tx pgx.Tx) error {
+		if ok, err := c.stands(ctx, tx, "FOR NO KEY UPDATE"); err != nil {
+			return err
+		} else if !ok {
+			return errMovedOn
+		}
+		return do(tx)
+	})
+}
+
+// coverEpisode links episode n of the series, in the holder's season, to the
+// file of c (see coverEpisodes), making it under the holder's parent when the
+// catalog has none.
+func (s *Scanner) coverEpisode(ctx context.Context, res *scanResult, c covering, series string, n int32) {
+	holder, path, parent, season, title, year := c.holder, c.path, c.parent, c.season, c.title, c.year
 	pool := s.st.Pool()
 	code := fmt.Sprintf("S%02dE%02d", season, n)
 	eps, err := library.EpisodesNumbered(ctx, pool, series, season, n, holder)
@@ -162,7 +210,7 @@ func (s *Scanner) coverEpisode(ctx context.Context, res *scanResult, holder, pat
 		// makes any episode, linked to its file from the start. Under a lock on its
 		// number, and looked for again first: of two scans at once one makes it.
 		var id string
-		if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if err := s.inPlace(ctx, c, func(tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('katalog-episode/' || current_schema() || '/' || $1::text || '/' || $2::int || '/' || $3::int))`,
 				series, season, n); err != nil {
 				return err
@@ -175,6 +223,9 @@ func (s *Scanner) coverEpisode(ctx context.Context, res *scanResult, holder, pat
 					(id, type, title, sorttitle, year, parent_id, seasonnumber, episodenumber, createdby, createdat, modifiedat)
 				VALUES (gen_random_uuid()::varchar, 'episode', $1, $2, $3, $4, $5, $6, '`+createdByScanner+`', now(), now())
 				RETURNING id`, title, strings.ToLower(title), year, parent, season, n).Scan(&id); err != nil {
+				return err
+			}
+			if err := store.NamedBy(ctx, tx, store.ByFile, id); err != nil {
 				return err
 			}
 			_, err = library.Link(ctx, tx, holder, id)
@@ -216,7 +267,11 @@ func (s *Scanner) coverEpisode(ctx context.Context, res *scanResult, holder, pat
 		res.lists(ctx, path, model.ScanPassed, model.ScanNoteNotLinked, &id, &why)
 		return
 	}
-	if linked, err := library.Link(ctx, pool, holder, e.ID); err != nil {
+	linked := false
+	if err := s.inPlace(ctx, c, func(tx pgx.Tx) (err error) {
+		linked, err = library.Link(ctx, tx, holder, e.ID)
+		return err
+	}); err != nil {
 		logf("scanner: episode %s could not be linked to %s: %v", e.ID, path, err)
 	} else if linked {
 		logf("scanner: %s covers episode %s (%s) too", path, code, e.ID)

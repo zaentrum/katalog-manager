@@ -126,6 +126,9 @@ func OpenInTimeZone(t testing.TB, tz string) *store.Store {
 	if err := st.EnsureSidecarFiles(context.Background()); err != nil {
 		t.Fatalf("apply the sidecar files migration: %v", err)
 	}
+	if err := st.EnsureHandedOver(context.Background()); err != nil {
+		t.Fatalf("apply the handed over identity migration: %v", err)
+	}
 	return st
 }
 

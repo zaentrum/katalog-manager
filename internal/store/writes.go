@@ -144,6 +144,9 @@ var ErrRecordedIdentity = errors.New("a recorded item keeps its identity")
 // ErrRecordedIdentity. One the database gives up three times as a deadlock is
 // ErrBusy.
 func (s *Store) UpdateItem(ctx context.Context, id string, w ItemWrite) (i *model.Item, err error) {
+	if err := s.ByHand(ctx, id); err != nil {
+		return nil, err
+	}
 	err = Again(func() error {
 		i, err = s.updateItem(ctx, id, w)
 		return err
@@ -495,6 +498,9 @@ func (s *Store) DeleteItem(ctx context.Context, id string, d Deletion) (bool, er
 
 // SetItemGenres replaces the item's genres, find-or-creating each by name.
 func (s *Store) SetItemGenres(ctx context.Context, id string, names []string) error {
+	if err := s.ByHand(ctx, id); err != nil {
+		return err
+	}
 	sidecars, err := s.SidecarFilesReady(ctx, s.pool)
 	if err != nil {
 		return err
@@ -551,6 +557,9 @@ func (s *Store) SetItemGenres(ctx context.Context, id string, names []string) er
 
 // SetItemTags replaces the item's tags.
 func (s *Store) SetItemTags(ctx context.Context, id string, tags []string) error {
+	if err := s.ByHand(ctx, id); err != nil {
+		return err
+	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
