@@ -15,12 +15,14 @@ import (
 )
 
 // The files beside a title (migration 071), which of a title's fields an admin
-// set by hand, and what a title was called before a file named it.
+// set by hand, what a title is called apart from its files, and whose genres
+// were a file's that gives them no more.
 
 const (
 	sidecarFilesTable = "com_nalet_katalog_sidecarfiles"
 	handFieldsTable   = "com_nalet_katalog_handfields"
 	beforeFilesTable  = "com_nalet_katalog_beforefiles"
+	genresGoneTable   = "com_nalet_katalog_genresgone"
 )
 
 // SidecarDetails is the role of a title's details file.
@@ -48,9 +50,12 @@ type SidecarFile struct {
 }
 
 // EnsureSidecarFiles applies db/migrations/071_sidecar_files.sql when it is
-// missing. Without it no file beside a title is read.
+// missing, waiting for the genres' link table, which it indexes, a few seconds
+// at a time, as the table's writers wait behind it (applyLockedInTurns): still
+// written at the end, the next start tries. Without it no file beside a title
+// is read.
 func (s *Store) EnsureSidecarFiles(ctx context.Context) error {
-	return s.applyLocked(ctx, sidecarFilesReady, migrations.SidecarFiles)
+	return s.applyLockedInTurns(ctx, sidecarFilesReady, migrations.SidecarFiles)
 }
 
 // SidecarFilesReady reports whether migration 071 is in place.
@@ -67,7 +72,8 @@ func (s *Store) SidecarFilesReady(ctx context.Context, q Querier) (bool, error) 
 
 func sidecarFilesReady(ctx context.Context, q querier) (ok bool, err error) {
 	err = q.QueryRow(ctx, `SELECT to_regclass($1::text) IS NOT NULL AND to_regclass($2::text) IS NOT NULL
-		AND to_regclass($3::text) IS NOT NULL`, sidecarFilesTable, handFieldsTable, beforeFilesTable).Scan(&ok)
+		AND to_regclass($3::text) IS NOT NULL AND to_regclass($4::text) IS NOT NULL`,
+		sidecarFilesTable, handFieldsTable, beforeFilesTable, genresGoneTable).Scan(&ok)
 	return ok, err
 }
 
@@ -142,7 +148,8 @@ func DetailsGive(records []SidecarFile) details.Gave {
 // went, until it is given back. A field an admin set by hand is not written. It
 // answers the fields the files gave before and give no more, and that nothing
 // else holds: those are enrichment's again, a title and a year after they have
-// what they were before the files.
+// what they are called apart from the files. Genres the files give no more are
+// noted (GenresGone).
 func (s *Store) PutDetails(ctx context.Context, itemID string, put []SidecarFile, drop []string) (lost []string, err error) {
 	err = Again(func() error {
 		lost, err = s.putDetails(ctx, itemID, put, drop)
@@ -194,9 +201,6 @@ func (s *Store) putDetails(ctx context.Context, itemID string, put []SidecarFile
 			return nil, err
 		}
 	}
-	if locked {
-		return nil, tx.Commit(ctx)
-	}
 	has, err := sidecarRows(ctx, tx, of, itemID, SidecarDetails)
 	if err != nil {
 		return nil, err
@@ -205,6 +209,20 @@ func (s *Store) putDetails(ctx context.Context, itemID string, put []SidecarFile
 	hand, err := handFieldsOf(ctx, tx, itemID)
 	if err != nil {
 		return nil, err
+	}
+	// The genres that are the item's are noted as a file's that is gone, also
+	// of a locked title, whose file may be put right before it is given back.
+	switch {
+	case len(gave.Genres) > 0:
+		err = forgetGenresGone(ctx, tx, itemID)
+	case before[details.Genres] && !hand[details.Genres]:
+		_, err = tx.Exec(ctx, `INSERT INTO `+genresGoneTable+` (item_id) VALUES ($1) ON CONFLICT DO NOTHING`, itemID)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if locked {
+		return nil, tx.Commit(ctx)
 	}
 	// A show is found again by the name it was made under: one without keeps
 	// the name it has as that, before a file renames it.
@@ -249,7 +267,8 @@ func keepScanTitle(ctx context.Context, tx pgx.Tx, itemID string, hand map[strin
 
 // writeDetails gives the item, in tx, the fields gave gives and no admin set by
 // hand. A title that has them already is not written. Before a file first names
-// the title or dates it, what it was called and dated is kept.
+// the title or dates it, what it was called and dated is kept, and with it what
+// the file gave.
 func writeDetails(ctx context.Context, tx pgx.Tx, itemID string, gave details.Gave, hand map[string]bool) error {
 	var title, sort, description *string
 	var year *int32
@@ -277,9 +296,11 @@ func writeDetails(ctx context.Context, tx pgx.Tx, itemID string, gave details.Ga
 			return err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE `+beforeFilesTable+`
-			SET filetitle = COALESCE($2::text, filetitle), fileyear = COALESCE($3::int, fileyear)
-			WHERE item_id = $1 AND (filetitle, fileyear) IS DISTINCT FROM
-				(COALESCE($2::text, filetitle), COALESCE($3::int, fileyear))`, itemID, title, year); err != nil {
+			SET filetitle = COALESCE($2::text, filetitle), filesorttitle = COALESCE($3::text, filesorttitle),
+				fileyear = COALESCE($4::int, fileyear)
+			WHERE item_id = $1 AND (filetitle, filesorttitle, fileyear) IS DISTINCT FROM
+				(COALESCE($2::text, filetitle), COALESCE($3::text, filesorttitle), COALESCE($4::int, fileyear))`,
+			itemID, title, sort, year); err != nil {
 			return err
 		}
 	}
@@ -311,21 +332,28 @@ func writeDetails(ctx context.Context, tx pgx.Tx, itemID string, gave details.Ga
 	return err
 }
 
-// nameAgain gives the item, in tx, the title and the year it had before the
-// files, where it still has a file's and no file gives one any more, and says
-// which it did so for. A value something else gave the title since stays.
+// nameAgain gives the item, in tx, the title, the sort title and the year it is
+// called apart from the files, where it still has a file's and no file gives
+// one any more, and says whether it did so for the title and the year. A value
+// something else gave the title since stays.
 func nameAgain(ctx context.Context, tx pgx.Tx, itemID string, gave details.Gave, hand map[string]bool) ([]string, error) {
 	var back []string
 	if gave.Title == "" && !hand[details.Title] {
-		ct, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_items i SET title = b.title,
-				sorttitle = CASE WHEN $2::boolean THEN i.sorttitle ELSE b.sorttitle END, modifiedat = now()
-			FROM `+beforeFilesTable+` b WHERE i.id = $1 AND b.item_id = i.id AND i.title = b.filetitle`,
-			itemID, hand[HandSortTitle])
+		ct, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_items i SET title = b.title, modifiedat = now()
+			FROM `+beforeFilesTable+` b WHERE i.id = $1 AND b.item_id = i.id AND i.title = b.filetitle`, itemID)
 		if err != nil {
 			return nil, err
 		}
 		if ct.RowsAffected() > 0 {
 			back = append(back, details.Title)
+		}
+	}
+	// The sort title of its own account: a file's that stayed beside a title
+	// typed by hand would find a show by the file's name.
+	if gave.Title == "" && !hand[HandSortTitle] {
+		if _, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_items i SET sorttitle = b.sorttitle, modifiedat = now()
+			FROM `+beforeFilesTable+` b WHERE i.id = $1 AND b.item_id = i.id AND i.sorttitle = b.filesorttitle`, itemID); err != nil {
+			return nil, err
 		}
 	}
 	if gave.Year == nil && !hand[details.Year] {
@@ -349,12 +377,86 @@ func nameAgain(ctx context.Context, tx pgx.Tx, itemID string, gave details.Gave,
 // SearchNameSQL reads, on a catalog with migration 071, the name and year
 // enrichment searches the reference database by, of the items aliased i: where
 // the title or the year an item holds is one a details file gave it, the one it
-// had before. A file cannot say which film or show a title is, and so not what
-// age it is for, until an id in it settles the match (change L.C11).
+// is called apart from the files. A file cannot say which film or show a title
+// is, and so not what age it is for, until an id in it settles the match
+// (change L.C11).
 func SearchNameSQL() (join, title, year string) {
-	return `LEFT JOIN ` + beforeFilesTable + ` bf ON bf.item_id = i.id`,
+	return beforeFilesJoin,
 		`CASE WHEN i.title = bf.filetitle THEN bf.title ELSE i.title END`,
 		`CASE WHEN i.year = bf.fileyear THEN bf.year ELSE i.year END`
+}
+
+const beforeFilesJoin = `LEFT JOIN ` + beforeFilesTable + ` bf ON bf.item_id = i.id`
+
+// SeriesNameSQL says, on a catalog with migration 071, what finds the series
+// aliased i by the name $1 of a show's folder beside its scan title: its sort
+// title, unless a file gave it that one, and the name it is called apart from
+// the files (the reference database's of its match, else the one before the
+// first file). A tvshow.nfo so neither makes two shows one nor one show two.
+// year is the series' year apart from the files.
+func SeriesNameSQL() (join, named, year string) {
+	_, _, year = SearchNameSQL()
+	return beforeFilesJoin,
+		`(bf.sorttitle = $1 OR (i.sorttitle = $1 AND (i.sorttitle IS DISTINCT FROM bf.filesorttitle
+			OR EXISTS (SELECT 1 FROM ` + handFieldsTable + ` h WHERE h.item_id = i.id AND h.field = '` + HandSortTitle + `'))))`,
+		year
+}
+
+// FileName is what of an item's title and year a details file gave it and it
+// still holds: nil where the item holds its own.
+type FileName struct {
+	// Title and Year are what the item holds.
+	Title string
+	Year  *int
+	// FileTitle and FileYear are the file's, where the item holds them.
+	FileTitle *string
+	FileYear  *int
+}
+
+// FileNameOf is what a details file named and dated the item, on a catalog with
+// migration 071; the zero value for an item no file did.
+func (s *Store) FileNameOf(ctx context.Context, q Querier, itemID string) (FileName, error) {
+	var n FileName
+	err := q.QueryRow(ctx, `SELECT i.title, i.year,
+			CASE WHEN i.title = bf.filetitle THEN bf.filetitle END, CASE WHEN i.year = bf.fileyear THEN bf.fileyear END
+		FROM com_nalet_katalog_items i JOIN `+beforeFilesTable+` bf ON bf.item_id = i.id WHERE i.id = $1`, itemID).
+		Scan(&n.Title, &n.Year, &n.FileTitle, &n.FileYear)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return FileName{}, nil
+	}
+	return n, err
+}
+
+// KeepMatchName keeps, through q, the name and year of a series' match as what
+// it is called apart from its files, also where the series keeps a file's or an
+// admin's title: a folder of that name finds it (SeriesNameSQL). Nothing is
+// kept of a locked title, nor of another type than series.
+func KeepMatchName(ctx context.Context, q Querier, itemID, title, sortTitle string, year *int) error {
+	_, err := q.Exec(ctx, `INSERT INTO `+beforeFilesTable+` (item_id, title, sorttitle, year)
+		SELECT id, $2::text, $3::text, COALESCE($4::int, year) FROM com_nalet_katalog_items
+		WHERE id = $1 AND type = 'series' AND NOT COALESCE(metadatalocked, false)
+		ON CONFLICT (item_id) DO UPDATE SET title = excluded.title, sorttitle = excluded.sorttitle,
+			year = COALESCE($4::int, `+beforeFilesTable+`.year)`, itemID, title, sortTitle, year)
+	return err
+}
+
+// GenresGone reports whether the item's genres were a details file's that gives
+// them no more, so that its match's are to replace them.
+func (s *Store) GenresGone(ctx context.Context, q Querier, itemID string) (bool, error) {
+	var gone bool
+	err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM `+genresGoneTable+` WHERE item_id = $1)`, itemID).Scan(&gone)
+	return gone, err
+}
+
+// ForgetGenresGone removes GenresGone's note of the item, once its genres are
+// no longer the file's.
+func (s *Store) ForgetGenresGone(ctx context.Context, q Querier, itemID string) error {
+	return forgetGenresGone(ctx, q, itemID)
+}
+
+func forgetGenresGone(ctx context.Context, q querier, itemID string) error {
+	_, err := q.Exec(ctx, `DELETE FROM `+genresGoneTable+` WHERE item_id = $1`, itemID)
+	return err
 }
 
 func genreNamesOf(ctx context.Context, q querier, itemID string) ([]string, error) {
@@ -433,14 +535,14 @@ func (s *Store) ReadSidecarsAgain(ctx context.Context, q Querier, itemID string)
 }
 
 // deleteSidecarsOf removes, in tx, what is kept of the items' files beside them,
-// of the fields set by hand and of their names before the files, on a catalog
-// that has the tables (071).
+// of the fields set by hand, of their names apart from the files and of genres
+// gone, on a catalog that has the tables (071).
 func deleteSidecarsOf(ctx context.Context, tx pgx.Tx, ids []string) error {
 	ready, err := sidecarFilesReady(ctx, tx)
 	if err != nil || !ready {
 		return err
 	}
-	for _, t := range []string{sidecarFilesTable, handFieldsTable, beforeFilesTable} {
+	for _, t := range []string{sidecarFilesTable, handFieldsTable, beforeFilesTable, genresGoneTable} {
 		if _, err := tx.Exec(ctx, `DELETE FROM `+t+` WHERE item_id = ANY($1)`, ids); err != nil {
 			return err
 		}

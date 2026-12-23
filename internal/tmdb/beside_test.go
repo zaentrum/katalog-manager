@@ -115,9 +115,9 @@ func TestLC9EnrichmentAfterAFileWent(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	s.EnrichAfterFile(ctx, besideFilm, true)
-	s.EnrichAfterFile(ctx, besideShow, true)
-	s.EnrichAfterFile(ctx, besideEp, true)
+	s.EnrichAfterFile(ctx, besideFilm)
+	s.EnrichAfterFile(ctx, besideShow)
+	s.EnrichAfterFile(ctx, besideEp)
 	for id, want := range map[string]string{
 		besideFilm: "Matched Film|matched film|2020|About Matched Film|6.0|A tagline. / Matched",
 		besideShow: "Matched Show|matched show|2021|About Matched Show|6.0|- / Matched",
@@ -139,7 +139,7 @@ func TestLC9ARefreshStillAddsGenres(t *testing.T) {
 	}
 	// As one a match gave: nothing says an admin set it.
 	storetest.Exec(t, st, `DELETE FROM com_nalet_katalog_handfields`)
-	s.EnrichAfterFile(ctx, besideFilm, false)
+	s.EnrichAfterFile(ctx, besideFilm)
 	if got := genresOf(t, st, besideFilm); got != "Kept | Matched" {
 		t.Errorf("genres %q", got)
 	}
@@ -165,7 +165,8 @@ func TestLC9TheSettingOffGivesEnrichmentItsWayBack(t *testing.T) {
 // Without migration 071 enrichment writes as before.
 func TestLC9EnrichmentWithoutTheMigration(t *testing.T) {
 	st, _, s := besideCatalog(t)
-	storetest.Exec(t, st, `DROP TABLE com_nalet_katalog_sidecarfiles, com_nalet_katalog_handfields, com_nalet_katalog_beforefiles`)
+	storetest.Exec(t, st, `DROP TABLE com_nalet_katalog_sidecarfiles, com_nalet_katalog_handfields, com_nalet_katalog_beforefiles,
+		com_nalet_katalog_genresgone`)
 	enrichBeside(t, s, besideFilm)
 	if got, want := holds(t, st, besideFilm), "Matched Film|matched film|2020|About Matched Film|6.0|A tagline. / Matched"; got != want {
 		t.Errorf("holds %q, want %q", got, want)

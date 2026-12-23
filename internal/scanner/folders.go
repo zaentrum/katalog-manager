@@ -234,18 +234,24 @@ func (w *walkState) folderOf(path string) (folder libraryFolder, rel string, ok 
 // its folder's. The first library's of another year is taken where none fits,
 // as a show of one library is found by its name.
 //
-// The sort title counts only for a series without a scan title. Of several the
-// one made under the name comes before one that only has it as its sort title,
-// then the one made first, then the lowest id. No move, scan or enrichment
-// changes these of a series, so every scan takes the same one.
-func (s *Scanner) defaultSeries(ctx context.Context, q store.Querier, xs *walkState, sort string, year int, first string, byScanTitle bool) (string, error) {
+// Of several the one made under the name comes before one that only has it as
+// a name, then the one made first, then the lowest id. No move, scan or
+// enrichment changes these of a series, so every scan takes the same one. With
+// the files beside titles (besides, migration 071) a sort title or a year a
+// details file gave counts for nothing (store.SeriesNameSQL).
+func (s *Scanner) defaultSeries(ctx context.Context, q store.Querier, xs *walkState, sort string, year int, first string,
+	byScanTitle, besides bool) (string, error) {
 	added := []string{}
 	for _, f := range xs.folders {
 		added = append(added, strings.TrimSuffix(f.dir, "/")+"/")
 	}
-	name, order := "i.sorttitle = $1", ""
+	join, named, dated := "", "i.sorttitle = $1", "i.year"
+	if besides {
+		join, named, dated = store.SeriesNameSQL()
+	}
+	name, order := named, ""
 	if byScanTitle {
-		name, order = "(i.scantitle = $1 OR i.scantitle IS NULL AND i.sorttitle = $1)", "(i.scantitle = $1) DESC NULLS LAST, "
+		name, order = "(i.scantitle = $1 OR "+named+")", "(i.scantitle = $1) DESC NULLS LAST, "
 	}
 	places := `SELECT a.path FROM com_nalet_katalog_playbackassets a WHERE a.item_id = e.id`
 	kept := ""
@@ -262,10 +268,10 @@ func (s *Scanner) defaultSeries(ctx context.Context, q store.Querier, xs *walkSt
 				AND (o.arrivalpath IS NULL OR NOT starts_with(o.arrivalpath, $3))`
 	}
 	var id string
-	err := q.QueryRow(ctx, `SELECT i.id FROM com_nalet_katalog_items i
+	err := q.QueryRow(ctx, `SELECT i.id FROM com_nalet_katalog_items i `+join+`
 		LEFT JOIN com_nalet_katalog_libraries l ON l.id = i.library_id AND l.kind = 'shows' AND l.deletedat IS NULL
 		WHERE i.type = 'series' AND `+name+` AND (i.library_id IS NULL OR i.library_id = $2
-			OR l.id IS NOT NULL AND ($5::int = 0 OR i.year IS NULL OR abs(i.year - $5) <= 1) AND EXISTS (
+			OR l.id IS NOT NULL AND ($5::int = 0 OR (`+dated+`) IS NULL OR abs((`+dated+`) - $5) <= 1) AND EXISTS (
 			SELECT 1 FROM (SELECT i.id UNION ALL
 					SELECT s.id FROM com_nalet_katalog_items s WHERE s.parent_id = i.id AND s.type = 'season') of(id)
 				JOIN com_nalet_katalog_items e ON e.parent_id = of.id AND e.type = 'episode'
@@ -275,7 +281,7 @@ func (s *Scanner) defaultSeries(ctx context.Context, q store.Querier, xs *walkSt
 						FROM (`+places+`) f(path)) p`+kept+`) k(here, added)) w
 			WHERE w.here OR (NOT w.added AND NOT EXISTS (SELECT 1 FROM com_nalet_katalog_libraryfolders o
 				WHERE o.library_id = i.library_id AND NOT o.isdefault))))
-		ORDER BY ($5 <> 0 AND i.year IS NOT NULL AND abs(i.year - $5) > 1), (i.library_id IS NULL OR i.library_id = $2) DESC, `+order+`i.createdat, i.id LIMIT 1`,
+		ORDER BY ($5 <> 0 AND (`+dated+`) IS NOT NULL AND abs((`+dated+`) - $5) > 1), (i.library_id IS NULL OR i.library_id = $2) DESC, `+order+`i.createdat, i.id LIMIT 1`,
 		sort, first, strings.TrimSuffix(xs.root, "/")+"/", added, year).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil

@@ -696,15 +696,18 @@ the base schema in the order of their numbers, and each is idempotent:
   columns, its indexes or its trigger is missing, waiting a few seconds at a
   time, and without it the catalog keeps no collection. A table that is there
   without one of its columns is not made a second time, and the start says so.
-- `071_sidecar_files.sql` makes three empty tables, `com_nalet_katalog_sidecarfiles` (the files
+- `071_sidecar_files.sql` makes four empty tables, `com_nalet_katalog_sidecarfiles` (the files
   read beside a title and what each gave), `com_nalet_katalog_handfields` (the genres and texts
-  an admin set) and `com_nalet_katalog_beforefiles` (a title's name and year before a file wrote
-  them); see [Details beside the files](#details-beside-the-files). It gives the roles that may
+  an admin set), `com_nalet_katalog_beforefiles` (what a title is called apart from its files)
+  and `com_nalet_katalog_genresgone` (titles whose genres were a file's that gives them no
+  more); see [Details beside the files](#details-beside-the-files). It gives the roles that may
   read and write the titles the same on them, and makes an index on
-  `com_nalet_katalog_itemgenres (item_id)`, whose writers wait while it is built. **Where the
-  catalog holds titles already it also writes `scan.sidecars` = `off`** (unless the setting has
-  a value), so that an update changes nobody's titles; a new installation has no value and reads
-  the files. Applied at startup; without it no file beside a title is read.
+  `com_nalet_katalog_itemgenres (item_id)`. **Where the catalog holds titles already it also
+  writes `scan.sidecars` = `off`** (unless the setting has a value), so that an update changes
+  nobody's titles; a new installation has no value and reads the files. Applied at startup: the
+  index waits for the writes on its table a few seconds at a time, so that later writes are not
+  held up, and a table written throughout leaves the migration to the next start. Without it no
+  file beside a title is read.
 
 ## Track languages
 
@@ -784,6 +787,8 @@ episodes the new match knows are re-matched alike. An identify that finds no
 match changes none of them. A refresh (enrichment, the sweep, the change
 lists) adds genres, keeps the trailers when TMDB cannot be asked, and
 replaces TMDB's trailers with the list TMDB answers, an empty one too.
+A title sent as a details file gave it is not searched for
+([details beside the files](#details-beside-the-files)).
 
 ## Replacing a title's file
 
@@ -2469,15 +2474,23 @@ format, and gives the title what it says. The catalog writes, moves and deletes 
   rating, genres), then the file, then enrichment, then the file's name. Enrichment, a refresh
   and a re-match leave an admin's field as it is. It stays the admin's until the title is locked
   and unlocked again, which gives it back and has the file read again.
-- **A file chooses no match.** Enrichment searches by the name and year the title had before a
-  file wrote them, as long as the title still holds what the file wrote; so a wrong file cannot
-  give a title another one's age rating or data. A show is found again by the name the scanner
-  made it under (`scantitle`, else its sort title), whatever a `tvshow.nfo` calls it.
+- **A file chooses no match.** While a title holds a file's title or year, enrichment searches
+  by what it is called apart from its files: before the first file wrote it, and of a series
+  since its latest match. So a wrong file cannot give a title another one's age rating or
+  data. `identify` sent the title a file gave, with or without the title's year, is taken as
+  sent without one; an id, or other words, are used as typed.
+- **A file makes no two shows one, and no show two.** A show's folder finds a series by the
+  name the scanner made it under (`scantitle`), by its sort title unless a file wrote that
+  one, and by the name it is called apart from its files (the reference database's since a
+  match, else the one before the first file). A name that only a `tvshow.nfo` gave finds
+  nothing, and where the year chooses among shows of a name, a file's year does not.
 - **Reading**: a new title's file is read before enrichment is asked; a known title's when it
-  came, changed (its size or time) or went. A title and a year that go are the scanner's again
-  at once; what else the file no longer gives is enrichment's, which is asked. A description, a
-  rating or genres that enrichment has nothing for (a title it did not match) keep their values.
-  A file that went while its title was locked is taken back at the first scan after the unlock.
+  came, changed (its size or time) or went. A title and a year that go are at once what they
+  are apart from the files; what else the file no longer gives is enrichment's, which is
+  asked. Genres it gives no more are replaced by the match's at the next refresh that reaches
+  the reference database, also after a restart. A description or a rating that enrichment has
+  nothing for keeps its value, and so do the genres of a title it did not match. A file that
+  went while its title was locked is taken back at the first scan after the unlock.
 - **A file that can't be read** is listed among the scan's files (`details-unreadable`) and
   keeps what it gave before; one that changed less than `scan.settle` ago is left to the next
   look. Plain text under a details file's name, or an empty file, is listed once for each change

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -34,9 +35,9 @@ const (
 )
 
 // Refresher asks enrichment for a title again, once a file beside it no longer
-// gives what it gave: genresGone says that its genres were the file's.
+// gives what it gave.
 type Refresher interface {
-	EnrichAfterFile(ctx context.Context, id string, genresGone bool)
+	EnrichAfterFile(ctx context.Context, id string)
 }
 
 // WithEnrichment has the scanner ask e for a title whose details file went or
@@ -54,8 +55,8 @@ type detailsState struct {
 	known map[string][]store.SidecarFile
 	// shows are the folders of shows looked at.
 	shows map[string]bool
-	// lost are the fields a title's files gave and give no more.
-	lost map[string]map[string]bool
+	// lost are the titles whose files gave a field and give it no more.
+	lost map[string]bool
 }
 
 // detailsOf is the walk's state of the details files, nil when it reads none:
@@ -71,7 +72,7 @@ func (s *Scanner) detailsOf(ctx context.Context, sc *scan) *detailsState {
 	if err == nil {
 		on, err = library.ScanSidecars(ctx, q)
 	}
-	d := &detailsState{shows: map[string]bool{}, lost: map[string]map[string]bool{}}
+	d := &detailsState{shows: map[string]bool{}, lost: map[string]bool{}}
 	if err == nil && on && sc.paths == nil {
 		d.known, err = s.st.DetailsFileStates(ctx, "")
 	}
@@ -377,14 +378,8 @@ func (s *Scanner) takeDetails(ctx context.Context, xs *walkState, res *scanResul
 		res.tryAgain(video)
 		return
 	}
-	if len(lost) == 0 {
-		return
-	}
-	if xs.details.lost[item] == nil {
-		xs.details.lost[item] = map[string]bool{}
-	}
-	for _, field := range lost {
-		xs.details.lost[item][field] = true
+	if len(lost) > 0 {
+		xs.details.lost[item] = true
 	}
 }
 
@@ -469,13 +464,8 @@ func (s *Scanner) askEnrichment(xs *walkState) {
 	if xs.details == nil || len(xs.details.lost) == 0 || s.enrichment == nil {
 		return
 	}
-	lost := xs.details.lost
-	xs.details.lost = map[string]map[string]bool{}
-	ids := make([]string, 0, len(lost))
-	for id := range lost {
-		ids = append(ids, id)
-	}
-	slices.Sort(ids)
+	ids := slices.Sorted(maps.Keys(xs.details.lost))
+	xs.details.lost = map[string]bool{}
 	s.running.Add(1)
 	go func() {
 		defer s.running.Done()
@@ -483,7 +473,7 @@ func (s *Scanner) askEnrichment(xs *walkState) {
 			if s.life.Err() != nil {
 				return
 			}
-			s.enrichment.EnrichAfterFile(s.life, id, lost[id][details.Genres])
+			s.enrichment.EnrichAfterFile(s.life, id)
 		}
 	}()
 }

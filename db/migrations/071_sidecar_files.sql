@@ -17,19 +17,28 @@
 -- rating set with updateItem, genres with setItemGenres, neither of which locks
 -- the title. Neither a file beside the title nor enrichment changes such a field.
 --
--- com_nalet_katalog_beforefiles: the name and year a title had before a file
--- first gave it one, and what the file gave. Enrichment searches by the former,
--- and the title has it again once no file gives another.
+-- com_nalet_katalog_beforefiles: what a title is called apart from the files
+-- beside it: the name and year it had before a file first gave it one, of a
+-- series the reference database's since its latest match; and beside them what
+-- the file gave (filetitle, filesorttitle, fileyear). Enrichment searches by the
+-- former while the title holds the file's, a show's folder finds a series by the
+-- former, and the title has it again once no file gives another.
+--
+-- com_nalet_katalog_genresgone: a title whose genres were a file's that gives
+-- them no more: its match's replace them at the next refresh that reaches the
+-- reference database, also after a restart.
 --
 -- Where the catalog holds titles already, the setting scan.sidecars is made and
 -- is off: an update changes no title until an admin switches the reading on. A
 -- catalog without titles has no such setting, and the reading is on. That is
 -- decided once, as the tables are made: a setting that is there stays.
 --
--- It makes three empty tables and one index, on the genres' link table by title:
+-- It makes four empty tables and one index, on the genres' link table by title:
 -- a scan reads and writes a title's genres as it reads its file, which without
--- the index reads the whole table each time. It changes no title and no column:
--- a service from before it runs on beside it. Lowercase identifiers, like every
+-- the index reads the whole table each time. The index waits for the writes on
+-- that table, and writes wait behind it; it is applied a few seconds at a time
+-- (store.EnsureSidecarFiles). It changes no title and no column: a service from
+-- before it runs on beside it. Lowercase identifiers, like every
 -- com_nalet_katalog_* table.
 
 DO $$
@@ -66,7 +75,11 @@ CREATE TABLE IF NOT EXISTS com_nalet_katalog_beforefiles (
   sorttitle TEXT,
   year INTEGER,
   filetitle TEXT,
+  filesorttitle TEXT,
   fileyear INTEGER);
+
+CREATE TABLE IF NOT EXISTS com_nalet_katalog_genresgone (
+  item_id VARCHAR(36) NOT NULL PRIMARY KEY);
 
 CREATE INDEX IF NOT EXISTS idx_itemgenres_item ON com_nalet_katalog_itemgenres (item_id);
 
@@ -75,7 +88,8 @@ CREATE INDEX IF NOT EXISTS idx_itemgenres_item ON com_nalet_katalog_itemgenres (
 DO $$
 DECLARE r record; t text;
 BEGIN
-  FOREACH t IN ARRAY ARRAY['com_nalet_katalog_sidecarfiles', 'com_nalet_katalog_handfields', 'com_nalet_katalog_beforefiles'] LOOP
+  FOREACH t IN ARRAY ARRAY['com_nalet_katalog_sidecarfiles', 'com_nalet_katalog_handfields',
+      'com_nalet_katalog_beforefiles', 'com_nalet_katalog_genresgone'] LOOP
     FOR r IN SELECT DISTINCT a.privilege_type AS may,
         CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END AS who
       FROM pg_class c, LATERAL aclexplode(COALESCE(c.relacl, acldefault('r', c.relowner))) a

@@ -31,17 +31,9 @@ const (
 
 // askedAgain takes the titles a scan asks enrichment for again, for the test to
 // hand them to the service itself.
-type askedAgain chan struct {
-	id     string
-	genres bool
-}
+type askedAgain chan string
 
-func (a askedAgain) EnrichAfterFile(_ context.Context, id string, genres bool) {
-	a <- struct {
-		id     string
-		genres bool
-	}{id, genres}
-}
+func (a askedAgain) EnrichAfterFile(_ context.Context, id string) { a <- id }
 
 type household struct {
 	st    *store.Store
@@ -109,8 +101,8 @@ func (h *household) enrichAsked(t *testing.T, n int) {
 	t.Helper()
 	for range n {
 		select {
-		case a := <-h.asked:
-			h.s.EnrichAfterFile(context.Background(), a.id, a.genres)
+		case id := <-h.asked:
+			h.s.EnrichAfterFile(context.Background(), id)
 		case <-time.After(10 * time.Second):
 			t.Fatal("enrichment was not asked again")
 		}

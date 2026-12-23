@@ -201,8 +201,14 @@ func (s *Service) IdentifyOne(ctx context.Context, id, titleOverride string, tmd
 	if !found {
 		return statusFailed, "item not found", nil
 	}
-	if strings.TrimSpace(titleOverride) != "" {
-		title = titleOverride
+	// Words an admin typed are searched as typed; a title sent back as a
+	// details file gave it is none (beside.go).
+	typed, err := s.typedTitle(ctx, id, titleOverride)
+	if err != nil {
+		return "", "", err
+	}
+	if typed != "" {
+		title = typed
 	}
 	if tmdbID != nil {
 		s.upsertExternalID(ctx, id, "tmdb", strconv.FormatInt(*tmdbID, 10))
@@ -695,7 +701,7 @@ func (s *Service) applyOMDb(ctx context.Context, itemID string, res *omdbResult,
 		l := strings.ToLower(t)
 		title, sort = &t, &l
 	}
-	s.writeBeside(ctx, itemID, func(q writer, keep keeps) {
+	s.writeBeside(ctx, itemID, func(q writer, keep keeps) bool {
 		q.Exec(ctx, `UPDATE com_nalet_katalog_items SET
 			title = CASE WHEN $7::boolean THEN title ELSE COALESCE($1, title) END,
 			sorttitle = CASE WHEN $11::boolean THEN sorttitle ELSE COALESCE($2, sorttitle) END,
@@ -705,9 +711,8 @@ func (s *Service) applyOMDb(ctx context.Context, itemID string, res *omdbResult,
 			modifiedat = now()
 			WHERE id = $6 AND NOT metadatalocked`,
 			title, sort, desc, rating, year, itemID, keep.title, keep.description, keep.rating, keep.year, keep.sorttitle)
-		if !keep.genres {
-			setGenres(ctx, q, itemID, res.Genres, !fillOnly && (replace || replacesGenres(ctx, itemID, keep)))
-		}
+		keepMatchName(ctx, q, itemID, keep, title, sort, year)
+		return !keep.genres && setGenres(ctx, q, itemID, res.Genres, !fillOnly && (replace || keep.genresBack))
 	})
 }
 
@@ -728,7 +733,7 @@ func (s *Service) applyMovie(ctx context.Context, itemID string, m *tmdbMovie, r
 		l := strings.ToLower(t)
 		title, sort = &t, &l
 	}
-	s.writeBeside(ctx, itemID, func(q writer, keep keeps) {
+	s.writeBeside(ctx, itemID, func(q writer, keep keeps) bool {
 		q.Exec(ctx, `UPDATE com_nalet_katalog_items SET
 			title = CASE WHEN $9::boolean THEN title ELSE COALESCE($1, title) END,
 			sorttitle = CASE WHEN $13::boolean THEN sorttitle ELSE COALESCE($2, sorttitle) END,
@@ -741,9 +746,7 @@ func (s *Service) applyMovie(ctx context.Context, itemID string, m *tmdbMovie, r
 			WHERE id = $8 AND NOT metadatalocked`,
 			title, sort, nullStr(m.Overview), rating, dur, year, nullStr(m.Tagline), itemID,
 			keep.title, keep.description, keep.rating, keep.year, keep.sorttitle)
-		if !keep.genres {
-			setGenres(ctx, q, itemID, m.Genres, replace || replacesGenres(ctx, itemID, keep))
-		}
+		return !keep.genres && setGenres(ctx, q, itemID, m.Genres, replace || keep.genresBack)
 	})
 	language := originalLanguageOf(m.OriginalLanguage)
 	s.setOriginalLanguage(ctx, itemID, &language)
@@ -770,7 +773,7 @@ func (s *Service) applyTv(ctx context.Context, itemID string, t *tmdbTv, replace
 		l := strings.ToLower(n)
 		title, sort = &n, &l
 	}
-	s.writeBeside(ctx, itemID, func(q writer, keep keeps) {
+	s.writeBeside(ctx, itemID, func(q writer, keep keeps) bool {
 		q.Exec(ctx, `UPDATE com_nalet_katalog_items SET
 			title = CASE WHEN $9::boolean THEN title ELSE COALESCE($1, title) END,
 			sorttitle = CASE WHEN $13::boolean THEN sorttitle ELSE COALESCE($2, sorttitle) END,
@@ -783,9 +786,8 @@ func (s *Service) applyTv(ctx context.Context, itemID string, t *tmdbTv, replace
 			WHERE id = $8 AND NOT metadatalocked`,
 			title, sort, nullStr(t.Overview), rating, dur, year, nullStr(t.Tagline), itemID,
 			keep.title, keep.description, keep.rating, keep.year, keep.sorttitle)
-		if !keep.genres {
-			setGenres(ctx, q, itemID, t.Genres, replace || replacesGenres(ctx, itemID, keep))
-		}
+		keepMatchName(ctx, q, itemID, keep, title, sort, year)
+		return !keep.genres && setGenres(ctx, q, itemID, t.Genres, replace || keep.genresBack)
 	})
 	language := originalLanguageOf(t.OriginalLanguage)
 	s.setOriginalLanguage(ctx, itemID, &language)
@@ -808,7 +810,7 @@ func (s *Service) applyEpisode(ctx context.Context, itemID string, ep *tmdbEpiso
 		l := strings.ToLower(n)
 		title, sort = &n, &l
 	}
-	s.writeBeside(ctx, itemID, func(q writer, keep keeps) {
+	s.writeBeside(ctx, itemID, func(q writer, keep keeps) bool {
 		q.Exec(ctx, `UPDATE com_nalet_katalog_items SET
 			title = CASE WHEN $8::boolean THEN title ELSE COALESCE($1, title) END,
 			sorttitle = CASE WHEN $12::boolean THEN sorttitle ELSE COALESCE($2, sorttitle) END,
@@ -821,9 +823,7 @@ func (s *Service) applyEpisode(ctx context.Context, itemID string, ep *tmdbEpiso
 			title, sort, nullStr(ep.Overview), rating, dur, year, itemID,
 			keep.title, keep.description, keep.rating, keep.year, keep.sorttitle)
 		// An episode's match has no genres: those a file gave go with it.
-		if !keep.genres && replacesGenres(ctx, itemID, keep) {
-			setGenres(ctx, q, itemID, nil, true)
-		}
+		return !keep.genres && keep.genresBack && setGenres(ctx, q, itemID, nil, true)
 	})
 
 	// Episode-side completion goes through the shared audit path.
@@ -882,13 +882,13 @@ func (s *Service) upsertExternalID(ctx context.Context, itemID, source, external
 
 // setGenres gives the item the match's genres through q: they replace the
 // item's on a re-match (replace), so the item has none when the match has
-// none, and add to them otherwise.
-func setGenres(ctx context.Context, q writer, itemID string, genres []string, replace bool) {
+// none, and add to them otherwise. It reports whether it replaced them.
+func setGenres(ctx context.Context, q writer, itemID string, genres []string, replace bool) bool {
 	if replace {
-		replaceGenres(ctx, q, itemID, genres)
-		return
+		return replaceGenres(ctx, q, itemID, genres)
 	}
 	upsertGenres(ctx, q, itemID, genres)
+	return false
 }
 
 // upsertGenres adds the genres the item lacks of genres, each as well as it
@@ -900,8 +900,9 @@ func upsertGenres(ctx context.Context, q writer, itemID string, genres []string)
 }
 
 // replaceGenres makes genres the item's genres, in one transaction: the
-// genres it had go, all of them when genres is empty.
-func replaceGenres(ctx context.Context, q writer, itemID string, genres []string) {
+// genres it had go, all of them when genres is empty. It reports whether they
+// were replaced.
+func replaceGenres(ctx context.Context, q writer, itemID string, genres []string) bool {
 	err := func() error {
 		tx, err := q.Begin(ctx)
 		if err != nil {
@@ -921,6 +922,7 @@ func replaceGenres(ctx context.Context, q writer, itemID string, genres []string
 	if err != nil {
 		log.Printf("tmdb: the genres of %s could not be replaced with its match's: %v", itemID, err)
 	}
+	return err == nil
 }
 
 // uniqueGenres are the names of genres that are not blank, each once.

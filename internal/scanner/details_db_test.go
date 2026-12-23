@@ -22,17 +22,23 @@ import (
 // Change L.C9 of the specification: details read from the files beside a
 // title. Every title here is made up.
 
-// enrichmentAsked is enrichment as a test sees it asked again: "id" or
-// "id genres" a time.
+// enrichmentAsked is enrichment as a test sees it asked again: "id" a time,
+// "id genres" where the catalog notes the title's genres as a file's that is
+// gone.
 type enrichmentAsked struct {
+	st  *store.Store
 	mu  sync.Mutex
 	got []string
 }
 
-func (a *enrichmentAsked) EnrichAfterFile(_ context.Context, id string, genresGone bool) {
+func (a *enrichmentAsked) EnrichAfterFile(ctx context.Context, id string) {
+	gone, err := a.st.GenresGone(ctx, a.st.Pool(), id)
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if genresGone {
+	switch {
+	case err != nil:
+		id += " " + err.Error()
+	case gone:
 		id += " genres"
 	}
 	a.got = append(a.got, id)
@@ -42,7 +48,7 @@ func (a *enrichmentAsked) EnrichAfterFile(_ context.Context, id string, genresGo
 func sidecarShare(t *testing.T) (*legacy, *enrichmentAsked) {
 	t.Helper()
 	f := newLegacy(t, storetest.Open(t))
-	asked := &enrichmentAsked{}
+	asked := &enrichmentAsked{st: f.st}
 	f.s.WithEnrichment(asked)
 	return f, asked
 }
@@ -513,8 +519,9 @@ func TestLC9AFileThatComesChangesAndGoes(t *testing.T) {
 	if got := f.records(t); got != "" {
 		t.Errorf("a file that went is still recorded: %q", got)
 	}
-	if got := f.asked(asked); got != id {
-		t.Errorf("enrichment asked %q, want %q", got, id)
+	// The genre stays noted as a file's until enrichment takes it back.
+	if got := f.asked(asked); got != id+" genres" {
+		t.Errorf("enrichment asked %q, want %q", got, id+" genres")
 	}
 	// Title and year are the scanner's again at once; what else the file gave
 	// stays until enrichment gives others.

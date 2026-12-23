@@ -901,26 +901,35 @@ func (s *Scanner) resolveSeriesParent(ctx context.Context, pool *pgxpool.Pool, x
 	}
 
 	// A series is found by the name the scanner made it under (scantitle,
-	// migration 046): enrichment gives a series the reference database's
-	// title, and a file of the same folder scanned after that would
-	// otherwise make the show another series. The sort title finds a series
-	// without a scan title only, since a details file may give a series
-	// another show's title, and the two shows would become one. The series
-	// made under the name comes first; without 046, the sort title alone.
+	// migration 046) before its sort title: enrichment gives a series the
+	// reference database's title, and a file of the same folder scanned
+	// after that would otherwise make the show another series. With the
+	// files beside titles (071) a sort title a details file gave counts for
+	// nothing (store.SeriesNameSQL). The series made under the name comes
+	// first; without 046, the sort title alone.
 	byScanTitle, _ := s.st.SeriesScanTitleReady(ctx)
+	besides, err := s.st.SidecarFilesReady(ctx, pool)
+	if err != nil {
+		logf("scanner: whether the catalog has the series %q could not be read: %v", title, err)
+		return "", false
+	}
 	find := func(q store.Querier) (id string, err error) {
 		if libraryID == "" && within != "" {
-			return s.defaultSeries(ctx, q, xs, sort, showYear(show), within, byScanTitle)
+			return s.defaultSeries(ctx, q, xs, sort, showYear(show), within, byScanTitle, besides)
 		}
 		in, args := "", []any{sort}
 		if within != "" {
-			in, args = " AND (library_id = $2 OR library_id IS NULL)", append(args, within)
+			in, args = " AND (i.library_id = $2 OR i.library_id IS NULL)", append(args, within)
 		}
-		find := `SELECT id FROM com_nalet_katalog_items WHERE type = 'series' AND sorttitle = $1` + in + ` LIMIT 1`
+		find := `SELECT i.id FROM com_nalet_katalog_items i WHERE i.type = 'series' AND i.sorttitle = $1` + in + ` LIMIT 1`
 		if byScanTitle {
-			find = `SELECT id FROM com_nalet_katalog_items WHERE type = 'series'
-				AND (scantitle = $1 OR scantitle IS NULL AND sorttitle = $1)` + in + `
-				ORDER BY (scantitle = $1) DESC NULLS LAST, createdat, id LIMIT 1`
+			join, named := "", "i.sorttitle = $1"
+			if besides {
+				join, named, _ = store.SeriesNameSQL()
+			}
+			find = `SELECT i.id FROM com_nalet_katalog_items i ` + join + ` WHERE i.type = 'series'
+				AND (i.scantitle = $1 OR ` + named + `)` + in + `
+				ORDER BY (i.scantitle = $1) DESC NULLS LAST, i.createdat, i.id LIMIT 1`
 		}
 		if err := q.QueryRow(ctx, find, args...).Scan(&id); !errors.Is(err, pgx.ErrNoRows) {
 			return id, err

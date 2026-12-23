@@ -519,6 +519,9 @@ func (s *Store) SetItemGenres(ctx context.Context, id string, names []string) er
 			if err := setHandFields(ctx, tx, id, []string{details.Genres}); err != nil {
 				return err
 			}
+			if err := forgetGenresGone(ctx, tx, id); err != nil {
+				return err
+			}
 		}
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM com_nalet_katalog_itemgenres WHERE item_id = $1`, id); err != nil {
