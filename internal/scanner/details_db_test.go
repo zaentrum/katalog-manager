@@ -739,6 +739,7 @@ func TestLC9TheMigrationRunsOnACatalogWithTitles(t *testing.T) {
 	ctx := context.Background()
 	f, _ := sidecarShare(t)
 	storetest.Exec(t, f.st, `DROP TABLE com_nalet_katalog_sidecarfiles, com_nalet_katalog_handfields`)
+	storetest.Exec(t, f.st, `DROP INDEX idx_itemgenres_item`)
 	f.put(t, harborMKV, "video")
 	f.put(t, harborNFO, nfo("movie", movieBody))
 	f.scan(t)
@@ -761,6 +762,11 @@ func TestLC9TheMigrationRunsOnACatalogWithTitles(t *testing.T) {
 	}
 	if got := says(t, f.st, id); got != before {
 		t.Errorf("the migration changed the title: %q, was %q", got, before)
+	}
+	// A title's genres are found by an index, not by reading every title's.
+	if n := storetest.Count(t, f.st, `SELECT count(*) FROM pg_indexes
+		WHERE schemaname = current_schema() AND indexname = 'idx_itemgenres_item'`); n != 1 {
+		t.Errorf("%d indexes of the genres by title", n)
 	}
 	f.scan(t)
 	if got := f.records(t); got != "details "+harborNFO+" readable" {

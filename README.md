@@ -698,9 +698,10 @@ the base schema in the order of their numbers, and each is idempotent:
   without one of its columns is not made a second time, and the start says so.
 - `071_sidecar_files.sql` makes two empty tables, `com_nalet_katalog_sidecarfiles` (the files
   read beside a title and what each gave) and `com_nalet_katalog_handfields` (the genres and
-  texts an admin set); see [Details beside the files](#details-beside-the-files). It touches
-  no other table and gives the roles that may read and write the titles the same on both.
-  Applied at startup; without it no file beside a title is read.
+  texts an admin set); see [Details beside the files](#details-beside-the-files). It gives the
+  roles that may read and write the titles the same on both, and makes an index on
+  `com_nalet_katalog_itemgenres (item_id)`, whose writers wait while it is built. Applied at
+  startup; without it no file beside a title is read.
 
 ## Track languages
 

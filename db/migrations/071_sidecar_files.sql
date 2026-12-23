@@ -16,8 +16,11 @@
 -- with updateItem, genres with setItemGenres, neither of which locks the title.
 -- A file beside the title does not change such a field.
 --
--- It makes two empty tables and touches no other: a service from before it runs
--- on beside it. Lowercase identifiers, like every com_nalet_katalog_* table.
+-- It makes two empty tables and one index, on the genres' link table by title:
+-- a scan reads and writes a title's genres as it reads its file, which without
+-- the index reads the whole table each time. It changes no row and no column:
+-- a service from before it runs on beside it. Lowercase identifiers, like every
+-- com_nalet_katalog_* table.
 
 CREATE TABLE IF NOT EXISTS com_nalet_katalog_sidecarfiles (
   item_id VARCHAR(36) NOT NULL,
@@ -34,6 +37,8 @@ CREATE TABLE IF NOT EXISTS com_nalet_katalog_handfields (
   item_id VARCHAR(36) NOT NULL,
   field VARCHAR(30) NOT NULL,
   PRIMARY KEY (item_id, field));
+
+CREATE INDEX IF NOT EXISTS idx_itemgenres_item ON com_nalet_katalog_itemgenres (item_id);
 
 -- Each role's rights on the items, on these tables too, as 061 gives them on the
 -- libraries.
