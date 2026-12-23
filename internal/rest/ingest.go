@@ -167,7 +167,8 @@ func (req *ingestRequest) guard(in identities) string {
 // ingest handles POST /api/ingest: create item + primary asset at the path, seed
 // the scan step done, and emit catalog.item.discovered so the enrich→analyze→
 // transcode→package pipeline runs. Idempotent on the path (re-ingest returns the
-// existing item, no re-fire). Returns {itemId, created}.
+// existing item, no re-fire). Returns {itemId, created}; 503 while something
+// else changes the original at the path, which moved there (ingestKnown).
 //
 // A title is handed over by its identity too (ADR-0012): an episode by its
 // series' ids (series), found among the catalog's series or made as the
@@ -899,9 +900,10 @@ func (h *Handlers) ingestKnown(w http.ResponseWriter, r *http.Request, path stri
 				writeError(w, http.StatusConflict, "item "+k.ItemID+" does not follow its original to "+path+": "+err.Error())
 				return "", true
 			case errors.Is(err, library.ErrFollowed), errors.Is(err, store.ErrBusy):
-				// It names no item: who is told of one takes the file for a copy
-				// of its own, and this may be the one there is.
-				writeError(w, http.StatusConflict, path+" is the original of item "+k.ItemID+
+				// It passes, so the ingest is to be made again (503). It names no
+				// item: who is told of one takes the file for a copy of its own,
+				// and this may be the one there is.
+				writeError(w, http.StatusServiceUnavailable, path+" is the original of item "+k.ItemID+
 					", and could not be followed there: "+err.Error()+": hand it over again")
 				return "", true
 			case err != nil:

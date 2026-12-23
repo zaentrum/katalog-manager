@@ -2645,7 +2645,7 @@ pipeline runs. It knows nothing of how the file got there.
   moved follow it to a place where it is no more (409): its asset and its source
   name the old place still. A scan leaves such a file to the next one. An
   original that moved and that something else is changing, to retire it say, is
-  refused too (409) and to be handed over again; no `itemId` is answered.
+  answered 503 without an `itemId`: the same ingest is to be made again.
 
 The answer is the catalog's ids. `seriesId` answers an episode handed over
 by its series' identity, `covered` one whose body says where its file ends:

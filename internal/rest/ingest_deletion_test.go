@@ -94,9 +94,9 @@ func TestAnIngestThatWaitedForADeletionMakesNoTitleOfAFileGone(t *testing.T) {
 }
 
 // An ingest of an original that moved, which someone else is changing, or which
-// the database gives up as a deadlock each time, is refused (409) and to be made
-// again. It names no item apart, the file being no copy of another, and changes
-// nothing; made again it finds the title.
+// the database gives up as a deadlock each time, is to be made again (503). It
+// names no item apart, the file being no copy of another, and changes nothing;
+// made again it finds the title.
 func TestAnIngestOfAMovedOriginalSomeoneElseChangesIsToBeMadeAgain(t *testing.T) {
 	const dead = `CREATE FUNCTION dead() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'no' USING ERRCODE = '40P01'; END $$;
 		CREATE TRIGGER dead BEFORE UPDATE ON com_nalet_katalog_itemsources FOR EACH ROW EXECUTE FUNCTION dead()`
@@ -151,8 +151,8 @@ func TestAnIngestOfAMovedOriginalSomeoneElseChangesIsToBeMadeAgain(t *testing.T)
 				<-done
 				storetest.Exec(t, f.st, `UPDATE com_nalet_katalog_itemsources SET state = 'present'`)
 			}
-			if code != http.StatusConflict || keysOf(answer) != "error" || !strings.Contains(fmt.Sprint(answer["error"]), "hand it over again") {
-				t.Errorf("%d %v, want 409, no item named, and to be made again", code, answer)
+			if code != http.StatusServiceUnavailable || keysOf(answer) != "error" || !strings.Contains(fmt.Sprint(answer["error"]), "hand it over again") {
+				t.Errorf("%d %v, want 503, no item named, and to be made again", code, answer)
 			}
 			if at() != 1 {
 				t.Error("its asset and its source do not name the old place both")
