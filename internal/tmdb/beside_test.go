@@ -129,21 +129,24 @@ func TestLC9EnrichmentAfterAFileWent(t *testing.T) {
 	}
 }
 
-// Without the genres being the file's, a refresh adds to them as before.
+// Without the genres being a file's or set by hand, a refresh adds to them as
+// before.
 func TestLC9ARefreshStillAddsGenres(t *testing.T) {
 	ctx := context.Background()
 	st, _, s := besideCatalog(t)
 	if err := st.SetItemGenres(ctx, besideFilm, []string{"Kept"}); err != nil {
 		t.Fatal(err)
 	}
+	// As one a match gave: nothing says an admin set it.
+	storetest.Exec(t, st, `DELETE FROM com_nalet_katalog_handfields`)
 	s.EnrichAfterFile(ctx, besideFilm, false)
 	if got := genresOf(t, st, besideFilm); got != "Kept | Matched" {
 		t.Errorf("genres %q", got)
 	}
 }
 
-// With scan.sidecars off enrichment replaces the file's values, and the file is
-// read again once it is on.
+// With scan.sidecars off enrichment replaces the file's values, its genres
+// included, and the file is read again once it is on.
 func TestLC9TheSettingOffGivesEnrichmentItsWayBack(t *testing.T) {
 	st, _, s := besideCatalog(t)
 	gives(t, st, besideFilm, everything)
@@ -151,7 +154,7 @@ func TestLC9TheSettingOffGivesEnrichmentItsWayBack(t *testing.T) {
 	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_settings (id, key, valuetext) VALUES ('s9', $1, 'off')`,
 		library.SettingScanSidecars)
 	enrichBeside(t, s, besideFilm)
-	if got, want := holds(t, st, besideFilm), "Matched Film|matched film|2020|About Matched Film|6.0|A tagline. / Filed | Matched"; got != want {
+	if got, want := holds(t, st, besideFilm), "Matched Film|matched film|2020|About Matched Film|6.0|A tagline. / Matched"; got != want {
 		t.Errorf("holds %q, want %q", got, want)
 	}
 	if n := storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_sidecarfiles WHERE modifiedat IS NULL`); n != 1 {
@@ -162,7 +165,7 @@ func TestLC9TheSettingOffGivesEnrichmentItsWayBack(t *testing.T) {
 // Without migration 071 enrichment writes as before.
 func TestLC9EnrichmentWithoutTheMigration(t *testing.T) {
 	st, _, s := besideCatalog(t)
-	storetest.Exec(t, st, `DROP TABLE com_nalet_katalog_sidecarfiles, com_nalet_katalog_handfields`)
+	storetest.Exec(t, st, `DROP TABLE com_nalet_katalog_sidecarfiles, com_nalet_katalog_handfields, com_nalet_katalog_beforefiles`)
 	enrichBeside(t, s, besideFilm)
 	if got, want := holds(t, st, besideFilm), "Matched Film|matched film|2020|About Matched Film|6.0|A tagline. / Matched"; got != want {
 		t.Errorf("holds %q, want %q", got, want)

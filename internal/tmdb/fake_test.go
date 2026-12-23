@@ -45,6 +45,7 @@ type fakeTMDB struct {
 	pageSize int                                 // change-list results per page (TMDB: 100)
 	maxPage  int                                 // the highest page TMDB serves (0: any)
 	requests []string                            // path?query of every request, in order
+	searches bool                                // a search answers the titles named as asked, not nothing
 }
 
 // fakePerson is what TMDB knows about a person.
@@ -486,7 +487,19 @@ func (f *fakeTMDB) serve(w http.ResponseWriter, r *http.Request) {
 	case len(seg) == 2 && seg[1] == "changes":
 		f.serveChanges(w, seg[0], q)
 	case seg[0] == "search":
-		answer(map[string]any{"results": []any{}})
+		results := []any{}
+		if f.searches {
+			records, key := f.movies, "title"
+			if len(seg) > 1 && seg[1] == "tv" {
+				records, key = f.tvs, "name"
+			}
+			for _, record := range records {
+				if name, _ := record[key].(string); strings.EqualFold(name, q.Get("query")) {
+					results = append(results, record)
+				}
+			}
+		}
+		answer(map[string]any{"results": results})
 	case len(seg) == 2 && seg[0] == "movie" && f.movies[id] != nil:
 		answer(f.movies[id])
 	case len(seg) == 2 && seg[0] == "tv" && f.tvs[id] != nil:

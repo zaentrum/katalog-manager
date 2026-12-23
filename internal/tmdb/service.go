@@ -275,7 +275,11 @@ type queueRow struct {
 func (s *Service) pendingQueue(ctx context.Context, limit int, typ string) ([]queueRow, error) {
 	var rows pgx.Rows
 	var err error
-	base := `SELECT i.id, i.type, i.title, i.year FROM com_nalet_katalog_items i WHERE `
+	join, title, year, err := s.searchNameSQL(ctx)
+	if err != nil {
+		return nil, err
+	}
+	base := `SELECT i.id, i.type, ` + title + `, ` + year + ` FROM com_nalet_katalog_items i ` + join + ` WHERE `
 	tail := ` AND (
 		  EXISTS (SELECT 1 FROM com_nalet_katalog_itemprocessingsteps s
 		          WHERE s.item_id = i.id AND s.step = 'tmdb' AND s.status = 'pending')
@@ -356,10 +360,15 @@ func (s *Service) RetryNotFound(ctx context.Context, typ string) (int32, error) 
 
 // ===================== enrichment core =====================
 
-// loadItem reads the item id; found false without an error says there is none.
+// loadItem reads the item id, with the name and year it is searched by
+// (searchNameSQL); found false without an error says there is none.
 func (s *Service) loadItem(ctx context.Context, id string) (typ, title string, year *int, found bool, err error) {
+	join, name, dated, err := s.searchNameSQL(ctx)
+	if err != nil {
+		return "", "", nil, false, fmt.Errorf("read item %s: %w", id, err)
+	}
 	err = s.pool.QueryRow(ctx,
-		`SELECT type, title, year FROM com_nalet_katalog_items WHERE id = $1`, id).
+		`SELECT i.type, `+name+`, `+dated+` FROM com_nalet_katalog_items i `+join+` WHERE i.id = $1`, id).
 		Scan(&typ, &title, &year)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
@@ -686,18 +695,18 @@ func (s *Service) applyOMDb(ctx context.Context, itemID string, res *omdbResult,
 		l := strings.ToLower(t)
 		title, sort = &t, &l
 	}
-	s.writeBeside(ctx, itemID, func(q writer, file fromFile) {
+	s.writeBeside(ctx, itemID, func(q writer, keep keeps) {
 		q.Exec(ctx, `UPDATE com_nalet_katalog_items SET
 			title = CASE WHEN $7::boolean THEN title ELSE COALESCE($1, title) END,
-			sorttitle = CASE WHEN $7::boolean THEN sorttitle ELSE COALESCE($2, sorttitle) END,
+			sorttitle = CASE WHEN $11::boolean THEN sorttitle ELSE COALESCE($2, sorttitle) END,
 			description = CASE WHEN NOT $8::boolean AND (description IS NULL OR description = '') THEN COALESCE($3, description) ELSE description END,
 			rating = CASE WHEN $9::boolean THEN rating ELSE COALESCE(rating, $4) END,
 			year = CASE WHEN $10::boolean THEN year ELSE COALESCE(year, $5) END,
 			modifiedat = now()
 			WHERE id = $6 AND NOT metadatalocked`,
-			title, sort, desc, rating, year, itemID, file.title, file.description, file.rating, file.year)
-		if !file.genres {
-			setGenres(ctx, q, itemID, res.Genres, !fillOnly && (replace || ctx.Value(genresGone{}) != nil))
+			title, sort, desc, rating, year, itemID, keep.title, keep.description, keep.rating, keep.year, keep.sorttitle)
+		if !keep.genres {
+			setGenres(ctx, q, itemID, res.Genres, !fillOnly && (replace || replacesGenres(ctx, itemID, keep)))
 		}
 	})
 }
@@ -719,10 +728,10 @@ func (s *Service) applyMovie(ctx context.Context, itemID string, m *tmdbMovie, r
 		l := strings.ToLower(t)
 		title, sort = &t, &l
 	}
-	s.writeBeside(ctx, itemID, func(q writer, file fromFile) {
+	s.writeBeside(ctx, itemID, func(q writer, keep keeps) {
 		q.Exec(ctx, `UPDATE com_nalet_katalog_items SET
 			title = CASE WHEN $9::boolean THEN title ELSE COALESCE($1, title) END,
-			sorttitle = CASE WHEN $9::boolean THEN sorttitle ELSE COALESCE($2, sorttitle) END,
+			sorttitle = CASE WHEN $13::boolean THEN sorttitle ELSE COALESCE($2, sorttitle) END,
 			description = CASE WHEN $10::boolean THEN description ELSE COALESCE($3, description) END,
 			rating = CASE WHEN $11::boolean THEN rating ELSE COALESCE($4, rating) END,
 			durationms = COALESCE($5, durationms),
@@ -731,9 +740,9 @@ func (s *Service) applyMovie(ctx context.Context, itemID string, m *tmdbMovie, r
 			modifiedat = now()
 			WHERE id = $8 AND NOT metadatalocked`,
 			title, sort, nullStr(m.Overview), rating, dur, year, nullStr(m.Tagline), itemID,
-			file.title, file.description, file.rating, file.year)
-		if !file.genres {
-			setGenres(ctx, q, itemID, m.Genres, replace || ctx.Value(genresGone{}) != nil)
+			keep.title, keep.description, keep.rating, keep.year, keep.sorttitle)
+		if !keep.genres {
+			setGenres(ctx, q, itemID, m.Genres, replace || replacesGenres(ctx, itemID, keep))
 		}
 	})
 	language := originalLanguageOf(m.OriginalLanguage)
@@ -761,10 +770,10 @@ func (s *Service) applyTv(ctx context.Context, itemID string, t *tmdbTv, replace
 		l := strings.ToLower(n)
 		title, sort = &n, &l
 	}
-	s.writeBeside(ctx, itemID, func(q writer, file fromFile) {
+	s.writeBeside(ctx, itemID, func(q writer, keep keeps) {
 		q.Exec(ctx, `UPDATE com_nalet_katalog_items SET
 			title = CASE WHEN $9::boolean THEN title ELSE COALESCE($1, title) END,
-			sorttitle = CASE WHEN $9::boolean THEN sorttitle ELSE COALESCE($2, sorttitle) END,
+			sorttitle = CASE WHEN $13::boolean THEN sorttitle ELSE COALESCE($2, sorttitle) END,
 			description = CASE WHEN $10::boolean THEN description ELSE COALESCE($3, description) END,
 			rating = CASE WHEN $11::boolean THEN rating ELSE COALESCE($4, rating) END,
 			durationms = COALESCE($5, durationms),
@@ -773,9 +782,9 @@ func (s *Service) applyTv(ctx context.Context, itemID string, t *tmdbTv, replace
 			modifiedat = now()
 			WHERE id = $8 AND NOT metadatalocked`,
 			title, sort, nullStr(t.Overview), rating, dur, year, nullStr(t.Tagline), itemID,
-			file.title, file.description, file.rating, file.year)
-		if !file.genres {
-			setGenres(ctx, q, itemID, t.Genres, replace || ctx.Value(genresGone{}) != nil)
+			keep.title, keep.description, keep.rating, keep.year, keep.sorttitle)
+		if !keep.genres {
+			setGenres(ctx, q, itemID, t.Genres, replace || replacesGenres(ctx, itemID, keep))
 		}
 	})
 	language := originalLanguageOf(t.OriginalLanguage)
@@ -799,10 +808,10 @@ func (s *Service) applyEpisode(ctx context.Context, itemID string, ep *tmdbEpiso
 		l := strings.ToLower(n)
 		title, sort = &n, &l
 	}
-	s.writeBeside(ctx, itemID, func(q writer, file fromFile) {
+	s.writeBeside(ctx, itemID, func(q writer, keep keeps) {
 		q.Exec(ctx, `UPDATE com_nalet_katalog_items SET
 			title = CASE WHEN $8::boolean THEN title ELSE COALESCE($1, title) END,
-			sorttitle = CASE WHEN $8::boolean THEN sorttitle ELSE COALESCE($2, sorttitle) END,
+			sorttitle = CASE WHEN $12::boolean THEN sorttitle ELSE COALESCE($2, sorttitle) END,
 			description = CASE WHEN $9::boolean THEN description ELSE COALESCE($3, description) END,
 			rating = CASE WHEN $10::boolean THEN rating ELSE COALESCE($4, rating) END,
 			durationms = COALESCE($5, durationms),
@@ -810,9 +819,9 @@ func (s *Service) applyEpisode(ctx context.Context, itemID string, ep *tmdbEpiso
 			modifiedat = now()
 			WHERE id = $7 AND NOT metadatalocked`,
 			title, sort, nullStr(ep.Overview), rating, dur, year, itemID,
-			file.title, file.description, file.rating, file.year)
+			keep.title, keep.description, keep.rating, keep.year, keep.sorttitle)
 		// An episode's match has no genres: those a file gave go with it.
-		if !file.genres && ctx.Value(genresGone{}) != nil {
+		if !keep.genres && replacesGenres(ctx, itemID, keep) {
 			setGenres(ctx, q, itemID, nil, true)
 		}
 	})
