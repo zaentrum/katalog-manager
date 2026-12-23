@@ -148,7 +148,7 @@ func TestAnEditNamesNoParentThatIsGone(t *testing.T) {
 		_, err := st.UpdateItem(t.Context(), id, edit)
 		refused(t, st, err)
 		storetest.Exec(t, st, `UPDATE com_nalet_katalog_items SET parent_id = $2 WHERE id = $1`, id, was)
-		if i, err := st.UpdateItem(t.Context(), id, edit); err != nil || i == nil || i.Title == nil || *i.Title != title {
+		if i, err := st.UpdateItem(t.Context(), id, edit); err != nil || i == nil || i.Title != title {
 			t.Errorf("under the one it has: %v %v", i, err)
 		}
 	})
