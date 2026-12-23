@@ -257,6 +257,10 @@ func run() error {
 	if err := st.EnsureLibraryWatches(bgCtx); err != nil {
 		log.Printf("catalog: migration db/migrations/068_library_watches.sql is missing and could not be applied: %v; no folder is watched until it is", err)
 	}
+	// The collections (migration 070).
+	if err := st.EnsureCollections(bgCtx); err != nil {
+		log.Printf("catalog: migration db/migrations/070_collections.sql is missing and could not be applied: %v; the catalog keeps no collection until it is", err)
+	}
 	go func() {
 		if n, err := library.PathsOf(cfg).KnownFolders(bgCtx, st.Pool()); err != nil {
 			log.Printf("catalog: the folders the originals came from could not all be kept, the next start goes on: %v", err)

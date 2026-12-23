@@ -118,21 +118,30 @@ type ViewerLimits struct {
 // lacks what tells it: migration 036, which rates the titles, for a capped
 // viewer, 061, which places them, for one held to libraries.
 func (s *Store) VisibleTo(ctx context.Context, id string, l ViewerLimits) (bool, error) {
-	where, args := `i.id = $1`, []any{id}
+	where, args := viewerWhere(l, []any{id})
+	var ok bool
+	err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM com_nalet_katalog_items i `+ParentJoinSQL+
+		` WHERE i.id = $1`+where+`)`, args...).Scan(&ok)
+	if undefinedColumn(err) {
+		return false, nil
+	}
+	return ok, err
+}
+
+// viewerWhere is what a viewer held to l may be served, as conditions on the
+// item i and its parent par (ParentJoinSQL), each beginning with AND, and args
+// with their parameters added.
+func viewerWhere(l ViewerLimits, args []any) (string, []any) {
+	where := ""
 	if l.MaxRating != nil {
-		where += ` AND (` + RatedAgeSQL + ` <= $2::int OR ($3 AND ` + RatedAgeSQL + ` IS NULL))`
 		args = append(args, *l.MaxRating, l.ShowUnrated)
+		age, show := "$"+strconv.Itoa(len(args)-1), "$"+strconv.Itoa(len(args))
+		where += ` AND (` + RatedAgeSQL + ` <= ` + age + `::int OR (` + show + ` AND ` + RatedAgeSQL + ` IS NULL))`
 	}
 	if l.InLibraries {
 		args = append(args, append([]string{}, l.Libraries...))
 		in := ` = ANY ($` + strconv.Itoa(len(args)) + `::text[])`
 		where += ` AND i.library_id` + in + ` AND (i.parent_id IS NULL OR par.library_id` + in + `)`
 	}
-	var ok bool
-	err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM com_nalet_katalog_items i `+ParentJoinSQL+` WHERE `+where+`)`,
-		args...).Scan(&ok)
-	if undefinedColumn(err) {
-		return false, nil
-	}
-	return ok, err
+	return where, args
 }

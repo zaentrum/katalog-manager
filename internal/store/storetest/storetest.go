@@ -117,6 +117,9 @@ func OpenInTimeZone(t testing.TB, tz string) *store.Store {
 	if err := st.EnsureLibraryWatches(context.Background()); err != nil {
 		t.Fatalf("apply the library watches migration: %v", err)
 	}
+	if err := st.EnsureCollections(context.Background()); err != nil {
+		t.Fatalf("apply the collections migration: %v", err)
+	}
 	return st
 }
 

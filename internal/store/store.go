@@ -24,6 +24,9 @@ type Store struct {
 	scans atomic.Bool
 	// watches is set once migration 068 was seen in place (LibraryWatchesReady).
 	watches atomic.Bool
+	// collections is set once migration 070 was seen in place
+	// (CollectionsReady).
+	collections atomic.Bool
 }
 
 // New opens a pool against the given DSN. The DSN may be a postgres:// URL or a
