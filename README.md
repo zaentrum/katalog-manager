@@ -3382,17 +3382,28 @@ catalog makes a collection of every series it holds two films of.
   and, at most once a day, when one of its films is enriched. What TMDB does not
   say stays as it is.
 - **When**: as a film is enriched, and in a pass a minute, which one instance
-  runs at a time and which finds a film deleted, given another type or matched
-  anew, a year corrected and a collection handed back. Fewer than two films left:
-  the collection goes, and it is made again once there are two.
+  runs at a time and which finds a film deleted or given another type, a year
+  corrected and a collection handed back. Fewer than two films left: the
+  collection goes, and it is made again once there are two.
+- **A film matched to another film** changes its series as TMDB says what the
+  new one belongs to: at once where TMDB answers the enrichment, else when a
+  pass asks again, within five minutes or so, and an hour after an answer that
+  did not come. Until then it stays in the collection it is in, though it is
+  another film: the new one can be of the same series, and a collection that
+  went would lose its pictures and its id. Without a key, and where OMDb alone
+  knows the film while TMDB does not answer, it stays until it is enriched
+  again. Where TMDB answers that it knows no such film and OMDb does, it leaves
+  within a minute, unless its IMDb id is the one it had.
 - **Films matched before** the catalog kept their series are asked for by that
   pass, 30 a minute at most, one request each: 10,000 films take about 5.6
   hours. What was asked is kept, so a restart goes on where it was. Each
-  collection costs one request more and up to two pictures.
-- **While TMDB does not answer** nothing the catalog has goes. A pass stops
-  asking after three films in a row, and what did not come is asked for again
-  after an hour. Films leave and join the collections there are all the same,
-  also without a key.
+  collection costs one request more and up to two pictures. Once a pass finds
+  no film to ask about, the passes of the next five minutes do not look for one.
+- **While TMDB does not answer** no film loses its series and no collection its
+  name, description or pictures. A pass stops asking after three films in a row,
+  and what did not come is asked for again after an hour. A film that is deleted
+  or given another type leaves all the same, also without a key, and with it a
+  collection of fewer than two films.
 - **An admin's word stays**: one made by hand, by a change of it, is not touched
   and gets no second one beside it, and one that was deleted is not made again.
 - **A name another collection has** already: none is made, and it is tried again

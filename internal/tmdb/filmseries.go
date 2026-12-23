@@ -20,11 +20,12 @@ import (
 // more films it holds of one, with TMDB's name, description and pictures.
 //
 // An enriched film is settled at once. What else moves a collection, a film
-// deleted, matched anew or given another type, a collection handed back, an
-// answer that did not come, is found by FilmSeriesPass, once a minute, from the
-// catalog alone. The same pass asks TMDB for the series of the films matched
-// before the catalog kept it, filmSeriesBatch of them a minute, one request
-// each.
+// deleted or given another type, a collection handed back, an answer that did
+// not come, is found by FilmSeriesPass, once a minute, from the catalog alone.
+// The same pass asks TMDB for the series of the films matched before the
+// catalog kept it, and of those whose new match TMDB was not asked about,
+// filmSeriesBatch of them a minute, one request each. A film matched anew stays
+// in its old series until TMDB answers.
 
 const (
 	// filmSeriesInterval is how often FilmSeriesPass runs.
@@ -32,6 +33,9 @@ const (
 	// filmSeriesBatch is how many films, and how many series, a pass asks
 	// TMDB about at most.
 	filmSeriesBatch = 30
+	// filmSeriesPause is how long no pass looks for films to ask about once
+	// there was none: the look reads every film's match.
+	filmSeriesPause = 5 * time.Minute
 	// filmSeriesFailures is after how many answers in a row that did not come
 	// a pass asks no more.
 	filmSeriesFailures = 3
@@ -101,11 +105,15 @@ func (c *client) filmSeriesOf(ctx context.Context, id int64) (in inFilmSeries, r
 		return in, nil, err
 	}
 	var n struct {
+		ID          int64           `json:"id"`
 		ReleaseDate *string         `json:"release_date"`
 		BelongsTo   json.RawMessage `json:"belongs_to_collection"`
 	}
 	if err := json.Unmarshal(body, &n); err != nil {
 		return in, nil, err
+	}
+	if n.ID != id {
+		return in, nil, errors.New("tmdb: the answer is about another film")
 	}
 	if in = inFilmSeriesOf(n.BelongsTo); !in.said {
 		return in, nil, errors.New("tmdb: the answer does not tell a series of films")
@@ -149,10 +157,11 @@ func (c *client) filmSeries(ctx context.Context, id string) (*tmdbFilmSeries, er
 
 // applyFilmSeries keeps the series of films an enriched film belongs to, as its
 // match tmdbID tells, and settles the collection of it, and that of the one it
-// belonged to before. An answer that does not tell changes nothing. It failing
-// fails nothing else of an enrichment: a pass finds what is left.
+// belonged to before. An answer that does not tell, or is about another film,
+// changes nothing. It failing fails nothing else of an enrichment: a pass finds
+// what is left.
 func (s *Service) applyFilmSeries(ctx context.Context, itemID string, tmdbID int64, m *tmdbMovie) {
-	if s.films == nil || !m.InSeries.said {
+	if s.films == nil || !m.InSeries.said || m.ID != tmdbID {
 		return
 	}
 	before, kept, err := s.films.KeepFilmSeries(ctx, itemID, tmdbID, m.InSeries.id, releaseDay(m.ReleaseDate))
@@ -346,10 +355,13 @@ func (s *Service) FilmSeriesPass(ctx context.Context) error {
 	}
 	failures := 0
 	asks := func() bool { return s.tmdb.enabled() && failures < filmSeriesFailures && ctx.Err() == nil }
-	if asks() {
+	if asks() && time.Now().UnixNano() >= s.filmsAgain.Load() {
 		films, err := s.films.UnreadFilms(ctx, filmSeriesBatch)
 		if err != nil {
 			return err
+		}
+		if len(films) == 0 {
+			s.filmsAgain.Store(time.Now().Add(filmSeriesPause).UnixNano())
 		}
 		read := 0
 		for _, f := range films {

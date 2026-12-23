@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/zaentrum/katalog-manager/internal/config"
 	"github.com/zaentrum/katalog-manager/internal/store"
@@ -73,8 +74,10 @@ func wantSets(t *testing.T, st *store.Store, when, want string) {
 	}
 }
 
+// pass runs a pass that looks for films to ask about, whatever the last found.
 func pass(t *testing.T, s *Service) {
 	t.Helper()
+	s.filmsAgain.Store(0)
 	if err := s.FilmSeriesPass(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -167,11 +170,10 @@ func TestTwoFilmsEnrichedAtOnceMakeOneCollection_L_C13(t *testing.T) {
 	wantSets(t, st, "both at once", strings.Join(want, " | "))
 }
 
-// Matched to another film, a film leaves its series' collection, at once where
-// TMDB says what the new one is.
-func TestAFilmMatchedAnewLeavesItsSeries_L_C13(t *testing.T) {
-	st := storetest.Open(t)
-	f := newFakeTMDB(t)
+// withOMDb is a service with an OMDb that knows one film, "Only There",
+// tt0000001, which TMDB does not.
+func withOMDb(t *testing.T, st *store.Store, f *fakeTMDB) *Service {
+	t.Helper()
 	s := newTestServiceWith(t, st, f, config.Config{TMDBLanguage: "en-US", OMDBAPIKey: "omdb-test-key"})
 	omdb := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("t") != "Only There" {
@@ -184,6 +186,121 @@ func TestAFilmMatchedAnewLeavesItsSeries_L_C13(t *testing.T) {
 	t.Cleanup(omdb.Close)
 	u, _ := url.Parse(omdb.URL)
 	s.omdb.http = &http.Client{Transport: toServer{u}}
+	return s
+}
+
+// OMDb's match keeps a film's series where its IMDb id says that it is the film
+// it was, and where the film is only refreshed, not matched anew.
+func TestOMDbsMatchKeepsTheSeries_L_C13(t *testing.T) {
+	st := storetest.Open(t)
+	f := newFakeTMDB(t)
+	s := withOMDb(t, st, f)
+	f.filmSet(900, "The Nine", "About nine.")
+	filmOf(t, st, f, "a", 11, "2001-05-01", 900)
+	filmOf(t, st, f, "b", 12, "2003-05-01", 900)
+	enrich(t, s, "a")
+	enrich(t, s, "b")
+	imdb := func(id string) {
+		storetest.Exec(t, st, `DELETE FROM com_nalet_katalog_itemexternalids WHERE item_id = 'b' AND source = 'imdb'`)
+		storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_itemexternalids (id, item_id, source, externalid)
+			VALUES ('imdb-b', 'b', 'imdb', $1)`, id)
+	}
+	imdb("tt0000001")
+	if status, message, err := s.IdentifyOne(context.Background(), "b", "Only There", nil); err != nil || message != "matched via OMDb" {
+		t.Fatal(status, message, err)
+	}
+	pass(t, s)
+	wantSets(t, st, "matched anew, the same IMDb id", seriesNine)
+
+	imdb("tt0000009")
+	if status, message, err := s.EnrichOne(context.Background(), "b"); err != nil || message != "matched via OMDb" {
+		t.Fatal(status, message, err)
+	}
+	pass(t, s)
+	wantSets(t, st, "refreshed, another IMDb id", seriesNine)
+}
+
+// TMDB knows no film of a title only where it says so, of the title and of the
+// title in its year.
+func TestASearchThatIsNotAnsweredSaysNothing_L_C13(t *testing.T) {
+	s := newTestService(t, storetest.Open(t), newFakeTMDB(t), "en-US")
+	const none = `{"results": []}`
+	for _, c := range []struct {
+		what, all, ofYear string
+		answered          bool
+	}{
+		{"none", none, none, true},
+		{"no list", `{}`, none, false},
+		{"no list of the year", none, `{"results": null}`, false},
+		{"no JSON", `<html>`, none, false},
+		{"down", "", "", false},
+		{"down for the year", none, "", false},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body := c.all
+			if r.URL.Query().Has("year") {
+				body = c.ofYear
+			}
+			if body == "" {
+				w.WriteHeader(http.StatusInternalServerError)
+			}
+			_, _ = w.Write([]byte(body))
+		}))
+		u, _ := url.Parse(srv.URL)
+		s.tmdb.http = &http.Client{Transport: toServer{u}}
+		year := 2001
+		if id, ok, answered := s.tmdb.searchMovie(context.Background(), "A Film", &year); ok || answered != c.answered {
+			t.Errorf("%s: found %d %v, answered %v, want %v", c.what, id, ok, answered, c.answered)
+		}
+		srv.Close()
+	}
+}
+
+// A pass that found no film to ask about leaves the look for them out for five
+// minutes; it settles the collections all the same.
+func TestAPassLooksForFilmsLessOften_L_C13(t *testing.T) {
+	st := storetest.Open(t)
+	f := newFakeTMDB(t)
+	s := newTestService(t, st, f, "en-US")
+	f.filmSet(900, "The Nine", "About nine.")
+	filmOf(t, st, f, "a", 11, "2001-05-01", 900)
+	filmOf(t, st, f, "b", 12, "2003-05-01", 900)
+	again := func() {
+		t.Helper()
+		if err := s.FilmSeriesPass(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	again()
+	wantSets(t, st, "at first", seriesNine)
+	if s.filmsAgain.Load() != 0 {
+		t.Error("a pass that found films has the next one look for none")
+	}
+	again()
+	if wait := time.Until(time.Unix(0, s.filmsAgain.Load())); wait <= 4*time.Minute || wait > 5*time.Minute {
+		t.Errorf("the next look is in %v", wait)
+	}
+	filmOf(t, st, f, "c", 13, "2004-05-01", 0)
+	storetest.Exec(t, st, `DELETE FROM com_nalet_katalog_items WHERE id = 'b'`)
+	f.forget()
+	again()
+	if calls := f.calls("/3/movie/"); len(calls) != 0 {
+		t.Errorf("asked within the five minutes: %v", calls)
+	}
+	wantSets(t, st, "a film deleted meanwhile", "")
+	s.filmsAgain.Store(time.Now().Add(-time.Second).UnixNano())
+	again()
+	if calls := f.calls("/3/movie/"); len(calls) != 1 {
+		t.Errorf("asked after them: %v", calls)
+	}
+}
+
+// Matched to another film, a film leaves its series' collection, at once where
+// TMDB says what the new one is.
+func TestAFilmMatchedAnewLeavesItsSeries_L_C13(t *testing.T) {
+	st := storetest.Open(t)
+	f := newFakeTMDB(t)
+	s := withOMDb(t, st, f)
 	f.filmSet(900, "The Nine", "About nine.")
 	filmOf(t, st, f, "a", 11, "2001-05-01", 900)
 	filmOf(t, st, f, "b", 12, "2003-05-01", 900)
@@ -198,8 +315,8 @@ func TestAFilmMatchedAnewLeavesItsSeries_L_C13(t *testing.T) {
 	identify(t, s, "b", 12)
 	wantSets(t, st, "the first film again", seriesNine)
 
-	// TMDB is down as it is matched anew: the pass takes it out of the old
-	// one, and asks for the new one's later.
+	// TMDB is down as it is matched anew: it stays where it is until TMDB says
+	// what the new one belongs to, which can be the same series.
 	f.failing("/3/movie/50", http.StatusInternalServerError)
 	fifty := int64(50)
 	if status, _, err := s.IdentifyOne(context.Background(), "b", "", &fifty); err != nil || status != statusFailed {
@@ -207,8 +324,11 @@ func TestAFilmMatchedAnewLeavesItsSeries_L_C13(t *testing.T) {
 	}
 	wantSets(t, st, "TMDB is down", seriesNine)
 	pass(t, s)
-	wantSets(t, st, "TMDB is down, a pass later", "")
+	wantSets(t, st, "TMDB is down, a pass later", seriesNine)
 	f.failing("/3/movie/50", 0)
+	later(t, st, "2 hours")
+	pass(t, s)
+	wantSets(t, st, "TMDB is back", "")
 	later(t, st, "2 hours")
 	identify(t, s, "b", 12)
 	wantSets(t, st, "the first film once more", seriesNine)
@@ -220,6 +340,14 @@ func TestAFilmMatchedAnewLeavesItsSeries_L_C13(t *testing.T) {
 	}
 	pass(t, s)
 	wantSets(t, st, "no match", seriesNine)
+	f.failWhen(func(string, url.Values) int { return http.StatusServiceUnavailable })
+	if status, _, err := s.IdentifyOne(context.Background(), "b", "Only There", nil); err != nil || status != statusDone {
+		t.Fatal(status, err)
+	}
+	pass(t, s)
+	wantSets(t, st, "OMDb alone answers, as TMDB is down", seriesNine)
+	f.failWhen(nil)
+	storetest.Exec(t, st, `DELETE FROM com_nalet_katalog_itemexternalids WHERE item_id = 'b' AND source = 'imdb'`)
 	if status, _, err := s.IdentifyOne(context.Background(), "b", "Only There", nil); err != nil || status != statusDone {
 		t.Fatal(status, err)
 	}
@@ -294,6 +422,15 @@ func TestTMDBDownLosesNothing_L_C13(t *testing.T) {
 	f.changeMovie(12, "belongs_to_collection", map[string]any{"name": "no id"})
 	enrich(t, s, "b")
 	wantSets(t, st, "a film's answer without its id", seriesNine)
+	// One about another film, to an enrichment and to a pass.
+	f.changeMovie(12, "belongs_to_collection", nil)
+	f.changeMovie(12, "id", 999)
+	enrich(t, s, "b")
+	wantSets(t, st, "an answer about another film", seriesNine)
+	storetest.Exec(t, st, `DELETE FROM com_nalet_katalog_filmseriesreads WHERE item_id = 'b'`)
+	pass(t, s)
+	wantSets(t, st, "an answer about another film, to a pass", seriesNine)
+	f.changeMovie(12, "id", 12)
 	f.failing("/3/movie/12", http.StatusInternalServerError)
 	if status, _, err := s.EnrichOne(context.Background(), "b"); err != nil || status != statusFailed {
 		t.Fatal(status, err)
@@ -490,8 +627,13 @@ func TestOneInstanceRunsAPass_L_C13(t *testing.T) {
 	if _, err := conn.Exec(ctx, `SELECT pg_advisory_unlock($1, hashtext(current_schema()))`, filmSeriesLock); err != nil {
 		t.Fatal(err)
 	}
-	for range 2 { // it lets go of the lock itself
-		pass(t, s)
+	// It lets go of the lock itself: another session can have it, not only the
+	// one the pass ran in, which the next pass may be given again.
+	pass(t, s)
+	var free bool
+	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock($1, hashtext(current_schema()))`, filmSeriesLock).
+		Scan(&free); err != nil || !free {
+		t.Error("a pass keeps its lock: ", err)
 	}
 	if calls := f.calls("/3/movie/"); len(calls) != 1 {
 		t.Errorf("asked %v", calls)

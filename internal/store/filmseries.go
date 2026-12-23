@@ -105,13 +105,13 @@ func (s *Store) KeepFilmSeries(ctx context.Context, item string, tmdbID int64, s
 			if err != nil {
 				return err
 			}
-			// setby is migration 073's, null without it: the series is told by
-			// the film's match, and so comes from where that came from.
-			var same bool
+			// setby is migration 073's, and says nothing before it: the series is
+			// told by the film's match, and so comes from where that came from.
+			var same, saysBy bool
 			var setBy *string
-			err = tx.QueryRow(ctx, `SELECT btrim(e.externalid) = $2, to_jsonb(e)->>'setby'
+			err = tx.QueryRow(ctx, `SELECT btrim(e.externalid) = $2, to_jsonb(e) ? 'setby', to_jsonb(e)->>'setby'
 				FROM com_nalet_katalog_itemexternalids e WHERE e.item_id = $1 AND e.source = 'tmdb'
-				ORDER BY e.id LIMIT 1`, item, asked).Scan(&same, &setBy)
+				ORDER BY e.id LIMIT 1`, item, asked).Scan(&same, &saysBy, &setBy)
 			if errors.Is(err, pgx.ErrNoRows) || err == nil && !same {
 				return nil
 			}
@@ -138,6 +138,12 @@ func (s *Store) KeepFilmSeries(ctx context.Context, item string, tmdbID int64, s
 						return err
 					}
 				}
+			} else if series != "" && saysBy {
+				// Whoever set the match since set this too.
+				if _, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_itemexternalids SET setby = $3
+					WHERE item_id = $1 AND source = $2 AND setby IS DISTINCT FROM $3`, item, FilmSeriesSource, setBy); err != nil {
+					return err
+				}
 			}
 			kept = true
 			ready, err := filmSeriesReady(ctx, tx)
@@ -159,8 +165,11 @@ func (s *Store) KeepFilmSeries(ctx context.Context, item string, tmdbID int64, s
 // ForgetFilmSeries takes the film item out of its series of films: it was
 // matched to a film the reference database does not know.
 func (s *Store) ForgetFilmSeries(ctx context.Context, item string) error {
-	if _, err := s.pool.Exec(ctx, `DELETE FROM com_nalet_katalog_itemexternalids WHERE item_id = $1 AND source = $2`,
-		item, FilmSeriesSource); err != nil {
+	if err := Again(func() error {
+		_, err := s.pool.Exec(ctx, `DELETE FROM com_nalet_katalog_itemexternalids WHERE item_id = $1 AND source = $2`,
+			item, FilmSeriesSource)
+		return err
+	}); err != nil {
 		return err
 	}
 	if ok, err := filmSeriesReady(ctx, s.pool); err != nil || !ok {
@@ -171,22 +180,20 @@ func (s *Store) ForgetFilmSeries(ctx context.Context, item string) error {
 }
 
 // ForgetOldFilmSeries takes the series of films from every title that is no
-// film any more, and from every one whose match is another film than the one it
-// was told for: what the new one belongs to is asked for (UnreadFilms).
+// film any more. One matched to another film keeps its series until the
+// reference database says what the new one belongs to (UnreadFilms,
+// KeepFilmSeries): it may be the same.
 func (s *Store) ForgetOldFilmSeries(ctx context.Context) error {
-	if _, err := s.pool.Exec(ctx, `DELETE FROM com_nalet_katalog_itemexternalids e
-		USING com_nalet_katalog_items i WHERE i.id = e.item_id AND e.source = $1
-			AND (lower(btrim(i.type)) <> 'movie'
-				OR EXISTS (SELECT 1 FROM com_nalet_katalog_filmseriesreads r JOIN com_nalet_katalog_itemexternalids t
-						ON t.item_id = r.item_id AND t.source = 'tmdb' WHERE r.item_id = i.id)
-					AND NOT EXISTS (SELECT 1 FROM com_nalet_katalog_filmseriesreads r JOIN com_nalet_katalog_itemexternalids t
-						ON t.item_id = r.item_id AND t.source = 'tmdb' AND btrim(t.externalid) = r.tmdbid
-						WHERE r.item_id = i.id))`, FilmSeriesSource); err != nil {
+	return Again(func() error {
+		if _, err := s.pool.Exec(ctx, `DELETE FROM com_nalet_katalog_itemexternalids e
+			USING com_nalet_katalog_items i WHERE i.id = e.item_id AND e.source = $1
+				AND lower(btrim(i.type)) <> 'movie'`, FilmSeriesSource); err != nil {
+			return err
+		}
+		_, err := s.pool.Exec(ctx, `DELETE FROM com_nalet_katalog_filmseriesreads r USING com_nalet_katalog_items i
+			WHERE i.id = r.item_id AND lower(btrim(i.type)) <> 'movie'`)
 		return err
-	}
-	_, err := s.pool.Exec(ctx, `DELETE FROM com_nalet_katalog_filmseriesreads r USING com_nalet_katalog_items i
-		WHERE i.id = r.item_id AND lower(btrim(i.type)) <> 'movie'`)
-	return err
+	})
 }
 
 // UnreadFilm is a film the reference database was not asked about, by its id
@@ -216,11 +223,14 @@ func (s *Store) UnreadFilms(ctx context.Context, limit int) ([]UnreadFilm, error
 }
 
 // FilmNotRead notes that the reference database was asked about the film and did
-// not answer.
+// not answer: not of one matched to another film meanwhile, nor over an answer
+// about the film that an enrichment had meanwhile.
 func (s *Store) FilmNotRead(ctx context.Context, f UnreadFilm) error {
-	_, err := s.pool.Exec(ctx, `INSERT INTO com_nalet_katalog_filmseriesreads (item_id, tmdbid)
-		SELECT i.id, $2::varchar FROM com_nalet_katalog_items i WHERE i.id = $1
-		ON CONFLICT (item_id) DO UPDATE SET tmdbid = excluded.tmdbid, readat = NULL, triedat = now(), releasedate = NULL`,
+	_, err := s.pool.Exec(ctx, `INSERT INTO com_nalet_katalog_filmseriesreads AS r (item_id, tmdbid)
+		SELECT i.id, $2::varchar FROM com_nalet_katalog_items i WHERE i.id = $1 AND $2 = (SELECT btrim(t.externalid)
+			FROM com_nalet_katalog_itemexternalids t WHERE t.item_id = i.id AND t.source = 'tmdb' ORDER BY t.id LIMIT 1)
+		ON CONFLICT (item_id) DO UPDATE SET tmdbid = excluded.tmdbid, readat = NULL, triedat = now(), releasedate = NULL
+			WHERE r.readat IS NULL OR r.tmdbid <> excluded.tmdbid`,
 		f.ID, strconv.FormatInt(f.TmdbID, 10))
 	return err
 }

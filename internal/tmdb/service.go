@@ -57,7 +57,11 @@ type Service struct {
 	sidecars sidecarStore
 	// films keeps the series films belong to and makes the collections of them
 	// (filmseries.go); nil: none is kept.
-	films  filmSeriesStore
+	films filmSeriesStore
+	// filmsAgain is when a pass looks for films to ask about again, as Unix
+	// nanoseconds (FilmSeriesPass).
+	filmsAgain atomic.Int64
+
 	tmdb   *client
 	fanart *fanartClient // artwork-only fallback for poster/backdrop TMDB is missing
 	omdb   *omdbClient   // metadata fallback (description/rating/poster + title-match)
@@ -475,12 +479,13 @@ func (s *Service) enrichMovie(ctx context.Context, id, title string, year *int, 
 	s.markStatus(ctx, id, "in_progress", nil)
 
 	tmdbID, ok := s.existingTmdbID(ctx, id)
+	searched := false // TMDB was, and answered
 	if !ok {
-		tmdbID, ok = s.tmdb.searchMovie(ctx, searchTitle, year)
+		tmdbID, ok, searched = s.tmdb.searchMovie(ctx, searchTitle, year)
 	}
 	if !ok {
 		// TMDB missed the item entirely — try OMDb by title+year before giving up.
-		if st, msg := s.omdbFallbackMatch(ctx, id, searchTitle, year, "movie", replace); st != "" {
+		if st, msg := s.omdbFallbackMatch(ctx, id, searchTitle, year, "movie", replace, searched); st != "" {
 			return st, msg
 		}
 		s.markStatus(ctx, id, "not_found", nil)
@@ -544,7 +549,7 @@ func (s *Service) enrichSeries(ctx context.Context, id, title string, year *int,
 	if !ok {
 		// TMDB missed the series entirely — try OMDb by title+year (episodes stay
 		// filename-based, as OMDb-only matches carry no TMDB id to enumerate them).
-		if st, msg := s.omdbFallbackMatch(ctx, id, searchTitle, year, "series", replace); st != "" {
+		if st, msg := s.omdbFallbackMatch(ctx, id, searchTitle, year, "series", replace, false); st != "" {
 			return st, msg
 		}
 		s.markStatus(ctx, id, "not_found", nil)
@@ -639,8 +644,9 @@ func (s *Service) enrichEpisodesOf(ctx context.Context, seriesID string, tmdbTvI
 // marks the item done. Returns ("", "") when OMDb is disabled or finds nothing, so
 // the caller falls through to not_found. A re-match (replace) to OMDb's match
 // replaces what the old match left: its genres, its TMDB trailers (OMDb lists
-// none) and its artwork (OMDb gives a poster at most).
-func (s *Service) omdbFallbackMatch(ctx context.Context, id, title string, year *int, kind string, replace bool) (status, message string) {
+// none) and its artwork (OMDb gives a poster at most); and its series of films
+// where TMDB answered that it knows no such film (leaves), not where it is down.
+func (s *Service) omdbFallbackMatch(ctx context.Context, id, title string, year *int, kind string, replace, leaves bool) (status, message string) {
 	if !s.omdb.enabled() {
 		return "", ""
 	}
@@ -649,7 +655,7 @@ func (s *Service) omdbFallbackMatch(ctx context.Context, id, title string, year 
 		return "", ""
 	}
 	s.applyOMDb(ctx, id, res, false, replace)
-	if replace {
+	if replace && leaves {
 		s.leaveFilmSeries(ctx, id, res.ImdbID)
 	}
 	if res.ImdbID != "" {

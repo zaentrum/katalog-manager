@@ -130,22 +130,27 @@ type searchCandidate struct {
 	Year  int // 0 when unknown
 }
 
-func (c *client) searchMovie(ctx context.Context, title string, year *int) (int64, bool) {
+// searchMovie finds the film of the title and year; answered false: TMDB did not
+// answer in full, so that finding none says nothing.
+func (c *client) searchMovie(ctx context.Context, title string, year *int) (id int64, ok, answered bool) {
 	if !c.enabled() || strings.TrimSpace(title) == "" {
-		return 0, false
+		return 0, false, false
 	}
 	base := c.apiBase + "/search/movie?language=" + url.QueryEscape(c.language) +
 		"&query=" + url.QueryEscape(title)
 	cands := c.searchCandidates(ctx, base, true)
+	answered = cands != nil
 	if year != nil {
 		// Also pull the year-filtered page: a correct-year match that is
 		// unpopular (page 2+ of the unfiltered list, never seen) still surfaces
 		// here. We rank the merged set ourselves, so the filter is a candidate
 		// SOURCE — never the decider — which avoids the old "filter drops the
 		// real match -> blind popularity" failure.
-		cands = mergeCandidates(cands, c.searchCandidates(ctx, base+"&year="+strconv.Itoa(*year), true))
+		of := c.searchCandidates(ctx, base+"&year="+strconv.Itoa(*year), true)
+		cands, answered = mergeCandidates(cands, of), answered && of != nil
 	}
-	return pickBest(cands, title, year)
+	id, ok = pickBest(cands, title, year)
+	return id, ok, answered
 }
 
 func (c *client) searchTv(ctx context.Context, title string, year *int) (int64, bool) {
@@ -200,6 +205,9 @@ func (c *client) searchCandidates(ctx context.Context, u string, movie bool) []s
 	}
 	if err := json.Unmarshal(body, &resp); err != nil {
 		return nil
+	}
+	if resp.Results == nil {
+		return nil // no list of results, not an empty one: it does not say
 	}
 	out := make([]searchCandidate, 0, len(resp.Results))
 	for _, r := range resp.Results {

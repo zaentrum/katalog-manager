@@ -136,6 +136,159 @@ func TestTheSeriesIdIsSetByWhoSetTheMatch_L_C13(t *testing.T) {
 		WHERE source = 'tmdb-collection' ORDER BY item_id`), "a match\nb -"; got != want {
 		t.Errorf("set by %q, want %q", got, want)
 	}
+	// Another sets the same match, and TMDB says the same series of it.
+	storetest.Exec(t, st, `UPDATE com_nalet_katalog_itemexternalids SET setby = CASE item_id WHEN 'b' THEN 'match' END
+		WHERE source = 'tmdb'`)
+	for id, tmdb := range map[string]int64{"a": 11, "b": 12} {
+		if before, kept, err := st.KeepFilmSeries(ctx, id, tmdb, "900", nil); err != nil || !kept || before != "900" {
+			t.Fatal(id, before, kept, err)
+		}
+	}
+	if got, want := lines(t, st, `SELECT item_id || ' ' || COALESCE(setby, '-') FROM com_nalet_katalog_itemexternalids
+		WHERE source = 'tmdb-collection' ORDER BY item_id`), "a -\nb match"; got != want {
+		t.Errorf("the match set by another: %q, want %q", got, want)
+	}
+}
+
+// The database giving up the statement that takes series away as a deadlock is
+// no failure: it runs again.
+func TestTakingASeriesAwayRunsAgainAfterADeadlock_L_C13(t *testing.T) {
+	st := storetest.Open(t)
+	ctx := context.Background()
+	film(t, st, "a", 2001, "11", "900")
+	film(t, st, "b", 2002, "12", "900")
+	storetest.Exec(t, st, `UPDATE com_nalet_katalog_items SET type = 'series' WHERE id = 'a'`)
+	storetest.Deadlocks(t, st, 1)
+	storetest.Exec(t, st, `CREATE TRIGGER deadlock BEFORE DELETE ON com_nalet_katalog_itemexternalids
+		FOR EACH STATEMENT EXECUTE FUNCTION deadlock(1)`)
+	if err := st.ForgetOldFilmSeries(ctx); err != nil {
+		t.Error("those that are no film: ", err)
+	}
+	storetest.Exec(t, st, `ALTER SEQUENCE deadlocks RESTART`)
+	if err := st.ForgetFilmSeries(ctx, "b"); err != nil {
+		t.Error("one film: ", err)
+	}
+	if got := idsOf(t, st, "a") + ", " + idsOf(t, st, "b"); got != "tmdb 11, tmdb 12" {
+		t.Errorf("the ids left: %q", got)
+	}
+}
+
+// waitsFor starts do while tx, of the session pid, holds what do needs, and
+// answers once do waits for it.
+func waitsFor(t *testing.T, st *store.Store, pid int, do func() error) (done chan struct{}, err *error) {
+	t.Helper()
+	done, err = make(chan struct{}), new(error)
+	go func() {
+		defer close(done)
+		*err = do()
+	}()
+	blockedBy(t, st, pid, done)
+	select {
+	case <-done:
+		t.Fatalf("it did not wait: %v", *err)
+	default:
+	}
+	return done, err
+}
+
+// What an admin did with a collection while its settling waited for it is seen:
+// the settling goes by the titles it holds then.
+func TestASettlingReadsTheCollectionOnceItHoldsIt_L_C13(t *testing.T) {
+	st := storetest.Open(t)
+	ctx := context.Background()
+	film(t, st, "a", 2001, "11", "900")
+	film(t, st, "b", 2002, "12", "900")
+	settle(t, st, "900", said("S", ""))
+	tx, pid := heldUp(t, st, `UPDATE com_nalet_katalog_collections SET modifiedat = now();
+		DELETE FROM com_nalet_katalog_collectionitems WHERE item_id = 'b'`)
+	var out store.SettledSeries
+	done, failed := waitsFor(t, st, pid, func() (err error) {
+		out, err = st.SettleFilmSeries(ctx, "900", nil)
+		return err
+	})
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	if *failed != nil || !out.Changed {
+		t.Errorf("settled: %+v %v", out, *failed)
+	}
+	wantSeries(t, st, "a title taken out meanwhile", "S (catalog): a b")
+}
+
+// A record written while a settling waited is behind all the same: the mark is
+// of the moment it is made, not of the settling's start.
+func TestTheMarkIsOfTheMomentItIsMade_L_C13(t *testing.T) {
+	st := storetest.Open(t)
+	ctx := context.Background()
+	film(t, st, "a", 2001, "11", "900")
+	film(t, st, "slow", 2002, "12", "900")
+	tx, pid := heldUp(t, st, `UPDATE com_nalet_katalog_items SET title = title WHERE id = 'slow'`)
+	done, failed := waitsFor(t, st, pid, func() error {
+		_, err := st.SettleFilmSeries(ctx, "900", said("S", ""))
+		return err
+	})
+	var written time.Time
+	if err := tx.QueryRow(ctx, `UPDATE com_nalet_katalog_items SET modifiedat = clock_timestamp() WHERE id = 'slow'
+		RETURNING modifiedat`).Scan(&written); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	if *failed != nil {
+		t.Fatal(*failed)
+	}
+	var marked time.Time
+	if err := st.Pool().QueryRow(ctx, `SELECT modifiedat FROM com_nalet_katalog_items WHERE id = 'slow'`).Scan(&marked); err != nil {
+		t.Fatal(err)
+	}
+	if !marked.After(written) {
+		t.Errorf("marked at %v, its record is of %v", marked, written)
+	}
+}
+
+// An admin's change of a series' collection, and its deletion, hold the titles
+// before the collection's rows, in the order a deletion of titles does: they
+// wait for a title held, and hold none of those rows meanwhile.
+func TestAnAdminHoldsTheTitlesOfASeriesFirst_L_C13(t *testing.T) {
+	ctx := context.Background()
+	for what, do := range map[string]func(st *store.Store, id string) error{
+		"move": func(st *store.Store, id string) error {
+			_, err := st.MoveInCollection(ctx, id, "show", 1, "admin-1", nil)
+			return err
+		},
+		"remove": func(st *store.Store, id string) error {
+			_, err := st.RemoveFromCollection(ctx, id, "a", "admin-1", nil)
+			return err
+		},
+		"delete": func(st *store.Store, id string) error { return st.DeleteCollection(ctx, id, "admin-1", nil) },
+	} {
+		t.Run(what, func(t *testing.T) {
+			st := storetest.Open(t)
+			film(t, st, "a", 2001, "11", "900")
+			film(t, st, "b", 2002, "12", "900")
+			storetest.AddItem(t, st, "show", "series", "A Show", "")
+			id := settle(t, st, "900", said("S", "")).Collection
+			if _, err := st.AddToCollection(ctx, id, []string{"show"}, "admin-1", nil); err != nil {
+				t.Fatal(err)
+			}
+			tx, pid := heldUp(t, st, `UPDATE com_nalet_katalog_items SET title = title WHERE id = 'show'`)
+			done, failed := waitsFor(t, st, pid, func() error { return do(st, id) })
+			if _, err := tx.Exec(ctx, `SELECT 1 FROM com_nalet_katalog_collectionitems WHERE collection_id = $1
+				FOR UPDATE NOWAIT`, id); err != nil {
+				t.Errorf("it holds the collection's rows before the titles: %v", err)
+			}
+			if err := tx.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			<-done
+			if *failed != nil {
+				t.Error(*failed)
+			}
+		})
+	}
 }
 
 // Two films of a series make its collection, in the order of their release,
@@ -258,6 +411,15 @@ func TestFewerThanTwoFilmsTakeTheCollectionAway_L_C13(t *testing.T) {
 			storetest.Exec(t, st, leave.sql)
 			if err := st.ForgetOldFilmSeries(ctx); err != nil {
 				t.Fatal(err)
+			}
+			if leave.how == "another film" {
+				// The old series stays until TMDB said which one the new film has.
+				if got := idsOf(t, st, "b"); !strings.Contains(got, "tmdb-collection 900") {
+					t.Errorf("gone before TMDB answered: %q", got)
+				}
+				if _, _, err := st.KeepFilmSeries(ctx, "b", 77, "", nil); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if got := idsOf(t, st, "b"); leave.how != "deleted" && strings.Contains(got, "tmdb-collection") {
 				t.Errorf("it keeps the series: %q", got)
@@ -519,15 +681,30 @@ func TestTheFilmsMatchedBeforeAreAsked_L_C13(t *testing.T) {
 	storetest.Exec(t, st, `UPDATE com_nalet_katalog_filmseriesreads SET triedat = now() - interval '61 minutes'`)
 	unread("an hour later", 10, "c=13")
 
-	// Matched to another film: the old series goes, the new one is asked for.
+	// Matched to another film: the new one's series is asked for, and the old one
+	// stays until the answer. A question about the old one that failed says nothing.
 	storetest.Exec(t, st, `UPDATE com_nalet_katalog_itemexternalids SET externalid = '22' WHERE id = 'tmdb-b'`)
 	if err := st.ForgetOldFilmSeries(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if got := idsOf(t, st, "b"); got != "tmdb 22" {
+	if got := idsOf(t, st, "b"); got != "tmdb 22\ntmdb-collection 900" {
 		t.Errorf("matched anew: %q", got)
 	}
 	unread("matched anew", 10, "b=22 c=13")
+	if _, kept, err := st.KeepFilmSeries(ctx, "b", 22, "900", nil); err != nil || !kept {
+		t.Fatal(kept, err)
+	}
+	for _, id := range []int64{12, 22} {
+		if err := st.FilmNotRead(ctx, store.UnreadFilm{ID: "b", TmdbID: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	unread("answered meanwhile", 10, "c=13")
+	// Nor does one about an id of the film that is not its match.
+	if err := st.FilmNotRead(ctx, store.UnreadFilm{ID: "a", TmdbID: 99}); err != nil {
+		t.Fatal(err)
+	}
+	unread("another id of it failed", 10, "c=13")
 }
 
 // What was read of a series is asked for again as a film of it is enriched,
