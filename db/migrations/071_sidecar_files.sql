@@ -11,9 +11,10 @@
 --   gave        what it gave, the values that kept to their rules; of a file that
 --               can no longer be read, what it gave before
 --
--- com_nalet_katalog_handfields: a field of a title an admin set by hand that
--- the title's own row does not say: genres, which setItemGenres sets without
--- locking the title. A file beside the title does not change such a field.
+-- com_nalet_katalog_handfields: a field of a title an admin set by hand, which
+-- the title's own row does not say: title, year, description and rating set
+-- with updateItem, genres with setItemGenres, neither of which locks the title.
+-- A file beside the title does not change such a field.
 --
 -- It makes two empty tables and touches no other: a service from before it runs
 -- on beside it. Lowercase identifiers, like every com_nalet_katalog_* table.
