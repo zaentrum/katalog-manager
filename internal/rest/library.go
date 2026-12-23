@@ -376,19 +376,25 @@ func arrivalName(s *library.Source) string {
 // the files the catalog's rows point at whose bytes a copy holds are the
 // original's subtitle files (their rows point at them where they arrived
 // until it is retired), wherever they lie, so no name they arrived under is
-// needed to find them.
+// needed to find them. The record is read for the first file asked for (read),
+// and not for a title that has none.
 type sidecarCopies struct {
-	itemDir string
-	byHash  map[string][]string // a copy's sha256 (hex): the copies of it, relative to the item's folder
+	itemDir, sourceID string
+	byHash            map[string][]string // a copy's sha256 (hex): the copies of it, relative to the item's folder; nil before the record is read
 }
 
 // of is the copy the record keeps of the subtitle file at path, each copy
 // for one file; "" when the record keeps no copy of it. An error says that the
-// file could not be read.
+// file could not be read or, as an outOfReach, that the record could not.
 func (c *sidecarCopies) of(path string) (string, error) {
 	digest, _, err := library.SHA256File(path)
 	if err != nil {
 		return "", err
+	}
+	if c.byHash == nil {
+		if c.byHash, err = c.read(); err != nil {
+			return "", err
+		}
 	}
 	files := c.byHash[digest]
 	if len(files) == 0 {
@@ -400,9 +406,7 @@ func (c *sidecarCopies) of(path string) (string, error) {
 
 // sidecarCopiesOf are the sidecar copies of the item's original at source
 // when it lies in its version's folder; nil when it does not (the files
-// beside it are its subtitle files), or when the item has no folder. A
-// source without a record keeps no copies; a record that cannot be read is an
-// outOfReach.
+// beside it are its subtitle files), or when the item has no folder.
 func (h *Handlers) sidecarCopiesOf(ctx context.Context, itemID, source string) (*sidecarCopies, error) {
 	pool := h.d.Store.Pool()
 	pl, err := library.PlaceOf(ctx, pool, itemID)
@@ -421,11 +425,17 @@ func (h *Handlers) sidecarCopiesOf(ctx context.Context, itemID, source string) (
 	if err != nil || src == nil {
 		return nil, err
 	}
-	c := &sidecarCopies{itemDir: itemDir, byHash: map[string][]string{}}
-	record := filepath.Join(library.SourceDir(itemDir, src.ID), "source.json")
+	return &sidecarCopies{itemDir: itemDir, sourceID: src.ID}, nil
+}
+
+// read reads byHash in the source's record. A source without a record keeps no
+// copies; a record that cannot be read is an outOfReach.
+func (c *sidecarCopies) read() (map[string][]string, error) {
+	byHash := map[string][]string{}
+	record := filepath.Join(library.SourceDir(c.itemDir, c.sourceID), "source.json")
 	b, err := os.ReadFile(record)
 	if library.NotThere(err) {
-		return c, nil // no record: no copies
+		return byHash, nil // no record: no copies
 	}
 	if err != nil {
 		return nil, &outOfReach{record, err}
@@ -438,17 +448,17 @@ func (h *Handlers) sidecarCopiesOf(ctx context.Context, itemID, source string) (
 		} `json:"sidecars"`
 	}
 	if json.Unmarshal(b, &rec) != nil {
-		return c, nil
+		return byHash, nil
 	}
-	prefix := "sources/" + src.ID + "/"
+	prefix := "sources/" + c.sourceID + "/"
 	for _, s := range rec.Sidecars {
 		if s.Kind != "subtitle" || !strings.HasPrefix(s.File, prefix) || strings.Contains(s.File, "..") {
 			continue
 		}
 		digest := strings.TrimPrefix(s.SHA256, "sha256:")
-		c.byHash[digest] = append(c.byHash[digest], s.File)
+		byHash[digest] = append(byHash[digest], s.File)
 	}
-	return c, nil
+	return byHash, nil
 }
 
 // oneLine is a record's one-line text, nil when there is none.

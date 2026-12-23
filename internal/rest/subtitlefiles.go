@@ -36,10 +36,27 @@ type outOfReach struct {
 	err  error
 }
 
+// Error names the file, and why it cannot be read: neither says where it lies,
+// which is the log's (where).
 func (e *outOfReach) Error() string {
-	return "the title's subtitle files cannot be told while " + e.path + " cannot be read: " + e.err.Error()
+	why := e.err
+	if away := (*library.Away)(nil); errors.As(why, &away) {
+		why = errors.New("its disk is not mounted, it seems")
+	} else if at := (*fs.PathError)(nil); errors.As(why, &at) {
+		why = at.Err
+	}
+	return "the title's subtitle files cannot be told while " + filepath.Base(e.path) + " cannot be read: " + why.Error()
 }
+func (e *outOfReach) where() string { return e.path + ": " + e.err.Error() }
 func (e *outOfReach) Unwrap() error { return e.err }
+
+// whereOf is err for the log: with the whole path of a file out of reach.
+func whereOf(err error) string {
+	if away := (*outOfReach)(nil); errors.As(err, &away) {
+		return away.where()
+	}
+	return err.Error()
+}
 
 // status is what the worker that asked is answered: 503, which it asks again as
 // long as it takes, as a share that is away comes back; but 500, after which it
@@ -71,8 +88,9 @@ type itemSubtitles struct {
 // in its source's record: the item's rows of a file a copy there holds the
 // bytes of are its subtitle files (sidecarCopies), each named by that copy, in
 // the order of the files the rows point at. One whose bytes cannot be read has
-// no copy to be told by: the answer is an outOfReach, and for one that is not
-// there, or of which the record keeps no copy, its name.
+// no copy to be told by: the answer is an outOfReach, as it is for one that is
+// not there while its disk may be away (mayBeAway). One that is gone, or of which
+// the record keeps no copy, is left out, and named.
 func (h *Handlers) subtitleFilesOf(ctx context.Context, itemID, source string, v2 bool) (itemSubtitles, error) {
 	var out itemSubtitles
 	if strings.TrimSpace(source) == "" {
@@ -118,9 +136,6 @@ func (h *Handlers) subtitleFilesOf(ctx context.Context, itemID, source string, v
 			continue
 		case err != nil && copies != nil && !library.NotThere(err):
 			return out, &outOfReach{path, err}
-		case err != nil && copies != nil:
-			leftOut(path)
-			continue
 		}
 		out.files = append(out.files, subtitleFile{ID: id, Path: path, Language: languages.ISO6392(lang), Label: strings.TrimSpace(label)})
 	}
@@ -132,7 +147,15 @@ func (h *Handlers) subtitleFilesOf(ctx context.Context, itemID, source string, v
 		kept := out.files[:0]
 		for _, f := range out.files {
 			c, err := copies.of(f.Path)
-			if err != nil && !library.NotThere(err) {
+			if library.NotThere(err) {
+				if err, failed := h.mayBeAway(ctx, f.Path); failed != nil {
+					return out, failed
+				} else if err != nil {
+					return out, &outOfReach{f.Path, err}
+				}
+			} else if record := (*outOfReach)(nil); errors.As(err, &record) {
+				return out, record
+			} else if err != nil {
 				return out, &outOfReach{f.Path, err}
 			}
 			if c == "" {
@@ -148,26 +171,73 @@ func (h *Handlers) subtitleFilesOf(ctx context.Context, itemID, source string, v
 	return out, nil
 }
 
+// mayBeAway is why the subtitle file at path, which is not there, may be out of
+// reach and not gone, nil when it is gone. A folder below one the catalog's
+// files lie in, the media root, the arrivals or a library's, that is there and
+// empty was emptied, by who removed the last file in it: the disk is there. The
+// folder the files lie in may be a disk's own, and empty while that is away
+// (library.EndOf). failed says that it could not be asked.
+func (h *Handlers) mayBeAway(ctx context.Context, path string) (why, failed error) {
+	added, err := h.folders(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if name := library.UnmountedOf(added, path); name != "" {
+		return &library.Away{Why: "the volume of the library's folder " + name + " is not mounted"}, nil
+	}
+	p, root := h.paths(), ""
+	for _, dir := range append(library.FolderDirs(added), h.d.Cfg.NFSRoot, p.Root, p.Work, p.Arrivals, p.Extras) {
+		if library.Within(dir, path) && len(dir) > len(root) {
+			root = dir
+		}
+	}
+	last := filepath.Dir(path)
+	fi, err := os.Lstat(last)
+	for library.NotThere(err) && last != filepath.Dir(last) {
+		last = filepath.Dir(last)
+		fi, err = os.Lstat(last)
+	}
+	if err == nil && fi.IsDir() && library.Within(root, last) {
+		return nil, nil
+	}
+	_, why = library.EndOf(path, nil)
+	return why, nil
+}
+
+// packagersTurn reports whether the packager is the worker that asks for the
+// item's record, as far as its steps tell: it takes an item in, or packages it
+// once its transcode has ended, and leaves every other. The analyzer and the
+// transcoder, which ask before that, read no subtitle file.
+func (h *Handlers) packagersTurn(ctx context.Context, itemID string) (bool, error) {
+	var turn bool
+	err := h.d.Store.Pool().QueryRow(ctx, `SELECT COALESCE(bool_or(step = 'takein' AND NOT ended), false)
+			OR NOT COALESCE(bool_or(step = 'package' AND ended OR step = 'transcode' AND NOT ended), false)
+		FROM (SELECT step, status IN ('done', 'skipped', 'not_applicable') AS ended
+			FROM com_nalet_katalog_itemprocessingsteps WHERE item_id = $1) s`, itemID).Scan(&turn)
+	return turn, err
+}
+
 // subsMissing is what the packager's details of a step name the subtitle files
 // by that it did not find, last of all; subsLeftOut names those the catalog
-// did not tell it of.
+// did not tell it of, and is subsUnknown when that cannot be told.
 const (
 	subsMissing = " subs_missing="
 	subsLeftOut = " subs_left_out="
+	subsUnknown = "unknown"
 )
 
 // namingLeftOut are the details of a step that made a package, or took an
 // original in, with the names of the subtitle files the packager was not told
-// of (subtitleFilesOf): before those it names itself, each file once. The
-// details are as they were for a step that did not end, or when there are none.
+// of (subtitleFilesOf): before those it names itself, each file once; or that
+// they are unknown, when they cannot be told now. The details are as they were for a step that did not end, or when there are none.
 func (h *Handlers) namingLeftOut(ctx context.Context, itemID, step, status string, details *string) *string {
 	if status != processing.StatusDone || step != "package" && step != processing.StepTakeIn {
 		return details
 	}
 	names, err := h.subtitlesLeftOut(ctx, itemID)
 	if err != nil {
-		log.Printf("putStep: which subtitle files of %s its package lacks could not be read: %v", itemID, err)
-		return details
+		log.Printf("putStep: which subtitle files of %s its package lacks could not be read: %s", itemID, whereOf(err))
+		names = []string{subsUnknown}
 	}
 	said := ""
 	if details != nil {

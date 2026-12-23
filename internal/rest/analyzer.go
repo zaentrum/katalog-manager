@@ -193,9 +193,20 @@ func (h *Handlers) getAnalyzeItem(w http.ResponseWriter, r *http.Request) {
 	}
 	subtitles, err := h.subtitleFilesOf(reqCtx(r), it.ID, source, set.V2())
 	if away := (*outOfReach)(nil); errors.As(err, &away) {
-		log.Printf("getAnalyzeItem: %s is not handed out: %v", it.ID, err)
-		http.Error(w, err.Error(), away.status())
-		return
+		turn, err := h.packagersTurn(reqCtx(r), it.ID)
+		if err != nil {
+			log.Printf("getAnalyzeItem: the steps of %s: %v", it.ID, err)
+			http.Error(w, "item lookup failed", http.StatusInternalServerError)
+			return
+		}
+		if turn {
+			log.Printf("getAnalyzeItem: %s is not handed out: %s", it.ID, away.where())
+			http.Error(w, away.Error(), away.status())
+			return
+		}
+		// Another worker waits for no subtitle file: it reads none.
+		log.Printf("getAnalyzeItem: %s is handed out without its subtitle files: %s", it.ID, away.where())
+		subtitles.files = nil
 	} else if err != nil {
 		log.Printf("getAnalyzeItem: the subtitle files of %s: %v", it.ID, err)
 		http.Error(w, "item lookup failed", http.StatusInternalServerError)

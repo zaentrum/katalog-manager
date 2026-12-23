@@ -137,21 +137,18 @@ func TestASubtitleFileIsToldOrNamed(t *testing.T) {
 	}
 }
 
-// The subtitle files of an original in its version's folder are told by the
-// copies its record keeps of them. One that cannot be read, or a record that
-// cannot, has the run wait (503), or fail where no wait mends it (500), and is
-// told once it can; one that is not there, or that the record keeps no copy of,
-// is named in the step.
-func TestTheCopyOfASubtitleFileIsToldOrTheRunWaits(t *testing.T) {
-	f := newV2Film(t)
+// aTakenFilm is a film whose original lies in its version's folder, and its
+// subtitle file sub among the arrivals, of which its source's record, in sdir,
+// keeps the copy subtitle-1.de.srt.
+func aTakenFilm(t *testing.T) (f *v2Film, sdir, sub string) {
+	t.Helper()
+	f = newV2Film(t)
 	itemDir, vdir := f.itemDir, library.VersionDir(f.itemDir, filmVersion)
 	original := vdir + "/original.mkv"
-	sub := f.cfg.Roots(true).Arrivals + "/A Film (2024)/A Film (2024).de.srt"
-	other := filepath.Dir(sub) + "/A Film (2024).fr.srt"
+	sub = f.cfg.Roots(true).Arrivals + "/A Film (2024)/A Film (2024).de.srt"
 	librarytest.Write(t, original, []byte("film"))
 	librarytest.Write(t, sub, []byte("deutsch"))
-	librarytest.Write(t, other, []byte("français"))
-	sdir := library.SourceDir(itemDir, filmSource)
+	sdir = library.SourceDir(itemDir, filmSource)
 	if err := os.RemoveAll(sdir); err != nil {
 		t.Fatal(err)
 	}
@@ -161,9 +158,44 @@ func TestTheCopyOfASubtitleFileIsToldOrTheRunWaits(t *testing.T) {
 	storetest.Exec(t, f.st, `UPDATE com_nalet_katalog_itemversions SET state = 'taken', dir = $2 WHERE id = $1`, filmVersion, vdir)
 	storetest.Exec(t, f.st, `UPDATE com_nalet_katalog_itemsources SET arrivalpath = $2, recordedat = now() WHERE id = $1`, filmSource, original)
 	storetest.Exec(t, f.st, `UPDATE com_nalet_katalog_playbackassets SET path = $1 WHERE id = 'src-f1'`, original)
-	get := func() (int, string) {
-		w := do(f.h, http.MethodGet, "/api/analyze/items/"+filmItem, "", f.svc)
-		return w.Code, w.Body.String()
+	return f, sdir, sub
+}
+
+// record is the film's worker record, as it is answered.
+func (f *v2Film) record() (int, string) {
+	w := do(f.h, http.MethodGet, "/api/analyze/items/"+filmItem, "", f.svc)
+	return w.Code, w.Body.String()
+}
+
+// packaged reports the film's package done with details, and gives those kept.
+func (f *v2Film) packaged(t *testing.T, details string) string {
+	t.Helper()
+	if w := do(f.h, http.MethodPut, "/api/analyze/items/"+filmItem+"/steps/package", `{"status": "done", "details": "`+details+`"}`, f.svc); w.Code != http.StatusOK {
+		t.Fatalf("the report: %d %s", w.Code, w.Body)
+	}
+	return detailsOf(t, f.st, "package")
+}
+
+// must fails the test on any of errs.
+func must(t *testing.T, errs ...error) {
+	t.Helper()
+	if err := errors.Join(errs...); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The subtitle files of an original in its version's folder are told by the
+// copies its record keeps of them. One that cannot be read, or a record that
+// cannot, has the run wait (503), or fail where no wait mends it (500), and is
+// told once it can; one that is gone, or that the record keeps no copy of, is
+// named in the step. The answer names the file, and not where it lies.
+func TestTheCopyOfASubtitleFileIsToldOrTheRunWaits(t *testing.T) {
+	f, sdir, sub := aTakenFilm(t)
+	other := filepath.Dir(sub) + "/A Film (2024).fr.srt"
+	librarytest.Write(t, other, []byte("français"))
+	get := f.record
+	names := func(body, file string) bool {
+		return strings.Contains(body, " "+filepath.Base(file)+" ") && !strings.Contains(body, f.cfg.LibraryRoot)
 	}
 	told := func(when string) {
 		t.Helper()
@@ -177,7 +209,7 @@ func TestTheCopyOfASubtitleFileIsToldOrTheRunWaits(t *testing.T) {
 		code int
 	}{{syscall.ESTALE, http.StatusServiceUnavailable}, {syscall.EIO, http.StatusServiceUnavailable}, {syscall.EACCES, http.StatusInternalServerError}} {
 		mended := looksFail(t, sub, c.err)
-		if code, body := get(); code != c.code || !strings.Contains(body, sub) {
+		if code, body := get(); code != c.code || !names(body, sub) {
 			t.Errorf("%v: %d %s, want %d and the file named", c.err, code, body, c.code)
 		}
 		mended()
@@ -189,8 +221,8 @@ func TestTheCopyOfASubtitleFileIsToldOrTheRunWaits(t *testing.T) {
 		if err := os.Chmod(sub, 0); err != nil {
 			t.Fatal(err)
 		}
-		if code, _ := get(); code != http.StatusInternalServerError {
-			t.Errorf("a file that may not be read: %d, want 500", code)
+		if code, body := get(); code != http.StatusInternalServerError || !names(body, sub) {
+			t.Errorf("a file that may not be read: %d %s, want 500 and the file named", code, body)
 		}
 		if err := os.Chmod(sub, 0o644); err != nil {
 			t.Fatal(err)
@@ -200,31 +232,174 @@ func TestTheCopyOfASubtitleFileIsToldOrTheRunWaits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := errors.Join(os.Remove(sdir+"/source.json"), os.Mkdir(sdir+"/source.json", 0o755)); err != nil {
-		t.Fatal(err)
-	}
-	if code, body := get(); code != http.StatusServiceUnavailable || !strings.Contains(body, "source.json") {
+	must(t, os.Remove(sdir+"/source.json"), os.Mkdir(sdir+"/source.json", 0o755))
+	if code, body := get(); code != http.StatusServiceUnavailable || !names(body, "source.json") {
 		t.Errorf("a record that cannot be read: %d %s, want 503", code, body)
 	}
-	if err := errors.Join(os.Remove(sdir+"/source.json"), os.WriteFile(sdir+"/source.json", record, 0o644)); err != nil {
-		t.Fatal(err)
+	for says, want := range map[string]string{"subs=1": "subs=1 subs_left_out=unknown",
+		"subs=1 subs_missing=x.srt": "subs=1 subs_left_out=unknown subs_missing=x.srt"} {
+		if got := f.packaged(t, says); got != want {
+			t.Errorf("the names cannot be told: the details are %q, want %q", got, want)
+		}
 	}
+	// Without a subtitle file nobody needs the record.
+	storetest.Exec(t, f.st, `DELETE FROM com_nalet_katalog_itemprocessingsteps`)
+	storetest.Exec(t, f.st, `UPDATE com_nalet_katalog_subtitleassets SET item_id = 'another' WHERE id = 's-de'`)
+	if code, body := get(); code != http.StatusOK {
+		t.Errorf("a film without subtitle files, its record not to be read: %d %s", code, body)
+	}
+	if got := f.packaged(t, "subs=0"); got != "subs=0" {
+		t.Errorf("a film without subtitle files: the details are %q", got)
+	}
+	storetest.Exec(t, f.st, `DELETE FROM com_nalet_katalog_itemprocessingsteps`)
+	storetest.Exec(t, f.st, `UPDATE com_nalet_katalog_subtitleassets SET item_id = $1 WHERE id = 's-de'`, filmItem)
+	must(t, os.Remove(sdir+"/source.json"), os.WriteFile(sdir+"/source.json", record, 0o644))
 	told("the record can be read again")
+
+	// A row that points at the copy, or elsewhere into the library's record, is
+	// no other subtitle file, and is not named.
+	storetest.Exec(t, f.st, `INSERT INTO com_nalet_katalog_subtitleassets (id, item_id, path, format, lang) VALUES ('s-copy', $1, $2, 'srt', 'de')`,
+		filmItem, sdir+"/subtitle-1.de.srt")
+	told("a row points at the copy")
+	if got := f.packaged(t, "subs=1"); got != "subs=1" {
+		t.Errorf("a row points at the copy: the details are %q", got)
+	}
 
 	storetest.Exec(t, f.st, `INSERT INTO com_nalet_katalog_subtitleassets (id, item_id, path, format, lang) VALUES ('s-fr', $1, $2, 'srt', 'fr')`,
 		filmItem, other)
 	named := func(want string) {
 		t.Helper()
-		if w := do(f.h, http.MethodPut, "/api/analyze/items/"+filmItem+"/steps/package", `{"status": "done", "details": "subs=1"}`, f.svc); w.Code != http.StatusOK {
-			t.Fatalf("the report: %d %s", w.Code, w.Body)
-		}
-		if got := detailsOf(t, f.st, "package"); got != "subs=1 subs_left_out="+want {
+		if got := f.packaged(t, "subs=1"); got != "subs=1 subs_left_out="+want {
 			t.Errorf("the details are %q, want %s named", got, want)
 		}
 	}
 	named("A Film (2024).fr.srt")
-	if err := os.Remove(sub); err != nil {
-		t.Fatal(err)
-	}
+	must(t, os.Remove(sub))
 	named("A Film (2024).de.srt,A Film (2024).fr.srt")
+	// By name, in whichever order they are found out.
+	storetest.Exec(t, f.st, `INSERT INTO com_nalet_katalog_subtitleassets (id, item_id, path, format, lang) VALUES ('s-zh', $1, $2, 'sup', 'zh')`,
+		filmItem, filepath.Dir(sub)+"/A Film (2024).zh.sup")
+	named("A Film (2024).de.srt,A Film (2024).fr.srt,A Film (2024).zh.sup")
+}
+
+// A subtitle file that a copy tells and that is not there has the run wait while
+// its disk may be away, and is told once that is back. One that a person removed
+// holds nothing, though it was the last of its folder, or its folder went too.
+func TestASubtitleFileWhoseDiskIsAwayIsWaitedForAndOneRemovedIsNot(t *testing.T) {
+	for name, c := range map[string]struct {
+		change func(t *testing.T, f *v2Film, arrivals, sub string)
+		waits  bool
+	}{
+		"the arrivals' disk is away": {func(t *testing.T, _ *v2Film, arrivals, _ string) {
+			must(t, os.Rename(arrivals, arrivals+".away"), os.Mkdir(arrivals, 0o755))
+		}, true},
+		"the arrivals' folder is missing, and the one around it empty": {func(t *testing.T, _ *v2Film, arrivals, _ string) {
+			must(t, os.Rename(arrivals, filepath.Dir(filepath.Dir(arrivals))+"/away"), os.RemoveAll(filepath.Dir(arrivals)), os.Mkdir(filepath.Dir(arrivals), 0o755))
+		}, true},
+		"it lay in the arrivals themselves, which are empty": {func(t *testing.T, f *v2Film, arrivals, sub string) {
+			storetest.Exec(t, f.st, `UPDATE com_nalet_katalog_subtitleassets SET path = $1 WHERE id = 's-de'`, arrivals+"/"+filepath.Base(sub))
+			must(t, os.RemoveAll(filepath.Dir(sub)))
+		}, true},
+		"a link to its folder leads nowhere": {func(t *testing.T, _ *v2Film, arrivals, sub string) {
+			must(t, os.RemoveAll(filepath.Dir(sub)), os.Symlink(arrivals+"/none", filepath.Dir(sub)))
+		}, true},
+		"it lay in a library's folder whose volume is not mounted": {func(t *testing.T, f *v2Film, _, sub string) {
+			storetest.Exec(t, f.st, `INSERT INTO com_nalet_katalog_libraries (id, name, kind) VALUES ('kids', 'Kids', 'movies')`)
+			storetest.Exec(t, f.st, `INSERT INTO com_nalet_katalog_libraryfolders (id, library_id, volume, path) VALUES ('f-kids', 'kids', 'archive', '/kids')`)
+			storetest.Exec(t, f.st, `UPDATE com_nalet_katalog_subtitleassets SET path = $1 WHERE id = 's-de'`, filepath.Dir(f.cfg.Roots(true).Arrivals)+"/kids/"+filepath.Base(sub))
+		}, true},
+		"it was removed, the last of its folder": {func(t *testing.T, _ *v2Film, _, sub string) {
+			must(t, os.Remove(sub))
+		}, false},
+		"its own folder was removed, the last of the film's": {func(t *testing.T, f *v2Film, _, sub string) {
+			storetest.Exec(t, f.st, `UPDATE com_nalet_katalog_subtitleassets SET path = $1 WHERE id = 's-de'`, filepath.Dir(sub)+"/Subs/"+filepath.Base(sub))
+			must(t, os.Remove(sub))
+		}, false},
+		"the film's folder was removed": {func(t *testing.T, _ *v2Film, arrivals, sub string) {
+			must(t, os.RemoveAll(filepath.Dir(sub)), os.Mkdir(arrivals+"/Another Film", 0o755))
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, _, sub := aTakenFilm(t)
+			arrivals := f.cfg.Roots(true).Arrivals
+			c.change(t, f, arrivals, sub)
+			code, body := f.record()
+			details, want := f.packaged(t, "subs=0"), "subs=0 subs_left_out="+filepath.Base(sub)
+			if c.waits {
+				want = "subs=0 subs_left_out=unknown"
+				if code != http.StatusServiceUnavailable || !strings.Contains(body, " "+filepath.Base(sub)+" ") || strings.Contains(body, f.cfg.LibraryRoot) {
+					t.Errorf("%d %s, want 503 and the file named", code, body)
+				}
+			} else if code != http.StatusOK || strings.Contains(body, "subtitleFiles") {
+				t.Errorf("%d %s, want it not told", code, body)
+			}
+			if details != want {
+				t.Errorf("the details are %q, want %q", details, want)
+			}
+		})
+	}
+	t.Run("the disk is back", func(t *testing.T) {
+		f, sdir, _ := aTakenFilm(t)
+		arrivals := f.cfg.Roots(true).Arrivals
+		must(t, os.Rename(arrivals, arrivals+".away"), os.Mkdir(arrivals, 0o755))
+		if code, body := f.record(); code != http.StatusServiceUnavailable {
+			t.Errorf("away: %d %s", code, body)
+		}
+		must(t, os.Remove(arrivals), os.Rename(arrivals+".away", arrivals))
+		if code, body := f.record(); code != http.StatusOK || !strings.Contains(body, sdir+"/subtitle-1.de.srt") {
+			t.Errorf("back: %d %s, want the copy", code, body)
+		}
+	})
+}
+
+// The packager alone waits for a subtitle file: the analyzer and the
+// transcoder, which ask while the transcode has not ended or the package is
+// done, get the record without the subtitle files.
+func TestOnlyThePackagerWaitsForASubtitleFile(t *testing.T) {
+	f, _, sub := aTakenFilm(t)
+	looksFail(t, sub, syscall.ESTALE)
+	for steps, waits := range map[string]bool{
+		"":                                     true,
+		"transcode pending":                    false,
+		"transcode in_progress, package done":  false,
+		"transcode failed":                     false,
+		"transcode done, package pending":      true,
+		"transcode done, package in_progress":  true,
+		"transcode done, package failed":       true,
+		"transcode skipped":                    true,
+		"transcode not_applicable":             true,
+		"transcode done, package done":         false,
+		"package pending":                      true,
+		"chapter pending, package done":        false,
+		"transcode failed, takein pending":     true,
+		"transcode failed, takein in_progress": true,
+		"transcode failed, takein done":        false,
+		"package failed, takein failed":        true,
+	} {
+		storetest.Exec(t, f.st, `DELETE FROM com_nalet_katalog_itemprocessingsteps`)
+		for _, s := range strings.Split(steps, ", ") {
+			if step, status, ok := strings.Cut(s, " "); ok {
+				storetest.Exec(t, f.st, `INSERT INTO com_nalet_katalog_itemprocessingsteps (id, item_id, step, status) VALUES ($1, $2, $1, $3)`,
+					step, filmItem, status)
+			}
+		}
+		code, body := f.record()
+		if waits != (code == http.StatusServiceUnavailable) || !waits && (code != http.StatusOK || strings.Contains(body, "subtitleFiles")) {
+			t.Errorf("%q: %d %s, want that it waits: %v", steps, code, body, waits)
+		}
+	}
+}
+
+// A path that is not absolute is no file's: it is named, and not looked for
+// where the service happens to run.
+func TestASubtitleFileOfNoAbsolutePathIsNamed(t *testing.T) {
+	f, _, sub := aTakenFilm(t)
+	storetest.Exec(t, f.st, `UPDATE com_nalet_katalog_subtitleassets SET path = $1 WHERE id = 's-de'`, filepath.Base(sub))
+	t.Chdir(filepath.Dir(sub))
+	if code, body := f.record(); code != http.StatusOK || strings.Contains(body, "subtitleFiles") {
+		t.Errorf("%d %s, want it not told", code, body)
+	}
+	if got := f.packaged(t, "subs=0"); got != "subs=0 subs_left_out="+filepath.Base(sub) {
+		t.Errorf("the details are %q", got)
+	}
 }

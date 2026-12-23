@@ -760,10 +760,17 @@ not always rightly: a film without dialogue tagged `und`, English tagged
   larger one, one that lies elsewhere) is left out, and the details of the
   `package` or `takein` step that ends without it name it:
   `subs_left_out=<name>,<name>`, before the packager's own `subs_missing=`.
-  Where the original lies in its version's folder, and its subtitle files are
-  told by the copies its source's record keeps, a file or a record that cannot
-  be read answers 503, so that the run waits (500 where this service may not
-  read it):
+  Where the original lies in its version's folder, its subtitle files are told
+  by the copies its source's record keeps of them, and a file has to be read
+  to find its copy. One that is not there is then not told, and named in the
+  step like any other left out, as is one without a copy. While its disk may be
+  away (the folder the arrivals, the media or a library's files lie in is
+  missing or empty), and while it or the record cannot be read, the packager
+  is answered 503, so that its run waits (500 where this service may not read
+  it), with the file's name. The analyzer and the transcoder, which read no
+  subtitle file, get the record without `subtitleFiles` then: the item's steps
+  tell whose turn it is. A step that ends while the names cannot be told says
+  `subs_left_out=unknown`:
 
   ```json
   {"id": "…", "type": "movie", "title": "Sintel", "path": "/var/lib/katalog/media/Sintel/Sintel.mkv", "…": "…",
