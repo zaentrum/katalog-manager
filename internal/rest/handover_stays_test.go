@@ -498,6 +498,44 @@ func TestTheEpisodesAFileCoversGoWithItToAnotherSeries(t *testing.T) {
 	}
 }
 
+// An episode with no file that the hand-over has the file cover from now on keeps
+// its texts and match, and so does a covered one that a person changed.
+func TestAnEpisodeCoveredByAHandedOverFileKeepsWhatIsItsOwn(t *testing.T) {
+	const own = "e0200000-0000-4000-8000-000000000002"
+	is := func(t *testing.T, f *scanning, id string) string {
+		return f.texts(t, id) + f.text(t, `SELECT format(' %s %s %s', coveredby IS NOT NULL, handedover, rematch) FROM com_nalet_katalog_items WHERE id = $1`, id)
+	}
+	t.Run("covered from now on", func(t *testing.T) {
+		f := newScanning(t, false)
+		path := f.file(t, "series/Show/Show.S01E01.mkv")
+		f.scan(t)
+		f.has(t)
+		storetest.AddItem(t, f.st, own, "episode", "The Show", older)
+		storetest.Exec(t, f.st, `UPDATE com_nalet_katalog_items SET seasonnumber = 1, episodenumber = 2, namedby = 'file' WHERE id = $1`, own)
+		f.matched(t, own, "file")
+		body := episodeBody(path, "The Show", map[string]any{"tmdb": "1"}, 1, 1)
+		body["episodeEnd"] = 2
+		code, answer := f.ingest(t, body)
+		if code != http.StatusOK || list(answer["covered"]) != own || is(t, f, own) != "Matched|Of the match|-|file t f f" {
+			t.Errorf("%d %v, and it is %s", code, answer, is(t, f, own))
+		}
+	})
+	t.Run("changed by hand", func(t *testing.T) {
+		f := newScanning(t, false)
+		path := f.file(t, "series/Show/Show.S01E01E02.mkv")
+		f.scan(t)
+		covered := f.text(t, `SELECT id FROM com_nalet_katalog_items WHERE coveredby = $1`, f.titleOf(t, path))
+		if err := f.st.ByHand(t.Context(), covered); err != nil {
+			t.Fatal(err)
+		}
+		was := is(t, f, covered)
+		code, answer := f.ingest(t, episodeBody(path, "The Show", map[string]any{"tmdb": "1"}, 1, 1))
+		if code != http.StatusOK || answer["notTakenOver"] != nil || is(t, f, covered) != was {
+			t.Errorf("%d %v, and it is %s, want %s", code, answer, is(t, f, covered), was)
+		}
+	})
+}
+
 // What nobody says the origin of keeps the episodes its file covers, and so does
 // one handed over already.
 func TestAHandOverLeavesTheEpisodesCoveredOfWhatIsNotTheScans(t *testing.T) {

@@ -736,8 +736,8 @@ func (h *Handlers) takeEpisode(ctx context.Context, tx pgx.Tx, req *ingestReques
 		return nil, err
 	}
 	for _, c := range now {
-		if slices.ContainsFunc(t.made, func(m madeItem) bool { return m.id == c.ID }) ||
-			!slices.ContainsFunc(covered, func(was library.CoveredEpisode) bool { return was.ID == c.ID }) {
+		// One it covers from now on is what it was, and one made for it is new.
+		if !slices.ContainsFunc(covered, func(was library.CoveredEpisode) bool { return was.ID == c.ID }) {
 			continue
 		}
 		e, err := readTitle(ctx, tx, c.ID)
