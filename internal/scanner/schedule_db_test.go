@@ -328,7 +328,7 @@ func TestLC7AScanFromAheadOfTheClockCountsForNothing(t *testing.T) {
 	}
 }
 
-// A scan ends after the question's now() and before the question sees the table:
+// A scan runs and ends after the question's now() and before the question sees the table:
 // it counts, and the library is not scanned again at once. A transaction, whose
 // now() is that of its begin, holds the two apart.
 func TestLC7AScanThatEndsWhileItIsAskedCounts(t *testing.T) {
@@ -345,13 +345,13 @@ func TestLC7AScanThatEndsWhileItIsAskedCounts(t *testing.T) {
 	if _, err := question.Exec(ctx, `SELECT now()`); err != nil {
 		t.Fatal(err)
 	}
-	storetest.Exec(t, f.st, `UPDATE com_nalet_katalog_scanjobs SET status = 'done', finishedat = clock_timestamp() WHERE id = 'runs'`)
+	storetest.Exec(t, f.st, `UPDATE com_nalet_katalog_scanjobs SET status = 'done', startedat = clock_timestamp(), finishedat = clock_timestamp() WHERE id = 'runs'`)
 	times, err := f.st.ScanTimes(ctx, question)
 	if err != nil {
 		t.Fatal(err)
 	}
 	is := times.Of[0]
-	if is.Runs || is.Ended == nil || !is.Ended.After(times.Now) {
+	if is.Runs || is.Ended == nil || !is.Ended.After(times.Now) || is.Failed || is.Began == nil {
 		t.Fatalf("at %s the library is %+v", times.Now, is)
 	}
 	if at, _, ok := library.NextScan(is, times.Now, library.Nightly{At: library.DefaultScanNightly}); !ok || !at.After(times.Now.Add(29*time.Minute)) {
