@@ -899,8 +899,10 @@ func (h *Handlers) ingestKnown(w http.ResponseWriter, r *http.Request, path stri
 				writeError(w, http.StatusConflict, "item "+k.ItemID+" does not follow its original to "+path+": "+err.Error())
 				return "", true
 			case errors.Is(err, library.ErrFollowed), errors.Is(err, store.ErrBusy):
-				writeJSON(w, http.StatusConflict, map[string]any{"error": path + " is the original of item " + k.ItemID +
-					", and could not be followed there: " + err.Error() + ": hand it over again", "itemId": k.ItemID})
+				// It names no item: who is told of one takes the file for a copy
+				// of its own, and this may be the one there is.
+				writeError(w, http.StatusConflict, path+" is the original of item "+k.ItemID+
+					", and could not be followed there: "+err.Error()+": hand it over again")
 				return "", true
 			case err != nil:
 				writeError(w, http.StatusInternalServerError, "ingest failed: "+err.Error())

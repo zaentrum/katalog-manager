@@ -39,7 +39,9 @@ var ErrFollowed = errors.New("the original or its new place changed meanwhile")
 // Follow has the title of the original k, which moved, follow it to path, where
 // it was read as was: its primary asset and its source name the new place. Both
 // do, or neither: it takes the path as an ingest, a scan and a deletion take it,
-// and looks at the file again before it commits (Still). ErrFollowed when
+// and holds the source, so that whoever changes it, to retire it say, comes
+// before it or after it, and looks at the file again before it commits (Still).
+// ErrFollowed when
 // something else became of either meanwhile, k at path already excepted.
 func (p Paths) Follow(ctx context.Context, q Beginner, k *Source, path string, was os.FileInfo) error {
 	old := ""
@@ -55,7 +57,7 @@ func (p Paths) Follow(ctx context.Context, q Beginner, k *Source, path string, w
 			var another bool
 			err := tx.QueryRow(ctx, `SELECT COALESCE(s.arrivalpath, ''), s.state, EXISTS (SELECT 1
 					FROM com_nalet_katalog_playbackassets a WHERE a.path = $2 AND a.item_id <> s.item_id)
-				FROM com_nalet_katalog_itemsources s WHERE s.id = $1`, k.ID, path).Scan(&at, &state, &another)
+				FROM com_nalet_katalog_itemsources s WHERE s.id = $1 FOR UPDATE OF s`, k.ID, path).Scan(&at, &state, &another)
 			switch {
 			case errors.Is(err, pgx.ErrNoRows):
 				return ErrFollowed

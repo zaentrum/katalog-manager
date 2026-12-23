@@ -2,6 +2,7 @@ package rest
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -87,6 +88,77 @@ func TestAnIngestThatWaitedForADeletionMakesNoTitleOfAFileGone(t *testing.T) {
 			}
 			if n := storetest.Count(t, f.st, `SELECT count(*) FROM com_nalet_katalog_items WHERE title = 'Late'`); n != titles {
 				t.Errorf("%d titles are made; want %d (%s)", n, titles, w.Body)
+			}
+		})
+	}
+}
+
+// An ingest of an original that moved, which someone else is changing, or which
+// the database gives up as a deadlock each time, is refused (409) and to be made
+// again. It names no item apart, the file being no copy of another, and changes
+// nothing; made again it finds the title.
+func TestAnIngestOfAMovedOriginalSomeoneElseChangesIsToBeMadeAgain(t *testing.T) {
+	const dead = `CREATE FUNCTION dead() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'no' USING ERRCODE = '40P01'; END $$;
+		CREATE TRIGGER dead BEFORE UPDATE ON com_nalet_katalog_itemsources FOR EACH ROW EXECUTE FUNCTION dead()`
+	for name, busy := range map[string]bool{"changed meanwhile": false, "deadlocks": true} {
+		t.Run(name, func(t *testing.T) {
+			f := newIngester(t, true)
+			path := f.file(t, "Film (2024).mkv")
+			_, first := f.ingest(t, map[string]any{"path": path, "type": "movie", "title": "Film"})
+			moved := filepath.Join(filepath.Dir(path), "Moved (2024).mkv")
+			if err := os.Rename(path, moved); err != nil {
+				t.Fatal(err)
+			}
+			body := map[string]any{"path": moved, "type": "movie", "title": "Film"}
+			ctx := t.Context()
+			at := func() int {
+				return storetest.Count(t, f.st, `SELECT count(*) FROM com_nalet_katalog_playbackassets a JOIN com_nalet_katalog_itemsources s USING (item_id)
+					WHERE a.item_id = $1 AND a.path = $2 AND s.arrivalpath = $2`, first["itemId"], path)
+			}
+			var code int
+			var answer map[string]any
+			if busy {
+				storetest.Exec(t, f.st, dead)
+				code, answer = f.ingest(t, body)
+				storetest.Exec(t, f.st, `DROP TRIGGER dead ON com_nalet_katalog_itemsources`)
+			} else {
+				tx, err := f.st.Pool().Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = tx.Rollback(context.Background()) }()
+				var pid int
+				if err := tx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&pid); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_itemsources SET state = 'retiring' WHERE item_id = $1`, first["itemId"]); err != nil {
+					t.Fatal(err)
+				}
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					code, answer = f.ingest(t, body)
+				}()
+				for end := time.Now().Add(30 * time.Second); storetest.Count(t, f.st, `SELECT count(*) FROM pg_stat_activity
+					WHERE wait_event_type = 'Lock' AND $1 = ANY(pg_blocking_pids(pid))`, pid) == 0; time.Sleep(5 * time.Millisecond) {
+					if time.Now().After(end) {
+						t.Fatal("the ingest never waits")
+					}
+				}
+				if err := tx.Commit(ctx); err != nil {
+					t.Fatal(err)
+				}
+				<-done
+				storetest.Exec(t, f.st, `UPDATE com_nalet_katalog_itemsources SET state = 'present'`)
+			}
+			if code != http.StatusConflict || keysOf(answer) != "error" || !strings.Contains(fmt.Sprint(answer["error"]), "hand it over again") {
+				t.Errorf("%d %v, want 409, no item named, and to be made again", code, answer)
+			}
+			if at() != 1 {
+				t.Error("its asset and its source do not name the old place both")
+			}
+			if code, answer := f.ingest(t, body); code != http.StatusOK || answer["itemId"] != first["itemId"] || answer["created"] != false {
+				t.Errorf("made again: %d %v, want %v", code, answer, first["itemId"])
 			}
 		})
 	}

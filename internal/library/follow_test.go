@@ -6,9 +6,79 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zaentrum/katalog-manager/internal/store/storetest"
 )
+
+// A change of the source that is written and not committed when its title is to
+// follow it is waited for, and counts: the title stays where that left it.
+func TestATitleDoesNotFollowAnOriginalSomeoneElseChanges(t *testing.T) {
+	ctx := context.Background()
+	for name, c := range map[string]struct{ meanwhile, want string }{
+		"claimed to be retired": {`UPDATE com_nalet_katalog_itemsources SET state = 'retiring' WHERE item_id = 'film'`,
+			"retiring OLD, asset OLD"},
+		"given a third place": {`UPDATE com_nalet_katalog_itemsources SET arrivalpath = '/third' WHERE item_id = 'film';
+			UPDATE com_nalet_katalog_playbackassets SET path = '/third' WHERE item_id = 'film'`, "present /third, asset /third"},
+		"removed with its title": {`DELETE FROM com_nalet_katalog_itemsources WHERE item_id = 'film';
+			DELETE FROM com_nalet_katalog_playbackassets WHERE item_id = 'film'`, ", asset "},
+		"superseded by another file": {`UPDATE com_nalet_katalog_itemsources SET state = 'superseded' WHERE item_id = 'film';
+			UPDATE com_nalet_katalog_playbackassets SET path = '/replacement', sourceid = NULL WHERE item_id = 'film'`,
+			"superseded OLD, asset /replacement"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := newLooking(t)
+			st := l.st
+			p := PathsOf(l.cfg)
+			storetest.AddItem(t, st, "film", "movie", "Film", "")
+			old, path := l.dir+"/m/old.mkv", l.file("m/new.mkv")
+			storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_playbackassets (id, item_id, path, isprimary) VALUES ('a', 'film', $1, true)`, old)
+			k, err := p.AddSource(ctx, st.Pool(), "film", old, 4, "sha256:"+SHA256([]byte("film")))
+			if err != nil {
+				t.Fatal(err)
+			}
+			storetest.Exec(t, st, `UPDATE com_nalet_katalog_playbackassets SET sourceid = $1 WHERE id = 'a'`, k.ID)
+			was, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tx, err := st.Pool().Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			var pid int
+			if err := tx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&pid); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tx.Exec(ctx, c.meanwhile); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() { done <- p.Follow(ctx, st.Pool(), k, path, was) }()
+			for end := time.Now().Add(30 * time.Second); storetest.Count(t, st, `SELECT count(*) FROM pg_stat_activity
+				WHERE wait_event_type = 'Lock' AND $1 = ANY(pg_blocking_pids(pid))`, pid) == 0; time.Sleep(5 * time.Millisecond) {
+				if time.Now().After(end) {
+					t.Fatal("it never waits")
+				}
+			}
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-done; !errors.Is(err, ErrFollowed) {
+				t.Errorf("it answers %v, want that something changed", err)
+			}
+			var got string
+			if err := st.Pool().QueryRow(ctx, `SELECT COALESCE((SELECT state || ' ' || arrivalpath FROM com_nalet_katalog_itemsources WHERE item_id = 'film'), '')
+				|| ', asset ' || COALESCE((SELECT path FROM com_nalet_katalog_playbackassets WHERE item_id = 'film'), '')`).Scan(&got); err != nil {
+				t.Fatal(err)
+			}
+			if got = strings.NewReplacer(path, "NEW", old, "OLD").Replace(got); got != c.want {
+				t.Errorf("it is %q, want %q", got, c.want)
+			}
+		})
+	}
+}
 
 // A title follows its original to its new place, its asset and its source
 // together, only from where the original was known to be, and to a place no other
