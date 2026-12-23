@@ -2435,6 +2435,38 @@ them (`.srt`, `.vtt`, `.ass`, `.ssa`). Audio files (`.flac`, `.mp3`, `.ogg`,
   there is no library. The files that belong to no library, songs, go with the scan of the
   first movies library, else the first shows library's, else the one that makes them.
 
+### Details beside the files
+
+A scan reads a **details file** beside a title, the small XML file of the common sidecar
+format, and gives the title what it says. The catalog writes, moves and deletes nothing.
+
+| title | file |
+|---|---|
+| movie | `<video name>.nfo`, else `movie.nfo` where the folder holds no other title's video |
+| show | `tvshow.nfo` in the folder that names the show |
+| episode | `<video name>.nfo` |
+
+- **Names** are matched whatever their letters' case. **A file** is XML of at most 1 MiB that
+  starts with `<movie>`, `<tvshow>` or `<episodedetails>` (the type of its title); what
+  follows that element is not read. No entity beyond XML's five is expanded, none is fetched.
+- **Fields**: `title`, `year` (`<year>`, else the year of `<premiered>`, an episode's
+  `<aired>`), `plot` as the description, `genre` (20 at most, replacing the title's) and
+  `rating` (`<rating>`, else the default rating of `<ratings>`, on a scale of 10). A value that
+  breaks its rule is left out. `originaltitle` and the ids (`uniqueid` of `tmdb`, `imdb`,
+  `tvdb`) are kept with the file's record and not written to the title. No age rating, cast,
+  season or episode number, or picture address is read.
+- **Who wins**: a locked title and a field an admin set, then the file, then enrichment, then
+  the file's name. A field stays the admin's until the title is locked and unlocked again,
+  which gives it back and has the file read again.
+- **Reading**: a new title's file is read before enrichment is asked; a known title's when it
+  came, changed (its size or time) or went. What it no longer gives is enrichment's again,
+  which is asked. A file that can't be read is listed among the scan's files
+  (`details-unreadable`) and keeps what it gave before; one that changed less than
+  `scan.settle` ago is left to the next look. A link is followed, as a video's is.
+- **`scan.sidecars`** (a setting, `on` by default) turns it off: no file is read, the fields
+  keep their values and enrichment may replace them at its next refresh.
+- `Item.sidecarFiles` answers what was read of a title.
+
 ### Scans by themselves
 
 The catalog starts a full scan of a library by itself as the library's `scanMode` says;
@@ -2482,10 +2514,11 @@ The instance that starts these scans watches the folders of each library with th
 too, and of an install without a library the default folder (`internal/folderwatch`, inotify):
 
 - **What is reported** is scanned once nothing was reported of it for `scan.settle`: a video, a
-  song, a disc image or a subtitle file that came, changed or went, and a folder with what lies
-  in it. All that is quiet then is one scan with the scope `changes` and the trigger `watch`,
-  which looks at these paths alone. It marks a title whose file went by the full scan's rules,
-  and waits while another scan of the library runs. Extras that went are left to the full scan.
+  song, a disc image, a subtitle file or a details file that came, changed or went, and a folder
+  with what lies in it. All that is quiet then is one scan with the scope `changes` and the
+  trigger `watch`, which looks at these paths alone. It marks a title whose file went by the
+  full scan's rules, and waits while another scan of the library runs. Extras that went are
+  left to the full scan.
 - **A file that failed** there, as it could not be read or the database refused it, is tried
   again with the next scan of what is reported. It starts none itself, nor does a change of its
   rights alone: when nothing else arrives it waits for the night.

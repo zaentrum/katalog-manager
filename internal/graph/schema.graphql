@@ -52,6 +52,9 @@ type Item {
   trailerLinks: [ItemTrailerLink!]!
   diagnostics: ItemDiagnostics
   processingSteps: [ItemProcessingStep!]!
+  # The files beside the title that the catalog read (migration 071), by role
+  # and path. Empty without any.
+  sidecarFiles: [SidecarFile!]!
   overallStatus: ItemOverallStatus
   genres: [Genre!]!
   # the title's credits, by role, then order, then name (see ItemPerson)
@@ -2596,6 +2599,25 @@ type ScanPage {
   nextCursor: String
 }
 
+# What a file beside a title is. DETAILS: its details file (.nfo), whose values
+# go before what enrichment finds; a field an admin set and a locked title stay
+# as they are.
+enum SidecarRole {
+  DETAILS
+  POSTER
+  BACKDROP
+  LOGO
+}
+
+# A file beside a title, as a scan read it. reason says why it can't be read,
+# null when it can.
+type SidecarFile {
+  role: SidecarRole!
+  path: String!
+  readAt: Time!
+  reason: String
+}
+
 # What happened to a file of a scan. PASSED: it was passed over.
 enum ScanOutcome {
   ADDED
@@ -2609,8 +2631,9 @@ enum ScanOutcome {
 # path inside it; of a folder that could not be reached (folder-unavailable)
 # path is that folder. kind is added; changed, back (its file was gone) or moved;
 # gone; or, of one passed over, still-changing, unsupported, not-linked,
-# no-episode-number, unreadable, copy, already-held, superseded, extra-unplaced
-# or folder-unavailable. reason says it in a sentence. itemId is its title, also
+# no-episode-number, unreadable, copy, already-held, superseded, extra-unplaced,
+# details-unreadable (a details file beside a title that can't be read) or
+# folder-unavailable. reason says it in a sentence. itemId is its title, also
 # one that is deleted since, and title that title's name now.
 type ScanFile {
   folder: String
