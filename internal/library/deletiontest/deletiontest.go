@@ -130,16 +130,15 @@ func look(t *testing.T, p Place) *library.Look {
 }
 
 // going is the file at path as a deletion names it: by path, or by the name it
-// has with the links of its folders followed.
+// has in the folder that its own is a link to.
 func going(t *testing.T, path string, linked bool) library.Going {
 	t.Helper()
 	if linked {
-		dir, err := filepath.EvalSymlinks(filepath.Dir(path))
+		// The folder's own link alone: a link above it is part of the library's
+		// name for its folder.
+		dir, err := os.Readlink(filepath.Dir(path))
 		if err != nil {
 			t.Fatal(err)
-		}
-		if dir == filepath.Dir(path) {
-			t.Fatalf("%s is reached by one name alone", path)
 		}
 		path = filepath.Join(dir, filepath.Base(path))
 	}
