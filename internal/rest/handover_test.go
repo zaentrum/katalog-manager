@@ -309,8 +309,8 @@ func TestWhatADetailsFileGivesOfAScannedMovieStaysAtItsHandOver(t *testing.T) {
 	}
 }
 
-// A file whose identity is another title's is refused, naming that one, and the
-// scan's title stays as it is.
+// A file whose identity is another title's is refused, and the scan's title stays
+// as it is. That one plays the file, so the other is not named as an item.
 func TestAScannedMovieOfATitleTheLibraryHasIsRefused(t *testing.T) {
 	f := newScanning(t, false)
 	ids := map[string]any{"tmdb": "12345"}
@@ -321,9 +321,7 @@ func TestAScannedMovieOfATitleTheLibraryHasIsRefused(t *testing.T) {
 	was := f.idsBy(t, id) + f.texts(t, id)
 	f.k.take()
 	code, answer := f.ingest(t, map[string]any{"path": path, "type": "movie", "title": "Film", "identity": ids})
-	if code != http.StatusConflict || answer["itemId"] != first["itemId"] {
-		t.Errorf("%d %v, want it refused for %s", code, answer, first["itemId"])
-	}
+	namesNobody(t, code, answer, fmt.Sprint("is in the library already: item ", first["itemId"]))
 	if got := f.idsBy(t, id) + f.texts(t, id); got != was || len(f.sent(t, events.TopicDiscovered)) > 0 {
 		t.Errorf("the scan's title: %s, want %s and no event", got, was)
 	}
@@ -446,7 +444,7 @@ func TestAScannedEpisodeGoesToTheSeriesItIsHandedOverBy(t *testing.T) {
 			code, answer := f.ingest(t, episodeBody(path, "The Show", map[string]any{"tmdb": "1"}, 1, n))
 			if c.stays != "" {
 				why, _ := answer["notTakenOver"].(string)
-				if c.stays == "409" && (code != http.StatusConflict || answer["itemId"] == id || answer["itemId"] == nil) ||
+				if c.stays == "409" && (code != http.StatusConflict || keysOf(answer) != "error") ||
 					c.stays != "409" && (code != http.StatusOK || answer["itemId"] != id || answer["seriesId"] != series || !strings.Contains(why, c.stays)) ||
 					answer["takenOver"] != nil {
 					t.Errorf("%d %v, want it to stay: %s", code, answer, c.stays)

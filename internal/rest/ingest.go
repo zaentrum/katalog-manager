@@ -177,9 +177,10 @@ func (req *ingestRequest) guard(in identities) string {
 // scanner makes one, and a movie with its own ids (identity), which it gets;
 // one file of several episodes covers those after its first up to episodeEnd
 // (ingestNew). The answer then names the series (seriesId) and the episodes the
-// file covers (covered). An identity that contradicts what the catalog holds
-// of the path, and a title the library holds already as another item, are
-// refused (409), naming the item.
+// file covers (covered). An identity that contradicts what the path was handed
+// over as before is refused (409), naming no item. So is a title the library
+// holds already as another item, naming that one when no title plays the file
+// handed over (refuse).
 func (h *Handlers) ingest(w http.ResponseWriter, r *http.Request) {
 	var req ingestRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -318,7 +319,8 @@ type refusal struct {
 	body   map[string]any
 }
 
-// heldAs refuses a title the library holds already as the item itemID (409).
+// heldAs refuses a title the library holds already as the item itemID (409). It
+// is answered by refuse, or without the item (heldIn).
 func heldAs(itemID, why string) *refusal {
 	return &refusal{status: http.StatusConflict, body: map[string]any{"error": why, "itemId": itemID}}
 }
@@ -370,7 +372,8 @@ func (h *Handlers) ingestNew(ctx context.Context, w http.ResponseWriter, req *in
 		fail(err)
 		return
 	case ref != nil:
-		writeJSON(w, ref.status, ref.body)
+		_ = tx.Rollback(ctx)
+		h.refuse(ctx, w, req.Path, ref)
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -819,28 +822,47 @@ type fixity struct {
 // as the scanner does: a file the catalog has at that path already is that
 // title (re-ingested: nothing happens); one whose original moved here takes
 // its title along; a copy of one still in its place, and one deleted after
-// packaging, are refused (409), saying whose; one that cannot be read is
-// refused (400). It answers the title the file is when done says the answer
+// packaging, are refused (409), saying whose (refuse); one that cannot be read
+// is refused (400). It answers the title the file is when done says the answer
 // is given (the id empty when a refusal was written), and fix the file's size
 // and quick hash otherwise.
 func (h *Handlers) ingestKnown(w http.ResponseWriter, r *http.Request, path string, fix **fixity) (string, bool) {
 	ctx := r.Context()
 	pool := h.d.Store.Pool()
-	var existing string
-	if err := pool.QueryRow(ctx, `SELECT item_id FROM com_nalet_katalog_playbackassets WHERE path = $1 LIMIT 1`, path).
-		Scan(&existing); err == nil {
+	atPath := func() (id string, err error) {
+		err = pool.QueryRow(ctx, `SELECT item_id FROM com_nalet_katalog_playbackassets WHERE path = $1 LIMIT 1`, path).Scan(&id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			err = nil
+		}
+		return id, err
+	}
+	// original answers a file that is an original of k at the path itself. The
+	// title may have been made of it since the path was looked for: it is looked
+	// for again. Else another file took the original's place, and the refusal
+	// names no item, as the original was kept on purpose.
+	original := func(k *library.Source) (string, bool) {
+		existing, err := atPath()
+		switch {
+		case err != nil:
+			writeError(w, http.StatusInternalServerError, "ingest failed: "+err.Error())
+		case existing == "":
+			writeError(w, http.StatusConflict, path+" is an old original of item "+k.ItemID+" ("+k.State+
+				"): another file took its place, and it is no title of its own")
+		}
+		return existing, true
+	}
+	if existing, err := atPath(); err != nil {
+		writeError(w, http.StatusInternalServerError, "ingest failed: "+err.Error())
+		return "", true
+	} else if existing != "" {
 		return existing, true
 	}
 	switch k, err := library.SourceAt(ctx, pool, path); {
 	case err != nil:
 		writeError(w, http.StatusInternalServerError, "ingest failed: "+err.Error())
 		return "", true
-	case k != nil && (k.State == library.SourcePresent || k.State == library.SourceRetiring || k.State == library.SourceSuperseded):
-		// An original of a title that is no title's file now: another file
-		// took its place.
-		writeJSON(w, http.StatusConflict, map[string]any{"error": path + " is an old original of item " + k.ItemID + " (" + k.State +
-			"): another file took its place, and it is no title of its own", "itemId": k.ItemID})
-		return "", true
+	case k != nil && keptAt(k, path):
+		return original(k)
 	}
 	was, _ := os.Stat(path)
 	size, qh1, err := library.QH1(path)
@@ -854,13 +876,16 @@ func (h *Handlers) ingestKnown(w http.ResponseWriter, r *http.Request, path stri
 		writeError(w, http.StatusInternalServerError, "ingest failed: "+err.Error())
 		return "", true
 	}
+	// It was taken in while it was read.
+	if i := slices.IndexFunc(known, func(k *library.Source) bool { return keptAt(k, path) }); i >= 0 {
+		return original(known[i])
+	}
 	for _, k := range known {
 		switch k.State {
 		case library.SourcePresent:
 			if k.ArrivalPath != nil {
 				if fi, err := os.Stat(*k.ArrivalPath); err == nil && fi.Mode().IsRegular() {
-					writeJSON(w, http.StatusConflict, map[string]any{"error": path + " is a copy of the original of item " +
-						k.ItemID + " at " + *k.ArrivalPath, "itemId": k.ItemID})
+					h.refuse(ctx, w, path, heldAs(k.ItemID, path+" is a copy of the original of item "+k.ItemID+" at "+*k.ArrivalPath))
 					return "", true
 				}
 			}
@@ -881,14 +906,38 @@ func (h *Handlers) ingestKnown(w http.ResponseWriter, r *http.Request, path stri
 			}
 			return k.ItemID, true
 		case library.SourceRetiring, library.SourceDeleted:
-			writeJSON(w, http.StatusConflict, map[string]any{"error": path + " is already in the library as item " + k.ItemID +
-				" (retired); use replaceSource to make it a new version", "itemId": k.ItemID})
+			h.refuse(ctx, w, path, heldAs(k.ItemID, path+" is already in the library as item "+k.ItemID+
+				" (retired); use replaceSource to make it a new version"))
 			return "", true
 		case library.SourceSuperseded:
-			writeJSON(w, http.StatusConflict, map[string]any{"error": path + " is the old original of item " + k.ItemID +
-				", another file took its place (superseded): it is no title of its own", "itemId": k.ItemID})
+			h.refuse(ctx, w, path, heldAs(k.ItemID, path+" is the old original of item "+k.ItemID+
+				", another file took its place (superseded): it is no title of its own"))
 			return "", true
 		}
 	}
 	return "", false
+}
+
+// keptAt reports whether k is an original the library keeps at path.
+func keptAt(k *library.Source, path string) bool {
+	return k.ArrivalPath != nil && *k.ArrivalPath == path &&
+		(k.State == library.SourcePresent || k.State == library.SourceRetiring || k.State == library.SourceSuperseded)
+}
+
+// refuse answers the ingest of path with ref. Who hands a file over may delete
+// it for the item a refusal names, so it names one only when it is certain that
+// no title plays that file, by whatever name (library.Unplayed), and says
+// otherwise why it names none. It is called with no transaction open.
+func (h *Handlers) refuse(ctx context.Context, w http.ResponseWriter, path string, ref *refusal) {
+	if item, ok := ref.body["itemId"].(string); ok {
+		why, err := library.Unplayed(ctx, h.d.Store.Pool(), path, item)
+		if err != nil {
+			log.Printf("ingest: whether a title plays %s could not be told: %v", path, err)
+			why = "whether a title plays it could not be told"
+		}
+		if why != "" {
+			ref = &refusal{status: ref.status, body: map[string]any{"error": fmt.Sprint(ref.body["error"], ". Keep the file: ", why)}}
+		}
+	}
+	writeJSON(w, ref.status, ref.body)
 }

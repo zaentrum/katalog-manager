@@ -153,8 +153,9 @@ func TestASecondHandOverThatContradictsTheFirstNamesNoItem(t *testing.T) {
 	}
 }
 
-// A refusal for another title that plays the very file handed over, itself or by
-// the episode that covers it, names none either.
+// A path the catalog holds that is refused for another title names no item,
+// whether that one, or the episode that covers it, plays the very file too or
+// another: the title at the path plays it.
 func TestARefusalNamesNoTitleThatPlaysTheFile(t *testing.T) {
 	f := newScanning(t, false)
 	film := f.file(t, "movies/Film (2024)/Film (2024).mkv")
@@ -180,8 +181,8 @@ func TestARefusalNamesNoTitleThatPlaysTheFile(t *testing.T) {
 			covered: episodeBody(part, "The Show", map[string]any{"tmdb": "1"}, 1, 1),
 		} {
 			code, answer := f.ingest(t, body)
-			if named := answer["itemId"] == other; code != http.StatusConflict || named == plays || !named && answer["itemId"] != nil {
-				t.Errorf("it plays the file %v: %d %v", plays, code, answer)
+			if code != http.StatusConflict || keysOf(answer) != "error" || !strings.Contains(fmt.Sprint(answer["error"]), "item "+other) {
+				t.Errorf("it plays the file %v: %d %v, want %s in the reason alone", plays, code, answer, other)
 			}
 		}
 	}

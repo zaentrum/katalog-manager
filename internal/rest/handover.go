@@ -196,18 +196,9 @@ func (h *Handlers) heldIn(ctx context.Context, tx pgx.Tx, req *ingestRequest, in
 	})
 	switch {
 	case ref != nil:
-		// One that plays this very file too is not named.
-		if other, ok := ref.body["itemId"].(string); ok {
-			var plays bool
-			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM com_nalet_katalog_playbackassets a WHERE a.path = $1
-					AND (a.item_id = $2 OR a.item_id = (SELECT to_jsonb(i)->>'coveredby' FROM com_nalet_katalog_items i WHERE i.id = $2)))`,
-				req.Path, other).Scan(&plays); err != nil {
-				return nil, nil, err
-			}
-			if plays {
-				delete(ref.body, "itemId")
-			}
-		}
+		// The item in the way is not named: whoever hands the file over would
+		// delete it for that one, and the title held plays it.
+		delete(ref.body, "itemId")
 		return nil, ref, nil
 	case errors.As(err, &no) && before:
 		return nil, &refusal{status: http.StatusConflict, body: map[string]any{"error": no.why}}, nil

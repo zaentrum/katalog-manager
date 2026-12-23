@@ -2720,14 +2720,26 @@ the rows:
     names. The answer has no `itemId`: the title plays the very file that was
     handed over, which is no copy to delete. A title a scan made is answered
     as it is instead ([below](#a-file-a-scan-took-first));
-  - a title the library holds already as another item, which `itemId` names:
-    an episode of that
+  - a title the library holds already as another item: an episode of that
     series, season and number with a file of its own (a playback row but a
     trailer's), or one another's file covers; a movie the identity finds,
     with a file. Replacing a held title's file is another decision
     (`replaceSource`), never an ingest's. An episode of those numbers with no
     file holds none: the file becomes an episode of its own, as a scanned
-    one does.
+    one does;
+  - with the v2 layout, a copy of an original the library holds, retired or
+    replaced, and the old original itself, kept where another file took its
+    place.
+- **`itemId` names the other item only when no title plays the file handed
+  over**, as the caller may delete it for that one. No title has it at its
+  path, and none by another name: the files, originals and extras of its size
+  (or of a size nobody noted) are looked at, links followed, and again while
+  nobody writes the catalog's files, so that a title that comes to play it
+  meanwhile is seen. A file that cannot be told from another, or a catalog that
+  is written for longer than 2 seconds, counts as played. The reason then says
+  to keep the file, and why. An ingest of a path the catalog holds, and of an
+  old original kept at its place, is refused without an `itemId` always. A file
+  is never to be deleted for a 409 without one.
 - **To be made again (503)**, with `{"error"}` and nothing written: someone
   else is changing the title at the path, or removed it, while its file is
   handed over. The same ingest a moment later goes through.
@@ -2779,7 +2791,9 @@ locks a scan and an ingest take on the path:
 - **A title that may not become what it is handed over as stays as it is**,
   every part of it: the answer is 200, `created: false`, with the reason in
   `notTakenOver`. The file is in the library, and plays, as another title than
-  the one handed over: an admin sets it right.
+  the one handed over: an admin sets it right. Where the library has the title
+  handed over with another file, the answer is 409 instead, without an `itemId`:
+  the scan's title stays, and plays the file handed over.
 - **An extra** a scan took the file for is removed when the file is handed over
   as a title. One that was registered stays.
 
