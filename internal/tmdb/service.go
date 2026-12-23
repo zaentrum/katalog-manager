@@ -52,9 +52,12 @@ type Service struct {
 	settings interface {
 		GetSettingByKey(context.Context, string) (*model.Setting, error)
 	}
-	tmdb   *client
-	fanart *fanartClient // artwork-only fallback for poster/backdrop TMDB is missing
-	omdb   *omdbClient   // metadata fallback (description/rating/poster + title-match)
+	// sidecars knows what a title's details file gives (beside.go); nil: no
+	// file beside a title gives anything.
+	sidecars sidecarStore
+	tmdb     *client
+	fanart   *fanartClient // artwork-only fallback for poster/backdrop TMDB is missing
+	omdb     *omdbClient   // metadata fallback (description/rating/poster + title-match)
 
 	// roles are the roles a title's credits follow TMDB in
 	// (KATALOG_CREDIT_ROLES): TMDB's credits in any other are not read, and a
@@ -108,6 +111,9 @@ func New(st storePool, cfg config.Config, steps *processing.Steps, ch *chaptersd
 		GetSettingByKey(context.Context, string) (*model.Setting, error)
 	}); ok {
 		s.settings = sr
+	}
+	if sc, ok := st.(sidecarStore); ok {
+		s.sidecars = sc
 	}
 	roles := cfg.CreditRoles
 	if len(roles) == 0 {
@@ -680,16 +686,20 @@ func (s *Service) applyOMDb(ctx context.Context, itemID string, res *omdbResult,
 		l := strings.ToLower(t)
 		title, sort = &t, &l
 	}
-	s.pool.Exec(ctx, `UPDATE com_nalet_katalog_items SET
-		title = COALESCE($1, title),
-		sorttitle = COALESCE($2, sorttitle),
-		description = CASE WHEN description IS NULL OR description = '' THEN COALESCE($3, description) ELSE description END,
-		rating = COALESCE(rating, $4),
-		year = COALESCE(year, $5),
-		modifiedat = now()
-		WHERE id = $6 AND NOT metadatalocked`,
-		title, sort, desc, rating, year, itemID)
-	s.setGenres(ctx, itemID, res.Genres, replace && !fillOnly)
+	s.writeBeside(ctx, itemID, func(q writer, file fromFile) {
+		q.Exec(ctx, `UPDATE com_nalet_katalog_items SET
+			title = CASE WHEN $7::boolean THEN title ELSE COALESCE($1, title) END,
+			sorttitle = CASE WHEN $7::boolean THEN sorttitle ELSE COALESCE($2, sorttitle) END,
+			description = CASE WHEN NOT $8::boolean AND (description IS NULL OR description = '') THEN COALESCE($3, description) ELSE description END,
+			rating = CASE WHEN $9::boolean THEN rating ELSE COALESCE(rating, $4) END,
+			year = CASE WHEN $10::boolean THEN year ELSE COALESCE(year, $5) END,
+			modifiedat = now()
+			WHERE id = $6 AND NOT metadatalocked`,
+			title, sort, desc, rating, year, itemID, file.title, file.description, file.rating, file.year)
+		if !file.genres {
+			setGenres(ctx, q, itemID, res.Genres, !fillOnly && (replace || ctx.Value(genresGone{}) != nil))
+		}
+	})
 }
 
 func (s *Service) applyMovie(ctx context.Context, itemID string, m *tmdbMovie, replace bool) {
@@ -709,21 +719,26 @@ func (s *Service) applyMovie(ctx context.Context, itemID string, m *tmdbMovie, r
 		l := strings.ToLower(t)
 		title, sort = &t, &l
 	}
-	s.pool.Exec(ctx, `UPDATE com_nalet_katalog_items SET
-		title = COALESCE($1, title),
-		sorttitle = COALESCE($2, sorttitle),
-		description = COALESCE($3, description),
-		rating = COALESCE($4, rating),
-		durationms = COALESCE($5, durationms),
-		year = COALESCE($6, year),
-		tagline = $7,
-		modifiedat = now()
-		WHERE id = $8 AND NOT metadatalocked`,
-		title, sort, nullStr(m.Overview), rating, dur, year, nullStr(m.Tagline), itemID)
+	s.writeBeside(ctx, itemID, func(q writer, file fromFile) {
+		q.Exec(ctx, `UPDATE com_nalet_katalog_items SET
+			title = CASE WHEN $9::boolean THEN title ELSE COALESCE($1, title) END,
+			sorttitle = CASE WHEN $9::boolean THEN sorttitle ELSE COALESCE($2, sorttitle) END,
+			description = CASE WHEN $10::boolean THEN description ELSE COALESCE($3, description) END,
+			rating = CASE WHEN $11::boolean THEN rating ELSE COALESCE($4, rating) END,
+			durationms = COALESCE($5, durationms),
+			year = CASE WHEN $12::boolean THEN year ELSE COALESCE($6, year) END,
+			tagline = $7,
+			modifiedat = now()
+			WHERE id = $8 AND NOT metadatalocked`,
+			title, sort, nullStr(m.Overview), rating, dur, year, nullStr(m.Tagline), itemID,
+			file.title, file.description, file.rating, file.year)
+		if !file.genres {
+			setGenres(ctx, q, itemID, m.Genres, replace || ctx.Value(genresGone{}) != nil)
+		}
+	})
 	language := originalLanguageOf(m.OriginalLanguage)
 	s.setOriginalLanguage(ctx, itemID, &language)
 
-	s.setGenres(ctx, itemID, m.Genres, replace)
 	if strings.TrimSpace(m.ImdbID) != "" {
 		s.upsertExternalID(ctx, itemID, "imdb", m.ImdbID)
 	}
@@ -746,21 +761,25 @@ func (s *Service) applyTv(ctx context.Context, itemID string, t *tmdbTv, replace
 		l := strings.ToLower(n)
 		title, sort = &n, &l
 	}
-	s.pool.Exec(ctx, `UPDATE com_nalet_katalog_items SET
-		title = COALESCE($1, title),
-		sorttitle = COALESCE($2, sorttitle),
-		description = COALESCE($3, description),
-		rating = COALESCE($4, rating),
-		durationms = COALESCE($5, durationms),
-		year = COALESCE($6, year),
-		tagline = $7,
-		modifiedat = now()
-		WHERE id = $8 AND NOT metadatalocked`,
-		title, sort, nullStr(t.Overview), rating, dur, year, nullStr(t.Tagline), itemID)
+	s.writeBeside(ctx, itemID, func(q writer, file fromFile) {
+		q.Exec(ctx, `UPDATE com_nalet_katalog_items SET
+			title = CASE WHEN $9::boolean THEN title ELSE COALESCE($1, title) END,
+			sorttitle = CASE WHEN $9::boolean THEN sorttitle ELSE COALESCE($2, sorttitle) END,
+			description = CASE WHEN $10::boolean THEN description ELSE COALESCE($3, description) END,
+			rating = CASE WHEN $11::boolean THEN rating ELSE COALESCE($4, rating) END,
+			durationms = COALESCE($5, durationms),
+			year = CASE WHEN $12::boolean THEN year ELSE COALESCE($6, year) END,
+			tagline = $7,
+			modifiedat = now()
+			WHERE id = $8 AND NOT metadatalocked`,
+			title, sort, nullStr(t.Overview), rating, dur, year, nullStr(t.Tagline), itemID,
+			file.title, file.description, file.rating, file.year)
+		if !file.genres {
+			setGenres(ctx, q, itemID, t.Genres, replace || ctx.Value(genresGone{}) != nil)
+		}
+	})
 	language := originalLanguageOf(t.OriginalLanguage)
 	s.setOriginalLanguage(ctx, itemID, &language)
-
-	s.setGenres(ctx, itemID, t.Genres, replace)
 }
 
 func (s *Service) applyEpisode(ctx context.Context, itemID string, ep *tmdbEpisode, replace bool) {
@@ -780,16 +799,23 @@ func (s *Service) applyEpisode(ctx context.Context, itemID string, ep *tmdbEpiso
 		l := strings.ToLower(n)
 		title, sort = &n, &l
 	}
-	s.pool.Exec(ctx, `UPDATE com_nalet_katalog_items SET
-		title = COALESCE($1, title),
-		sorttitle = COALESCE($2, sorttitle),
-		description = COALESCE($3, description),
-		rating = COALESCE($4, rating),
-		durationms = COALESCE($5, durationms),
-		year = COALESCE($6, year),
-		modifiedat = now()
-		WHERE id = $7 AND NOT metadatalocked`,
-		title, sort, nullStr(ep.Overview), rating, dur, year, itemID)
+	s.writeBeside(ctx, itemID, func(q writer, file fromFile) {
+		q.Exec(ctx, `UPDATE com_nalet_katalog_items SET
+			title = CASE WHEN $8::boolean THEN title ELSE COALESCE($1, title) END,
+			sorttitle = CASE WHEN $8::boolean THEN sorttitle ELSE COALESCE($2, sorttitle) END,
+			description = CASE WHEN $9::boolean THEN description ELSE COALESCE($3, description) END,
+			rating = CASE WHEN $10::boolean THEN rating ELSE COALESCE($4, rating) END,
+			durationms = COALESCE($5, durationms),
+			year = CASE WHEN $11::boolean THEN year ELSE COALESCE($6, year) END,
+			modifiedat = now()
+			WHERE id = $7 AND NOT metadatalocked`,
+			title, sort, nullStr(ep.Overview), rating, dur, year, itemID,
+			file.title, file.description, file.rating, file.year)
+		// An episode's match has no genres: those a file gave go with it.
+		if !file.genres && ctx.Value(genresGone{}) != nil {
+			setGenres(ctx, q, itemID, nil, true)
+		}
+	})
 
 	// Episode-side completion goes through the shared audit path.
 	_ = s.steps.Upsert(ctx, itemID, "tmdb", processing.StatusDone, nil, nil)
@@ -845,30 +871,30 @@ func (s *Service) upsertExternalID(ctx context.Context, itemID, source, external
 		itemID, source, externalID)
 }
 
-// setGenres gives the item the match's genres: they replace the item's on a
-// re-match (replace), so the item has none when the match has none, and add to
-// them otherwise.
-func (s *Service) setGenres(ctx context.Context, itemID string, genres []string, replace bool) {
+// setGenres gives the item the match's genres through q: they replace the
+// item's on a re-match (replace), so the item has none when the match has
+// none, and add to them otherwise.
+func setGenres(ctx context.Context, q writer, itemID string, genres []string, replace bool) {
 	if replace {
-		s.replaceGenres(ctx, itemID, genres)
+		replaceGenres(ctx, q, itemID, genres)
 		return
 	}
-	s.upsertGenres(ctx, itemID, genres)
+	upsertGenres(ctx, q, itemID, genres)
 }
 
 // upsertGenres adds the genres the item lacks of genres, each as well as it
-// can.
-func (s *Service) upsertGenres(ctx context.Context, itemID string, genres []string) {
+// can: one that fails leaves the transaction q may be as it was.
+func upsertGenres(ctx context.Context, q writer, itemID string, genres []string) {
 	for _, name := range uniqueGenres(genres) {
-		_ = addGenre(ctx, s.pool, itemID, name)
+		_ = pgx.BeginFunc(ctx, q, func(tx pgx.Tx) error { return addGenre(ctx, tx, itemID, name) })
 	}
 }
 
 // replaceGenres makes genres the item's genres, in one transaction: the
 // genres it had go, all of them when genres is empty.
-func (s *Service) replaceGenres(ctx context.Context, itemID string, genres []string) {
+func replaceGenres(ctx context.Context, q writer, itemID string, genres []string) {
 	err := func() error {
-		tx, err := s.pool.Begin(ctx)
+		tx, err := q.Begin(ctx)
 		if err != nil {
 			return err
 		}
