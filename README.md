@@ -683,16 +683,19 @@ the base schema in the order of their numbers, and each is idempotent:
   night alone.
 - `070_collections.sql` adds the [collections](#collections):
   `com_nalet_katalog_collections`, their titles in order
-  (`com_nalet_katalog_collectionitems`) and their pictures
-  (`com_nalet_katalog_collectionartwork`), and a trigger that takes a title
-  given another type than `movie` or `series` out of its collections; a title
-  that is deleted leaves them by the foreign key, so an instance that knows of
-  none keeps them right too. The roles that may read the titles may read the
-  three tables. It writes no row and rewrites no table. Its foreign key and its
-  trigger lock the titles for their writers, not their readers, until it is
-  committed, a few milliseconds for 100,000 titles where it was measured:
-  applied at startup after 068 when any of it is missing, waiting a few seconds
-  at a time, and without it the catalog keeps no collection.
+  (`com_nalet_katalog_collectionitems`), their pictures
+  (`com_nalet_katalog_collectionartwork`) and the series of films whose
+  collection an admin deleted (`com_nalet_katalog_collectionsdeleted`), and a
+  trigger that takes a title given another type than `movie` or `series` out of
+  its collections; a title that is deleted leaves them by the foreign key, so an
+  instance that knows of none keeps them right too. The roles that may read the
+  titles may read the four tables. It writes no row and rewrites no table. Its
+  foreign key and its trigger lock the titles for their writers, not their
+  readers, until it is committed, a few milliseconds for 100,000 titles where it
+  was measured: applied at startup after 068 when any of its tables, their
+  columns, its indexes or its trigger is missing, waiting a few seconds at a
+  time, and without it the catalog keeps no collection. A table that is there
+  without one of its columns is not made a second time, and the start says so.
 
 ## Track languages
 
@@ -3245,6 +3248,11 @@ episode or a track is in none.
   `releaseCollection` hands it back. What changes nothing does not. The
   catalog makes none yet: that, and setting one anew once it is handed back,
   comes with its making of collections from films' metadata.
+- **A collection of a series of films that an admin deletes** is not made again:
+  the catalog keeps the series' id, when and by whom.
+- **One read**: the titles of an answer, their number and its fingerprint are of
+  one read of the collection; a title deleted from the catalog while the answer
+  is made can be missing from the list.
 - **Changed meanwhile**: two changes of one collection run one after the other.
   Every change takes the `Collection.fingerprint` the caller was shown, which
   is another once the name, the description, who made it or its titles or
