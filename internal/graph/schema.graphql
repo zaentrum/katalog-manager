@@ -88,6 +88,9 @@ type Item {
   # movie, series, season or episode, and on a catalog older than migration
   # 061.
   inLibrary: InLibrary
+  # the collections it is in (see Collection), by name; none on a catalog older
+  # than migration 070.
+  collections: [Collection!]!
   # whether it is matched: MATCHED when it has the metadata service's id, else
   # NOT_MATCHED; an episode's is its series'. null for an item that is no
   # movie, series or episode, and for an episode of no series.
@@ -2729,4 +2732,102 @@ extend type Mutation {
   # Refused: NOT_FOUND, LIBRARY_KIND, TITLE_NOT_MOVABLE (a season or an
   # episode), TOO_MANY.
   moveTitles(itemIds: [ID!]!, library: ID!, fingerprint: String, titlesFingerprint: String): Int!
+}
+
+# ---------------------------------------------------------------------------
+# Collections (migration 070): up to 500 movies and series that belong
+# together, in an order. A title may be in several. One that is deleted, or
+# given another type, is in none of them. Every operation is an admin's.
+# ---------------------------------------------------------------------------
+
+# CATALOG: the catalog made it of a series of films. HAND: an admin made it, or
+# changed one of the catalog's: its name, its description, its titles or their
+# order.
+enum CollectionMaker {
+  CATALOG
+  HAND
+}
+
+enum CollectionSort {
+  NAME
+  TITLES
+  CHANGED
+}
+
+# titles: how many it holds; items: them, in its order. modifiedAt: when it was
+# made or last changed. posterUrl and backdropUrl are null without a picture.
+# fingerprint names its name, its description, who made it and its titles in
+# their order: it is another once one of them changes.
+type Collection {
+  id: ID!
+  name: String!
+  description: String
+  madeBy: CollectionMaker!
+  titles: Int!
+  items: [Item!]!
+  modifiedAt: Time!
+  posterUrl: String
+  backdropUrl: String
+  fingerprint: String!
+  # whether it still has this fingerprint; false without one
+  unchangedSince(fingerprint: String): Boolean!
+  # how many titles addToCollection added, in that answer alone; else null
+  added: Int
+}
+
+# A page of collections. total: how many the filters match. nextCursor: what to
+# pass as after for the next page; null on the last.
+type CollectionPage {
+  rows: [Collection!]!
+  total: Int!
+  nextCursor: String
+}
+
+extend type Query {
+  # The collections, by name when no sort is given; search: words the name
+  # holds, whatever case; by: who made them. Collections equal in the order
+  # stand by name. At most first (1 to 200, else 50). None on a catalog older
+  # than migration 070.
+  # Refused: BAD_CURSOR (after is of another order).
+  collections(search: String, by: CollectionMaker, sort: CollectionSort, descending: Boolean, first: Int, after: String): CollectionPage!
+  collection(id: ID!): Collection
+}
+
+extend type Mutation {
+  # Each of these is refused with CATALOG_BUSY too, nothing changed, when other
+  # writers held it three times in a row, and with UNAVAILABLE on a catalog
+  # older than migration 070. A change of a collection the catalog made makes it
+  # one made by hand (not releaseCollection); what changes nothing does not.
+  #
+  # fingerprint is the Collection.fingerprint the caller was shown: when that is
+  # another by now, the change is refused with COLLECTION_CHANGED, nothing
+  # changed. Without it nothing is compared.
+  #
+  # Makes a collection by hand, without a title. The name is trimmed; no two
+  # collections have the same one, whatever case.
+  # Refused: COLLECTION_NAME (1 to 120 characters), COLLECTION_NAME_TAKEN,
+  # COLLECTION_DESCRIPTION (2,000 characters at most).
+  createCollection(name: String!, description: String): Collection!
+  # Changes what it is given of a collection's name and description; an empty
+  # description takes it away.
+  # Refused: NOT_FOUND, COLLECTION_NAME, COLLECTION_NAME_TAKEN,
+  # COLLECTION_DESCRIPTION.
+  updateCollection(id: ID!, name: String, description: String, fingerprint: String): Collection!
+  # Puts movies and series at the end, in the order given, all or nothing. One
+  # that is in it already stays where it is.
+  # Refused: NOT_FOUND, COLLECTION_TITLE_KIND, COLLECTION_LIMIT (500).
+  addToCollection(id: ID!, itemIds: [ID!]!, fingerprint: String): Collection!
+  # Takes a title out; the title stays in the catalog.
+  # Refused: NOT_FOUND (also a title that is not in it).
+  removeFromCollection(id: ID!, itemId: ID!, fingerprint: String): Collection!
+  # Puts a title at a place, 1 for the first; a place past an end is that end.
+  # Refused: NOT_FOUND (also a title that is not in it).
+  moveInCollection(id: ID!, itemId: ID!, position: Int!, fingerprint: String): Collection!
+  # Hands a collection made from a series of films back to the catalog: it is
+  # made by the catalog again.
+  # Refused: NOT_FOUND, COLLECTION_NO_SERIES.
+  releaseCollection(id: ID!, fingerprint: String): Collection!
+  # Deletes a collection with its pictures; its titles stay.
+  # Refused: NOT_FOUND.
+  deleteCollection(id: ID!, fingerprint: String): Boolean!
 }

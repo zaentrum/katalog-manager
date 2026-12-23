@@ -67,6 +67,8 @@ var fieldAccess = map[string]auth.Access{
 	"Query.titlesFingerprint":     auth.Admin,
 	"Query.scans":                 auth.Admin,
 	"Query.scanFiles":             auth.Admin,
+	"Query.collections":           auth.Admin,
+	"Query.collection":            auth.Admin,
 
 	"Mutation.triggerScan":              auth.Worker, // the scan Job's
 	"Mutation.scanLibrary":              auth.Admin,
@@ -119,6 +121,13 @@ var fieldAccess = map[string]auth.Access{
 	"Mutation.moveTitles":               auth.Admin,
 	"Mutation.addLibraryFolder":         auth.Admin,
 	"Mutation.removeLibraryFolder":      auth.Admin,
+	"Mutation.createCollection":         auth.Admin,
+	"Mutation.updateCollection":         auth.Admin,
+	"Mutation.addToCollection":          auth.Admin,
+	"Mutation.removeFromCollection":     auth.Admin,
+	"Mutation.moveInCollection":         auth.Admin,
+	"Mutation.releaseCollection":        auth.Admin,
+	"Mutation.deleteCollection":         auth.Admin,
 }
 
 // allow returns nil when the caller in ctx may call field ("Query.items",

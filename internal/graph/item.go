@@ -72,6 +72,26 @@ type itemSizes struct {
 	matchesOnce sync.Once
 	matches     map[string]string
 	matchesErr  error
+
+	// the collections the page's titles are in, read once (collectionsOf)
+	collectionsOnce sync.Once
+	collections     map[string][]*store.Collection
+	collectionsErr  error
+}
+
+// collectionsOf are the collections the item id of the page is in; the page's
+// are read once, from s. A read that panics is the page's error.
+func (p *itemSizes) collectionsOf(ctx context.Context, s *store.Store, id string) ([]*store.Collection, error) {
+	p.collectionsOnce.Do(func() {
+		defer func() {
+			if v := recover(); v != nil {
+				log.Printf("graph: reading the collections of a page of %d items panicked: %v\n%s", len(p.ids), v, debug.Stack())
+				p.collections, p.collectionsErr = nil, fmt.Errorf("the collections of the page could not be read: %v", v)
+			}
+		}()
+		p.collections, p.collectionsErr = s.CollectionsOf(ctx, p.ids)
+	})
+	return p.collections[id], p.collectionsErr
 }
 
 // matchOf is the match of the item id of the page, and whether it has one; the

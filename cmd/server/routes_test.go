@@ -599,7 +599,22 @@ var operations = []struct{ doc, calls string }{
 	{`mutation { scanLibraries(ids: ["movies"]) { id status } }`, "scan library movies"},
 	{`{ scans(library: "movies") { total rows { id } } }`, ""},
 	{`{ scanFiles(scan: "scan-1", show: ADDED) { total rows { path } } }`, ""},
+	{`{ collections { total rows { id name } } }`, ""},
+	{`{ collection(id: "kept") { name items { id } } }`, ""},
+	{`mutation { createCollection(name: "Made Here") { id } }`, ""},
+	{`mutation { updateCollection(id: "kept", description: "Words") { id } }`, ""},
+	{`mutation { addToCollection(id: "kept", itemIds: ["m1"]) { id added } }`, ""},
+	{`mutation { removeFromCollection(id: "kept", itemId: "m1") { id } }`, ""},
+	{`mutation { moveInCollection(id: "kept", itemId: "m1", position: 1) { id } }`, ""},
+	{`mutation { releaseCollection(id: "kept") { id madeBy } }`, ""},
+	{`mutation { deleteCollection(id: "kept") }`, ""},
 }
+
+// keptCollection is the collection "kept" of a series of films, with m1 in it.
+const keptCollection = `WITH c AS (INSERT INTO com_nalet_katalog_collections (id, name, filmseries)
+		VALUES ('kept', 'Kept', '1') ON CONFLICT (id) DO NOTHING)
+	INSERT INTO com_nalet_katalog_collectionitems (collection_id, item_id, position) VALUES ('kept', 'm1', 1)
+	ON CONFLICT DO NOTHING`
 
 // anew makes again, before each caller of an operation, what it makes or
 // deletes only once.
@@ -610,6 +625,13 @@ var anew = map[string]string{
 	"addLibraryFolder": `DELETE FROM com_nalet_katalog_libraryfolders WHERE volume = 'archive'`,
 	"removeLibraryFolder": `WITH others AS (DELETE FROM com_nalet_katalog_libraryfolders WHERE volume = 'archive' AND id <> 'added')
 		INSERT INTO com_nalet_katalog_libraryfolders (id, library_id, volume, path) VALUES ('added', 'movies', 'archive', '/other')`,
+	"createCollection":     `DELETE FROM com_nalet_katalog_collections WHERE name = 'Made Here'`,
+	"updateCollection":     keptCollection,
+	"addToCollection":      keptCollection,
+	"removeFromCollection": keptCollection,
+	"moveInCollection":     keptCollection,
+	"releaseCollection":    keptCollection,
+	"deleteCollection":     keptCollection,
 }
 
 var rootField = regexp.MustCompile(`^(?:mutation )?\{ (\w+)`)
