@@ -261,6 +261,11 @@ func run() error {
 	if err := st.EnsureCollections(bgCtx); err != nil {
 		log.Printf("catalog: migration db/migrations/070_collections.sql is missing and could not be applied: %v; the catalog keeps no collection until it is", err)
 	}
+	// Which films were asked for their series of films, of which the catalog
+	// makes collections (migration 072).
+	if err := st.EnsureFilmSeries(bgCtx); err != nil {
+		log.Printf("catalog: migration db/migrations/072_film_series.sql is missing and could not be applied: %v; the catalog makes no collection of a series of films until it is", err)
+	}
 	// What is kept of the files beside titles (migration 071).
 	if err := st.EnsureSidecarFiles(bgCtx); err != nil {
 		log.Printf("catalog: migration db/migrations/071_sidecar_files.sql is missing and could not be applied: %v; no file beside a title is read until it is", err)
@@ -518,6 +523,10 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store) (*service, er
 		// The titles matched before the catalog kept an original language are
 		// read for it once.
 		go enricher.RunOriginalLanguageBackfill(ctx)
+		// The collections of the series of films follow the films, and the
+		// films matched before the catalog kept their series are asked for it,
+		// a few a minute.
+		go enricher.RunFilmSeries(ctx)
 		go retries.Run(ctx)
 		// The scans of more than 90 days ago go, in small steps.
 		go scan.DropOldScans(ctx)

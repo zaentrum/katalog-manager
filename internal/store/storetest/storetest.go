@@ -120,6 +120,9 @@ func OpenInTimeZone(t testing.TB, tz string) *store.Store {
 	if err := st.EnsureCollections(context.Background()); err != nil {
 		t.Fatalf("apply the collections migration: %v", err)
 	}
+	if err := st.EnsureFilmSeries(context.Background()); err != nil {
+		t.Fatalf("apply the film series migration: %v", err)
+	}
 	if err := st.EnsureSidecarFiles(context.Background()); err != nil {
 		t.Fatalf("apply the sidecar files migration: %v", err)
 	}

@@ -108,10 +108,11 @@ func IdentitiesOf(ctx context.Context, q Querier, ids []string) (map[string]Iden
 }
 
 // externalIDsOf reads the reference ids of the items ids: of each, each
-// source to its id.
+// source to its id. The id of a film's series of films is none of them: it
+// names no title.
 func externalIDsOf(ctx context.Context, q Querier, ids []string) (map[string]map[string]string, error) {
 	rows, err := q.Query(ctx, `SELECT item_id, lower(btrim(source)), btrim(externalid) FROM com_nalet_katalog_itemexternalids
-		WHERE item_id = ANY($1) ORDER BY item_id, id`, ids)
+		WHERE item_id = ANY($1) AND source <> $2 ORDER BY item_id, id`, ids, FilmSeriesSource)
 	if err != nil {
 		return nil, err
 	}

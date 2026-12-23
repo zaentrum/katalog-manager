@@ -361,6 +361,11 @@ func (p *Projector) render(ctx context.Context, q Querier, id, asOf, by string) 
 			return nil, err
 		}
 	}
+	if pl.Type == "movie" {
+		if proj.Collection, err = collectionOf(ctx, q, id); err != nil {
+			return nil, err
+		}
+	}
 	// An episode another's file covers plays its holder's version, and names
 	// it; a holder numbers itself up to the last episode its file covers.
 	plays := id

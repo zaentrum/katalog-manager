@@ -77,6 +77,7 @@ type tmdbMovie struct {
 	BackdropPath     string
 	ImdbID           string
 	Genres           []string
+	InSeries         inFilmSeries
 }
 
 type tmdbTv struct {
@@ -340,11 +341,13 @@ func (c *client) getMovie(ctx context.Context, id int64) (*tmdbMovie, bool) {
 		Genres           []struct {
 			Name string `json:"name"`
 		} `json:"genres"`
+		BelongsTo json.RawMessage `json:"belongs_to_collection"`
 	}
 	if err := json.Unmarshal(body, &n); err != nil {
 		return nil, false
 	}
 	return &tmdbMovie{
+		InSeries:         inFilmSeriesOf(n.BelongsTo),
 		OriginalLanguage: n.OriginalLanguage,
 		ID:               n.ID,
 		Title:            deref(n.Title),

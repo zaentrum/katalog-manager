@@ -18,8 +18,8 @@ import (
 
 // The catalog's collections (migration 070, change L.C12 of the
 // specification): sets of movies and series that belong together, in an order.
-// An admin makes and changes them; the columns for the ones the catalog makes
-// of a series of films are kept for that (change L.C13).
+// An admin makes and changes them here; the catalog makes its own of series of
+// films (filmseries.go, change L.C13).
 
 // MaxCollectionTitles is the most titles a collection holds.
 const MaxCollectionTitles = 500
@@ -476,7 +476,9 @@ func readLocked(ctx context.Context, tx pgx.Tx, id string, seen *string) (*Colle
 // onCollection is an admin's change of the collection id, by by, while it is as
 // seen (nil: not compared). change answers who made the collection once it is
 // made, "" where nothing changed: a collection the catalog made becomes one made
-// by hand at an admin's first change of it.
+// by hand at an admin's first change of it. The records of a series' films name
+// its collection, so they are marked where its name or its titles changed; the
+// titles are held before the collection's rows, as a deletion holds them.
 func (s *Store) onCollection(ctx context.Context, id, by string, seen *string,
 	change func(tx pgx.Tx, c *Collection, ids []string) (madeBy string, err error)) (out *Collection, err error) {
 	err = s.inCollections(ctx, func(tx pgx.Tx) error {
@@ -486,6 +488,11 @@ func (s *Store) onCollection(ctx context.Context, id, by string, seen *string,
 		c, err := readLocked(ctx, tx, id, seen)
 		if err != nil {
 			return err
+		}
+		if c.FilmSeries != nil {
+			if err := holdTitles(ctx, tx, c.TitleIDs); err != nil {
+				return err
+			}
 		}
 		madeBy, err := change(tx, c, c.TitleIDs)
 		if err != nil {
@@ -497,8 +504,13 @@ func (s *Store) onCollection(ctx context.Context, id, by string, seen *string,
 				return err
 			}
 		}
-		out, err = collectionIn(ctx, tx, id)
-		return err
+		if out, err = collectionIn(ctx, tx, id); err != nil {
+			return err
+		}
+		if c.FilmSeries != nil && (out.Name != c.Name || !slices.Equal(out.TitleIDs, c.TitleIDs)) {
+			return recordsBehind(ctx, tx, append(slices.Clone(c.TitleIDs), out.TitleIDs...))
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -673,23 +685,24 @@ func (s *Store) MoveInCollection(ctx context.Context, id, itemID string, positio
 }
 
 // ReleaseCollection hands a collection the catalog made of a series of films,
-// and an admin changed, back to it: it is made by the catalog again.
+// and an admin changed, back to it: it is made by the catalog again, which sets
+// its films, its name and its description anew at its next look (UnsettledSeries).
 func (s *Store) ReleaseCollection(ctx context.Context, id, by string, seen *string) (*Collection, error) {
-	return s.onCollection(ctx, id, by, seen, func(_ pgx.Tx, c *Collection, _ []string) (string, error) {
+	return s.onCollection(ctx, id, by, seen, func(tx pgx.Tx, c *Collection, _ []string) (string, error) {
 		switch {
 		case c.FilmSeries == nil:
 			return "", refusedCollection(RefusedCollectionNoSeries)
 		case c.MadeBy == CollectionByCatalog:
 			return "", nil
 		}
-		return CollectionByCatalog, nil
+		return CollectionByCatalog, detailsUnread(ctx, tx, *c.FilmSeries)
 	})
 }
 
 // DeleteCollection is an admin's deletion, by by, of the collection id, with
 // its pictures; its titles stay. Of one of a series of films the catalog keeps
 // that an admin deleted it (MayMakeCollection): it is not made again. What the
-// catalog itself removes (change L.C13) does not go through here.
+// catalog itself removes (settleFilmSeries) does not go through here.
 func (s *Store) DeleteCollection(ctx context.Context, id, by string, seen *string) error {
 	return s.inCollections(ctx, func(tx pgx.Tx) error {
 		if err := lockCollection(ctx, tx, id); err != nil {
@@ -700,6 +713,12 @@ func (s *Store) DeleteCollection(ctx context.Context, id, by string, seen *strin
 			return err
 		}
 		if c.FilmSeries != nil {
+			if err := holdTitles(ctx, tx, c.TitleIDs); err != nil {
+				return err
+			}
+			if err := recordsBehind(ctx, tx, c.TitleIDs); err != nil {
+				return err
+			}
 			if _, err := tx.Exec(ctx, `INSERT INTO com_nalet_katalog_collectionsdeleted (filmseries, deletedby)
 				VALUES ($1, $2) ON CONFLICT (filmseries) DO UPDATE SET deletedat = now(), deletedby = excluded.deletedby`,
 				*c.FilmSeries, by); err != nil {
@@ -713,8 +732,8 @@ func (s *Store) DeleteCollection(ctx context.Context, id, by string, seen *strin
 
 // MayMakeCollection reports, in tx, whether the catalog may make the collection
 // of the series of films filmSeries: none is there, and no admin deleted one.
-// It is for what makes collections from enrichment (change L.C13), asked in the
-// transaction that makes one; of two making one at once,
+// It is for what makes collections from enrichment (settleFilmSeries), asked in
+// the transaction that makes one; of two making one at once,
 // idx_collections_filmseries lets one.
 func MayMakeCollection(ctx context.Context, tx pgx.Tx, filmSeries string) (may bool, err error) {
 	err = tx.QueryRow(ctx, `SELECT NOT EXISTS (SELECT 1 FROM com_nalet_katalog_collectionsdeleted WHERE filmseries = $1)

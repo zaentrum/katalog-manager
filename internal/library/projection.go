@@ -688,6 +688,7 @@ type ItemProjection struct {
 	EpisodeEnd       *int64
 	Extras           Doc // extraId: {order, hidden, label}, as a person decided
 	ExternalIDs      bool
+	Collection       Doc // a movie's series of films (collectionOf)
 }
 
 // MetadataDoc is the item's metadata.json, the port of the tool's
@@ -736,7 +737,11 @@ func MetadataDoc(row Doc, p ItemProjection) (Doc, []ImageFile, error) {
 		Field{"credits", credits(row)})
 	switch typ {
 	case "movie":
-		doc = append(doc, Field{"collection", nil})
+		var in any // null for a film of no series of films
+		if len(p.Collection) > 0 {
+			in = p.Collection
+		}
+		doc = append(doc, Field{"collection", in})
 	case "series":
 		seasons := []any{}
 		for _, n := range p.Seasons {

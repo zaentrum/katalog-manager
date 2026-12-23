@@ -27,6 +27,9 @@ type Store struct {
 	// collections is set once migration 070 was seen in place
 	// (CollectionsReady).
 	collections atomic.Bool
+	// filmSeries is set once migration 072 was seen in place with 070
+	// (FilmSeriesReady).
+	filmSeries atomic.Bool
 	// sidecars is set once migration 071 was seen in place (SidecarFilesReady).
 	sidecars atomic.Bool
 }

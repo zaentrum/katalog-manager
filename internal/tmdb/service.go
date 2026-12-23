@@ -55,9 +55,12 @@ type Service struct {
 	// sidecars knows what a title's details file gives (beside.go); nil: no
 	// file beside a title gives anything.
 	sidecars sidecarStore
-	tmdb     *client
-	fanart   *fanartClient // artwork-only fallback for poster/backdrop TMDB is missing
-	omdb     *omdbClient   // metadata fallback (description/rating/poster + title-match)
+	// films keeps the series films belong to and makes the collections of them
+	// (filmseries.go); nil: none is kept.
+	films  filmSeriesStore
+	tmdb   *client
+	fanart *fanartClient // artwork-only fallback for poster/backdrop TMDB is missing
+	omdb   *omdbClient   // metadata fallback (description/rating/poster + title-match)
 
 	// roles are the roles a title's credits follow TMDB in
 	// (KATALOG_CREDIT_ROLES): TMDB's credits in any other are not read, and a
@@ -114,6 +117,9 @@ func New(st storePool, cfg config.Config, steps *processing.Steps, ch *chaptersd
 	}
 	if sc, ok := st.(sidecarStore); ok {
 		s.sidecars = sc
+	}
+	if fs, ok := st.(filmSeriesStore); ok {
+		s.films = fs
 	}
 	roles := cfg.CreditRoles
 	if len(roles) == 0 {
@@ -521,6 +527,8 @@ func (s *Service) enrichMovie(ctx context.Context, id, title string, year *int, 
 	// OMDb fills description/rating/poster TMDB left blank (keyed by imdb id).
 	s.omdbGapFill(ctx, id, m.ImdbID, m.Overview != "", m.VoteAverage > 0, posterURL != "")
 
+	s.applyFilmSeries(ctx, id, tmdbID, m) // last: its collection orders the film by its year and title
+
 	s.markStatus(ctx, id, "done", nil)
 	return statusDone, ""
 }
@@ -641,6 +649,9 @@ func (s *Service) omdbFallbackMatch(ctx context.Context, id, title string, year 
 		return "", ""
 	}
 	s.applyOMDb(ctx, id, res, false, replace)
+	if replace {
+		s.leaveFilmSeries(ctx, id, res.ImdbID)
+	}
 	if res.ImdbID != "" {
 		s.upsertExternalID(ctx, id, "imdb", res.ImdbID)
 	}
