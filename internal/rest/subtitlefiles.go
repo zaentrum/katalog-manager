@@ -229,7 +229,8 @@ const (
 // namingLeftOut are the details of a step that made a package, or took an
 // original in, with the names of the subtitle files the packager was not told
 // of (subtitleFilesOf): before those it names itself, each file once; or that
-// they are unknown, when they cannot be told now. The details are as they were for a step that did not end, or when there are none.
+// they are unknown, when they cannot be told now. The details are as they were
+// for a step that did not end, or when there are none.
 func (h *Handlers) namingLeftOut(ctx context.Context, itemID, step, status string, details *string) *string {
 	if status != processing.StatusDone || step != "package" && step != processing.StepTakeIn {
 		return details
