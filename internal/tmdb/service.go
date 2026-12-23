@@ -81,6 +81,7 @@ type Service struct {
 	// ratingsCheck and ratingsOK are the same for migration 036.
 	ratingsCheck       func(context.Context) (bool, error)
 	ratingsOK          atomic.Bool
+	handedOK           atomic.Bool // migration 073 is in place
 	refreshing         atomic.Bool // a RefreshPeople run is under way
 	backfillingRatings atomic.Bool // a BackfillRatings run is under way
 
@@ -220,12 +221,15 @@ func (s *Service) IdentifyOne(ctx context.Context, id, titleOverride string, tmd
 	if typed != "" {
 		title = typed
 	}
+	ctx = s.identifying(ctx, id)
 	if tmdbID != nil {
 		s.upsertExternalID(ctx, id, "tmdb", strconv.FormatInt(*tmdbID, 10))
+		s.identified(ctx, id)
 	} else {
 		s.clearExternalID(ctx, id, "tmdb")
 	}
 	status, msg := s.enrich(ctx, id, typ, title, year, rematch)
+	s.identified(ctx, id)
 	return status, msg, nil
 }
 
@@ -402,8 +406,9 @@ func (s *Service) enrichRow(ctx context.Context, id, typ, title string, year *in
 	return s.enrich(ctx, id, typ, title, year, refresh)
 }
 
-// enrich is enrichRow, a refresh or a re-match (replace).
-func (s *Service) enrich(ctx context.Context, id, typ, title string, year *int, replace bool) (status, message string) {
+// match looks the item up once, a refresh or a re-match (replace); enrich does
+// until its identity stands (handedover.go).
+func (s *Service) match(ctx context.Context, id, typ, title string, year *int, replace bool) (status, message string) {
 	if year == nil && title != "" {
 		if m := titleYearRE.FindStringSubmatch(title); m != nil {
 			if y, err := strconv.Atoi(m[1]); err == nil {
@@ -478,20 +483,10 @@ func (s *Service) enrichMovie(ctx context.Context, id, title string, year *int, 
 	searchTitle := cleanTitle(title)
 	s.markStatus(ctx, id, "in_progress", nil)
 
-	tmdbID, ok := s.existingTmdbID(ctx, id)
-	searched := false // TMDB was, and answered
-	if !ok {
-		tmdbID, ok, searched = s.tmdb.searchMovie(ctx, searchTitle, year)
+	tmdbID, st, msg := s.matchOf(ctx, id, "movie", searchTitle, year, replace)
+	if st != "" {
+		return st, msg
 	}
-	if !ok {
-		// TMDB missed the item entirely — try OMDb by title+year before giving up.
-		if st, msg := s.omdbFallbackMatch(ctx, id, searchTitle, year, "movie", replace, searched); st != "" {
-			return st, msg
-		}
-		s.markStatus(ctx, id, "not_found", nil)
-		return statusNotFound, ""
-	}
-	s.upsertExternalID(ctx, id, "tmdb", strconv.FormatInt(tmdbID, 10))
 
 	m, ok := s.tmdb.getMovie(ctx, tmdbID)
 	if !ok {
@@ -542,20 +537,10 @@ func (s *Service) enrichSeries(ctx context.Context, id, title string, year *int,
 	searchTitle := cleanTitle(title)
 	s.markStatus(ctx, id, "in_progress", nil)
 
-	tmdbID, ok := s.existingTmdbID(ctx, id)
-	if !ok {
-		tmdbID, ok = s.tmdb.searchTv(ctx, searchTitle, year)
+	tmdbID, st, msg := s.matchOf(ctx, id, "series", searchTitle, year, replace)
+	if st != "" {
+		return st, msg
 	}
-	if !ok {
-		// TMDB missed the series entirely — try OMDb by title+year (episodes stay
-		// filename-based, as OMDb-only matches carry no TMDB id to enumerate them).
-		if st, msg := s.omdbFallbackMatch(ctx, id, searchTitle, year, "series", replace, false); st != "" {
-			return st, msg
-		}
-		s.markStatus(ctx, id, "not_found", nil)
-		return statusNotFound, ""
-	}
-	s.upsertExternalID(ctx, id, "tmdb", strconv.FormatInt(tmdbID, 10))
 
 	t, credits, ok := s.tmdb.getTv(ctx, tmdbID) // its credits and creators come with it
 	if !ok {
@@ -633,28 +618,19 @@ func (s *Service) enrichEpisodesOf(ctx context.Context, seriesID string, tmdbTvI
 		if !ok || strings.TrimSpace(epd.Name) == "" {
 			continue
 		}
-		s.applyEpisode(ctx, e.id, epd, replace)
+		s.sweptEpisode(ctx, seriesID, e.id, e.season, e.epis, epd, replace)
 	}
 }
 
 // ===================== field appliers =====================
 
-// omdbFallbackMatch identifies an item TMDB missed entirely, via OMDb by
-// title+year. On a hit it writes the OMDb metadata + imdb external id + poster and
-// marks the item done. Returns ("", "") when OMDb is disabled or finds nothing, so
-// the caller falls through to not_found. A re-match (replace) to OMDb's match
-// replaces what the old match left: its genres, its TMDB trailers (OMDb lists
-// none) and its artwork (OMDb gives a poster at most). A film's series of films
-// goes only where TMDB answered that it knows no such film (answered;
-// leaveFilmSeries).
-func (s *Service) omdbFallbackMatch(ctx context.Context, id, title string, year *int, kind string, replace, answered bool) (status, message string) {
-	if !s.omdb.enabled() {
-		return "", ""
-	}
-	res, ok := s.omdb.byTitle(ctx, title, year, kind)
-	if !ok || res == nil {
-		return "", ""
-	}
+// omdbMatch gives an item of the kind (movie or series) TMDB missed entirely
+// OMDb's match of it (res): it writes the OMDb metadata + imdb external id +
+// poster and marks the item done. A re-match (replace) to OMDb's match replaces
+// what the old match left: its genres, its TMDB trailers (OMDb lists none) and
+// its artwork (OMDb gives a poster at most). A film's series of films goes only
+// where TMDB answered that it knows no such film (answered; leaveFilmSeries).
+func (s *Service) omdbMatch(ctx context.Context, id, kind string, res *omdbResult, replace, answered bool) (status, message string) {
 	s.applyOMDb(ctx, id, res, false, replace)
 	if kind == "movie" {
 		s.leaveFilmSeries(ctx, id, res.ImdbID, replace, answered)
@@ -727,7 +703,7 @@ func (s *Service) applyOMDb(ctx context.Context, itemID string, res *omdbResult,
 			rating = CASE WHEN $9::boolean THEN rating ELSE COALESCE(rating, $4) END,
 			year = CASE WHEN $10::boolean THEN year ELSE COALESCE(year, $5) END,
 			modifiedat = now()
-			WHERE id = $6 AND NOT metadatalocked`,
+			WHERE id = $6 AND NOT metadatalocked`+asNamed(ctx),
 			title, sort, desc, rating, year, itemID, keep.title, keep.description, keep.rating, keep.year, keep.sorttitle)
 		keepMatchName(ctx, q, itemID, keep, title, sort, year)
 		return !keep.genres && setGenres(ctx, q, itemID, res.Genres, !fillOnly && (replace || keep.genresBack))
@@ -761,7 +737,7 @@ func (s *Service) applyMovie(ctx context.Context, itemID string, m *tmdbMovie, r
 			year = CASE WHEN $12::boolean THEN year ELSE COALESCE($6, year) END,
 			tagline = $7,
 			modifiedat = now()
-			WHERE id = $8 AND NOT metadatalocked`,
+			WHERE id = $8 AND NOT metadatalocked`+asNamed(ctx),
 			title, sort, nullStr(m.Overview), rating, dur, year, nullStr(m.Tagline), itemID,
 			keep.title, keep.description, keep.rating, keep.year, keep.sorttitle)
 		return !keep.genres && setGenres(ctx, q, itemID, m.Genres, replace || keep.genresBack)
@@ -801,7 +777,7 @@ func (s *Service) applyTv(ctx context.Context, itemID string, t *tmdbTv, replace
 			year = CASE WHEN $12::boolean THEN year ELSE COALESCE($6, year) END,
 			tagline = $7,
 			modifiedat = now()
-			WHERE id = $8 AND NOT metadatalocked`,
+			WHERE id = $8 AND NOT metadatalocked`+asNamed(ctx),
 			title, sort, nullStr(t.Overview), rating, dur, year, nullStr(t.Tagline), itemID,
 			keep.title, keep.description, keep.rating, keep.year, keep.sorttitle)
 		keepMatchName(ctx, q, itemID, keep, title, sort, year)
@@ -837,7 +813,7 @@ func (s *Service) applyEpisode(ctx context.Context, itemID string, ep *tmdbEpiso
 			durationms = COALESCE($5, durationms),
 			year = CASE WHEN $11::boolean THEN year ELSE COALESCE($6, year) END,
 			modifiedat = now()
-			WHERE id = $7 AND NOT metadatalocked`,
+			WHERE id = $7 AND NOT metadatalocked`+asNamed(ctx),
 			title, sort, nullStr(ep.Overview), rating, dur, year, itemID,
 			keep.title, keep.description, keep.rating, keep.year, keep.sorttitle)
 		// An episode's match has no genres: those a file gave go with it.
@@ -881,6 +857,10 @@ func (s *Service) clearExternalID(ctx context.Context, itemID, source string) {
 }
 
 func (s *Service) upsertExternalID(ctx context.Context, itemID, source, externalID string) {
+	if s.handedReady(ctx) {
+		s.keepExternalID(ctx, itemID, source, externalID)
+		return
+	}
 	var n int
 	if err := s.pool.QueryRow(ctx,
 		`SELECT count(*) FROM com_nalet_katalog_itemexternalids WHERE item_id = $1 AND source = $2`,

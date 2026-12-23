@@ -1,0 +1,268 @@
+package tmdb
+
+import (
+	"context"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/zaentrum/katalog-manager/internal/store"
+	"github.com/zaentrum/katalog-manager/internal/store/storetest"
+)
+
+// aScanned adds a title a scan made by its file's name.
+func aScanned(t *testing.T, st *store.Store, id, typ, title, parent string) {
+	t.Helper()
+	storetest.AddItem(t, st, id, typ, title, parent)
+	if err := store.NamedBy(context.Background(), st.Pool(), store.ByFile, id); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// handOver does to the title id what a hand-over of its file by ids does
+// (source and id by turns), its texts those of the body.
+func handOver(t *testing.T, st *store.Store, id string, ids ...string) {
+	t.Helper()
+	ctx := context.Background()
+	if err := pgx.BeginFunc(ctx, st.Pool(), func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM com_nalet_katalog_items WHERE id = $1 FOR NO KEY UPDATE`, id); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM com_nalet_katalog_itemexternalids WHERE item_id = $1 AND setby = 'file'`, id); err != nil {
+			return err
+		}
+		given := map[string]string{}
+		for i := 0; i < len(ids); i += 2 {
+			given[ids[i]] = ids[i+1]
+		}
+		if err := store.HandExternalIDs(ctx, tx, id, given); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_items SET title = 'Handed Over', description = 'Its own', namedby = 'handover',
+			handedover = true, rematch = true WHERE id = $1`, id)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// idsBy are the title's reference ids and where each comes from.
+func idsBy(t *testing.T, st *store.Store, id string) string {
+	return column(t, st, `SELECT concat_ws(' ', source, externalid, setby) FROM com_nalet_katalog_itemexternalids WHERE item_id = $1`, id)
+}
+
+func textsOf(t *testing.T, st *store.Store, id string) string {
+	return column(t, st, `SELECT concat_ws('|', title, COALESCE(description, '-')) FROM com_nalet_katalog_items WHERE id = $1`, id)
+}
+
+// twoFilms is a TMDB that finds the film 99 by the name of a file, and knows
+// the film 12 it is.
+func twoFilms(t *testing.T) *fakeTMDB {
+	f := newFakeTMDB(t)
+	f.movie(99, "By Its Name")
+	f.details("movie/99", map[string]any{"imdb_id": "tt0000099", "genres": []string{"Horror"}, "poster_path": "/99.jpg"})
+	f.trailers("movie/99", "t99", "Trailer")
+	f.image("/99.jpg", []byte("poster of 99"))
+	f.movie(12, "The Film")
+	f.details("movie/12", map[string]any{"imdb_id": "tt0000012", "genres": []string{"Drama"}, "poster_path": "/12.jpg"})
+	f.trailers("movie/12", "t12", "Trailer")
+	f.image("/12.jpg", []byte("poster of 12"))
+	f.named["movie A Film"] = []int64{99}
+	return f
+}
+
+// A title handed over while it is looked up by its file's name, wherever the
+// look-up is by then, ends as the title it was handed over as: with that one's
+// ids, texts, genres, trailers and images, and nothing of the other's.
+func TestATitleHandedOverWhileItIsLookedUpIsTheOneHandedOver(t *testing.T) {
+	const id = "f1000000-0000-4000-8000-000000000001"
+	for name, path := range map[string]string{
+		"searched by its name": "/3/search/movie",
+		"its match read":       "/3/movie/99",
+		"its match written":    "/3/movie/99/videos",
+		"its image fetched":    "/t/p/w780/99.jpg",
+	} {
+		t.Run(name, func(t *testing.T) {
+			st := storetest.Open(t)
+			f := twoFilms(t)
+			s := newTestService(t, st, f, "en-US")
+			aScanned(t, st, id, "movie", "A Film", "")
+			arrived, release := f.hold(path)
+			defer release()
+			done := make(chan string, 1)
+			go func() {
+				status, _, _ := s.EnrichOne(context.Background(), id)
+				done <- status
+			}()
+			<-arrived
+			handOver(t, st, id, "tmdb", "12")
+			release()
+			if status := <-done; status != statusDone {
+				t.Errorf("it ends %s, want done", status)
+			}
+			if got := idsBy(t, st, id); got != "imdb tt0000012 | tmdb 12 handover" {
+				t.Errorf("its ids: %s", got)
+			}
+			if got := textsOf(t, st, id); got != "The Film|About The Film" {
+				t.Errorf("its texts: %s", got)
+			}
+			if got := genresOf(t, st, id) + ", " + trailersOf(t, st, id) + ", " + artworkOf(t, st, f, id); got !=
+				"Drama, tmdb t12, poster /w780/12.jpg || poster=poster of 12" {
+				t.Errorf("its genres, trailers and images: %s", got)
+			}
+			if n := storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_items WHERE rematch`); n != 0 {
+				t.Error("its old match is still to go")
+			}
+		})
+	}
+}
+
+// A title handed over by an IMDb or TheTVDB id is looked up by it, never by a
+// name: TMDB's title of that id is its match, and when there is none it has
+// none, what its old match left is gone, and its texts are those it was handed
+// over with. A TMDB that cannot be asked has it tried again.
+func TestATitleIsLookedUpByTheIDItWasHandedOverWith(t *testing.T) {
+	const id = "f1000000-0000-4000-8000-000000000001"
+	st := storetest.Open(t)
+	f := twoFilms(t)
+	f.tv(20, "The Show")
+	f.found["movie imdb_id tt0000012"] = 12
+	f.found["tv tvdb_id 7"] = 20
+	s := newTestService(t, st, f, "en-US")
+	ctx := context.Background()
+
+	aScanned(t, st, id, "movie", "A Film", "")
+	if status, _, _ := s.EnrichOne(ctx, id); status != statusDone || idsBy(t, st, id) != "imdb tt0000099 file | tmdb 99 file" {
+		t.Fatalf("by its name: %s, ids %s", status, idsBy(t, st, id))
+	}
+	f.forget()
+
+	handOver(t, st, id, "imdb", "tt0000404")
+	f.failing("/3/find/tt0000404", 500)
+	if status, _, _ := s.EnrichOne(ctx, id); status != statusFailed || idsBy(t, st, id) != "imdb tt0000404 handover" {
+		t.Errorf("TMDB cannot be asked: %s, ids %s", status, idsBy(t, st, id))
+	}
+	f.failing("/3/find/tt0000404", 0)
+	if status, _, _ := s.EnrichOne(ctx, id); status != statusNotFound {
+		t.Errorf("TMDB does not know it: %s", status)
+	}
+	if got := idsBy(t, st, id) + ", " + textsOf(t, st, id) + ", " + genresOf(t, st, id) + trailersOf(t, st, id) + artworkOf(t, st, f, id); got !=
+		"imdb tt0000404 handover, Handed Over|Its own,  || " {
+		t.Errorf("a title TMDB does not know: %s", got)
+	}
+
+	handOver(t, st, id, "imdb", "tt0000012")
+	if status, _, _ := s.EnrichOne(ctx, id); status != statusDone || idsBy(t, st, id) != "imdb tt0000012 handover | tmdb 12" ||
+		textsOf(t, st, id) != "The Film|About The Film" {
+		t.Errorf("by its IMDb id: %s, ids %s, %s", status, idsBy(t, st, id), textsOf(t, st, id))
+	}
+
+	const series = "5e500000-0000-4000-8000-000000000001"
+	aScanned(t, st, series, "series", "A Show", "")
+	handOver(t, st, series, "tvdb", "7")
+	if status, _, _ := s.EnrichOne(ctx, series); status != statusDone || idsBy(t, st, series) != "tmdb 20 | tvdb 7 handover" {
+		t.Errorf("a series by its TheTVDB id: %s, ids %s", status, idsBy(t, st, series))
+	}
+	if asked := f.calls("/3/search/"); len(asked) > 0 {
+		t.Errorf("TMDB was searched by a name: %v", asked)
+	}
+}
+
+// A match does not write over an id the title was handed over with, and what a
+// person writes of a title while it is looked up stays.
+func TestAMatchLeavesWhatOthersSaid(t *testing.T) {
+	const id = "f1000000-0000-4000-8000-000000000001"
+	st := storetest.Open(t)
+	f := twoFilms(t)
+	s := newTestService(t, st, f, "en-US")
+	aScanned(t, st, id, "movie", "A Film", "")
+	handOver(t, st, id, "tmdb", "12", "imdb", "tt7777777")
+	arrived, release := f.hold("/3/movie/12")
+	defer release()
+	done := make(chan string, 1)
+	go func() {
+		status, _, _ := s.EnrichOne(context.Background(), id)
+		done <- status
+	}()
+	<-arrived
+	title := "My Film"
+	if _, err := st.UpdateItem(t.Context(), id, store.ItemWrite{Title: &title}); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	if status := <-done; status != statusDone || idsBy(t, st, id) != "imdb tt7777777 handover | tmdb 12 handover" ||
+		textsOf(t, st, id) != "My Film|Its own" {
+		t.Errorf("%s: %s, %s", status, idsBy(t, st, id), textsOf(t, st, id))
+	}
+}
+
+// A person who matches a title has the last word: over the ids it was handed
+// over with, and over a hand-over that comes later.
+func TestAPersonsMatchIsAPersons(t *testing.T) {
+	const id = "f1000000-0000-4000-8000-000000000001"
+	st := storetest.Open(t)
+	s := newTestService(t, st, twoFilms(t), "en-US")
+	aScanned(t, st, id, "movie", "A Film", "")
+	handOver(t, st, id, "tmdb", "12", "imdb", "tt7777777")
+	named := func() string { return column(t, st, `SELECT namedby FROM com_nalet_katalog_items WHERE id = $1`, id) }
+	pinned := int64(99)
+	if status, _, err := s.IdentifyOne(context.Background(), id, "", &pinned); status != statusDone || err != nil ||
+		idsBy(t, st, id) != "imdb tt0000099 | tmdb 99 person" || textsOf(t, st, id) != "By Its Name|About By Its Name" || named() != "person" {
+		t.Errorf("pinned: %s %v, ids %s, %s, named by %s", status, err, idsBy(t, st, id), textsOf(t, st, id), named())
+	}
+	handOver(t, st, id, "tmdb", "12")
+	if status, _, err := s.IdentifyOne(context.Background(), id, "A Film", nil); status != statusDone || err != nil ||
+		idsBy(t, st, id) != "imdb tt0000099 | tmdb 99 person" || named() != "person" {
+		t.Errorf("searched: %s %v, ids %s, named by %s", status, err, idsBy(t, st, id), named())
+	}
+}
+
+// An episode that is handed over as another series' or of another number while
+// its series' episodes are looked up is looked up as what it is.
+func TestAnEpisodeMovedWhileItsSeriesIsLookedUpIsWhatItIs(t *testing.T) {
+	const from, to, ep = "5e500000-0000-4000-8000-000000000001", "5e500000-0000-4000-8000-000000000002",
+		"e0100000-0000-4000-8000-000000000001"
+	st := storetest.Open(t)
+	f := newFakeTMDB(t)
+	f.tv(20, "One")
+	f.episode(20, 1, 1, 201, "Of One", "/one.jpg")
+	f.tv(30, "Two")
+	f.episode(30, 1, 5, 305, "Of Two", "")
+	f.image("/one.jpg", []byte("still of one"))
+	s := newTestService(t, st, f, "en-US")
+	aScanned(t, st, from, "series", "Show", "")
+	aScanned(t, st, to, "series", "Show", "")
+	handOver(t, st, from, "tmdb", "20")
+	handOver(t, st, to, "tmdb", "30")
+	move := func() {
+		storetest.Exec(t, st, `UPDATE com_nalet_katalog_items SET parent_id = $2, episodenumber = 5, namedby = 'handover', rematch = true
+			WHERE id = $1`, ep, to)
+	}
+	for name, path := range map[string]string{"before it is written": "/3/tv/20/season/1/episode/1", "as it is written": "/t/p/w500/one.jpg"} {
+		t.Run(name, func(t *testing.T) {
+			storetest.Exec(t, st, `DELETE FROM com_nalet_katalog_items WHERE id = $1`, ep)
+			aScanned(t, st, ep, "episode", "Show", from)
+			storetest.Exec(t, st, `UPDATE com_nalet_katalog_items SET seasonnumber = 1, episodenumber = 1 WHERE id = $1`, ep)
+			arrived, release := f.hold(path)
+			defer release()
+			done := make(chan string, 1)
+			go func() {
+				status, _, _ := s.EnrichOne(context.Background(), from)
+				done <- status
+			}()
+			<-arrived
+			move()
+			release()
+			<-done
+			if name == "before it is written" { // its own event has it looked up
+				if got := textsOf(t, st, ep) + idsBy(t, st, ep); got != "Show|-" {
+					t.Errorf("the sweep wrote it: %s", got)
+				}
+				s.EnrichOne(context.Background(), ep)
+			}
+			if got := textsOf(t, st, ep) + ", " + idsBy(t, st, ep) + ", " + artworkOf(t, st, f, ep); got != "Of Two|About Of Two, tmdb-episode 305,  || " {
+				t.Errorf("it is %s", got)
+			}
+		})
+	}
+}

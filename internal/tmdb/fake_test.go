@@ -40,6 +40,8 @@ type fakeTMDB struct {
 	episodes map[string]map[string]any           // "tv/20/1/2": GET /tv/20/season/1/episode/2
 	filmSets map[int64]map[string]any            // GET /collection/{id}: a series of films
 	changes  map[string]map[string][]int64       // kind → day (YYYY-MM-DD) → ids changed that day
+	named    map[string][]int64                  // "movie A Film" or "tv A Show": the ids a search by that name finds
+	found    map[string]int64                    // "movie imdb_id tt1" or "tv tvdb_id 7": the id GET /find finds
 	fail     map[string]int                      // path → status to answer instead
 	held     map[string]chan struct{}            // path → answered once the channel closes
 	failIf   func(path string, q url.Values) int // a status to answer a request with instead, or 0
@@ -79,6 +81,8 @@ func newFakeTMDB(t testing.TB) *fakeTMDB {
 		episodes: map[string]map[string]any{},
 		filmSets: map[int64]map[string]any{},
 		changes:  map[string]map[string][]int64{},
+		named:    map[string][]int64{},
+		found:    map[string]int64{},
 		fail:     map[string]int{},
 		held:     map[string]chan struct{}{},
 		pageSize: 100,
@@ -488,11 +492,14 @@ func (f *fakeTMDB) serve(w http.ResponseWriter, r *http.Request) {
 		answer(map[string]any{"success": true, "status_code": 1, "status_message": "Success."})
 	case len(seg) == 2 && seg[1] == "changes":
 		f.serveChanges(w, seg[0], q)
-	case seg[0] == "search":
+	case seg[0] == "search" && len(seg) == 2:
 		results := []any{}
+		for _, id := range f.named[seg[1]+" "+q.Get("query")] {
+			results = append(results, map[string]any{"id": id, "title": q.Get("query"), "name": q.Get("query")})
+		}
 		if f.searches {
 			records, key := f.movies, "title"
-			if len(seg) > 1 && seg[1] == "tv" {
+			if seg[1] == "tv" {
 				records, key = f.tvs, "name"
 			}
 			for _, record := range records {
@@ -502,6 +509,14 @@ func (f *fakeTMDB) serve(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		answer(map[string]any{"results": results})
+	case seg[0] == "find" && len(seg) == 2:
+		found := map[string]any{"movie_results": []any{}, "tv_results": []any{}}
+		for _, kind := range []string{"movie", "tv"} {
+			if id := f.found[kind+" "+q.Get("external_source")+" "+seg[1]]; id != 0 {
+				found[kind+"_results"] = []any{map[string]any{"id": id}}
+			}
+		}
+		answer(found)
 	case len(seg) == 2 && seg[0] == "movie" && f.movies[id] != nil:
 		answer(f.movies[id])
 	case len(seg) == 2 && seg[0] == "collection" && f.filmSets[id] != nil:

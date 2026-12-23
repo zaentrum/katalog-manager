@@ -1,0 +1,419 @@
+package tmdb
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/zaentrum/katalog-manager/internal/store"
+)
+
+// A title's identity can change while it is looked up: a file a scan took first
+// is handed over with its ids (POST /api/ingest, migration 073), or a person
+// matches it. An enrichment writes what it found by the identity the title has:
+//   - an id it matched by the title's name is the title's only while nobody
+//     else gave it one (claim), and it never writes over an id that was handed
+//     over or set by a person;
+//   - a title handed over with an IMDb or TheTVDB id alone is asked for by that
+//     id, and never by its name;
+//   - what the title's identity was as the enrichment began is what it is at its
+//     end, else it is looked up again (enrich).
+
+// setByOthers is, in SQL, whether the id row e is one enrichment leaves alone.
+const setByOthers = `COALESCE(to_jsonb(e)->>'setby', '') IN ('handover', 'person')`
+
+// standingSQL is, in SQL, what of the item i's identity an enrichment follows:
+// its place, its numbers and the ids handed over or set by a person.
+const standingSQL = `concat_ws('|', COALESCE(i.parent_id, ''), COALESCE(i.seasonnumber, -1), COALESCE(i.episodenumber, -1),
+	(SELECT string_agg(e.source || ' ' || e.externalid, ',' ORDER BY e.source, e.externalid)
+		FROM com_nalet_katalog_itemexternalids e WHERE e.item_id = i.id AND ` + setByOthers + `))`
+
+// standing is a title's identity as an enrichment follows it, whether what an
+// old match left of the title is to be replaced, and where the title's name
+// comes from.
+type standing struct {
+	identity string
+	rematch  bool
+	namedBy  string
+}
+
+// namedKey marks a context an enrichment writes a title's texts with: where the
+// title's name came from as it began.
+type namedKey struct{}
+
+// asNamed is, in SQL, the condition that nobody has named the title since the
+// enrichment began, by handing it over or by hand: whoever did has the last word
+// on its texts.
+func asNamed(ctx context.Context) string {
+	by, ok := ctx.Value(namedKey{}).(string)
+	if !ok || !slices.Contains([]string{"", store.ByFile, store.ByHandOver, store.ByPerson}, by) {
+		return ""
+	}
+	return ` AND COALESCE(namedby, '') = '` + by + `'`
+}
+
+// renamed reports whether a title was handed over between was and now, so that
+// the texts written meanwhile were not kept (asNamed). One a person named keeps
+// theirs.
+func renamed(was, now string) bool { return was != now && now != store.ByPerson }
+
+func (s *Service) standingOf(ctx context.Context, id string) (standing, error) {
+	var st standing
+	err := s.pool.QueryRow(ctx, `SELECT `+standingSQL+`, COALESCE((to_jsonb(i)->>'rematch')::boolean, false),
+			COALESCE(to_jsonb(i)->>'namedby', '')
+		FROM com_nalet_katalog_items i WHERE i.id = $1`, id).Scan(&st.identity, &st.rematch, &st.namedBy)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return st, nil // removed meanwhile
+	}
+	return st, err
+}
+
+// handedReady reports whether migration 073 is in place, remembered once it is.
+func (s *Service) handedReady(ctx context.Context) bool {
+	if s.handedOK.Load() {
+		return true
+	}
+	ok, err := store.HandedOverReady(ctx, s.pool)
+	if err != nil || !ok {
+		return false
+	}
+	s.handedOK.Store(true)
+	return true
+}
+
+// statusAgain is what a lookup answers that found the title with another
+// identity than it began with.
+const statusAgain = "again"
+
+// enrich is enrichRow, a refresh or a re-match (replace). A title that has
+// another identity once it is through than when it began is looked up again, by
+// that one, and what the first lookup wrote of it is replaced.
+func (s *Service) enrich(ctx context.Context, id, typ, title string, year *int, replace bool) (status, message string) {
+	for attempt := 0; ; attempt++ {
+		was, err := s.standingOf(ctx, id)
+		if err != nil {
+			return statusFailed, "its identity could not be read"
+		}
+		replace = replace || was.rematch
+		if attempt > 0 {
+			s.dropNameIDs(ctx, id)
+		}
+		status, message = s.match(s.named(ctx, was.namedBy), id, typ, title, year, replace)
+		if was.rematch && status == statusNotFound {
+			s.dropOldMatch(ctx, id)
+		}
+		ends := status == statusDone || status == statusNotFound
+		if was.rematch && ends {
+			if _, err := s.pool.Exec(ctx, `UPDATE com_nalet_katalog_items i SET rematch = false WHERE i.id = $1 AND i.rematch AND `+
+				standingSQL+` = $2`, id, was.identity); err != nil {
+				log.Printf("tmdb: that the old match of %s is replaced could not be kept: %v", id, err)
+			}
+		}
+		now, err := s.standingOf(ctx, id)
+		if err != nil || status != statusAgain && (status == statusSkipped ||
+			now.identity == was.identity && !renamed(was.namedBy, now.namedBy)) {
+			return status, message
+		}
+		if attempt == 4 {
+			msg := "its identity kept changing while it was looked up"
+			s.markStatus(ctx, id, "failed", &msg)
+			return statusFailed, msg
+		}
+		replace = true
+	}
+}
+
+// named is ctx for writing the texts of a title whose name comes from by.
+func (s *Service) named(ctx context.Context, by string) context.Context {
+	if !s.handedReady(ctx) {
+		return ctx
+	}
+	return context.WithValue(ctx, namedKey{}, by)
+}
+
+// dropNameIDs takes away the ids a lookup by the title's name left beside those
+// it was handed over with.
+func (s *Service) dropNameIDs(ctx context.Context, id string) {
+	if _, err := s.pool.Exec(ctx, `DELETE FROM com_nalet_katalog_itemexternalids d WHERE d.item_id = $1
+		AND to_jsonb(d)->>'setby' = 'file'
+		AND EXISTS (SELECT 1 FROM com_nalet_katalog_itemexternalids e WHERE e.item_id = $1 AND `+setByOthers+`)`, id); err != nil {
+		log.Printf("tmdb: the ids %s was matched to by its name could not be dropped: %v", id, err)
+	}
+}
+
+// dropOldMatch drops what an old match left of a title that has no match now:
+// its genres, credits, trailers, images, certification and language. Its texts
+// are those it was handed over with.
+func (s *Service) dropOldMatch(ctx context.Context, id string) {
+	for _, sql := range []string{
+		`DELETE FROM com_nalet_katalog_itemgenres WHERE item_id = $1`,
+		`UPDATE com_nalet_katalog_items SET certification = NULL, certification_country = NULL, min_age = NULL,
+			certification_fetched_at = NULL WHERE id = $1`,
+	} {
+		if _, err := s.pool.Exec(ctx, sql, id); err != nil {
+			log.Printf("tmdb: what the old match of %s left could not all be dropped: %v", id, err)
+		}
+	}
+	s.setOriginalLanguage(ctx, id, nil)
+	if s.peopleReady(ctx) {
+		s.applyCredits(ctx, id, &tmdbCredits{})
+	}
+	s.applyTrailerLinks(ctx, id, nil, false, rematch)
+	s.applyArtwork(ctx, id, "", "", rematch)
+}
+
+// inTxOf runs do in a transaction that holds the title id's row, as whoever
+// gives the title another identity does.
+func (s *Service) inTxOf(ctx context.Context, id string, do func(tx pgx.Tx) error) error {
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM com_nalet_katalog_items WHERE id = $1 FOR NO KEY UPDATE`, id); err != nil {
+			return err
+		}
+		return do(tx)
+	})
+}
+
+// claim makes tmdbID the title's TMDB id, found by its name (byName) or by an id
+// it was handed over with, unless it was given another since, or, found by the
+// name, any: it answers false then.
+func (s *Service) claim(ctx context.Context, id string, tmdbID int64, byName bool) bool {
+	ext := strconv.FormatInt(tmdbID, 10)
+	if !s.handedReady(ctx) {
+		s.upsertExternalID(ctx, id, "tmdb", ext)
+		return true
+	}
+	var by *string
+	if byName && !isByPerson(ctx) {
+		file := store.ByFile
+		by = &file
+	}
+	ok := false
+	if err := s.inTxOf(ctx, id, func(tx pgx.Tx) error {
+		var have *string
+		var others bool
+		if err := tx.QueryRow(ctx, `SELECT (array_agg(e.externalid ORDER BY e.id) FILTER (WHERE e.source = 'tmdb'))[1],
+				COALESCE(bool_or(`+setByOthers+`), false)
+			FROM com_nalet_katalog_itemexternalids e WHERE e.item_id = $1`, id).Scan(&have, &others); err != nil {
+			return err
+		}
+		if have != nil {
+			ok = strings.TrimSpace(*have) == ext
+			return nil
+		}
+		if byName && others {
+			return nil
+		}
+		ok = true
+		_, err := tx.Exec(ctx, `INSERT INTO com_nalet_katalog_itemexternalids (id, item_id, source, externalid, setby)
+			VALUES (gen_random_uuid()::varchar, $1, 'tmdb', $2, $3)`, id, ext, by)
+		return err
+	}); err != nil {
+		log.Printf("tmdb: the match of %s could not be kept: %v", id, err)
+		return true // as before: the title's texts are its match's
+	}
+	return ok
+}
+
+// keepExternalID keeps an id a title's match names (its IMDb id, an episode's
+// own TMDB id) as the title's, in place of the one it holds of the source,
+// unless that was handed over or set by a person. One of a match made by the
+// file's name is of the file's name too.
+func (s *Service) keepExternalID(ctx context.Context, id, source, ext string) {
+	if err := s.inTxOf(ctx, id, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_itemexternalids e SET externalid = CASE WHEN `+setByOthers+` THEN e.externalid ELSE $3 END
+			WHERE e.item_id = $1 AND e.source = $2`, id, source, ext)
+		if err != nil || tag.RowsAffected() > 0 {
+			return err
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO com_nalet_katalog_itemexternalids (id, item_id, source, externalid, setby)
+			SELECT gen_random_uuid()::varchar, i.id, $2::varchar, $3::varchar, CASE
+				WHEN i.type = 'episode' THEN CASE WHEN i.namedby = 'file' THEN 'file' END
+				WHEN NOT EXISTS (SELECT 1 FROM com_nalet_katalog_itemexternalids e WHERE e.item_id = i.id
+					AND (`+setByOthers+` OR e.source = 'tmdb' AND e.setby IS NULL)) THEN 'file' END
+			FROM com_nalet_katalog_items i WHERE i.id = $1`, id, source, ext)
+		return err
+	}); err != nil {
+		log.Printf("tmdb: the %s id of %s could not be kept: %v", source, id, err)
+	}
+}
+
+// handedMatch is what a title that was handed over without a TMDB id is matched to
+// by the ids it was.
+type handedMatch struct {
+	// by says that it is matched by them, and by nothing else.
+	by     bool
+	tmdbID int64 // 0: TMDB knows no title of them
+	imdbID string
+	err    error // TMDB could not be asked
+}
+
+// byHandedID asks TMDB which title of the kind (movie or series) has the IMDb or
+// TheTVDB id the title id was handed over with, or matched to by a person.
+func (s *Service) byHandedID(ctx context.Context, id, kind string) handedMatch {
+	var m handedMatch
+	rows, err := s.pool.Query(ctx, `SELECT e.source, e.externalid FROM com_nalet_katalog_itemexternalids e
+		WHERE e.item_id = $1 AND e.source IN ('imdb', 'tvdb') AND `+setByOthers+` ORDER BY e.source DESC`, id)
+	if err != nil {
+		return handedMatch{by: true, err: err}
+	}
+	ids, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (v [2]string, err error) {
+		err = r.Scan(&v[0], &v[1])
+		return v, err
+	})
+	if err != nil {
+		return handedMatch{by: true, err: err}
+	}
+	for _, v := range ids {
+		m.by = true
+		if v[0] == "imdb" {
+			m.imdbID = v[1]
+		}
+		if m.tmdbID == 0 {
+			if m.tmdbID, err = s.tmdb.find(ctx, v[0], v[1], kind); err != nil {
+				m.err = err
+				return m
+			}
+		}
+	}
+	return m
+}
+
+// find asks TMDB for the title of the kind (movie or series) that has the id ext
+// in the reference database source (imdb or tvdb); 0 when it knows none.
+func (c *client) find(ctx context.Context, source, ext, kind string) (int64, error) {
+	body, err := c.get(ctx, c.apiBase+"/find/"+url.PathEscape(ext)+"?external_source="+source+"_id&language="+url.QueryEscape(c.language))
+	if isNotFound(err) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	type found []struct {
+		ID int64 `json:"id"`
+	}
+	var n struct {
+		Movies found `json:"movie_results"`
+		Series found `json:"tv_results"`
+	}
+	if err := json.Unmarshal(body, &n); err != nil {
+		return 0, err
+	}
+	of := n.Movies
+	if kind == "series" {
+		of = n.Series
+	}
+	if len(of) == 0 {
+		return 0, nil
+	}
+	return of[0].ID, nil
+}
+
+// matchOf finds the TMDB id a movie or a series (kind) is looked up by: the one
+// it has, the one of the ids it was handed over with, or, when it was handed
+// over with none, the one its name finds. Without one it answers how the lookup
+// ends.
+func (s *Service) matchOf(ctx context.Context, id, kind, title string, year *int, replace bool) (tmdbID int64, status, message string) {
+	tmdbID, ok := s.existingTmdbID(ctx, id)
+	if ok {
+		return tmdbID, "", ""
+	}
+	by := s.byHandedID(ctx, id, kind)
+	answered := by.by // TMDB was asked, and answered
+	switch {
+	case by.err != nil:
+		msg := "TMDB could not be asked for the title of its ids: " + by.err.Error()
+		s.markStatus(ctx, id, "failed", &msg)
+		return 0, statusFailed, msg
+	case by.by:
+		tmdbID, ok = by.tmdbID, by.tmdbID != 0
+	case kind == "movie":
+		tmdbID, ok, answered = s.tmdb.searchMovie(ctx, title, year)
+	default:
+		tmdbID, ok = s.tmdb.searchTv(ctx, title, year)
+	}
+	if ok {
+		if !s.claim(ctx, id, tmdbID, !by.by) {
+			return 0, statusAgain, ""
+		}
+		return tmdbID, "", ""
+	}
+	// TMDB missed the title entirely: OMDb is asked, by its IMDb id when it was
+	// handed over with ids, else by its title and year, before giving up. The
+	// episodes of a series stay as their files name them, as OMDb's match has no
+	// TMDB id to list them by.
+	if s.omdb.enabled() {
+		var res *omdbResult
+		if by.by {
+			res, _ = s.omdb.byIMDb(ctx, by.imdbID)
+		} else {
+			res, _ = s.omdb.byTitle(ctx, title, year, kind)
+		}
+		if res != nil {
+			status, message = s.omdbMatch(ctx, id, kind, res, replace, answered)
+			return 0, status, message
+		}
+	}
+	s.markStatus(ctx, id, "not_found", nil)
+	return 0, statusNotFound, ""
+}
+
+// byPerson marks a context an operator's match runs with.
+type byPerson struct{}
+
+func isByPerson(ctx context.Context) bool { return ctx.Value(byPerson{}) != nil }
+
+// identifying notes that a person matches the title id, before it is looked up:
+// what it was handed over with or matched to by its name stands in the way of
+// nothing any more.
+func (s *Service) identifying(ctx context.Context, id string) context.Context {
+	if s.handedReady(ctx) {
+		for _, sql := range []string{
+			`UPDATE com_nalet_katalog_items SET namedby = 'person', rematch = false WHERE id = $1`,
+			`UPDATE com_nalet_katalog_itemexternalids SET setby = NULL WHERE item_id = $1 AND setby IS NOT NULL`,
+		} {
+			if _, err := s.pool.Exec(ctx, sql, id); err != nil {
+				log.Printf("tmdb: that %s is matched by hand could not be kept: %v", id, err)
+			}
+		}
+	}
+	return context.WithValue(ctx, byPerson{}, true)
+}
+
+// identified notes that the title's TMDB id is the one a person matched it to.
+func (s *Service) identified(ctx context.Context, id string) {
+	if !s.handedReady(ctx) {
+		return
+	}
+	if _, err := s.pool.Exec(ctx, `UPDATE com_nalet_katalog_itemexternalids SET setby = 'person'
+		WHERE item_id = $1 AND (source = 'tmdb' OR setby = 'file')`, id); err != nil {
+		log.Printf("tmdb: that %s was matched by hand could not be kept: %v", id, err)
+	}
+}
+
+// sweptEpisode gives an episode of the series what TMDB says of it (epd), as the
+// sweep of the series' episodes found it: only while it is that series' episode
+// of those numbers. One that is not any more once it was written is looked up
+// as what it is.
+func (s *Service) sweptEpisode(ctx context.Context, series, id string, season, number int, epd *tmdbEpisode, replace bool) {
+	is := func() (ours, old bool, by string) {
+		err := s.pool.QueryRow(ctx, `SELECT i.id IN (`+store.EpisodesOfSQL("$2")+`) AND i.seasonnumber = $3 AND i.episodenumber = $4,
+				COALESCE((to_jsonb(i)->>'rematch')::boolean, false), COALESCE(to_jsonb(i)->>'namedby', '')
+			FROM com_nalet_katalog_items i WHERE i.id = $1`, id, series, season, number).Scan(&ours, &old, &by)
+		return err == nil && ours, old, by
+	}
+	ours, old, by := is()
+	if !ours {
+		return
+	}
+	s.applyEpisode(s.named(ctx, by), id, epd, replace || old)
+	if ours, _, now := is(); !ours || renamed(by, now) {
+		s.enrich(ctx, id, "episode", "", nil, rematch)
+	}
+}
