@@ -711,9 +711,10 @@ the base schema in the order of their numbers, and each is idempotent:
 - `072_film_series.sql` makes two empty tables for the
   [collections of series of films](#collections-of-series-of-films):
   `com_nalet_katalog_filmseriesreads` (the films TMDB was asked for their series, by which id and
-  when) and `com_nalet_katalog_filmseries` (the series whose name, text and pictures were asked
-  for, and when). They hold nothing a person set and are filled again by asking. The roles that
-  may read and write the titles may do the same to them. Applied at startup after 070, waiting for
+  when, and those matched to another film while it did not answer) and
+  `com_nalet_katalog_filmseries` (the series whose name, text and pictures were asked for, and
+  when). They hold nothing a person set and are filled again by asking. The roles that may read
+  and write the titles may do the same to them. Applied at startup after 070, waiting for
   the titles a few seconds at a time; without it, or without 070, a film's series is kept with its
   ids and the catalog makes no collection.
 
@@ -3392,8 +3393,10 @@ catalog makes a collection of every series it holds two films of.
   another film: the new one can be of the same series, and a collection that
   went would lose its pictures and its id. Without a key, and where OMDb alone
   knows the film while TMDB does not answer, it stays until it is enriched
-  again. Where TMDB answers that it knows no such film and OMDb does, it leaves
-  within a minute, unless its IMDb id is the one it had.
+  or matched again and TMDB answers. Where TMDB answers that it knows no such film
+  and OMDb does, it leaves within a minute, unless its IMDb id is the one of the
+  film it was. A new match that finds nothing anywhere leaves the film in its
+  series.
 - **Films matched before** the catalog kept their series are asked for by that
   pass, 30 a minute at most, one request each: 10,000 films take about 5.6
   hours. What was asked is kept, so a restart goes on where it was. Each

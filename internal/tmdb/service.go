@@ -644,9 +644,10 @@ func (s *Service) enrichEpisodesOf(ctx context.Context, seriesID string, tmdbTvI
 // marks the item done. Returns ("", "") when OMDb is disabled or finds nothing, so
 // the caller falls through to not_found. A re-match (replace) to OMDb's match
 // replaces what the old match left: its genres, its TMDB trailers (OMDb lists
-// none) and its artwork (OMDb gives a poster at most); and its series of films
-// where TMDB answered that it knows no such film (leaves), not where it is down.
-func (s *Service) omdbFallbackMatch(ctx context.Context, id, title string, year *int, kind string, replace, leaves bool) (status, message string) {
+// none) and its artwork (OMDb gives a poster at most). A film's series of films
+// goes only where TMDB answered that it knows no such film (answered;
+// leaveFilmSeries).
+func (s *Service) omdbFallbackMatch(ctx context.Context, id, title string, year *int, kind string, replace, answered bool) (status, message string) {
 	if !s.omdb.enabled() {
 		return "", ""
 	}
@@ -655,8 +656,8 @@ func (s *Service) omdbFallbackMatch(ctx context.Context, id, title string, year 
 		return "", ""
 	}
 	s.applyOMDb(ctx, id, res, false, replace)
-	if replace && leaves {
-		s.leaveFilmSeries(ctx, id, res.ImdbID)
+	if kind == "movie" {
+		s.leaveFilmSeries(ctx, id, res.ImdbID, replace, answered)
 	}
 	if res.ImdbID != "" {
 		s.upsertExternalID(ctx, id, "imdb", res.ImdbID)

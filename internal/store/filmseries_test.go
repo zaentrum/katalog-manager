@@ -150,6 +150,52 @@ func TestTheSeriesIdIsSetByWhoSetTheMatch_L_C13(t *testing.T) {
 	}
 }
 
+// That a film was matched to another one is noted of a film with a series alone,
+// stays through a question that failed and goes with the answer.
+func TestTheNoteOfAnotherFilm_L_C13(t *testing.T) {
+	st := storetest.Open(t)
+	ctx := context.Background()
+	film(t, st, "a", 2001, "11", "900")
+	film(t, st, "none", 2001, "12", "")
+	noted := func(when, want string) {
+		t.Helper()
+		got := ""
+		for _, id := range []string{"a", "none", "gone"} {
+			if other, err := st.MatchedToOther(ctx, id); err != nil {
+				t.Fatal(err)
+			} else if other {
+				got += id
+			}
+		}
+		if got != want {
+			t.Errorf("%s: noted of %q, want %q", when, got, want)
+		}
+	}
+	noted("at first", "")
+	for _, id := range []string{"a", "none", "gone"} {
+		if err := st.NoteOtherFilm(ctx, id); err != nil {
+			t.Fatal(id, err)
+		}
+	}
+	noted("noted", "a")
+	if err := st.FilmNotRead(ctx, store.UnreadFilm{ID: "a", TmdbID: 11}); err != nil {
+		t.Fatal(err)
+	}
+	noted("a question that failed", "a")
+	if _, kept, err := st.KeepFilmSeries(ctx, "a", 11, "900", nil); err != nil || !kept {
+		t.Fatal(kept, err)
+	}
+	noted("answered", "")
+
+	old := storetest.OpenBeforeLibraries(t)
+	if err := old.NoteOtherFilm(ctx, "a"); err != nil {
+		t.Error("noted without migration 072: ", err)
+	}
+	if other, err := old.MatchedToOther(ctx, "a"); err != nil || other {
+		t.Error("asked without migration 072: ", other, err)
+	}
+}
+
 // The database giving up the statement that takes series away as a deadlock is
 // no failure: it runs again.
 func TestTakingASeriesAwayRunsAgainAfterADeadlock_L_C13(t *testing.T) {

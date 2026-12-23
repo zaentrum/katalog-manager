@@ -218,6 +218,78 @@ func TestOMDbsMatchKeepsTheSeries_L_C13(t *testing.T) {
 	}
 	pass(t, s)
 	wantSets(t, st, "refreshed, another IMDb id", seriesNine)
+
+	// Nor is one that was never read taken for one matched to another film.
+	storetest.Exec(t, st, `DELETE FROM com_nalet_katalog_filmseriesreads WHERE item_id = 'b'`)
+	for _, again := range []func() (string, string, error){
+		func() (string, string, error) { return s.EnrichOne(context.Background(), "b") },
+		func() (string, string, error) {
+			return s.IdentifyOne(context.Background(), "b", "Only There", nil)
+		},
+	} {
+		if status, message, err := again(); err != nil || message != "matched via OMDb" {
+			t.Fatal(status, message, err)
+		}
+		pass(t, s)
+		wantSets(t, st, "never read", seriesNine)
+	}
+}
+
+// A film OMDb matched to another one while TMDB was down leaves its series as
+// TMDB is back and knows no such film: enriched again or matched again, also
+// where it was never read before. A film TMDB then knows has the series TMDB says.
+func TestAFilmMatchedAnewWhileTMDBWasDown_L_C13(t *testing.T) {
+	ctx := context.Background()
+	enriched := func(s *Service) (string, string, error) { return s.EnrichOne(ctx, "b") }
+	matched := func(s *Service) (string, string, error) { return s.IdentifyOne(ctx, "b", "Only There", nil) }
+	for _, c := range []struct {
+		what         string
+		unread, back bool
+		again        func(s *Service) (string, string, error)
+		want         string
+	}{
+		{what: "enriched again", again: enriched},
+		{what: "matched again", again: matched},
+		{what: "never read, enriched again", unread: true, again: enriched},
+		{what: "TMDB knows it by now", back: true, again: enriched, want: seriesNine},
+	} {
+		t.Run(c.what, func(t *testing.T) {
+			st := storetest.Open(t)
+			f := newFakeTMDB(t)
+			s := withOMDb(t, st, f)
+			f.filmSet(900, "The Nine", "About nine.")
+			filmOf(t, st, f, "a", 11, "2001-05-01", 900)
+			filmOf(t, st, f, "b", 12, "2003-05-01", 900)
+			enrich(t, s, "a")
+			enrich(t, s, "b")
+			storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_itemexternalids (id, item_id, source, externalid)
+				VALUES ('imdb-b', 'b', 'imdb', 'tt0000012')`)
+			if c.unread {
+				storetest.Exec(t, st, `DELETE FROM com_nalet_katalog_filmseriesreads WHERE item_id = 'b'`)
+			}
+			f.failWhen(func(string, url.Values) int { return http.StatusServiceUnavailable })
+			for _, do := range []func(s *Service) (string, string, error){matched, enriched, matched} {
+				if status, message, err := do(s); err != nil || message != "matched via OMDb" {
+					t.Fatal(status, message, err)
+				}
+				pass(t, s)
+				wantSets(t, st, "TMDB is down", seriesNine)
+			}
+			f.failWhen(nil)
+			if c.back {
+				inTMDB(f, 13, "Only There", "2019-05-01", 900)
+				f.searches = true
+			}
+			if status, message, err := c.again(s); err != nil || status != statusDone {
+				t.Fatal(status, message, err)
+			}
+			pass(t, s)
+			wantSets(t, st, "TMDB is back", c.want)
+			if n := storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_filmseriesreads WHERE otherfilm`); n != 0 {
+				t.Error("the note is still there")
+			}
+		})
+	}
 }
 
 // TMDB knows no film of a title only where it says so, of the title and of the
@@ -347,7 +419,6 @@ func TestAFilmMatchedAnewLeavesItsSeries_L_C13(t *testing.T) {
 	pass(t, s)
 	wantSets(t, st, "OMDb alone answers, as TMDB is down", seriesNine)
 	f.failWhen(nil)
-	storetest.Exec(t, st, `DELETE FROM com_nalet_katalog_itemexternalids WHERE item_id = 'b' AND source = 'imdb'`)
 	if status, _, err := s.IdentifyOne(context.Background(), "b", "Only There", nil); err != nil || status != statusDone {
 		t.Fatal(status, err)
 	}

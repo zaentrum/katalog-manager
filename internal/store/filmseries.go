@@ -152,7 +152,8 @@ func (s *Store) KeepFilmSeries(ctx context.Context, item string, tmdbID int64, s
 			}
 			_, err = tx.Exec(ctx, `INSERT INTO com_nalet_katalog_filmseriesreads (item_id, tmdbid, readat, releasedate)
 				VALUES ($1, $2, now(), $3) ON CONFLICT (item_id) DO UPDATE SET tmdbid = excluded.tmdbid,
-				readat = excluded.readat, triedat = now(), releasedate = excluded.releasedate`, item, asked, released)
+				readat = excluded.readat, triedat = now(), releasedate = excluded.releasedate, otherfilm = false`,
+				item, asked, released)
 			return err
 		})
 	})
@@ -177,6 +178,32 @@ func (s *Store) ForgetFilmSeries(ctx context.Context, item string) error {
 	}
 	_, err := s.pool.Exec(ctx, `DELETE FROM com_nalet_katalog_filmseriesreads WHERE item_id = $1`, item)
 	return err
+}
+
+// NoteOtherFilm notes that the film item, which has a series of films, was
+// matched to another film while the reference database did not answer. The
+// series stays until it does (MatchedToOther). A film without the note, as one
+// that was never read, is not told by it from any other.
+func (s *Store) NoteOtherFilm(ctx context.Context, item string) error {
+	if ok, err := filmSeriesReady(ctx, s.pool); err != nil || !ok {
+		return err
+	}
+	_, err := s.pool.Exec(ctx, `INSERT INTO com_nalet_katalog_filmseriesreads (item_id, tmdbid, otherfilm)
+		SELECT i.id, '', true FROM com_nalet_katalog_items i WHERE i.id = $1 AND EXISTS (SELECT 1
+			FROM com_nalet_katalog_itemexternalids e WHERE e.item_id = i.id AND e.source = $2)
+		ON CONFLICT (item_id) DO UPDATE SET otherfilm = true`, item, FilmSeriesSource)
+	return err
+}
+
+// MatchedToOther reports whether the series of the film item is the one of a
+// film it was matched to before (NoteOtherFilm).
+func (s *Store) MatchedToOther(ctx context.Context, item string) (other bool, err error) {
+	if ok, err := filmSeriesReady(ctx, s.pool); err != nil || !ok {
+		return false, err
+	}
+	err = s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM com_nalet_katalog_filmseriesreads
+		WHERE item_id = $1 AND otherfilm)`, item).Scan(&other)
+	return other, err
 }
 
 // ForgetOldFilmSeries takes the series of films from every title that is no

@@ -48,6 +48,8 @@ type filmSeriesStore interface {
 	FilmSeriesReady(ctx context.Context) (bool, error)
 	KeepFilmSeries(ctx context.Context, item string, tmdbID int64, series string, released *time.Time) (before string, kept bool, err error)
 	ForgetFilmSeries(ctx context.Context, item string) error
+	NoteOtherFilm(ctx context.Context, item string) error
+	MatchedToOther(ctx context.Context, item string) (bool, error)
 	ForgetOldFilmSeries(ctx context.Context) error
 	UnreadFilms(ctx context.Context, limit int) ([]store.UnreadFilm, error)
 	FilmNotRead(ctx context.Context, f store.UnreadFilm) error
@@ -187,18 +189,31 @@ func (s *Service) applyFilmSeries(ctx context.Context, itemID string, tmdbID int
 	}
 }
 
-// leaveFilmSeries takes a film matched anew by OMDb alone out of its series of
-// films, unless its IMDb id says that it is the film it was. A pass settles the
-// collection.
-func (s *Service) leaveFilmSeries(ctx context.Context, itemID, imdbID string) {
+// leaveFilmSeries takes a film that OMDb alone matched, by imdbID, out of its
+// series of films where it is another film than the one it was: matched anew
+// (replace) by another IMDb id than it has. Where TMDB did not answer
+// (answered) that it knows none, the film stays, and that it is another one is
+// noted: the next match of OMDb's takes it out once TMDB has answered so, a
+// refresh too. A pass settles the collection.
+func (s *Service) leaveFilmSeries(ctx context.Context, itemID, imdbID string, replace, answered bool) {
 	if s.films == nil {
 		return
 	}
-	var same bool
-	err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM com_nalet_katalog_itemexternalids
-		WHERE item_id = $1 AND source = 'imdb' AND btrim(externalid) = $2)`, itemID, imdbID).Scan(&same)
-	if err == nil && !same {
+	other := false
+	var err error
+	if replace {
+		err = s.pool.QueryRow(ctx, `SELECT NOT EXISTS (SELECT 1 FROM com_nalet_katalog_itemexternalids
+			WHERE item_id = $1 AND source = 'imdb' AND btrim(externalid) = $2)`, itemID, imdbID).Scan(&other)
+	}
+	if err == nil && answered && !other {
+		other, err = s.films.MatchedToOther(ctx, itemID)
+	}
+	switch {
+	case err != nil || !other:
+	case answered:
 		err = s.films.ForgetFilmSeries(ctx, itemID)
+	default:
+		err = s.films.NoteOtherFilm(ctx, itemID)
 	}
 	if err != nil {
 		log.Printf("tmdb: the series of films of item %s could not be taken away: %v", itemID, err)
