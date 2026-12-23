@@ -43,7 +43,7 @@ func NamedBy(ctx context.Context, q Querier, by string, ids ...string) error {
 	if ok, err := HandedOverReady(ctx, q); err != nil || !ok {
 		return err
 	}
-	_, err := q.Exec(ctx, `UPDATE com_nalet_katalog_items SET namedby = $2, handedover = handedover OR $2 = 'handover'
+	_, err := q.Exec(ctx, `UPDATE com_nalet_katalog_items SET namedby = $2::varchar, handedover = handedover OR $2::varchar = 'handover'
 		WHERE id = ANY($1)`, ids, by)
 	return err
 }

@@ -144,10 +144,10 @@ var ErrRecordedIdentity = errors.New("a recorded item keeps its identity")
 // ErrRecordedIdentity. One the database gives up three times as a deadlock is
 // ErrBusy.
 func (s *Store) UpdateItem(ctx context.Context, id string, w ItemWrite) (i *model.Item, err error) {
-	if err := s.ByHand(ctx, id); err != nil {
-		return nil, err
-	}
 	err = Again(func() error {
+		if err := s.ByHand(ctx, id); err != nil {
+			return err
+		}
 		i, err = s.updateItem(ctx, id, w)
 		return err
 	})

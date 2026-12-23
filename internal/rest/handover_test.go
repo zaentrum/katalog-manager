@@ -290,10 +290,10 @@ func TestAScannedEpisodeGoesToTheSeriesItIsHandedOverBy(t *testing.T) {
 		}, series: "new", ids: "tmdb 99 file", took: "series texts", events: 2, matchReplaced: true},
 		"a series matched by another source": {files: other, before: func(t *testing.T, f *scanning, series, _ string) {
 			f.matched(t, series, "file", "tvdb", "7")
-		}, series: "same", ids: "tmdb 1 handover, tvdb 7 file", took: "ids"},
+		}, series: "same", ids: "tmdb 1 handover, tvdb 7 file", took: "ids texts"},
 		"a series matched to it": {before: func(t *testing.T, f *scanning, series, _ string) {
 			f.matched(t, series, "file", "tmdb", "1")
-		}, series: "same", ids: "tmdb 1 handover"},
+		}, series: "same", ids: "tmdb 1 handover", took: "texts"}, // the episode's, which has no match
 		"a series a person matched": {before: func(t *testing.T, f *scanning, series, _ string) {
 			f.matched(t, series, "person", "tmdb", "99")
 		}, series: "new", ids: "tmdb 99 person", took: "series texts", why: "not of the file's name alone", events: 2, matchReplaced: true},

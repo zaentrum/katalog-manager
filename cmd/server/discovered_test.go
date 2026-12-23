@@ -14,6 +14,13 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/tmdb"
 )
 
+// lookedUp is an enricher whose every look-up ends as it says.
+type lookedUp string
+
+func (l lookedUp) EnrichDiscovered(context.Context, string, string) (string, string, error) {
+	return string(l), "", nil
+}
+
 // The handler of a discovered title, on the service's own enricher, without a
 // key so that nothing is asked of TMDB: a title looked up since its event was
 // sent goes on to be analyzed as it is, and one that cannot be read is held,
@@ -53,9 +60,15 @@ func TestADiscoveredTitleGoesOnOrIsHeld(t *testing.T) {
 
 	// The look-up of a title handed over after a scan took it sends it no
 	// further: the scan's event did.
-	ev.Source = "handover"
-	if err := h(ctx, events.TopicDiscovered, ev); err != nil || len(b.take()) != 0 {
-		t.Errorf("a title handed over second: %v, or it is sent on twice", err)
+	found := onDiscovered(st, config.Config{}, steps, lookedUp("done"), events.ProducerOn(b))
+	for source, want := range map[string]int{"handover": 0, "retry": 1} {
+		ev.Source = source
+		if err := found(ctx, events.TopicDiscovered, ev); err != nil {
+			t.Fatal(err)
+		}
+		if msgs := b.take(); len(msgs) != want {
+			t.Errorf("source %s: sent %v, want %d", source, msgs, want)
+		}
 	}
 
 	storetest.Exec(t, st, `ALTER TABLE com_nalet_katalog_items RENAME TO items_away`)
