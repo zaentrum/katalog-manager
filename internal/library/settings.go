@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
 // The settings of the library, read from the settings table on every use, as
@@ -142,10 +143,43 @@ const (
 	MaxScanSettle     = time.Hour
 )
 
+// SettingScanSidecars is whether a scan reads the files beside a title: on,
+// the default, or off.
+const SettingScanSidecars = "scan.sidecars"
+
+// ScanSidecarsOn reads a value of scan.sidecars. Only a value that says off
+// turns it off; said reports whether value is one the setting takes.
+func ScanSidecarsOn(value string) (on, said bool) {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "", "on", "true", "yes", "1":
+		return true, true
+	case "off", "false", "no", "0":
+		return false, true
+	}
+	return true, false
+}
+
+// ScanSidecars reports whether a scan reads the files beside a title, as q
+// reads the setting.
+func ScanSidecars(ctx context.Context, q store.Querier) (bool, error) {
+	set, err := store.SettingByKey(ctx, q, SettingScanSidecars)
+	if err != nil || set == nil {
+		return true, err
+	}
+	on, _ := ScanSidecarsOn(set.ValueText)
+	return on, nil
+}
+
 // CheckSetting says why value can't be the value of the setting key, nil when
 // it can: a setting a reader would read as other than it is meant is refused
-// when it is set (library.superseded.accept, scan.settle, scan.nightly).
+// when it is set (library.superseded.accept, scan.settle, scan.nightly,
+// scan.sidecars).
 func CheckSetting(key, value string) error {
+	if strings.TrimSpace(key) == SettingScanSidecars {
+		if _, said := ScanSidecarsOn(value); !said {
+			return fmt.Errorf("%s can't be %q: it is on or off", SettingScanSidecars, value)
+		}
+	}
 	if strings.TrimSpace(key) == SettingScanSettle && strings.TrimSpace(value) != "" {
 		if d, err := ParseDuration(value); err != nil || d > MaxScanSettle {
 			return fmt.Errorf("%s can't be %q: it is a duration from 0 to 1 hour, as 60s", SettingScanSettle, value)

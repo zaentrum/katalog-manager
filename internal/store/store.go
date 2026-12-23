@@ -27,6 +27,8 @@ type Store struct {
 	// collections is set once migration 070 was seen in place
 	// (CollectionsReady).
 	collections atomic.Bool
+	// sidecars is set once migration 071 was seen in place (SidecarFilesReady).
+	sidecars atomic.Bool
 }
 
 // New opens a pool against the given DSN. The DSN may be a postgres:// URL or a

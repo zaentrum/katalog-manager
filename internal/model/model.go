@@ -403,6 +403,7 @@ const (
 	ScanSuperseded        = "superseded"
 	ScanExtraUnplaced     = "extra-unplaced"
 	ScanFolderUnavailable = "folder-unavailable"
+	ScanDetailsUnreadable = "details-unreadable"
 )
 
 // scanSentences are the reasons that are the same for every file of a kind.
@@ -420,6 +421,7 @@ var scanSentences = map[string]string{
 	ScanSuperseded:        "Another file took this one's place as its title's file.",
 	ScanExtraUnplaced:     "This looks like an extra, but its folder holds more than one title.",
 	ScanFolderUnavailable: "The folder can't be reached. Nothing in it was marked as gone.",
+	ScanDetailsUnreadable: "The details file can't be read. It has to be XML that starts with movie, tvshow or episodedetails.",
 }
 
 // ScanSentence is the reason of a file of the kind whose scan wrote none: that

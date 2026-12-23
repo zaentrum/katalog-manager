@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
+	"slices"
 	"sort"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/zaentrum/katalog-manager/internal/details"
 	"github.com/zaentrum/katalog-manager/internal/model"
 	"github.com/zaentrum/katalog-manager/internal/processing"
 )
@@ -169,8 +172,33 @@ func (s *Store) updateItem(ctx context.Context, id string, w ItemWrite) (*model.
 			}
 		}
 	}
+	// With the files beside titles (migration 071) the fields an admin sets
+	// are noted, so that a title's details file does not change them.
+	sidecars, err := s.SidecarFilesReady(ctx, s.pool)
+	if err != nil {
+		return nil, err
+	}
+	var q querier = s.pool
+	var tx pgx.Tx
+	var was itemTexts
+	if sidecars {
+		if tx, err = s.pool.Begin(ctx); err != nil {
+			return nil, err
+		}
+		defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+		err = tx.QueryRow(ctx, `SELECT title, year, description, rating, COALESCE(metadatalocked, false)
+			FROM com_nalet_katalog_items WHERE id = $1 FOR UPDATE`, id).
+			Scan(&was.title, &was.year, &was.description, &was.rating, &was.locked)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		q = tx
+	}
 	var i model.Item
-	err := scanItemBase(s.pool.QueryRow(ctx, `UPDATE com_nalet_katalog_items SET
+	err = scanItemBase(q.QueryRow(ctx, `UPDATE com_nalet_katalog_items SET
 		type          = COALESCE($2, type),
 		title         = COALESCE($3, title),
 		sorttitle     = COALESCE($4, sorttitle),
@@ -193,7 +221,52 @@ func (s *Store) updateItem(ctx context.Context, id string, w ItemWrite) (*model.
 	if err != nil {
 		return nil, err
 	}
+	if sidecars {
+		// A title given back: its files are read again and give their values.
+		if was.locked && w.MetadataLocked != nil && !*w.MetadataLocked {
+			if _, err := tx.Exec(ctx, `DELETE FROM `+handFieldsTable+` WHERE item_id = $1`, id); err != nil {
+				return nil, err
+			}
+			if err := s.ReadSidecarsAgain(ctx, tx, id); err != nil {
+				return nil, err
+			}
+		}
+		if err := setHandFields(ctx, tx, id, was.changedBy(w)); err != nil {
+			return nil, err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return nil, err
+		}
+	}
 	return &i, nil
+}
+
+// itemTexts is what an item holds of the fields a details file can give, as it
+// was before a write.
+type itemTexts struct {
+	title, description *string
+	year               *int32
+	rating             *float64
+	locked             bool
+}
+
+// changedBy are the fields w gives another value than the item had: what an
+// admin set, as against what a form sends back unchanged.
+func (t itemTexts) changedBy(w ItemWrite) []string {
+	var out []string
+	if w.Title != nil && (t.title == nil || *w.Title != *t.title) {
+		out = append(out, details.Title)
+	}
+	if w.Year != nil && (t.year == nil || *w.Year != *t.year) {
+		out = append(out, details.Year)
+	}
+	if w.Description != nil && *w.Description != derefOr(t.description, "") {
+		out = append(out, details.Description)
+	}
+	if w.Rating != nil && (t.rating == nil || math.Abs(*w.Rating-*t.rating) >= 0.05) {
+		out = append(out, details.Rating)
+	}
+	return out
 }
 
 // itemChildTables hold rows keyed by item_id that must be removed with the item
@@ -324,6 +397,9 @@ func DeleteItemsIn(ctx context.Context, tx pgx.Tx, ids []string, d Deletion) (in
 	if err := deleteLibraryOf(ctx, tx, ids); err != nil {
 		return 0, nil, err
 	}
+	if err := deleteSidecarsOf(ctx, tx, ids); err != nil {
+		return 0, nil, err
+	}
 	ct, err := tx.Exec(ctx, deleteAndRecordItems, ids, by, reason)
 	if err != nil {
 		return 0, nil, fmt.Errorf("delete items and record them in the deletion log: %w", err)
@@ -416,11 +492,32 @@ func (s *Store) DeleteItem(ctx context.Context, id string, d Deletion) (bool, er
 
 // SetItemGenres replaces the item's genres, find-or-creating each by name.
 func (s *Store) SetItemGenres(ctx context.Context, id string, names []string) error {
+	sidecars, err := s.SidecarFilesReady(ctx, s.pool)
+	if err != nil {
+		return err
+	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
+	// Genres an admin changes are the admin's: a title's details file leaves
+	// them alone from now on.
+	if sidecars {
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM com_nalet_katalog_items WHERE id = $1 FOR UPDATE`, id); err != nil {
+			return err
+		}
+		have, err := genreNamesOf(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		given := slices.DeleteFunc(slices.Clone(names), func(n string) bool { return n == "" })
+		if !sameNames(have, given) {
+			if err := setHandFields(ctx, tx, id, []string{details.Genres}); err != nil {
+				return err
+			}
+		}
+	}
 	if _, err := tx.Exec(ctx, `DELETE FROM com_nalet_katalog_itemgenres WHERE item_id = $1`, id); err != nil {
 		return err
 	}
