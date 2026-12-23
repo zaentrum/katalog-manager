@@ -10,13 +10,11 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
-	"github.com/zaentrum/katalog-manager/internal/languages"
 	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/processing"
 	"github.com/zaentrum/katalog-manager/internal/sourceprobe"
@@ -193,11 +191,17 @@ func (h *Handlers) getAnalyzeItem(w http.ResponseWriter, r *http.Request) {
 	if it.Path != nil {
 		source = *it.Path
 	}
-	if it.SubtitleFiles, err = h.subtitleFilesOf(reqCtx(r), it.ID, source, set.V2()); err != nil {
+	subtitles, err := h.subtitleFilesOf(reqCtx(r), it.ID, source, set.V2())
+	if away := (*outOfReach)(nil); errors.As(err, &away) {
+		log.Printf("getAnalyzeItem: %s is not handed out: %v", it.ID, err)
+		http.Error(w, err.Error(), away.status())
+		return
+	} else if err != nil {
 		log.Printf("getAnalyzeItem: the subtitle files of %s: %v", it.ID, err)
 		http.Error(w, "item lookup failed", http.StatusInternalServerError)
 		return
 	}
+	it.SubtitleFiles = subtitles.files
 	if set.V2() {
 		if it.Library, err = h.itemLibraryOf(reqCtx(r), it.ID); errors.Is(err, library.ErrNoItem) {
 			http.NotFound(w, r) // removed since it was read
@@ -238,81 +242,6 @@ func (h *Handlers) trackLanguagesOf(ctx context.Context, itemID string) ([]track
 // packaging-complete writes the package's subtitles.
 func (h *Handlers) sidecarSubtitle(path, root string) bool {
 	return !underRoot(h.d.Cfg.PackagesRoot, path) && !underRoot(root, path)
-}
-
-// subtitleFileSuffixes are the subtitle files the packager takes, by their
-// extension; maxSubtitleFileBytes is the most one may hold, as the packager
-// reads a file whole and takes a larger one for no subtitle file.
-var subtitleFileSuffixes = map[string]bool{".srt": true, ".vtt": true, ".ass": true, ".ssa": true}
-
-const maxSubtitleFileBytes = 50 << 20
-
-// subtitleFilesOf are the subtitle files beside the item's source, at source,
-// by path, as the packager takes them: the item's subtitles that are no
-// package's (sidecarSubtitle), each at an absolute path in the source's
-// folder or below it, a .srt, .vtt, .ass or .ssa file of at most 50 MB. A
-// file that is gone, or larger, is left out. With the v2 layout an original
-// in its version's folder has its subtitle files in its source's record:
-// the item's rows of a file a copy there holds the bytes of are its subtitle
-// files (sidecarCopies), each named by that copy, in the order of the files
-// the rows point at.
-func (h *Handlers) subtitleFilesOf(ctx context.Context, itemID, source string, v2 bool) ([]subtitleFile, error) {
-	if strings.TrimSpace(source) == "" {
-		return nil, nil
-	}
-	folder := filepath.Dir(filepath.Clean(source))
-	var copies *sidecarCopies
-	if v2 {
-		var err error
-		if copies, err = h.sidecarCopiesOf(ctx, itemID, source); err != nil {
-			return nil, err
-		}
-	}
-	root, err := h.packageRootFor(ctx, itemID)
-	if err != nil {
-		return nil, err
-	}
-	rows, err := h.d.Store.Pool().Query(ctx, `SELECT id, path, COALESCE(lang, ''), COALESCE(label, '')
-		FROM com_nalet_katalog_subtitleassets WHERE item_id = $1`, itemID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []subtitleFile
-	for rows.Next() {
-		var id, path, lang, label string
-		if err := rows.Scan(&id, &path, &lang, &label); err != nil {
-			return nil, err
-		}
-		path = filepath.Clean(path)
-		inPlace := copies != nil || underRoot(folder, path)
-		if !filepath.IsAbs(path) || !inPlace || !h.sidecarSubtitle(path, root) ||
-			!subtitleFileSuffixes[strings.ToLower(filepath.Ext(path))] {
-			continue
-		}
-		if copies != nil && h.paths().InRecord(path) {
-			continue // a copy, or a rendition, the row points at once the original is retired
-		}
-		if fi, err := os.Stat(path); err != nil || !fi.Mode().IsRegular() || fi.Size() > maxSubtitleFileBytes {
-			continue
-		}
-		out = append(out, subtitleFile{ID: id, Path: path, Language: languages.ISO6392(lang), Label: strings.TrimSpace(label)})
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
-	if copies != nil {
-		kept := out[:0]
-		for _, f := range out {
-			if c := copies.of(f.Path); c != "" {
-				f.Path = c
-				kept = append(kept, f)
-			}
-		}
-		out = kept
-	}
-	return out, nil
 }
 
 // analyzeItemView is the lightweight sibling-episode shape returned by
@@ -800,7 +729,8 @@ func (h *Handlers) putStep(w http.ResponseWriter, r *http.Request) {
 	}
 	status := *body.Status
 
-	if err := h.d.Steps.Upsert(ctx, id, step, status, body.Error, body.Details); err != nil {
+	details := h.namingLeftOut(ctx, id, step, status, body.Details)
+	if err := h.d.Steps.Upsert(ctx, id, step, status, body.Error, details); err != nil {
 		if errors.Is(err, processing.ErrBadStep) || errors.Is(err, processing.ErrBadStatus) {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return

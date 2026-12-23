@@ -753,8 +753,17 @@ not always rightly: a film without dialogue tagged `und`, English tagged
   (`<video>.<lang>.srt|vtt|ass|ssa`), each key left out when there is none,
   so an older packager reads it as before. A file is named as the packager
   takes it: at its absolute path on the library storage, in the source's
-  folder or below it, a `.srt`, `.vtt`, `.ass` or `.ssa` file there is, of
-  at most 50 MB, by path:
+  folder or below it, a `.srt`, `.vtt`, `.ass` or `.ssa` file of at most
+  50 MB, by path. One that is not there, or that cannot be looked at, is named
+  all the same: the packager asks for it again, waits for it, or says in its
+  step that it is missing. Any other the title has a row for (no regular file, a
+  larger one, one that lies elsewhere) is left out, and the details of the
+  `package` or `takein` step that ends without it name it:
+  `subs_left_out=<name>,<name>`, before the packager's own `subs_missing=`.
+  Where the original lies in its version's folder, and its subtitle files are
+  told by the copies its source's record keeps, a file or a record that cannot
+  be read answers 503, so that the run waits (500 where this service may not
+  read it):
 
   ```json
   {"id": "…", "type": "movie", "title": "Sintel", "path": "/var/lib/katalog/media/Sintel/Sintel.mkv", "…": "…",

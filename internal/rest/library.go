@@ -383,24 +383,26 @@ type sidecarCopies struct {
 }
 
 // of is the copy the record keeps of the subtitle file at path, each copy
-// for one file; "" when the record keeps no copy of it.
-func (c *sidecarCopies) of(path string) string {
+// for one file; "" when the record keeps no copy of it. An error says that the
+// file could not be read.
+func (c *sidecarCopies) of(path string) (string, error) {
 	digest, _, err := library.SHA256File(path)
 	if err != nil {
-		return ""
+		return "", err
 	}
 	files := c.byHash[digest]
 	if len(files) == 0 {
-		return ""
+		return "", nil
 	}
 	c.byHash[digest] = files[1:]
-	return filepath.Join(c.itemDir, filepath.FromSlash(files[0]))
+	return filepath.Join(c.itemDir, filepath.FromSlash(files[0])), nil
 }
 
 // sidecarCopiesOf are the sidecar copies of the item's original at source
 // when it lies in its version's folder; nil when it does not (the files
 // beside it are its subtitle files), or when the item has no folder. A
-// source without a record keeps no copies.
+// source without a record keeps no copies; a record that cannot be read is an
+// outOfReach.
 func (h *Handlers) sidecarCopiesOf(ctx context.Context, itemID, source string) (*sidecarCopies, error) {
 	pool := h.d.Store.Pool()
 	pl, err := library.PlaceOf(ctx, pool, itemID)
@@ -420,9 +422,13 @@ func (h *Handlers) sidecarCopiesOf(ctx context.Context, itemID, source string) (
 		return nil, err
 	}
 	c := &sidecarCopies{itemDir: itemDir, byHash: map[string][]string{}}
-	b, err := os.ReadFile(filepath.Join(library.SourceDir(itemDir, src.ID), "source.json"))
-	if err != nil {
+	record := filepath.Join(library.SourceDir(itemDir, src.ID), "source.json")
+	b, err := os.ReadFile(record)
+	if library.NotThere(err) {
 		return c, nil // no record: no copies
+	}
+	if err != nil {
+		return nil, &outOfReach{record, err}
 	}
 	var rec struct {
 		Sidecars []struct {
