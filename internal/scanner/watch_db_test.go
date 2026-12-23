@@ -445,6 +445,21 @@ func TestLC8AScanAskedForDuringAScanOfPathsFollowsIt(t *testing.T) {
 	}
 }
 
+// While a full scan someone asked for waits, what is reported starts no scan of
+// its own: that one comes first.
+func TestLC8AScanAskedForComesBeforeWhatIsReported(t *testing.T) {
+	f, dir := watchedFilms(t, sintel)
+	d := watchOf(t, f.s)
+	begun(t, d)
+	f.s.asked.Store("films", true)
+	writeTo(t, dir, bunny)
+	if aWhile(t, d); len(changes(t, f.st)) != 0 {
+		t.Errorf("before the one asked for:\n%s", scansOf(t, f.st))
+	}
+	f.s.asked.Delete("films")
+	until(t, "taken in", listedIn(t, f.st, "added added media:/films/"+bunny), d)
+}
+
 // The last library is deleted: the default folder waits for the night, also when
 // the service starts again, and is scanned as the libraries were. When each was
 // scanned by hand alone nothing starts, and the library a scan someone asks for
