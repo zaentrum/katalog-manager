@@ -174,6 +174,7 @@ func TestLC9FilesThatCannotBeRead(t *testing.T) {
 		"an odd UTF-16":      "\xff\xfe<",
 		"unknown encoding":   `<?xml version="1.0" encoding="made-up-1"?><movie/>`,
 		"too deep":           "<movie>" + strings.Repeat("<a>", 100000),
+		"too deep, whole":    "<movie>" + strings.Repeat("<a>", 100) + strings.Repeat("</a>", 100) + "</movie>",
 		"too big":            "<movie>" + strings.Repeat(" ", MaxSize) + "</movie>",
 	} {
 		started := time.Now()
