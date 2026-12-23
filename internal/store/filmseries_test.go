@@ -199,10 +199,10 @@ func TestTheFilmsStandInTheOrderOfTheirRelease_L_C13(t *testing.T) {
 	st := storetest.Open(t)
 	film(t, st, "z", 0, "1", "900")
 	film(t, st, "y", 0, "2", "900")
-	film(t, st, "late", 2001, "3", "900")
-	film(t, st, "early", 2001, "4", "900")
+	film(t, st, "bdec", 2001, "3", "900")
+	film(t, st, "xfeb", 2001, "4", "900")
 	film(t, st, "first", 1990, "5", "900")
-	film(t, st, "nodate", 2001, "6", "900")
+	film(t, st, "anoday", 2001, "6", "900")
 	day := func(id string, tmdb int64, d string) {
 		t.Helper()
 		released, err := time.Parse(time.DateOnly, d)
@@ -213,18 +213,18 @@ func TestTheFilmsStandInTheOrderOfTheirRelease_L_C13(t *testing.T) {
 			t.Fatal(id, kept, err)
 		}
 	}
-	day("late", 3, "2001-12-01")
-	day("early", 4, "2001-02-01")
+	day("bdec", 3, "2001-12-01")
+	day("xfeb", 4, "2001-02-01")
 	day("z", 1, "1980-01-01") // its year is what the catalog says: none
 	settle(t, st, "900", said("S", ""))
-	wantSeries(t, st, "ordered", "S (catalog): first early late nodate y z")
+	wantSeries(t, st, "ordered", "S (catalog): first xfeb bdec anoday y z")
 
-	storetest.Exec(t, st, `UPDATE com_nalet_katalog_items SET year = 1980 WHERE id = 'late'`)
+	storetest.Exec(t, st, `UPDATE com_nalet_katalog_items SET year = 1980 WHERE id = 'bdec'`)
 	if off, _, err := st.UnsettledSeries(context.Background()); err != nil || !slices.Equal(off, []string{"900"}) {
 		t.Errorf("a year corrected is not found: %v %v", off, err)
 	}
 	settle(t, st, "900", nil)
-	wantSeries(t, st, "a year corrected", "S (catalog): late first early nodate y z")
+	wantSeries(t, st, "a year corrected", "S (catalog): bdec first xfeb anoday y z")
 }
 
 // Fewer than two films left take the collection away, with no word of an
@@ -258,6 +258,9 @@ func TestFewerThanTwoFilmsTakeTheCollectionAway_L_C13(t *testing.T) {
 			storetest.Exec(t, st, leave.sql)
 			if err := st.ForgetOldFilmSeries(ctx); err != nil {
 				t.Fatal(err)
+			}
+			if got := idsOf(t, st, "b"); leave.how != "deleted" && strings.Contains(got, "tmdb-collection") {
+				t.Errorf("it keeps the series: %q", got)
 			}
 			off, _, err := st.UnsettledSeries(ctx)
 			if err != nil || !slices.Equal(off, []string{"900"}) {
