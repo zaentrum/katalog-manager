@@ -696,12 +696,15 @@ the base schema in the order of their numbers, and each is idempotent:
   columns, its indexes or its trigger is missing, waiting a few seconds at a
   time, and without it the catalog keeps no collection. A table that is there
   without one of its columns is not made a second time, and the start says so.
-- `071_sidecar_files.sql` makes two empty tables, `com_nalet_katalog_sidecarfiles` (the files
-  read beside a title and what each gave) and `com_nalet_katalog_handfields` (the genres and
-  texts an admin set); see [Details beside the files](#details-beside-the-files). It gives the
-  roles that may read and write the titles the same on both, and makes an index on
-  `com_nalet_katalog_itemgenres (item_id)`, whose writers wait while it is built. Applied at
-  startup; without it no file beside a title is read.
+- `071_sidecar_files.sql` makes three empty tables, `com_nalet_katalog_sidecarfiles` (the files
+  read beside a title and what each gave), `com_nalet_katalog_handfields` (the genres and texts
+  an admin set) and `com_nalet_katalog_beforefiles` (a title's name and year before a file wrote
+  them); see [Details beside the files](#details-beside-the-files). It gives the roles that may
+  read and write the titles the same on them, and makes an index on
+  `com_nalet_katalog_itemgenres (item_id)`, whose writers wait while it is built. **Where the
+  catalog holds titles already it also writes `scan.sidecars` = `off`** (unless the setting has
+  a value), so that an update changes nobody's titles; a new installation has no value and reads
+  the files. Applied at startup; without it no file beside a title is read.
 
 ## Track languages
 
@@ -2455,22 +2458,34 @@ format, and gives the title what it says. The catalog writes, moves and deletes 
 - **Names** are matched whatever their letters' case. **A file** is XML of at most 1 MiB that
   starts with `<movie>`, `<tvshow>` or `<episodedetails>` (the type of its title); what
   follows that element is not read. No entity beyond XML's five is expanded, none is fetched.
+  UTF-8 and UTF-16 are read, also a UTF-8 file whose first line says UTF-16.
 - **Fields**: `title`, `year` (`<year>`, else the year of `<premiered>`, an episode's
-  `<aired>`), `plot` as the description, `genre` (20 at most, replacing the title's) and
-  `rating` (`<rating>`, else the default rating of `<ratings>`, on a scale of 10). A value that
-  breaks its rule is left out. `originaltitle` and the ids (`uniqueid` of `tmdb`, `imdb`,
-  `tvdb`) are kept with the file's record and not written to the title. No age rating, cast,
-  season or episode number, or picture address is read.
-- **Who wins**: a locked title and a field an admin set, then the file, then enrichment, then
-  the file's name. A field stays the admin's until the title is locked and unlocked again,
-  which gives it back and has the file read again.
+  `<aired>`), `plot` as the description (its first 10,000 characters), `genre` (20 at most,
+  replacing the title's) and `rating` (`<rating>`, else the default rating of `<ratings>`, on a
+  scale of 10; 0 is none). A value that breaks its rule is left out. `originaltitle` and the ids
+  (`uniqueid` of `tmdb`, `imdb`, `tvdb`) are kept with the file's record and not written to the
+  title. No age rating, cast, season or episode number, or picture address is read.
+- **Who wins**: a locked title and a field an admin set (title, sort title, year, description,
+  rating, genres), then the file, then enrichment, then the file's name. Enrichment, a refresh
+  and a re-match leave an admin's field as it is. It stays the admin's until the title is locked
+  and unlocked again, which gives it back and has the file read again.
+- **A file chooses no match.** Enrichment searches by the name and year the title had before a
+  file wrote them, as long as the title still holds what the file wrote; so a wrong file cannot
+  give a title another one's age rating or data. A show is found again by the name the scanner
+  made it under (`scantitle`, else its sort title), whatever a `tvshow.nfo` calls it.
 - **Reading**: a new title's file is read before enrichment is asked; a known title's when it
-  came, changed (its size or time) or went. What it no longer gives is enrichment's again,
-  which is asked. A file that can't be read is listed among the scan's files
-  (`details-unreadable`) and keeps what it gave before; one that changed less than
-  `scan.settle` ago is left to the next look. A link is followed, as a video's is.
-- **`scan.sidecars`** (a setting, `on` by default) turns it off: no file is read, the fields
-  keep their values and enrichment may replace them at its next refresh.
+  came, changed (its size or time) or went. A title and a year that go are the scanner's again
+  at once; what else the file no longer gives is enrichment's, which is asked. A description, a
+  rating or genres that enrichment has nothing for (a title it did not match) keep their values.
+  A file that went while its title was locked is taken back at the first scan after the unlock.
+- **A file that can't be read** is listed among the scan's files (`details-unreadable`) and
+  keeps what it gave before; one that changed less than `scan.settle` ago is left to the next
+  look. Plain text under a details file's name, or an empty file, is listed once for each change
+  of it. A link is followed, as a video's is.
+- **`scan.sidecars`** (a setting) turns it on and off. A new installation has it on; where the
+  catalog held titles when migration 071 ran, it is `off` until an admin sets it to `on`. Off,
+  no file is read, the fields keep their values, and enrichment may replace them at its next
+  refresh: a matched title's genres by the match's.
 - `Item.sidecarFiles` answers what was read of a title.
 
 ### Scans by themselves
