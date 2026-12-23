@@ -2747,7 +2747,10 @@ locks a scan and an ingest take on the path:
 - **Its texts** are the body's, unless the match its name found is the
   identity's, and it is looked up again by its ids: by its TMDB id, or by TMDB's
   title of its IMDb or TheTVDB id, and never by its name again. One TMDB does
-  not know keeps the texts it was handed over with.
+  not know keeps the texts it was handed over with. What a
+  [details file](#details-beside-the-files) gives of a title stays, unless the
+  body locks the title, and the body's name is what the title is called apart
+  from its files.
 - **An episode's series** is the identity's. The series it is in takes the ids
   when it has none, or when the file's name alone made and matched it, for no
   other file; it gets them beside its own when these are of other sources. Else

@@ -10,7 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zaentrum/katalog-manager/internal/details"
 	"github.com/zaentrum/katalog-manager/internal/events"
+	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/model"
 	"github.com/zaentrum/katalog-manager/internal/processing"
 	"github.com/zaentrum/katalog-manager/internal/scanner"
@@ -236,6 +238,76 @@ func TestAScannedMovieTakesTheIdentityItIsHandedOverWith(t *testing.T) {
 			f.scan(t)
 			if got := f.idsBy(t, id) + f.texts(t, id); got != was || len(f.sent(t, events.TopicDiscovered)) > 0 {
 				t.Errorf("again, and a scan: %s; want %s, and no event", got, was)
+			}
+		})
+	}
+}
+
+// What a details file gives of a title stays when the title is handed over, and
+// the rest is the body's: so is the name it is called apart from the file, which
+// it is searched by and has back when the file goes. With the files not read, or
+// a body that locks the title, all is the body's.
+func TestWhatADetailsFileGivesOfAScannedMovieStaysAtItsHandOver(t *testing.T) {
+	year, rating := int32(1960), 8.0
+	all := details.Gave{Title: "Of The File", Year: &year, Description: "The file's words", Rating: &rating}
+	for name, c := range map[string]struct {
+		gave       details.Gave
+		off, lock  bool
+		has, after string // the title, description, year and rating, and once the file went
+		why        string
+	}{
+		"all of it": {gave: all, has: "Of The File|The file's words|1960|8.0", after: "The Film|The file's words|2023|8.0",
+			why: "gives its description, rating, title, year, which stays"},
+		"its title": {gave: details.Gave{Title: "Of The File"}, has: "Of The File|What it is about|2023|-",
+			after: "The Film|What it is about|2023|-", why: "gives its title, which stays"},
+		"no file is read":    {gave: all, off: true, has: "The Film|What it is about|2023|-", after: "The Film|What it is about|2023|-"},
+		"the body locks it":  {gave: all, lock: true, has: "The Film|What it is about|2023|-", after: "The Film|What it is about|2023|-"},
+		"the file says none": {has: "The Film|What it is about|2023|-", after: "The Film|What it is about|2023|-"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newScanning(t, false)
+			path := f.file(t, "movies/Film (2024)/Film (2024).mkv")
+			f.scan(t)
+			id := f.titleOf(t, path)
+			f.matched(t, id, "file", "tmdb", "99")
+			now := time.Now()
+			if _, err := f.st.PutDetails(t.Context(), id, []store.SidecarFile{{Role: store.SidecarDetails, Path: path + ".nfo",
+				Size: 1, Modified: &now, Readable: true, Gave: c.gave}}, nil); err != nil {
+				t.Fatal(err)
+			}
+			if c.off {
+				if _, err := f.st.SetSettingByKey(t.Context(), library.SettingScanSidecars, "off"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			body := map[string]any{"path": path, "type": "movie", "title": "The Film", "year": 2023, "description": "What it is about",
+				"identity": map[string]any{"tmdb": "12345"}}
+			if c.lock {
+				body["metadataLocked"] = true
+			}
+			code, answer := f.ingest(t, body)
+			if why, _ := answer["notTakenOver"].(string); code != http.StatusOK || (why == "") != (c.why == "") && !c.lock || !strings.Contains(why, c.why) {
+				t.Errorf("the hand-over: %d %v, want %q", code, answer, c.why)
+			}
+			has := func() string {
+				return f.text(t, `SELECT concat_ws('|', title, COALESCE(description, '-'), year, COALESCE(rating::text, '-'))
+					FROM com_nalet_katalog_items WHERE id = $1`, id)
+			}
+			if got := has(); got != c.has {
+				t.Errorf("it is %s; want %s", got, c.has)
+			}
+			join, title, year := store.SearchNameSQL()
+			if got := f.text(t, `SELECT concat_ws(' ', `+title+`, `+year+`) FROM com_nalet_katalog_items i `+join+` WHERE i.id = $1`, id); got != "The Film 2023" {
+				t.Errorf("it is searched as %s", got)
+			}
+			if again := storetest.Count(t, f.st, `SELECT count(*) FROM com_nalet_katalog_sidecarfiles WHERE modifiedat IS NULL`); (again == 1) != c.off {
+				t.Errorf("%d files are read again, want one: %v", again, c.off)
+			}
+			if _, err := f.st.PutDetails(t.Context(), id, nil, []string{path + ".nfo"}); err != nil {
+				t.Fatal(err)
+			}
+			if got := has(); got != c.after {
+				t.Errorf("without the file it is %s; want %s", got, c.after)
 			}
 		})
 	}

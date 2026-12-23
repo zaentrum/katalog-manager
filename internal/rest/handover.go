@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net/http"
 	"slices"
 	"sort"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/zaentrum/katalog-manager/internal/details"
 	"github.com/zaentrum/katalog-manager/internal/events"
 	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/processing"
@@ -292,7 +294,7 @@ func (h *Handlers) takeOver(ctx context.Context, tx pgx.Tx, req *ingestRequest, 
 	if err != nil {
 		return nil, err
 	}
-	if err := handed(ctx, tx, it, req, got, got.again, true, t); err != nil {
+	if err := h.handed(ctx, tx, it, req, got, got.again, true, t); err != nil {
 		return nil, err
 	}
 	return nil, nil
@@ -393,8 +395,10 @@ func keys(m map[string]store.SetBy) []string {
 // that stands gave it others; it is not of its file's name any more; and when it
 // is to be looked up by its new identity (again), it waits for that. own says
 // that it is the title the body is of, whose sort title, description and lock
-// are its alone, and not its series nor an episode its file covers.
-func handed(ctx context.Context, tx pgx.Tx, it *heldTitle, req *ingestRequest, got idsTaken, again, own bool, t *takenOver) error {
+// are its alone, and not its series nor an episode its file covers. What a
+// details file beside it gives stays, unless the body locks the title: it comes
+// before a name and a match.
+func (h *Handlers) handed(ctx context.Context, tx pgx.Tx, it *heldTitle, req *ingestRequest, got idsTaken, again, own bool, t *takenOver) error {
 	unmatched := it.step != processing.StatusDone && it.step != processing.StatusInProgress
 	lock := own && req.MetadataLocked != nil && *req.MetadataLocked
 	if it.byName() && (again || unmatched || lock) {
@@ -411,15 +415,31 @@ func handed(ctx context.Context, tx pgx.Tx, it *heldTitle, req *ingestRequest, g
 		}
 		// What an old match said goes with it.
 		wrong := got.dropped || lock
-		if _, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_items SET title = $2, sorttitle = $3,
-				year = CASE WHEN $6 THEN $4 ELSE COALESCE($4, year) END,
-				description = CASE WHEN $6 THEN $5 ELSE COALESCE($5, description) END,
-				rating = CASE WHEN $6 THEN NULL ELSE rating END, tagline = CASE WHEN $6 THEN NULL ELSE tagline END,
+		file, err := h.fileGives(ctx, tx, it.id)
+		if err != nil {
+			return err
+		}
+		if lock {
+			file = nil
+		}
+		if err := h.d.Store.NameApart(ctx, tx, it.id, req.Title, sortTitle, req.Year, wrong); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_items SET
+				title = CASE WHEN $8 THEN title ELSE $2 END, sorttitle = CASE WHEN $8 THEN sorttitle ELSE $3 END,
+				year = CASE WHEN $9 THEN year WHEN $6 THEN $4 ELSE COALESCE($4, year) END,
+				description = CASE WHEN $10 THEN description WHEN $6 THEN $5 ELSE COALESCE($5, description) END,
+				rating = CASE WHEN $6 AND NOT $11 THEN NULL ELSE rating END, tagline = CASE WHEN $6 THEN NULL ELSE tagline END,
 				metadatalocked = metadatalocked OR $7, modifiedat = now()
-			WHERE id = $1`, it.id, req.Title, sortTitle, req.Year, description, wrong, lock); err != nil {
+			WHERE id = $1`, it.id, req.Title, sortTitle, req.Year, description, wrong, lock,
+			file[details.Title], file[details.Year], file[details.Description], file[details.Rating]); err != nil {
 			return err
 		}
 		t.took("texts")
+		if len(file) > 0 {
+			t.why = append(t.why, fmt.Sprintf("the details file of %s %s gives its %s, which stays", it.typ, it.id,
+				strings.Join(slices.Sorted(maps.Keys(file)), ", ")))
+		}
 	}
 	if _, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_items SET handedover = handedover OR type <> 'series',
 			namedby = CASE WHEN namedby = 'file' THEN 'handover' ELSE namedby END,
@@ -439,6 +459,27 @@ func handed(ctx context.Context, tx pgx.Tx, it *heldTitle, req *ingestRequest, g
 		return nil
 	}
 	return lookAgain(ctx, tx, madeItem{it.id, it.typ}, it.step, got.dropped, t)
+}
+
+// fileGives are the fields the details files beside the title id give it. With
+// scan.sidecars off they give none, and are read again once it is on.
+func (h *Handlers) fileGives(ctx context.Context, tx pgx.Tx, id string) (map[string]bool, error) {
+	st := h.d.Store
+	if ready, err := st.SidecarFilesReady(ctx, tx); err != nil || !ready {
+		return nil, err
+	}
+	on, err := library.ScanSidecars(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	if !on {
+		return nil, st.ReadSidecarsAgain(ctx, tx, id)
+	}
+	files, err := st.SidecarFilesOf(ctx, tx, id)
+	if err != nil {
+		return nil, err
+	}
+	return store.DetailsGive(files).Fields(), nil
 }
 
 // lookAgain has the item m, whose TMDB step says step, looked up again by the
@@ -559,7 +600,7 @@ func (h *Handlers) takeEpisode(ctx context.Context, tx pgx.Tx, req *ingestReques
 			return nil, err
 		}
 		if ofSeries.took {
-			if err := handed(ctx, tx, from, req, ofSeries, ofSeries.again, false, t); err != nil {
+			if err := h.handed(ctx, tx, from, req, ofSeries, ofSeries.again, false, t); err != nil {
 				return nil, err
 			}
 		}
@@ -608,7 +649,7 @@ func (h *Handlers) takeEpisode(ctx context.Context, tx pgx.Tx, req *ingestReques
 	// match.
 	match := idsTaken{took: own.took || moved, dropped: moved || ofSeries.dropped}
 	again := moved || ofSeries.again
-	if err := handed(ctx, tx, it, req, match, again, true, t); err != nil {
+	if err := h.handed(ctx, tx, it, req, match, again, true, t); err != nil {
 		return nil, err
 	}
 	now, err := library.CoveredOf(ctx, tx, it.id)
@@ -625,7 +666,7 @@ func (h *Handlers) takeEpisode(ctx context.Context, tx pgx.Tx, req *ingestReques
 			return nil, err
 		}
 		if e.namedBy == store.ByFile {
-			if err := handed(ctx, tx, e, req, match, again, false, t); err != nil {
+			if err := h.handed(ctx, tx, e, req, match, again, false, t); err != nil {
 				return nil, err
 			}
 		}

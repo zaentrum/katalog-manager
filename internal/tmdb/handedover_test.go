@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/zaentrum/katalog-manager/internal/details"
 	"github.com/zaentrum/katalog-manager/internal/store"
 	"github.com/zaentrum/katalog-manager/internal/store/storetest"
 )
@@ -202,6 +203,43 @@ func TestNoIDOfTheOldMatchStays(t *testing.T) {
 		if got := idsBy(t, st, ep); got != "" {
 			t.Errorf("an episode renumbered meanwhile (%v) has the ids %s", meanwhile, got)
 		}
+	}
+}
+
+// With files beside titles: the genres of a film's details file stay when the
+// film loses the match of its name, and a show handed over while it is looked up
+// is not called as the match it had by its name.
+func TestALostMatchLeavesTheFilesGenresAndNotItsName(t *testing.T) {
+	const film, show = "f1000000-0000-4000-8000-000000000001", "5e500000-0000-4000-8000-000000000001"
+	ctx := context.Background()
+	st := storetest.Open(t)
+	f := twoFilms(t)
+	f.tv(20, "By Its Name")
+	f.named["tv Show"] = []int64{20}
+	s := newTestService(t, st, f, "en-US")
+
+	aScanned(t, st, film, "movie", "A Film", "")
+	gives(t, st, film, details.Gave{Genres: []string{"Filed"}})
+	s.EnrichOne(ctx, film)
+	handOver(t, st, film, "imdb", "tt0000404")
+	if status, _, _ := s.EnrichOne(ctx, film); status != statusNotFound || genresOf(t, st, film) != "Filed" {
+		t.Errorf("the film: %s, genres %s", status, genresOf(t, st, film))
+	}
+
+	aScanned(t, st, show, "series", "Show", "")
+	arrived, release := f.hold("/3/tv/20")
+	defer release()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.EnrichOne(ctx, show)
+	}()
+	<-arrived
+	handOver(t, st, show, "imdb", "tt0000405")
+	release()
+	<-done
+	if got := column(t, st, `SELECT title FROM com_nalet_katalog_beforefiles WHERE item_id = $1`, show); got != "" {
+		t.Errorf("the show is called %s apart from its files", got)
 	}
 }
 

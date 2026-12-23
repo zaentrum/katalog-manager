@@ -87,6 +87,20 @@ func ExternalIDsSetBy(ctx context.Context, q Querier, id string) (map[string]Set
 	return out, rows.Err()
 }
 
+// NameApart makes the title, sort title and year the item is handed over with
+// what it is called apart from its details files, in q, where the catalog keeps
+// that (migration 071), in place of its file's name or an old match's: it is
+// searched by them, and has them back when its details file goes. A year of nil
+// takes the one kept away only when drop says so.
+func (s *Store) NameApart(ctx context.Context, q Querier, id, title, sortTitle string, year *int32, drop bool) error {
+	if ready, err := s.SidecarFilesReady(ctx, q); err != nil || !ready {
+		return err
+	}
+	_, err := q.Exec(ctx, `UPDATE `+beforeFilesTable+` SET title = $2, sorttitle = $3,
+		year = CASE WHEN $5 THEN $4 ELSE COALESCE($4, year) END WHERE item_id = $1`, id, title, sortTitle, year, drop)
+	return err
+}
+
 // HandExternalIDs makes the ids given (each source to its id, as the catalog
 // keeps them) the item's as handed over, in q: each takes the place of the one
 // the item holds of its source. It needs migration 073.

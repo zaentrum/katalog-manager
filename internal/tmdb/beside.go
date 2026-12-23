@@ -44,7 +44,8 @@ type writer interface {
 // keeps are the fields of a title a match does not write. genresBack says that
 // the item holds genres of a details file that gives them no more, or that is
 // no longer read: the match's replace them. names says that the catalog keeps
-// what titles are called apart from their files (migration 071).
+// what titles are called apart from their files (migration 071), and that the
+// title was not handed over since the match was looked up (handedSince).
 type keeps struct {
 	title, sorttitle, year, description, rating, genres bool
 	genresBack, names                                   bool
@@ -173,7 +174,11 @@ func (s *Service) writeBeside(ctx context.Context, itemID string, write func(q w
 		}
 		keep.genresBack = !locked && (gone || !on && has[details.Genres])
 		keep.sorttitle = keep.title || hand[store.HandSortTitle]
-		keep.names = true
+		since, err := handedSince(ctx, tx, itemID)
+		if err != nil {
+			return err
+		}
+		keep.names = !since
 		if write(tx, keep) && gone {
 			if err := s.sidecars.ForgetGenresGone(ctx, tx, itemID); err != nil {
 				return err

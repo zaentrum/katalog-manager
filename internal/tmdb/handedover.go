@@ -59,6 +59,17 @@ func asNamed(ctx context.Context) string {
 	return ` AND COALESCE(namedby, '') = '` + by + `'`
 }
 
+// handedSince reports whether the title id was handed over since the enrichment
+// began (asNamed): the name of the match it goes on with is not the title's then.
+func handedSince(ctx context.Context, q dbtx, id string) (since bool, err error) {
+	if asNamed(ctx) == "" {
+		return false, nil
+	}
+	by, _ := ctx.Value(namedKey{}).(string)
+	err = q.QueryRow(ctx, `SELECT COALESCE(namedby, '') = 'handover' FROM com_nalet_katalog_items WHERE id = $1`, id).Scan(&since)
+	return since && by != store.ByHandOver, err
+}
+
 // renamed reports whether a title was handed over between was and now, so that
 // the texts written meanwhile were not kept (asNamed). One a person named keeps
 // theirs.
@@ -153,17 +164,13 @@ func (s *Service) dropNameIDs(ctx context.Context, id string) {
 
 // dropOldMatch drops what an old match left of a title that has no match now:
 // its ids, genres, credits, trailers, images, certification and language. Its
-// texts are those it was handed over with.
+// texts are those it was handed over with, and genres of its details file stay.
 func (s *Service) dropOldMatch(ctx context.Context, id string) {
 	s.dropNameIDs(ctx, id)
-	for _, sql := range []string{
-		`DELETE FROM com_nalet_katalog_itemgenres WHERE item_id = $1`,
-		`UPDATE com_nalet_katalog_items SET certification = NULL, certification_country = NULL, min_age = NULL,
-			certification_fetched_at = NULL WHERE id = $1`,
-	} {
-		if _, err := s.pool.Exec(ctx, sql, id); err != nil {
-			log.Printf("tmdb: what the old match of %s left could not all be dropped: %v", id, err)
-		}
+	s.writeBeside(ctx, id, func(q writer, keep keeps) bool { return !keep.genres && replaceGenres(ctx, q, id, nil) })
+	if _, err := s.pool.Exec(ctx, `UPDATE com_nalet_katalog_items SET certification = NULL, certification_country = NULL,
+			min_age = NULL, certification_fetched_at = NULL WHERE id = $1`, id); err != nil {
+		log.Printf("tmdb: the age rating of the old match of %s could not be dropped: %v", id, err)
 	}
 	s.setOriginalLanguage(ctx, id, nil)
 	if s.peopleReady(ctx) {
