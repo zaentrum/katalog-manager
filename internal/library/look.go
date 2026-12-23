@@ -150,9 +150,10 @@ type Going struct {
 // it is, Untold the first of which that cannot be told, and Unread the catalog's
 // error when it could not be asked.
 type Hold struct {
-	Why        string
-	By, Untold *Holder
-	Unread     error
+	Why    string
+	By     *Holder
+	Untold *Untold
+	Unread error
 }
 
 func unread(err error) Hold {
@@ -232,14 +233,58 @@ func (l *Look) ask(ctx context.Context, q Querier, g Going, n name) Hold {
 	if len(held) > 0 {
 		return Hold{Why: tooBy(held[0], held[0].Path), By: &held[0]}
 	}
-	_, open := l.leading(g, n, slices.DeleteFunc(slices.Collect(maps.Keys(l.open)), func(path string) bool {
-		return slices.Contains(l.files[n.key.ino], path)
-	}), away)
-	hold := l.untold(ctx, q, g, n, append(unsure, open...), away)
+	hold := l.untold(ctx, q, g, n, append(unsure, l.leadingNowhere(g, n, away)...), away, nil)
 	if hold.By == nil && hold.Unread == nil && !l.lies(g.Path, away.folders) {
 		return Hold{Why: "its folder was taken out of its library meanwhile"}
 	}
 	return hold
+}
+
+// leadingNowhere are the rows whose paths lead to nothing or cannot be followed,
+// of which it cannot be told whether they come by the name n: any file's, but
+// for those that come by it on their way.
+func (l *Look) leadingNowhere(g Going, n name, away outOfReach) []Holder {
+	_, open := l.leading(g, n, slices.DeleteFunc(slices.Collect(maps.Keys(l.open)), func(path string) bool {
+		return slices.Contains(l.files[n.key.ino], path)
+	}), away)
+	return open
+}
+
+// Untold is a row of the catalog of which it cannot be told whether the file it
+// names is one that goes, and Why.
+type Untold struct {
+	Holder
+	Why error
+}
+
+// Untold are the rows that keep the file g as Ask said last, each path of a title
+// once: those of the first atATime there are, and all says whether there are no
+// others.
+func (l *Look) Untold(ctx context.Context, q Querier, g Going) (rows []Untold, all bool, err error) {
+	fi, err := os.Lstat(g.Real)
+	if err != nil {
+		return nil, false, err
+	}
+	key, err := keyOf(g.Real, fi)
+	if err != nil {
+		return nil, false, err
+	}
+	away, err := l.catchUp(ctx, q)
+	if err != nil {
+		return nil, false, err
+	}
+	n := name{g.Real, key}
+	_, unsure := l.leading(g, n, l.files[key.ino], away)
+	unsure = append(unsure, l.leadingNowhere(g, n, away)...)
+	slices.SortFunc(unsure, byKind)
+	seen := map[[2]string]bool{}
+	hold := l.untold(ctx, q, g, n, unsure[:min(atATime, len(unsure))], away, func(u Untold) {
+		if at := [2]string{u.Item, withoutEnd(u.Path)}; !seen[at] {
+			seen[at] = true
+			rows = append(rows, u)
+		}
+	})
+	return rows, len(unsure) <= atATime, hold.Unread
 }
 
 func tooBy(h Holder, path string) string {
@@ -298,7 +343,7 @@ func (l *Look) leads(path string, n name, away outOfReach) (bool, error) {
 		return is, err
 	}
 	if err == nil && !slices.ContainsFunc(l.known, func(dir string) bool { return Within(dir, path) }) {
-		err = errors.New("it is not there, and it lies in no folder the catalog looks in: its disk may not be mounted")
+		err = &Away{"it is not there, and it lies in no folder the catalog looks in: its disk may not be mounted", fixGone}
 	}
 	if by := away.of(path, w.gone); by != nil {
 		err = by
@@ -313,8 +358,9 @@ const atATime = 200
 // untold says of which of rows, of those that stand, it cannot be told whether
 // they hold g, nothing when there is none. An original that is not where it
 // arrived is looked for where the packager has it, whose moving it may leave the
-// folder it arrived in as empty as a disk that is not mounted does.
-func (l *Look) untold(ctx context.Context, q Querier, g Going, n name, rows []Holder, away outOfReach) Hold {
+// folder it arrived in as empty as a disk that is not mounted does. With each it
+// is given all of them, and goes on.
+func (l *Look) untold(ctx context.Context, q Querier, g Going, n name, rows []Holder, away outOfReach, each func(Untold)) Hold {
 	slices.SortFunc(rows, byKind)
 	for some := range slices.Chunk(rows, atATime) {
 		standing, err := l.standing(ctx, q, g, some)
@@ -340,7 +386,11 @@ func (l *Look) untold(ctx context.Context, q Querier, g Going, n name, rows []Ho
 				}
 				why = err
 			}
-			return Hold{Why: fmt.Sprintf("whether it is the file of item %s at %s cannot be told: %v", h.Item, h.Path, why), Untold: &h}
+			if each != nil {
+				each(Untold{h, why})
+				continue
+			}
+			return Hold{Why: fmt.Sprintf("whether it is the file of item %s at %s cannot be told: %v", h.Item, h.Path, why), Untold: &Untold{h, why}}
 		}
 	}
 	return Hold{}

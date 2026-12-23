@@ -2934,7 +2934,12 @@ with its files and its row in one short transaction that holds the item's
 lock: whatever ends a removal on its way (`REMOVAL_UNFINISHED`), what is left
 is a smaller series, whole, and `deleteItem` asked again finishes it. A second
 removal of the series, or of one of its items, is refused meanwhile; the items of
-other titles' removals with `deleteFiles` wait for each other's turn.
+other titles' removals with `deleteFiles` wait for each other's turn, 5 seconds
+at a time: the first item of a removal is refused then (`ITEM_BUSY`), nothing
+removed, and a later one waits six times before the removal ends there. Such
+removals hold half of the service's database connections at most; more of them
+wait as long for a place. A removal whose caller has gone before anything was
+deleted deletes nothing; after that it runs to its end.
 `removalPreview(id)` says before what would go, and names the titles whose
 package is the only copy (`onlyCopies`), the episodes that stay and lose
 their file (`unlinked`) and what would stay on disk, and why (`kept`);
@@ -2952,9 +2957,11 @@ goes: `errors` and `kept` name the item that has it. A package folder stays with
 such a file in it, whoever's folder it is, as an original's own version folder,
 and is named too. Where it cannot be told of a file of the catalog what it leads
 to, it may be any file: a removal with `deleteFiles` is refused then before a row
-goes (`FOLDER_NOT_THERE`, naming the title and the place), and once such a place
+goes (`FOLDER_NOT_THERE`, naming up to five such titles, each with its path and
+what puts it right, and how many more there are), and once such a place
 comes up on its way, before the next item goes. One place is enough, until it is
-put right or its title is removed without the files. An original the packager has
+put right: its disk mounted, the folder deleted that was left empty, or the title
+removed whose file is gone. An original the packager has
 moved into the folder it makes a version in is looked for there, and refuses
 nothing. While others write the
 catalog's files all the while, an item is refused (`ITEM_BUSY`) before a file of

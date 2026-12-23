@@ -13,6 +13,30 @@ import (
 // Whether a file that is not there is gone, or its disk is away: the one answer
 // for whoever deletes a title's file, or marks one as gone.
 
+// Away is why a file that is not there may be out of reach and not gone, and
+// what puts that right (Remedy).
+type Away struct{ Why, Fix string }
+
+func (e *Away) Error() string { return e.Why }
+
+// What puts right a place of which it cannot be told what lay there. A title
+// whose file is gone keeps nothing any more once it is removed.
+const (
+	fixMount  = "mount the disk"
+	fixEmpty  = "mount the disk or, if the file is gone, delete the empty folder"
+	fixGone   = "mount the disk or, if the file is gone, remove the title"
+	fixUnread = "make the path readable or, if the file is gone, remove the title"
+)
+
+// Remedy is how the place that err names is put right.
+func Remedy(err error) string {
+	var away *Away
+	if errors.As(err, &away) {
+		return away.Fix
+	}
+	return fixUnread
+}
+
 // NotThere reports whether err says that there is nothing at a path.
 func NotThere(err error) bool {
 	return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
@@ -72,7 +96,7 @@ func EndOf(path string, leftEmpty func(os.FileInfo) bool) (string, error) {
 		}
 		real, err := filepath.EvalSymlinks(at)
 		if NotThere(err) {
-			return "", fmt.Errorf("the link %s leads nowhere", at)
+			return "", &Away{fmt.Sprintf("the link %s leads nowhere", at), fixGone}
 		}
 		if err != nil {
 			return "", err
@@ -83,7 +107,7 @@ func EndOf(path string, leftEmpty func(os.FileInfo) bool) (string, error) {
 		}
 		some, err := HoldsSome(real)
 		if err == nil && !some && (leftEmpty == nil || !leftEmpty(fi)) {
-			err = fmt.Errorf("the folder %s is empty, its disk not mounted, it seems", at)
+			err = &Away{fmt.Sprintf("the folder %s is empty, its disk not mounted, it seems", at), fixEmpty}
 		}
 		return filepath.Join(real, below), err
 	}

@@ -151,7 +151,7 @@ func wayOf(path string, leftEmpty func(os.FileInfo) bool) (w way) {
 		dir, err := filepath.EvalSymlinks(path[:slash+1])
 		if NotThere(err) {
 			if from != "" {
-				w.err = fmt.Errorf("the link %s leads to %s, whose folder is not there", from, path)
+				w.err = &Away{fmt.Sprintf("the link %s leads to %s, whose folder is not there", from, path), fixGone}
 				return w
 			}
 			w.gone, w.err = EndOf(path, leftEmpty)
@@ -376,12 +376,12 @@ func (l *Look) lies(path string, added []Folder) bool {
 func (a outOfReach) of(path, gone string) (err error) {
 	for _, dir := range a.dirs {
 		if Within(dir, path) || Within(resolved(dir), gone) {
-			err = fmt.Errorf("%s is missing or empty, its disk not mounted, it seems", dir)
+			err = &Away{fmt.Sprintf("%s is missing or empty, its disk not mounted, it seems", dir), fixMount}
 		}
 	}
 	for _, at := range []string{path, gone} {
 		if folder := UnmountedOf(a.folders, at); folder != "" {
-			err = fmt.Errorf("the volume of the library's folder %s is not mounted", folder)
+			err = &Away{fmt.Sprintf("the volume of the library's folder %s is not mounted", folder), fixMount}
 		}
 	}
 	return err
@@ -470,7 +470,7 @@ func (l *Look) Delete(ctx context.Context, q Beginner, g Going, remove func() er
 	}
 	for try := 1; ; try++ {
 		h, err := l.deleteNow(ctx, q, g, n, fi, remove)
-		if try >= l.Tries || !lockTaken(h.Unread) {
+		if try >= l.Tries || !LockTaken(h.Unread) {
 			return h, err
 		}
 	}
@@ -531,7 +531,7 @@ func (l *Look) lock(ctx context.Context, tx pgx.Tx) error {
 	}
 	for {
 		at, err := l.lockAll(ctx, tx, first, time.Until(end))
-		if err == nil || at == first || !lockTaken(err) || !time.Now().Before(end) {
+		if err == nil || at == first || !LockTaken(err) || !time.Now().Before(end) {
 			return err
 		}
 		first = at
@@ -560,8 +560,8 @@ func (l *Look) lockAll(ctx context.Context, tx pgx.Tx, first int, wait time.Dura
 	return first, each.Commit(ctx)
 }
 
-// lockTaken reports whether err says that a lock is another's (lock_not_available).
-func lockTaken(err error) bool {
+// LockTaken reports whether err says that a lock is another's (lock_not_available).
+func LockTaken(err error) bool {
 	var pe *pgconn.PgError
 	return errors.As(err, &pe) && pe.Code == "55P03"
 }

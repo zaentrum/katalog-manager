@@ -1610,19 +1610,22 @@ type Mutation {
   # reason.
   # Refused, nothing deleted: ITEM_BUSY, naming each item whose transcode,
   # package or take-in runs, or an extra's of it, or whose original is being
-  # retired, and while another removal has the item; ITEM_HAS_OTHERS, naming
+  # retired, and while another removal has the item or, with deleteFiles, when
+  # other removals delete files and it waited in vain; ITEM_HAS_OTHERS, naming
   # what stands under a series or a season and is no episode or season of it;
   # FOLDER_NOT_THERE, a folder in which the catalog has files to delete being
   # missing or empty, as one whose disk is not mounted is, unless a removal left
   # it empty since the service started, and with deleteFiles also while it
   # cannot be told whether another title has a file that would go, which names
-  # the title and the place because of which; EPISODES_CHANGED, asked with
+  # five of the titles because of which, each with its path and what puts it
+  # right, and how many more there are; EPISODES_CHANGED, asked with
   # expectedEpisodes (removalPreview's episodes) and another number of episodes
   # would go now.
   # The items go one after the other, episodes, seasons, series. Stopped on
   # the way: REMOVAL_UNFINISHED, by a file that could not be deleted, or an
-  # item put to work, moved or added meanwhile, saying what is gone and what is
-  # left; what is left is whole, and removing the item again finishes it.
+  # item put to work, moved or added meanwhile, or by other removals that delete
+  # files all the while, saying what is gone and what is left; what is left is
+  # whole, and removing the item again finishes it.
   # removalPreview says before what would go.
   deleteItem(id: ID!, deleteFiles: Boolean, deletePackages: Boolean, reason: String, expectedEpisodes: Int): DeleteItemResult!
   setItemGenres(id: ID!, genres: [String!]!): Item!

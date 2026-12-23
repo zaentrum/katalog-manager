@@ -835,8 +835,9 @@ func (r *removal) removePackage(ctx context.Context, q library.Beginner, f *foot
 	}
 	why, by, err := r.staysFor(ctx, q, dir, nil)
 	if err == nil && why == "" {
-		f.begun = true
-		why, err = putBack(dir.path, f.recorded, r.deleteFiles)
+		if err = r.begin(f); err == nil {
+			why, err = putBack(dir.path, f.recorded, r.deleteFiles)
+		}
 	}
 	if err == nil && why == "" {
 		why, err = r.clearOriginals(ctx, q, dir)
@@ -915,7 +916,9 @@ const fileTries = 6
 func (r *removal) removeFile(ctx context.Context, q library.Beginner, p spot, f *footprint) error {
 	remove := func() error {
 		if f != nil {
-			f.begun = true
+			if err := r.begin(f); err != nil {
+				return err
+			}
 		}
 		return os.Remove(p.real)
 	}
@@ -1080,7 +1083,9 @@ func (r *removal) removeSeriesDir(ctx context.Context, tx pgx.Tx, f *footprint) 
 	if why, err := putBack(at.path, nil, r.deleteFiles); err != nil || why != "" {
 		return why, err
 	}
-	f.begun = true
+	if err := r.begin(f); err != nil {
+		return "", err
+	}
 	if why, err := r.clearOriginals(ctx, tx, at); err != nil || why != "" {
 		return why, err
 	}

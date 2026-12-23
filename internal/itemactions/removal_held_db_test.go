@@ -186,6 +186,7 @@ func TestAFolderKeptForAnotherEpisodeGoesWithIt(t *testing.T) {
 func TestAsManyRemovalsAsThePoolHasConnectionsEnd(t *testing.T) {
 	r := newRemoving(t, "legacy")
 	n := int(r.st.Pool().Config().MaxConns)
+	r.svc.places = make(chan struct{}, n) // else half as many hold one at once
 	ids := make([]string, n)
 	for i := range ids {
 		ids[i] = fmt.Sprintf("c%07d-0000-4000-8000-000000000001", i)

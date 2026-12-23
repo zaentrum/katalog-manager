@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -71,6 +72,12 @@ type Service struct {
 	looking func(stage string)
 	// removed is what its removals left behind (leftBehind).
 	removed leftBehind
+	// places has one taken for each removal that deletes files (takePlace), and
+	// turnWait is how long such a one waits for a place, and for another's item
+	// (turnWait when 0).
+	places    chan struct{}
+	placesSet sync.Once
+	turnWait  time.Duration
 }
 
 // lookAt is a look at the catalog's files, which lie in mounts.

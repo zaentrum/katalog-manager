@@ -60,6 +60,8 @@ type removal struct {
 	v2, deleteFiles, deletePackages bool
 	alone                           bool // it holds the removal's lock (aloneIn)
 	deletion                        store.Deletion
+	// caller is done when whoever asked for the removal waits no more (left).
+	caller context.Context
 	// items are what it takes, in the order they go: a series' or a season's
 	// episodes, those another's file covers before their holders, then a
 	// series' seasons, then the item asked.
@@ -226,11 +228,14 @@ type note struct{ path, text string }
 //     caller, then its files go (removeFiles), then the row is committed. A
 //     catalog that cannot delete the row deletes no file. A worker's report
 //     of the item meanwhile waits for the row, and is refused once it is gone
-//     (processing.ErrNoItem). With deleteFiles an item waits for that of
-//     another removal that goes. One the catalog gives up as a deadlock before a
-//     file of it went is taken again, three times in all: the first item given
-//     up so refuses the removal (store.ErrBusy), nothing changed. Whatever ends
-//     a removal on its way, what is left is a smaller series, whole, and
+//     (processing.ErrNoItem). With deleteFiles an item waits its turn, bounded
+//     (takeTurn): the first refuses the removal then (ITEM_BUSY), a later one
+//     ends it. A removal whose caller has gone before anything of it was
+//     deleted deletes nothing; after that it runs to its end. One the
+//     catalog gives up as a deadlock before a file of it went is taken again,
+//     three times in all: the first item given up so refuses the removal
+//     (store.ErrBusy), nothing changed. Whatever ends a removal on its way,
+//     what is left is a smaller series, whole, and
 //     removing it again finishes it.
 //  3. One removal event is sent for the whole cascade, naming the identities
 //     the item had, read before its row went.
@@ -272,11 +277,19 @@ func (s *Service) remove(ctx context.Context, id string, deleteFiles, deletePack
 	if s.events.Enabled() {
 		identity = s.st.EventIdentity(ctx, id)
 	}
+	if deleteFiles {
+		leave, err := s.takePlace(ctx)
+		if err != nil {
+			return graph.RemoveResult{}, err
+		}
+		defer leave()
+	}
 	r, release, err := s.newRemoval(ctx, id, deleteFiles, deletePackages, true)
 	if err != nil {
 		return graph.RemoveResult{}, err
 	}
 	defer release()
+	r.caller = ctx
 	defer func() {
 		for _, m := range r.folders {
 			s.removed.folder(m)
@@ -298,11 +311,15 @@ func (s *Service) remove(ctx context.Context, id string, deleteFiles, deletePack
 		id, r.titles[id], r.asked.typ, r.deletion.By, deleteFiles, deletePackages, plan.Items, plan.Files, plan.Packages,
 		len(plan.OnlyCopies))
 
-	// Once begun, a removal runs to its end, also when the caller stops
-	// waiting.
+	// Once something of it is gone, a removal runs to its end, also when the
+	// caller stops waiting. Until then it ends with its caller, nothing removed.
 	ctx = context.WithoutCancel(ctx)
 	for i, it := range r.items {
-		begun, err := r.take(ctx, it)
+		waits := ctx
+		if r.res.ItemsRemoved == 0 {
+			waits = r.caller
+		}
+		begun, err := r.take(waits, it)
 		if err == nil {
 			continue
 		}
@@ -563,7 +580,8 @@ func (r *removal) check(ctx context.Context) (graph.RemovalPreview, *graph.Extra
 		}
 	}
 	files := map[string]bool{}
-	var untold []string
+	var untold []library.Going
+	var because []library.Untold
 	var held []spot
 	if len(found.media) > 0 {
 		going := make([]library.Going, len(found.media))
@@ -578,7 +596,7 @@ func (r *removal) check(ctx context.Context) (graph.RemovalPreview, *graph.Extra
 				held = append(held, found.media[i])
 				found.kept = append(found.kept, heldNote(found.media[i], hold))
 				if hold.Untold != nil {
-					untold = append(untold, fmt.Sprintf("%s: %s", found.media[i].path, hold.Why))
+					untold, because = append(untold, going[i]), append(because, *hold.Untold)
 				}
 			default:
 				files[found.media[i].real] = true
@@ -623,11 +641,58 @@ func (r *removal) check(ctx context.Context) (graph.RemovalPreview, *graph.Extra
 			"without deleteFiles, or without deletePackages for a folder of packages: the rows go, and no file is looked for there",
 			atMost(away, "; ")), nil
 	case len(untold) > 0:
-		return plan, graph.Refused(http.StatusConflict, codeFolderNotThere, "nothing was removed: a file that would be deleted may be "+
-			"another title's too: %s; put that right, or remove without deleteFiles: the rows go, and the files stay",
-			atMost(untold, "; ")), nil
+		places, err := r.placesInTheWay(ctx, untold[0], because)
+		if err != nil {
+			return plan, nil, err
+		}
+		file := untold[0].Path
+		if more := len(untold) - 1; more > 0 {
+			file += fmt.Sprintf(" (and %d more)", more)
+		}
+		return plan, graph.Refused(http.StatusConflict, codeFolderNotThere, "nothing was removed: %s may be another title's file too, "+
+			"while it cannot be told what is at the path of %s; put that right, or remove without deleteFiles: the rows go, and the files stay",
+			file, places), nil
 	}
 	return plan, nil, nil
+}
+
+// placesInTheWay names the files of the catalog for which the file going, the
+// first of those that cannot go, may be another title's: the title, the path, why
+// that cannot be told and how it is put right, of namedAtMost, and how many more
+// there are. because has the first for each of the files that cannot go.
+func (r *removal) placesInTheWay(ctx context.Context, going library.Going, because []library.Untold) (string, error) {
+	rows, all, err := r.look.Untold(ctx, r.conn, going)
+	if err != nil {
+		log.Printf("remove: %s: not every file in the way could be read: %v", r.asked.id, err)
+		all = false
+	}
+	for _, u := range because {
+		if !slices.ContainsFunc(rows, func(o library.Untold) bool { return o.Item == u.Item && o.Path == u.Path }) {
+			rows = append(rows, u)
+		}
+	}
+	named := rows[:min(namedAtMost, len(rows))]
+	ids := make([]string, len(named))
+	for i, u := range named {
+		ids[i] = u.Item
+	}
+	titles, err := library.TitlesOf(ctx, r.conn, ids)
+	if err != nil {
+		return "", err
+	}
+	said := make([]string, len(named))
+	for i, u := range named {
+		said[i] = fmt.Sprintf("%s (%s), %s: %v (%s)", titles[u.Item], u.Item, u.Path, u.Why, library.Remedy(u.Why))
+	}
+	switch more := len(rows) - len(named); {
+	case !all && more > 0:
+		said = append(said, fmt.Sprintf("and at least %d more", more))
+	case !all:
+		said = append(said, "and maybe more")
+	case more > 0:
+		said = append(said, fmt.Sprintf("and %d more", more))
+	}
+	return strings.Join(said, "; "), nil
 }
 
 // uncovered are the titles of the episodes that stay and have no file any
@@ -827,12 +892,9 @@ func (r *removal) takeOnce(ctx context.Context, it removedItem) (begun bool, err
 	if err != nil {
 		return false, err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	if r.deleteFiles {
-		// One item at a time, whichever removal's: each deletes its rows and then
-		// locks the tables of the catalog's files, for which two at once would wait
-		// for each other's rows. It comes before the item's lock.
-		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('katalog-removed-files/' || current_schema()))`); err != nil {
+		if err := r.takeTurn(ctx, tx); err != nil {
 			return false, err
 		}
 	}
@@ -877,6 +939,9 @@ func (r *removal) takeOnce(ctx context.Context, it removedItem) (begun bool, err
 	if err != nil {
 		return false, err
 	}
+	// What is asked and deleted from here on ends as it does, whoever waits for
+	// it: begin and left say whether it still may.
+	ctx = context.WithoutCancel(ctx)
 	n, unlinked, err := store.DeleteItemsIn(ctx, tx, []string{it.id}, r.deletion)
 	if err != nil {
 		return false, err
@@ -892,6 +957,11 @@ func (r *removal) takeOnce(ctx context.Context, it removedItem) (begun bool, err
 	if err != nil {
 		var busy *heldUp
 		return f.begun || !store.GaveUp(err) && !errors.As(err, &busy), err
+	}
+	if !f.begun {
+		if err := r.left(); err != nil {
+			return false, err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		// one the catalog gave up wrote nothing; of any other it cannot be told

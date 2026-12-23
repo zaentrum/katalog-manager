@@ -38,7 +38,7 @@ func TestAFileAnotherTitleReachesOutlivesARemoval(t *testing.T) {
 				}
 				res, err := r.svc.RemoveItem(context.Background(), rmDirect, true, false, "")
 				if w.Untold {
-					refusal(t, err, codeFolderNotThere, "nothing was removed", file, "at "+at+" cannot be told")
+					refusal(t, err, codeFolderNotThere, "nothing was removed", file, "cannot be told", ", "+at+": ")
 					if plan.Refused == nil {
 						t.Error("the preview says no refusal")
 					}
