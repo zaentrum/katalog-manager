@@ -166,7 +166,7 @@ func (s *Service) rateTitle(ctx context.Context, itemID, typ string, tmdbID int6
 				modifiedby = CASE WHEN (certification, certification_country, min_age)
 					IS DISTINCT FROM ($2::varchar, $3::varchar, $4::smallint) THEN $5 ELSE modifiedby END
 			WHERE i.id = $1 AND EXISTS (SELECT 1 FROM com_nalet_katalog_itemexternalids e
-				WHERE e.item_id = i.id AND e.source = 'tmdb' AND e.externalid = $6)`, itemID, cert, country, age, by,
+				WHERE e.item_id = i.id AND e.source = 'tmdb' AND btrim(e.externalid) = $6)`, itemID, cert, country, age, by,
 			strconv.FormatInt(tmdbID, 10))
 		rated = rated && tag.RowsAffected() > 0
 		return err

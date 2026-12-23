@@ -291,6 +291,25 @@ func TestARatingFollowsTMDB(t *testing.T) {
 	}
 }
 
+// A title is rated by its TMDB id also when that was kept with a space around it,
+// as a backfill finds it, and by no other.
+func TestATitleIsRatedByItsIDKeptWithASpace(t *testing.T) {
+	st := storetest.Open(t)
+	f := newFakeTMDB(t)
+	s := newTestService(t, st, f, "en-US")
+	addTitle(t, st, film1, "movie", "A Film", 10)
+	storetest.Exec(t, st, `UPDATE com_nalet_katalog_itemexternalids SET externalid = ' 10 '`)
+	for id, want := range map[int64]bool{10: true, 1: false} {
+		f.certify(fmt.Sprintf("movie/%d", id), []byte(`{"id": 1, "results": [{"iso_3166_1": "DE", "release_dates": [{"certification": "12", "type": 3}]}]}`))
+		if rated, err := s.rateTitle(context.Background(), film1, "movie", id, ratings.Countries(ratings.DefaultCountries)); err != nil || rated != want {
+			t.Errorf("as %d: rated %v, %v, want %v", id, rated, err, want)
+		}
+	}
+	if got := rating(t, st, film1); got != "12 DE 12 fetched" {
+		t.Errorf("rated %q", got)
+	}
+}
+
 // Without migration 036 a title is enriched as before, and its
 // certifications are not read.
 func TestEnrichmentWithoutTheRatingsMigration(t *testing.T) {
