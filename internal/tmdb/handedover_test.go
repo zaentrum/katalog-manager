@@ -117,6 +117,31 @@ func TestATitleHandedOverWhileItIsLookedUpIsTheOneHandedOver(t *testing.T) {
 	}
 }
 
+// A title handed over without an id while it is looked up keeps its match, and has
+// the texts of it: the look-up writes none over a name given meanwhile, and is
+// made again.
+func TestATitleHandedOverWithoutAnIDWhileItIsLookedUpHasItsMatchsTexts(t *testing.T) {
+	const id = "f1000000-0000-4000-8000-000000000001"
+	st := storetest.Open(t)
+	f := twoFilms(t)
+	s := newTestService(t, st, f, "en-US")
+	aScanned(t, st, id, "movie", "A Film", "")
+	arrived, release := f.hold("/3/movie/99")
+	defer release()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.EnrichOne(context.Background(), id)
+	}()
+	<-arrived
+	storetest.Exec(t, st, `UPDATE com_nalet_katalog_items SET namedby = 'handover', handedover = true WHERE id = $1`, id)
+	release()
+	<-done
+	if got := textsOf(t, st, id); got != "By Its Name|About By Its Name" {
+		t.Errorf("its texts: %s", got)
+	}
+}
+
 // Nothing of the other's ids stays either where the title handed over has none in
 // their place: neither of a film, nor of an episode TMDB does not know by its new
 // number, whether it moved while its series was looked up or before.
@@ -153,14 +178,17 @@ func TestNoIDOfTheOldMatchStays(t *testing.T) {
 
 	aScanned(t, st, show, "series", "Show", "")
 	handOver(t, st, show, "tmdb", "20")
+	// One that had no match yet as it was handed over has none to replace.
+	matched := true
 	renumber := func() {
-		storetest.Exec(t, st, `UPDATE com_nalet_katalog_items SET episodenumber = 7, namedby = 'handover', rematch = true WHERE id = $1`, ep)
+		storetest.Exec(t, st, `UPDATE com_nalet_katalog_items SET episodenumber = 7, namedby = 'handover', rematch = $2 WHERE id = $1`, ep, matched)
 	}
 	for _, meanwhile := range []bool{true, false} {
 		storetest.Exec(t, st, `DELETE FROM com_nalet_katalog_items WHERE id = $1`, ep)
 		storetest.Exec(t, st, `DELETE FROM com_nalet_katalog_itemexternalids WHERE item_id = $1`, ep)
 		aScanned(t, st, ep, "episode", "Show", show)
 		storetest.Exec(t, st, `UPDATE com_nalet_katalog_items SET seasonnumber = 1, episodenumber = 1 WHERE id = $1`, ep)
+		matched = !meanwhile
 		if meanwhile {
 			during("/t/p/w500/one.jpg", show, renumber)
 		} else {
