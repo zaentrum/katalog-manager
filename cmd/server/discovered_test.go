@@ -51,6 +51,13 @@ func TestADiscoveredTitleGoesOnOrIsHeld(t *testing.T) {
 		t.Error("the title changed")
 	}
 
+	// The look-up of a title handed over after a scan took it sends it no
+	// further: the scan's event did.
+	ev.Source = "handover"
+	if err := h(ctx, events.TopicDiscovered, ev); err != nil || len(b.take()) != 0 {
+		t.Errorf("a title handed over second: %v, or it is sent on twice", err)
+	}
+
 	storetest.Exec(t, st, `ALTER TABLE com_nalet_katalog_items RENAME TO items_away`)
 	ev.Source = "retry"
 	if err := h(ctx, events.TopicDiscovered, ev); !errors.Is(err, events.ErrHold) {

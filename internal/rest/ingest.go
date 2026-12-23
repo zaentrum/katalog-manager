@@ -16,7 +16,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/zaentrum/katalog-manager/internal/events"
+	"github.com/zaentrum/katalog-manager/internal/extras"
 	"github.com/zaentrum/katalog-manager/internal/library"
+	"github.com/zaentrum/katalog-manager/internal/model"
 	"github.com/zaentrum/katalog-manager/internal/processing"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
@@ -230,7 +232,7 @@ func (h *Handlers) ingest(w http.ResponseWriter, r *http.Request) {
 		req.Path = filepath.Clean(req.Path)
 		if id, done := h.ingestKnown(w, r, req.Path, &fix); done {
 			if id != "" {
-				h.answerHeld(r.Context(), w, &req, in, id)
+				h.ingestHeld(r.Context(), w, &req, in, id, true)
 			}
 			return
 		}
@@ -326,7 +328,7 @@ func heldAs(itemID, why string) *refusal {
 // a file at a time (as one replace onto a file runs at a time): a series
 // found or made by its identity, and the episodes a file covers, are made
 // once. A path the catalog holds by then is answered as the title held
-// (answerHeld). Once committed, the items it made enter the pipeline
+// (ingestHeld). Once committed, the items it made enter the pipeline
 // (discovered), whether or not the caller still waits. v2 says that the
 // library has the v2 layout.
 func (h *Handlers) ingestNew(ctx context.Context, w http.ResponseWriter, req *ingestRequest, in identities, fix *fixity, v2 bool) {
@@ -338,11 +340,7 @@ func (h *Handlers) ingestNew(ctx context.Context, w http.ResponseWriter, req *in
 		return
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('com_nalet_katalog_playbackassets:' || $1))`, req.Path); err != nil {
-		fail(err)
-		return
-	}
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('com_nalet_katalog_ingest'))`); err != nil {
+	if err := lockIngest(ctx, tx, req.Path); err != nil {
 		fail(err)
 		return
 	}
@@ -350,10 +348,10 @@ func (h *Handlers) ingestNew(ctx context.Context, w http.ResponseWriter, req *in
 	switch err := tx.QueryRow(ctx, `SELECT item_id FROM com_nalet_katalog_playbackassets WHERE path = $1 LIMIT 1`, req.Path).
 		Scan(&held); {
 	case err == nil:
-		// The answer reads the pool: with the transaction open each of many at
+		// It opens a transaction of its own: with this one open each of many at
 		// once would hold a connection and wait for another.
 		_ = tx.Rollback(ctx)
-		h.answerHeld(ctx, w, req, in, held)
+		h.ingestHeld(ctx, w, req, in, held, v2)
 		return
 	case !errors.Is(err, pgx.ErrNoRows):
 		fail(err)
@@ -390,6 +388,7 @@ func (h *Handlers) ingestNew(ctx context.Context, w http.ResponseWriter, req *in
 		made = append(made, madeItem{id, "episode"})
 	}
 	h.discovered(context.WithoutCancel(ctx), made)
+	h.noExtra(context.WithoutCancel(ctx), req.Path)
 	answer := map[string]any{"itemId": t.itemID, "created": true}
 	if len(in.series) > 0 {
 		answer["seriesId"] = t.seriesID
@@ -458,15 +457,12 @@ func (h *Handlers) writeNew(ctx context.Context, tx pgx.Tx, req *ingestRequest, 
 		}
 		if len(found) > 0 {
 			series = found[0]
-			if ref, err := heldEpisode(ctx, tx, series, *req.SeasonNumber, *req.EpisodeNumber); err != nil || ref != nil {
+			if ref, err := heldEpisode(ctx, tx, series, *req.SeasonNumber, *req.EpisodeNumber, ""); err != nil || ref != nil {
 				return nil, ref, err
 			}
 		} else {
-			if series, err = store.MakeSeriesIn(ctx, tx, req.Title, req.Year, nil, within); err != nil {
-				return nil, nil, fmt.Errorf("its series could not be made: %w", err)
-			}
-			if err := store.AddExternalIDs(ctx, tx, series, in.series); err != nil {
-				return nil, nil, fmt.Errorf("its series' ids could not be kept: %w", err)
+			if series, err = makeSeriesOf(ctx, tx, req, in, within); err != nil {
+				return nil, nil, err
 			}
 			t.seriesMade = true
 		}
@@ -507,7 +503,10 @@ func (h *Handlers) writeNew(ctx context.Context, tx pgx.Tx, req *ingestRequest, 
 			return nil, nil, fmt.Errorf("the source could not be kept: %w", err)
 		}
 	}
-	if err := store.AddExternalIDs(ctx, tx, itemID, own); err != nil {
+	if err := store.NamedBy(ctx, tx, store.ByHandOver, itemID); err != nil {
+		return nil, nil, err
+	}
+	if err := handedIDs(ctx, tx, itemID, own); err != nil {
 		return nil, nil, fmt.Errorf("its ids could not be kept: %w", err)
 	}
 	if req.EpisodeEnd != nil {
@@ -533,9 +532,10 @@ func episodeIDsOf(ids map[string]string) map[string]string {
 // library holds already as another item: an episode of the series of that
 // season and number with a file of its own, or one another episode's file
 // covers. One with neither holds no file and refuses nothing: the ingest
-// makes the episode of its file, as the scanner does.
-func heldEpisode(ctx context.Context, q store.Querier, series string, season, n int32) (*refusal, error) {
-	eps, err := library.EpisodesNumbered(ctx, q, series, season, n, "")
+// makes the episode of its file, as the scanner does. self is the episode the
+// file is already, "" for none: neither it nor one its file covers refuses.
+func heldEpisode(ctx context.Context, q store.Querier, series string, season, n int32, self string) (*refusal, error) {
+	eps, err := library.EpisodesNumbered(ctx, q, series, season, n, self)
 	if err != nil {
 		return nil, err
 	}
@@ -545,7 +545,7 @@ func heldEpisode(ctx context.Context, q store.Querier, series string, season, n 
 		case e.OwnFile:
 			return heldAs(e.ID, fmt.Sprintf("%s of series %s is in the library already: item %s, with a file of its own",
 				code, series, e.ID)), nil
-		case e.By != nil:
+		case e.By != nil && *e.By != self:
 			return heldAs(e.ID, fmt.Sprintf("%s of series %s is in the library already: item %s, which the file of episode %s covers",
 				code, series, e.ID, *e.By)), nil
 		}
@@ -627,7 +627,11 @@ func coverIn(ctx context.Context, tx pgx.Tx, holder, series, parent string, seas
 			continue
 		}
 		var id string
+		by := slices.IndexFunc(eps, func(e library.Numbered) bool { return e.By != nil })
 		switch {
+		case by >= 0 && *eps[by].By == holder:
+			covered = append(covered, eps[by].ID)
+			continue
 		case len(eps) > 0 && eps[0].By != nil:
 			log.Printf("ingest: %s (item %s) is covered by the file of episode %s already, and the file of episode %s "+
 				"does not cover it", code, eps[0].ID, *eps[0].By, holder)
@@ -638,6 +642,9 @@ func coverIn(ctx context.Context, tx pgx.Tx, holder, series, parent string, seas
 			number := n
 			if id, err = store.InsertIngested(ctx, tx, store.ItemWrite{Type: &episode, Title: &title, Year: year,
 				ParentID: &parent, SeasonNumber: &season, EpisodeNumber: &number}); err != nil {
+				return nil, nil, err
+			}
+			if err := store.NamedBy(ctx, tx, store.ByHandOver, id); err != nil {
 				return nil, nil, err
 			}
 			made = append(made, id)
@@ -680,55 +687,17 @@ func (h *Handlers) discovered(ctx context.Context, made []madeItem) {
 	}
 }
 
-// answerHeld answers an ingest of a path the catalog holds already, the item
-// held: itemId, created false, and nothing happens (a re-ingest) but that a
-// file that was gone is back. It is called with no transaction open. A body
-// that names its title by an identity is refused (409) when that contradicts
-// what the catalog holds of the path (contradiction): the title is never
-// relinked to it. The answer names the series of an episode handed over by its
-// series' identity (seriesId), and the episodes its file covers besides it
-// (covered) when the body says where its file ends.
-func (h *Handlers) answerHeld(ctx context.Context, w http.ResponseWriter, req *ingestRequest, in identities, held string) {
-	q := h.d.Store.Pool()
-	// The title's file, put back where it was, is gone no more.
-	if err := h.d.Store.FileIsBack(ctx, held); err != nil {
-		log.Printf("ingest: that the file of item %s is back is not kept, the next scan does: %v", held, err)
+// noExtra has the file at path, a title's now, be no extra a scan took it for:
+// that extra is removed, as one an admin removes is. One that someone registered,
+// and one recorded in the library, stay. It is best-effort: the title is made.
+func (h *Handlers) noExtra(ctx context.Context, path string) {
+	x, err := h.d.Store.ExtraAt(ctx, path)
+	if err == nil && x != nil && x.RegisteredBy == model.ExtraByScanner && x.RecordPath == nil {
+		_, err = h.d.Store.RemoveExtra(ctx, x.ID, handedBy, "its file was handed over as a title", extras.RemovedGrace)
 	}
-	answer := map[string]any{"itemId": held, "created": false}
-	if !in.byIdentity() && req.EpisodeEnd == nil {
-		writeJSON(w, http.StatusOK, answer)
-		return
+	if err != nil && !errors.Is(err, store.ErrNoExtras) {
+		log.Printf("ingest: whether %s was an extra could not be settled: %v", path, err)
 	}
-	fail := func(err error) { writeError(w, http.StatusInternalServerError, "ingest failed: "+err.Error()) }
-	known, err := store.IdentitiesOf(ctx, q, []string{held})
-	if err != nil {
-		fail(err)
-		return
-	}
-	cur := known[held]
-	if why, err := contradiction(ctx, q, req, in, held, cur); err != nil {
-		fail(err)
-		return
-	} else if why != "" {
-		writeJSON(w, http.StatusConflict, map[string]any{"error": why, "itemId": held})
-		return
-	}
-	if len(in.series) > 0 {
-		answer["seriesId"] = cur.SeriesID
-	}
-	if req.EpisodeEnd != nil {
-		covered, err := library.CoveredOf(ctx, q, held)
-		if err != nil {
-			fail(err)
-			return
-		}
-		ids := []string{}
-		for _, c := range covered {
-			ids = append(ids, c.ID)
-		}
-		answer["covered"] = ids
-	}
-	writeJSON(w, http.StatusOK, answer)
 }
 
 // contradiction says how what the catalog holds of the title at the body's

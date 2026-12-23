@@ -2657,7 +2657,8 @@ pipeline runs. It knows nothing of how the file got there.
   title of the kind the library does not hold is refused (400), and `series`
   finds the series of that library alone, or has it made there.
 - **Idempotent on the path:** the same file again is its title, `created:
-  false`, and nothing happens.
+  false`, and nothing happens; one a scan took first gets
+  [the identity it is handed over with](#a-file-a-scan-took-first).
 - **A file that goes meanwhile**, deleted with the title that had it by another
   path say, is made no title of (409); nor does the title of an original that
   moved follow it to a place where it is no more (409): its asset and its source
@@ -2714,8 +2715,9 @@ the rows:
     than the identity's; a movie other than the identity's; an episode's own
     id of a source another. A series or a movie is the identity's when the
     first source that finds one finds it, or, when the identity finds none,
-    when it holds no other id of a source the identity names. A title is
-    never relinked to an identity;
+    when it holds no other id of a source the identity names. What a scan
+    gave the title by its file's name contradicts nothing
+    ([below](#a-file-a-scan-took-first)); nothing else is relinked;
   - a title the library holds already as another item: an episode of that
     series, season and number with a file of its own (a playback row but a
     trailer's), or one another's file covers; a movie the identity finds,
@@ -2729,6 +2731,53 @@ file at a time, as `replaceSource` takes one: a series is made once, however
 many of its episodes arrive together. Re-ingesting a path with the identity
 it was taken in with answers it again, `created: false`, with its series and
 the episodes its file covers.
+
+### A file a scan took first
+
+A scan may take a file before it is handed over. Its title is then of the
+file's name, and so is what enrichment matched it to by that name. The
+identity handed over second takes its place, in one transaction, under the
+locks a scan and an ingest take on the path:
+
+- **The title keeps its catalog id**, whatever changes, and with it its
+  packages, the collections it is in and what others keep of it.
+- **Its ids** are those handed over. The ids its name matched go when the
+  identity confirms none of them, or names another TMDB id, and with them the
+  texts, genres, credits, trailers and images of that match.
+- **Its texts** are the body's, unless the match its name found is the
+  identity's, and it is looked up again by its ids: by its TMDB id, or by TMDB's
+  title of its IMDb or TheTVDB id, and never by its name again. One TMDB does
+  not know keeps the texts it was handed over with.
+- **An episode's series** is the identity's. The series it is in takes the ids
+  when it has none, or when the file's name alone made and matched it, for no
+  other file; it gets them beside its own when these are of other sources. Else
+  the episode moves, to the series that has the identity or one made of it. A
+  series a scan made that is empty then is removed (`removed` is sent), unless
+  it is recorded, is in a collection, has extras or was changed by hand.
+- **Its numbers, and the episodes its file covers** (`episodeEnd`), are the
+  body's, and a later scan leaves both.
+- **What a person did stays.** Texts that are locked, or were changed by hand,
+  stay, and the title only gets its ids. An id a person matched, one handed over
+  before, and one from before migration 073, whose origin nobody knows, are
+  replaced by none: one that contradicts is refused (409), as is an episode
+  that would leave its series or change its numbers when it is locked, changed
+  by hand or recorded in the library (`item.json`).
+- **An extra** a scan took the file for is removed when the file is handed over
+  as a title. One that was registered stays.
+
+The answer says what was taken over, any of `ids`, `series`, `numbers`,
+`covered` and `texts`, and why something was not:
+
+```json
+{"itemId": "8c1cee73-…", "created": false, "seriesId": "f3ab0c45-…", "takenOver": ["series", "texts"],
+ "notTakenOver": "the series 5e1f…, which is empty now, stays: it is in a collection"}
+```
+
+A title that is looked up again gets a `discovered` event of the source
+`handover`, which looks it up and does not send it on: its run goes on as the
+scan's event started it. One whose look-up had failed gets a `retry`'s, which
+does both. A look-up that runs while the title is handed over notices, and looks
+it up again by what it is then.
 
 ## Attached subtitles
 

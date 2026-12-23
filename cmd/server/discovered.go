@@ -45,6 +45,11 @@ func onDiscovered(st *store.Store, cfg config.Config, steps *processing.Steps, e
 			if discImage(ctx, st, steps, ev.ItemID) {
 				return nil
 			}
+			// The identity a title was handed over with after a scan took
+			// it: its own discovered event sends it on.
+			if ev.Source == "handover" {
+				return nil
+			}
 			if hasPrimaryAsset(ctx, st, ev.ItemID) {
 				out := events.NewItemEvent(ev.ItemID)
 				out.Type = ev.Type
