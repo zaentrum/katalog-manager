@@ -3,10 +3,12 @@ package tmdb
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/zaentrum/katalog-manager/internal/details"
+	"github.com/zaentrum/katalog-manager/internal/ratings"
 	"github.com/zaentrum/katalog-manager/internal/store"
 	"github.com/zaentrum/katalog-manager/internal/store/storetest"
 )
@@ -185,6 +187,54 @@ func TestAFilmHandedOverIsNeverRatedAsItsOldMatch(t *testing.T) {
 				t.Errorf("rated %q, want %q", got, c.want)
 			}
 		})
+	}
+}
+
+// The rating of the old match that waits for the hand-over to be written is not
+// written after it.
+func TestARatingThatWaitsForAHandOverIsNotTheOldMatchs(t *testing.T) {
+	const id = "f1000000-0000-4000-8000-000000000001"
+	st := storetest.Open(t)
+	f := twoFilms(t)
+	f.certify("movie/99", []byte(`{"id": 1, "results": [{"iso_3166_1": "DE", "release_dates": [{"certification": "0", "type": 3}]}]}`))
+	s := newTestService(t, st, f, "en-US")
+	aScanned(t, st, id, "movie", "A Film", "")
+	enrich(t, s, id)
+	ctx := context.Background()
+	tx, err := st.Pool().Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var pid int
+	if err := tx.QueryRow(ctx, `SELECT pg_backend_pid() FROM com_nalet_katalog_items WHERE id = $1 FOR NO KEY UPDATE`, id).Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.HandExternalIDs(ctx, tx, id, map[string]string{"tmdb": "12"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DropRating(ctx, tx, id); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.rateTitle(ctx, id, "movie", 99, ratings.Countries(ratings.DefaultCountries))
+		done <- err
+	}()
+	for end := time.Now().Add(30 * time.Second); storetest.Count(t, st, `SELECT count(*) FROM pg_stat_activity
+		WHERE wait_event_type = 'Lock' AND $1 = ANY(pg_blocking_pids(pid))`, pid) == 0; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the rating never waits")
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if got := rating(t, st, id); got != "- - -" {
+		t.Errorf("rated %q, want it unrated", got)
 	}
 }
 
