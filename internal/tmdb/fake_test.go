@@ -38,6 +38,7 @@ type fakeTMDB struct {
 	images   map[string][]byte                   // GET /t/p/{size}{path}, by path
 	videos   map[string][]map[string]any         // "movie/10" or "tv/20": GET .../videos results (none: an empty list)
 	episodes map[string]map[string]any           // "tv/20/1/2": GET /tv/20/season/1/episode/2
+	filmSets map[int64]map[string]any            // GET /collection/{id}: a series of films
 	changes  map[string]map[string][]int64       // kind → day (YYYY-MM-DD) → ids changed that day
 	fail     map[string]int                      // path → status to answer instead
 	held     map[string]chan struct{}            // path → answered once the channel closes
@@ -76,6 +77,7 @@ func newFakeTMDB(t testing.TB) *fakeTMDB {
 		images:   map[string][]byte{},
 		videos:   map[string][]map[string]any{},
 		episodes: map[string]map[string]any{},
+		filmSets: map[int64]map[string]any{},
 		changes:  map[string]map[string][]int64{},
 		fail:     map[string]int{},
 		held:     map[string]chan struct{}{},
@@ -502,6 +504,8 @@ func (f *fakeTMDB) serve(w http.ResponseWriter, r *http.Request) {
 		answer(map[string]any{"results": results})
 	case len(seg) == 2 && seg[0] == "movie" && f.movies[id] != nil:
 		answer(f.movies[id])
+	case len(seg) == 2 && seg[0] == "collection" && f.filmSets[id] != nil:
+		answer(f.filmSets[id])
 	case len(seg) == 2 && seg[0] == "tv" && f.tvs[id] != nil:
 		answer(f.tvJSON(id, q))
 	case len(seg) == 6 && seg[0] == "tv" && seg[2] == "season" && seg[4] == "episode" &&
