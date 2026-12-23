@@ -346,6 +346,31 @@ func TestLC9ShowsInAnAddedFolder(t *testing.T) {
 	}
 }
 
+// In a library's own folder too, a tvshow.nfo that names another show does not
+// make the two one.
+func TestLC9ATvshowFileMergesNoShowsInAnAddedFolder(t *testing.T) {
+	f := newShare(t, storetest.Open(t))
+	addFolder(t, f.st, "cartoons", "shows", "/media/cartoons")
+	f.put(t, "cartoons/Blue Boat/Blue Boat S01E01.mkv", "1")
+	f.scan(t)
+	f.put(t, "cartoons/Blue Boat/tvshow.nfo", nfo("tvshow", `<title>Red Cart</title>`))
+	f.scan(t)
+	f.put(t, "cartoons/Red Cart/Red Cart S01E01.mkv", "2")
+	f.scan(t)
+	f.put(t, "cartoons/Red Cart/Red Cart S01E02.mkv", "3")
+	f.put(t, "cartoons/Blue Boat/Blue Boat S01E02.mkv", "4")
+	f.scan(t)
+	var got string
+	if err := f.st.Pool().QueryRow(context.Background(), `SELECT string_agg(concat_ws('|', s.scantitle,
+			(SELECT count(*) FROM com_nalet_katalog_items e WHERE e.parent_id = s.id)::text), ', ' ORDER BY s.scantitle)
+		FROM com_nalet_katalog_items s WHERE s.type = 'series'`).Scan(&got); err != nil {
+		t.Fatal(err)
+	}
+	if want := "blue boat|2, red cart|2"; got != want {
+		t.Errorf("shows %q, want %q", got, want)
+	}
+}
+
 // A show in two folders takes both files, the first by path winning a field.
 func TestLC9AShowInTwoFolders(t *testing.T) {
 	f, asked := sidecarShare(t)
