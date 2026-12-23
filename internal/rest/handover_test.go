@@ -166,6 +166,10 @@ func TestAScannedMovieTakesTheIdentityItIsHandedOverWith(t *testing.T) {
 		}, ids: handed, texts: "My Film|-|2024|person", took: "ids", why: "changed by hand", step: "-"},
 		"matched by a person": {before: func(t *testing.T, f *scanning, id string) { f.matched(t, id, "person", "tmdb", "99") },
 			code: http.StatusConflict, ids: "tmdb 99 person", texts: ofMatch + "file", step: "done"},
+		"matched by a person, with an id of its name's match": {before: func(t *testing.T, f *scanning, id string) {
+			f.matched(t, id, "file", "imdb", "tt0111161")
+			f.matched(t, id, "person", "tmdb", "99")
+		}, code: http.StatusConflict, ids: "imdb tt0111161 file, tmdb 99 person", texts: ofMatch + "file", step: "done"},
 		"ids nobody knows the origin of": {before: func(t *testing.T, f *scanning, id string) { f.matched(t, id, "", "imdb", "tt0000099") },
 			code: http.StatusConflict, ids: "imdb tt0000099", texts: ofMatch + "file", step: "done"},
 		"ids of another source": {before: func(t *testing.T, f *scanning, id string) { f.matched(t, id, "", "tvdb", "7") },
