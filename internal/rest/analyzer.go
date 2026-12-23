@@ -521,8 +521,9 @@ func packageAudio(dir string) *string {
 	return &path
 }
 
-// resetSeries ports AnalyzerController#resetSeries: bump episode createdat, reset
-// analyzer steps to pending (attempts preserved), purge chromaprint segments.
+// resetSeries ports AnalyzerController#resetSeries: reset the episodes' analyzer
+// steps to pending (attempts preserved), purge chromaprint segments. createdat,
+// when an episode was added, is left: the newest added are listed by it.
 // An episode without a file, or whose file is a disc image, is left as it is:
 // nothing would run its steps. The steps reset are sent to the analyzer
 // (Analyses).
@@ -581,15 +582,6 @@ func (h *Handlers) resetSeries(w http.ResponseWriter, r *http.Request) {
 	// caller still waits.
 	ctx = context.WithoutCancel(ctx)
 
-	tag, err := pool.Exec(ctx,
-		`UPDATE com_nalet_katalog_items SET createdat = now()
-		 WHERE id = ANY($1)`, episodeIDs)
-	if err != nil {
-		http.Error(w, "series reset (bump) failed", http.StatusInternalServerError)
-		return
-	}
-	episodes := tag.RowsAffected()
-
 	stepsReset, err := h.d.Steps.ResetForItems(ctx, episodeIDs, processing.AnalyzerSteps)
 	if err != nil {
 		http.Error(w, "series reset (steps) failed", http.StatusInternalServerError)
@@ -614,7 +606,7 @@ func (h *Handlers) resetSeries(w http.ResponseWriter, r *http.Request) {
 
 	body := map[string]any{
 		"seriesId":       id,
-		"episodes":       episodes,
+		"episodes":       len(episodeIDs),
 		"stepsReset":     stepsReset,
 		"segmentsPurged": segTag.RowsAffected(),
 	}
