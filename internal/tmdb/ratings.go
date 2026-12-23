@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/zaentrum/katalog-manager/internal/auth"
 	"github.com/zaentrum/katalog-manager/internal/graph"
 	"github.com/zaentrum/katalog-manager/internal/ratings"
@@ -135,8 +137,10 @@ func (s *Service) ratingsReady(ctx context.Context) bool {
 //
 // When TMDB could not be read, the title keeps the rating it had, and err says
 // why; on a catalog without migration 036 there is nothing to keep it in, and
-// nothing is read. metadataLocked does not stop it: an admin rates a title by
-// hand with its min_age_override, which wins over this rating.
+// nothing is read. A title that is tmdbID no more, since it was handed over as
+// another meanwhile, is not rated by it. metadataLocked does not stop it: an
+// admin rates a title by hand with its min_age_override, which wins over this
+// rating.
 func (s *Service) rateTitle(ctx context.Context, itemID, typ string, tmdbID int64, countries []string) (rated bool, err error) {
 	if !s.ratingsReady(ctx) {
 		return false, errRatingsMissing
@@ -153,14 +157,20 @@ func (s *Service) rateTitle(ctx context.Context, itemID, typ string, tmdbID int6
 		cert, country, age = &r.Certification, &r.Country, &a
 	}
 	by := clip(auth.Actor(ctx, "katalog-manager/tmdb"), 255)
-	_, err = s.pool.Exec(ctx, `UPDATE com_nalet_katalog_items SET
-			certification = $2::varchar, certification_country = $3::varchar, min_age = $4::smallint,
-			certification_fetched_at = now(),
-			modifiedat = CASE WHEN (certification, certification_country, min_age)
-				IS DISTINCT FROM ($2::varchar, $3::varchar, $4::smallint) THEN now() ELSE modifiedat END,
-			modifiedby = CASE WHEN (certification, certification_country, min_age)
-				IS DISTINCT FROM ($2::varchar, $3::varchar, $4::smallint) THEN $5 ELSE modifiedby END
-		WHERE id = $1`, itemID, cert, country, age, by)
+	err = s.inTxOf(ctx, itemID, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_items i SET
+				certification = $2::varchar, certification_country = $3::varchar, min_age = $4::smallint,
+				certification_fetched_at = now(),
+				modifiedat = CASE WHEN (certification, certification_country, min_age)
+					IS DISTINCT FROM ($2::varchar, $3::varchar, $4::smallint) THEN now() ELSE modifiedat END,
+				modifiedby = CASE WHEN (certification, certification_country, min_age)
+					IS DISTINCT FROM ($2::varchar, $3::varchar, $4::smallint) THEN $5 ELSE modifiedby END
+			WHERE i.id = $1 AND EXISTS (SELECT 1 FROM com_nalet_katalog_itemexternalids e
+				WHERE e.item_id = i.id AND e.source = 'tmdb' AND e.externalid = $6)`, itemID, cert, country, age, by,
+			strconv.FormatInt(tmdbID, 10))
+		rated = rated && tag.RowsAffected() > 0
+		return err
+	})
 	return rated, err
 }
 

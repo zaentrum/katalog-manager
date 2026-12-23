@@ -20,8 +20,12 @@ var itemRatingColumns = []string{"certification", "certification_country", "min_
 // adds to the items, and its index. Without it no title is rated: enrichment
 // keeps no certification, and a capped viewer is served nothing.
 func (s *Store) ItemRatingsReady(ctx context.Context) (bool, error) {
+	return itemRatingsReady(ctx, s.pool)
+}
+
+func itemRatingsReady(ctx context.Context, q querier) (bool, error) {
 	var ok bool
-	err := s.pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM pg_attribute
+	err := q.QueryRow(ctx, `SELECT (SELECT count(*) FROM pg_attribute
 		WHERE attrelid = to_regclass('com_nalet_katalog_items') AND attnum > 0 AND NOT attisdropped
 		  AND attname = ANY($1::text[])) = cardinality($1::text[])
 		AND to_regclass('idx_items_rated_age') IS NOT NULL`, itemRatingColumns).Scan(&ok)
@@ -36,6 +40,18 @@ func (s *Store) EnsureItemRatings(ctx context.Context) error {
 		return err
 	}
 	_, err = s.pool.Exec(ctx, migrations.ItemRatings)
+	return err
+}
+
+// DropRating has the item id unrated, in q, as one whose certifications were
+// never read: they were another title's. What a person rated it stays.
+func (s *Store) DropRating(ctx context.Context, q Querier, id string) error {
+	if ready, err := itemRatingsReady(ctx, q); err != nil || !ready {
+		return err
+	}
+	_, err := q.Exec(ctx, `UPDATE com_nalet_katalog_items SET certification = NULL, certification_country = NULL, min_age = NULL,
+			certification_fetched_at = NULL
+		WHERE id = $1`, id)
 	return err
 }
 

@@ -39,6 +39,9 @@ func handOver(t *testing.T, st *store.Store, id string, ids ...string) {
 		if err := store.HandExternalIDs(ctx, tx, id, given); err != nil {
 			return err
 		}
+		if err := st.DropRating(ctx, tx, id); err != nil {
+			return err
+		}
 		_, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_items SET title = 'Handed Over', description = 'Its own', namedby = 'handover',
 			handedover = true, rematch = true WHERE id = $1`, id)
 		return err
@@ -113,6 +116,73 @@ func TestATitleHandedOverWhileItIsLookedUpIsTheOneHandedOver(t *testing.T) {
 			}
 			if n := storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_items WHERE rematch`); n != 0 {
 				t.Error("its old match is still to go")
+			}
+		})
+	}
+}
+
+// A film for adults whose file's name found one for everyone is rated as itself
+// once it is handed over, or not at all, which hides it from whoever is held to an
+// age, and never as the other: with TMDB away, with its certifications not to be
+// had, with its texts locked, and when the other's were being read meanwhile.
+func TestAFilmHandedOverIsNeverRatedAsItsOldMatch(t *testing.T) {
+	const id = "f1000000-0000-4000-8000-000000000001"
+	cert := func(c string) []byte {
+		return []byte(`{"id": 1, "results": [{"iso_3166_1": "DE", "release_dates": [{"certification": "` + c + `", "type": 3}]}]}`)
+	}
+	for name, c := range map[string]struct {
+		fails             string // the request that fails once it is handed over
+		locked, meanwhile bool
+		want              string
+	}{
+		"TMDB answers":                                 {want: "18 DE 18 fetched"},
+		"TMDB is away":                                 {fails: "/3/movie/12", want: "- - -"},
+		"its certifications fail":                      {fails: "/3/movie/12/release_dates", want: "- - -"},
+		"locked":                                       {locked: true, want: "18 DE 18 fetched"},
+		"locked, its certifications fail":              {locked: true, fails: "/3/movie/12/release_dates", want: "- - -"},
+		"the other's being read":                       {meanwhile: true, want: "18 DE 18 fetched"},
+		"the other's being read, and its own fail":     {meanwhile: true, fails: "/3/movie/12/release_dates", want: "- - -"},
+		"the other's being read, and now TMDB is away": {meanwhile: true, fails: "/3/movie/12", want: "- - -"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			st := storetest.Open(t)
+			f := twoFilms(t)
+			f.certify("movie/99", cert("0"))
+			f.certify("movie/12", cert("18"))
+			s := newTestService(t, st, f, "en-US")
+			aScanned(t, st, id, "movie", "A Film", "")
+			if c.locked {
+				storetest.Exec(t, st, `UPDATE com_nalet_katalog_items SET metadatalocked = true WHERE id = $1`, id)
+			}
+			look := func() { _, _, _ = s.EnrichOne(context.Background(), id) }
+			handed := func() {
+				handOver(t, st, id, "tmdb", "12")
+				if c.fails != "" {
+					f.failing(c.fails, 500)
+				}
+			}
+			if c.meanwhile {
+				arrived, release := f.hold("/3/movie/99/release_dates")
+				defer release()
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					look()
+				}()
+				<-arrived
+				handed()
+				release()
+				<-done
+			} else {
+				look()
+				if got := rating(t, st, id); got != "0 DE 0 fetched" {
+					t.Fatalf("by its file's name it is rated %q", got)
+				}
+				handed()
+				look()
+			}
+			if got := rating(t, st, id); got != c.want {
+				t.Errorf("rated %q, want %q", got, c.want)
 			}
 		})
 	}
