@@ -250,7 +250,7 @@ func (h *Handlers) heldIn(ctx context.Context, tx pgx.Tx, req *ingestRequest, in
 // whose playback row is not of that original: that is found.
 func titleAt(ctx context.Context, tx pgx.Tx, path, found string, v2 bool) (string, error) {
 	var id string
-	err := tx.QueryRow(ctx, `SELECT item_id FROM com_nalet_katalog_playbackassets WHERE path = $1 LIMIT 1`, path).Scan(&id)
+	err := tx.QueryRow(ctx, `SELECT item_id FROM com_nalet_katalog_playbackassets WHERE path = $1 ORDER BY id LIMIT 1`, path).Scan(&id)
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return id, err
 	}

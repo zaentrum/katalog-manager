@@ -170,8 +170,8 @@ func TestARefusalNamesNoTitleThatPlaysTheFile(t *testing.T) {
 		coveredby = CASE id WHEN $1 THEN NULL ELSE $1 END WHERE id = ANY($2)`, holder, []string{holder, covered})
 	for _, plays := range []bool{false, true} {
 		if plays {
-			storetest.Exec(t, f.st, `INSERT INTO com_nalet_katalog_playbackassets (id, item_id, path, isprimary) VALUES ('a1', $1, $2, true)`, twin, film)
-			storetest.Exec(t, f.st, `INSERT INTO com_nalet_katalog_playbackassets (id, item_id, path, isprimary) VALUES ('a2', $1, $2, true)`, holder, part)
+			storetest.Exec(t, f.st, `INSERT INTO com_nalet_katalog_playbackassets (id, item_id, path, isprimary) VALUES ('z1', $1, $2, true)`, twin, film)
+			storetest.Exec(t, f.st, `INSERT INTO com_nalet_katalog_playbackassets (id, item_id, path, isprimary) VALUES ('z2', $1, $2, true)`, holder, part)
 		} else {
 			storetest.Exec(t, f.st, `INSERT INTO com_nalet_katalog_playbackassets (id, item_id, path, isprimary) VALUES ('b1', $1, '/m/other.mkv', true)`, twin)
 		}
