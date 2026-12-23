@@ -348,9 +348,13 @@ func TestAFileTakenInWhileItIsIngestedIsItsTitle(t *testing.T) {
 				done <- answered{code, a}
 			}()
 			f.waits(t, 1)
-			if byContents {
-				// The next one in the queue has the table once the ingest has
-				// seen no original at the path.
+			for n := 0; byContents && storetest.Count(t, f.st, `SELECT count(*) FROM pg_stat_activity
+				WHERE query LIKE '%itemsources%sizebytes = $1 AND qh1 = $2%' AND pid IN (SELECT pid FROM pg_locks WHERE NOT granted AND relation = 'com_nalet_katalog_itemsources'::regclass)`) == 0; n++ {
+				if n == 10 {
+					t.Fatal("the ingest never asks for an original of the file's contents")
+				}
+				// The next one in the queue has the table once the ingest is a
+				// question further.
 				next := make(chan pgx.Tx, 1)
 				go func() { next <- lock(t, f) }()
 				f.waits(t, 2)
