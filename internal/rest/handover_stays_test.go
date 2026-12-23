@@ -153,6 +153,40 @@ func TestASecondHandOverThatContradictsTheFirstNamesNoItem(t *testing.T) {
 	}
 }
 
+// A refusal for another title that plays the very file handed over, itself or by
+// the episode that covers it, names none either.
+func TestARefusalNamesNoTitleThatPlaysTheFile(t *testing.T) {
+	f := newScanning(t, false)
+	film := f.file(t, "movies/Film (2024)/Film (2024).mkv")
+	part := f.file(t, "series/Show/Show.S01E01.mkv")
+	f.scan(t)
+	f.has(t)
+	const twin, holder, covered = "f1000000-0000-4000-8000-000000000001", "e0400000-0000-4000-8000-000000000004", "e0100000-0000-4000-8000-000000000001"
+	storetest.AddItem(t, f.st, twin, "movie", "Film", "")
+	storetest.AddItem(t, f.st, holder, "episode", "The Show", older)
+	storetest.AddItem(t, f.st, covered, "episode", "The Show", older)
+	storetest.Exec(t, f.st, `INSERT INTO com_nalet_katalog_itemexternalids (id, item_id, source, externalid, setby) VALUES ('y', $1, 'tmdb', '5', 'handover')`, twin)
+	storetest.Exec(t, f.st, `UPDATE com_nalet_katalog_items SET seasonnumber = 1, episodenumber = CASE id WHEN $1 THEN 4 ELSE 1 END,
+		coveredby = CASE id WHEN $1 THEN NULL ELSE $1 END WHERE id = ANY($2)`, holder, []string{holder, covered})
+	for _, plays := range []bool{false, true} {
+		if plays {
+			storetest.Exec(t, f.st, `INSERT INTO com_nalet_katalog_playbackassets (id, item_id, path, isprimary) VALUES ('a1', $1, $2, true)`, twin, film)
+			storetest.Exec(t, f.st, `INSERT INTO com_nalet_katalog_playbackassets (id, item_id, path, isprimary) VALUES ('a2', $1, $2, true)`, holder, part)
+		} else {
+			storetest.Exec(t, f.st, `INSERT INTO com_nalet_katalog_playbackassets (id, item_id, path, isprimary) VALUES ('b1', $1, '/m/other.mkv', true)`, twin)
+		}
+		for other, body := range map[string]map[string]any{
+			twin:    {"path": film, "type": "movie", "title": "Film", "identity": map[string]any{"tmdb": "5"}},
+			covered: episodeBody(part, "The Show", map[string]any{"tmdb": "1"}, 1, 1),
+		} {
+			code, answer := f.ingest(t, body)
+			if named := answer["itemId"] == other; code != http.StatusConflict || named == plays || !named && answer["itemId"] != nil {
+				t.Errorf("it plays the file %v: %d %v", plays, code, answer)
+			}
+		}
+	}
+}
+
 // What someone else is changing is answered 503, and the hand-over writes
 // nothing: the database gives it up as a deadlock each time, or the title is
 // removed while it waits for it.
