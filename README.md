@@ -4696,11 +4696,24 @@ quick hash, a file that came with it by the copy its record has.
 | with the database not committed | all at their places before the adoption | the same | the database alone |
 | once it is committed | the same | as before the adoption | the folders left empty, and the journal's last line |
 
-Until the database is committed the retire job takes no old package folder that a
-revert put back.
+The retire job moves an old package folder aside only under the title's lock, which an
+adoption and a revert hold, once it read the version and the journals of the runs again.
+
+| Old package folder | |
+|---|---|
+| title's lock held by another | left for the next pass |
+| version that took its place not there any more | left |
+| adopted by a run whose journal has it adopted still, or a revert of it begun | left; asked again each pass |
+| a run's folder, its `units/`, its journal, `.work/migration` or `.work` not to be read; `.work` empty | left; asked again each pass |
+
+A line of a journal that a stop cut in the middle is skipped by who reads it, and ended
+before the next is written.
 
 | Refused, nothing moved | Named |
 |---|---|
+| another extra registered since at the old place of an extra's original | its id, the path |
+| a file in the title's folder since that went back to staging, other than events and records | its path |
+| no quick hash recorded, one file of the original's size in the trash and one at its place, or its old one | both paths |
 | another file at the place of an original that lies in the trash, or of a file that came with it | both paths |
 | another file, or a folder, where something goes back to | its path |
 | an original that is not retired, or a file that came with it, in the trash | its path; the retire job's next pass puts it back |
@@ -4713,6 +4726,18 @@ revert put back.
 | an original with no quick hash recorded | told by its name and size alone |
 | a file that came with an original, its record having no copy of it | told by its name alone; not put back where several are of that name |
 | a file that came with an original and is nowhere | not put back |
+| any file of the title's that stays in the trash; a trash that can't be read, all files being back | its path; why it can't |
+| events and records written into the title's folder since it went back to staging | kept in the run's `since/<itemId>/<n>/` |
+| an extra's original that is deleted for good | not put back; its row has it deleted still |
+| the package of an extra an admin removed, its folder deleted | not put back |
+
+The moves of an adoption and of a revert overwrite nothing:
+
+| Filesystem | A file | A folder |
+|---|---|---|
+| with a rename that overwrites nothing | by it | by it |
+| without one (a network share) | hard link, then its first name goes | plain rename, which replaces no file |
+| without either (a share, another user's file) | refused: the reason, the file's owner; to be moved by hand | plain rename |
 
 A tree written before 2026-10-08 is given the names the library gives its
 files by the schemas' `library-v2-neutral-names.py` (an original in its

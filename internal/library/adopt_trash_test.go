@@ -112,15 +112,10 @@ func TestARevertSaysOfAnOriginalWhatItKnows(t *testing.T) {
 			well(t, os.MkdirAll(filepath.Join(f.p.Work, WorkTrash, "20261008", "another"), 0o775))
 			return nil
 		}, "was deleted for good: the trash's grace is over", true},
-		{"an extra's, out of the trash", true, func(t *testing.T, f *migrationFixture) func() {
-			dirs, _ := filepath.Glob(filepath.Join(f.p.Work, WorkTrash, "*", extraPrefix+mgExtra))
-			if len(dirs) != 1 {
-				t.Fatalf("the extra's folders: %v", dirs)
-			}
-			to := filepath.Join(f.dir, "aside")
-			well(t, os.Rename(dirs[0], to))
-			return func() { well(t, os.Rename(to, dirs[0])) }
-		}, "the original of extra " + mgExtra + " was deleted for good", false},
+		{"of an extra's name, not it", true, func(t *testing.T, f *migrationFixture) func() {
+			librarytest.Write(t, filepath.Join(f.p.Extras, "film", "trailer.mov"), []byte("another"))
+			return func() { well(t, os.Remove(filepath.Join(f.p.Extras, "film", "trailer.mov"))) }
+		}, "the original of extra " + mgExtra + " lies in the trash: ", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newMigrationFixture(t)

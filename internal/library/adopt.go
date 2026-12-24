@@ -1404,10 +1404,6 @@ func (m *Migration) revertUnit(ctx context.Context, j *Journal, ij *itemJournal,
 	for _, e := range moves {
 		back = append(back, Move{Kind: e.Kind, From: e.From, To: e.To})
 	}
-	if g.over {
-		m.prune(back, true)
-		return end(StateReverted, strings.Join(notes, "; "))
-	}
 	for _, note := range g.notes {
 		if slices.Contains(notes, note) {
 			continue
@@ -1416,6 +1412,17 @@ func (m *Migration) revertUnit(ctx context.Context, j *Journal, ij *itemJournal,
 			return end(StateFailed, err.Error())
 		}
 		notes = append(notes, note)
+	}
+	if g.since != "" {
+		if err := renameInto(u.ItemDir, g.since); err != nil {
+			return end(StateFailed, fmt.Sprintf("what was written into %s since cannot be kept aside: %v", u.ItemDir, err))
+		}
+	} else if g.again {
+		removeEmpty(u.ItemDir)
+	}
+	if g.over {
+		m.prune(back, true)
+		return end(StateReverted, strings.Join(notes, "; "))
 	}
 	// The events of what the revert undoes, which the records going back
 	// to staging must not say: the adoption's of the originals gone before,
@@ -1475,7 +1482,7 @@ func (m *Migration) revertUnit(ctx context.Context, j *Journal, ij *itemJournal,
 		}
 		revertStep(backJournaled, mv.From)
 	}
-	if err := m.restore(ctx, tx, u, &before); err != nil {
+	if err := m.restore(ctx, tx, u, &before, g.gone); err != nil {
 		return end(StateFailed, "the database: "+err.Error()+"; revert again")
 	}
 	revertStep(backDatabase, g.folder)
@@ -1496,26 +1503,27 @@ func undoneMove(u *Unit, mv JournalEntry) JournalEntry {
 
 // noTrash says why the original what, which a deletion noted and which is not found in
 // a, wherever its files may lie, does not come back: lay says that it lay there when
-// its deletion was noted. It was deleted for good only where all of that was looked at.
-func (m *Migration) noTrash(what string, a aside, lay bool) string {
+// its deletion was noted. It was deleted for good only where all of that was looked at;
+// looked is false where a disk did not let it be.
+func (m *Migration) noTrash(what string, a aside, lay bool) (why string, looked bool) {
 	trash := filepath.Join(m.p.Work, WorkTrash)
 	some, err := HoldsSome(trash)
 	if err != nil {
-		return fmt.Sprintf("whether %s is in the trash cannot be told: %v", what, err)
+		return fmt.Sprintf("whether %s is in the trash cannot be told: %v", what, err), false
 	}
 	for _, dir := range a.trashes() {
 		beside := markedBeside(dir)
 		if _, err := os.Lstat(beside); beside != "" && err != nil {
-			return fmt.Sprintf("whether %s is in the trash cannot be told: it went to %s: %v", what, beside, err)
+			return fmt.Sprintf("whether %s is in the trash cannot be told: it went to %s: %v", what, beside, err), false
 		}
 	}
 	switch {
 	case !lay:
-		return fmt.Sprintf("%s is in no trash: it was not there any more when its deletion was noted", what)
+		return fmt.Sprintf("%s is in no trash: it was not there any more when its deletion was noted", what), true
 	case !some:
-		return fmt.Sprintf("%s is not in the trash, which is empty: it was deleted for good, or the disk of %s is away", what, trash)
+		return fmt.Sprintf("%s is not in the trash, which is empty: it was deleted for good, or the disk of %s is away", what, trash), true
 	}
-	return fmt.Sprintf("%s was deleted for good: the trash's grace is over", what)
+	return fmt.Sprintf("%s was deleted for good: the trash's grace is over", what), true
 }
 
 // canRevert says why the adoption a of u cannot be reverted, or what a revert of it does
@@ -1560,17 +1568,31 @@ func (m *Migration) canRevert(ctx context.Context, tx pgx.Tx, u *Unit, a *attemp
 	}
 	sort.Strings(want)
 	moves := a.moves(StateDone)
-	if len(open) > 0 && recorded == nil && len(versions) == 0 && allBack(moves) {
+	folder, again, err := folderNow(u)
+	if err != nil {
+		return fails(err)
+	}
+	if again {
+		if other, some, err := writtenSince(u.ItemDir); err != nil {
+			return fails(err)
+		} else if other != "" {
+			return refused(fmt.Sprintf("its folder %s went back to staging, and holds a file since: %s; take that one away, then revert again",
+				u.ItemDir, other))
+		} else if some {
+			if g.since, err = m.sinceDir(u.ItemID); err != nil {
+				return fails(err)
+			}
+			g.note("written into its folder %s since it went back to staging: kept in %s", u.ItemDir, g.since)
+		}
+		g.again = true
+	}
+	if len(open) > 0 && recorded == nil && len(versions) == 0 && allBack(moves, u.ItemDir, again) {
 		g.over = true // the database is as it was, which is the last a revert does
 		return g, nil
 	}
 	if !slices.Equal(versions, want) {
 		return refused(fmt.Sprintf("the item changed since it was adopted: its versions are %v, and the adoption made %v",
 			versions, want))
-	}
-	folder, err := folderNow(u)
-	if err != nil {
-		return fails(err)
 	}
 	if folder == "" {
 		return refused(fmt.Sprintf("its folder %s is not there", u.ItemDir))
@@ -1655,22 +1677,25 @@ func (m *Migration) canRevert(ctx context.Context, tx pgx.Tx, u *Unit, a *attemp
 	if newer {
 		return refused("an extra was recorded in its folder since it was adopted")
 	}
+	removed := map[string]bool{} // the extras an admin removed: their folders may be deleted
 	for _, x := range u.DB.Extras {
 		var path, qh1 *string
 		var deleted *time.Time
 		var size *int64
-		if err := tx.QueryRow(ctx, `SELECT sourcepath, sourcedeletedat, sourcesize, sourceqh1 FROM com_nalet_katalog_itemextras
-			WHERE id = $1`, x.ID).Scan(&path, &deleted, &size, &qh1); err != nil {
+		var gone bool
+		if err := tx.QueryRow(ctx, `SELECT sourcepath, sourcedeletedat, sourcesize, sourceqh1, removedat IS NOT NULL
+			FROM com_nalet_katalog_itemextras WHERE id = $1`, x.ID).Scan(&path, &deleted, &size, &qh1, &gone); err != nil {
 			return fails(err)
 		}
+		removed[x.ID] = gone
 		if x.SourcePath == nil {
 			continue
 		}
 		// a deletion of one that was nowhere took the hash from its row (noteExtra)
 		wasSize, wasQH1 := before.extraBefore(x.ID)
 		place := filepath.Clean(*x.SourcePath)
-		o := wasOriginal{what: "the original of extra " + x.ID, size: -1, qh1: qh1, deleted: deleted != nil, lay: qh1 != nil,
-			aside: asideOf(m.p, extraPrefix+x.ID, "", place)}
+		o := wasOriginal{what: "the original of extra " + x.ID, extra: x.ID, removed: gone, size: -1, qh1: qh1, deleted: deleted != nil,
+			lay: qh1 != nil, aside: asideOf(m.p, extraPrefix+x.ID, "", place)}
 		if size == nil {
 			size = wasSize
 		}
@@ -1697,11 +1722,14 @@ func (m *Migration) canRevert(ctx context.Context, tx pgx.Tx, u *Unit, a *attemp
 		switch {
 		case its && (mv.Kind == MoveOriginal || mv.Kind == MoveLink):
 			moved[published(u, staged, mv.To)] = true
-			err = m.original(g, o, place, mv.From, mv.Kind == MoveLink)
+			err = m.original(g, o, place, mv.From)
+			if _, gone := g.gone[o.extra]; gone {
+				g.lost(mv)
+			}
 		case mv.Kind == MoveOriginal || mv.Kind == MoveSidecar || mv.Kind == MoveLink:
 			err = m.beside(g, titles, mv, place)
 		default:
-			err = folderBack(g, mv, place)
+			err = folderBack(g, mv, place, removed)
 		}
 		if err != nil || g.why != "" {
 			return g, err
@@ -1733,11 +1761,47 @@ func (m *Migration) canRevert(ctx context.Context, tx pgx.Tx, u *Unit, a *attemp
 				continue
 			}
 		}
-		if err := m.original(g, o, place, "", false); err != nil || g.why != "" {
+		if err := m.original(g, o, place, ""); err != nil || g.why != "" {
 			return g, err
 		}
 	}
+	if err := registeredSince(ctx, tx, g, before); err != nil || g.why != "" {
+		return g, err
+	}
+	for _, place := range places {
+		g.leaves(originals[place])
+	}
 	return g, nil
+}
+
+// registeredSince refuses a revert that would have an extra's original at a place another
+// extra was registered at since: the catalog has a file for one extra alone.
+func registeredSince(ctx context.Context, tx pgx.Tx, g *goingBack, before *unitBefore) error {
+	for _, b := range before.Extras {
+		var was struct {
+			ID   string  `json:"id"`
+			Path *string `json:"sourcepath"`
+		}
+		if err := json.Unmarshal(b, &was); err != nil {
+			return err
+		}
+		if was.Path == nil || g.gone[was.ID] {
+			continue
+		}
+		var other string
+		err := tx.QueryRow(ctx, `SELECT y.id FROM com_nalet_katalog_itemextras y JOIN com_nalet_katalog_itemextras x ON x.id = $1
+			WHERE y.sourcepath = $2 AND y.id <> x.id AND y.removedat IS NULL AND x.removedat IS NULL`, was.ID, *was.Path).Scan(&other)
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		g.refuse("the original of extra %s can't go back: at its old place: registered since as extra %s: %s; remove that one, then revert again",
+			was.ID, other, *was.Path)
+		return nil
+	}
+	return nil
 }
 
 // trashNamed is the folder of the trash a source's trashpath names, "" for none: that
@@ -1757,8 +1821,15 @@ func unitExtras(u *Unit) []string {
 	return out
 }
 
-// restore puts the database back as before says it was, in tx.
-func (m *Migration) restore(ctx context.Context, tx pgx.Tx, u *Unit, before *unitBefore) error {
+// restore puts the database back as before says it was, in tx. The original of an extra
+// of gone does not come back: one whose deletion is noted its row has deleted still.
+func (m *Migration) restore(ctx context.Context, tx pgx.Tx, u *Unit, before *unitBefore, gone map[string]bool) error {
+	goneIDs := []string{}
+	for id, deleted := range gone {
+		if deleted {
+			goneIDs = append(goneIDs, id)
+		}
+	}
 	if _, err := tx.Exec(ctx, `DELETE FROM com_nalet_katalog_itemversions WHERE id = ANY($1)`, before.Versions); err != nil {
 		return err
 	}
@@ -1809,9 +1880,12 @@ func (m *Migration) restore(ctx context.Context, tx pgx.Tx, u *Unit, before *uni
 	}
 	for _, x := range before.Extras {
 		if _, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_itemextras x SET packagepath = s.packagepath, recordpath = s.recordpath,
-				packageid = s.packageid, recordedat = s.recordedat, sourcepath = s.sourcepath, sourcedeletedat = s.sourcedeletedat,
-				sourceqh1 = COALESCE(s.sourceqh1, x.sourceqh1), error = s.error, modifiedat = s.modifiedat
-			FROM jsonb_populate_record(NULL::com_nalet_katalog_itemextras, $1::jsonb) s WHERE x.id = s.id`, string(x)); err != nil {
+				packageid = s.packageid, recordedat = s.recordedat, modifiedat = s.modifiedat,
+				sourcepath = CASE WHEN x.id = ANY($2) THEN NULL ELSE s.sourcepath END,
+				sourcedeletedat = CASE WHEN x.id = ANY($2) THEN x.sourcedeletedat ELSE s.sourcedeletedat END,
+				sourceqh1 = CASE WHEN x.id = ANY($2) THEN x.sourceqh1 ELSE COALESCE(s.sourceqh1, x.sourceqh1) END,
+				error = CASE WHEN x.id = ANY($2) THEN x.error ELSE s.error END
+			FROM jsonb_populate_record(NULL::com_nalet_katalog_itemextras, $1::jsonb) s WHERE x.id = s.id`, string(x), goneIDs); err != nil {
 			return err
 		}
 	}

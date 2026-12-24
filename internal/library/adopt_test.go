@@ -45,6 +45,8 @@ type migrationFixture struct {
 	// original's move and of its sidecar's, which it then has without an
 	// extra, and a package whose checksums are pending, not verified.
 	beside bool
+	// its state and tree before it was adopted (stopsAt)
+	before, beforeTree string
 }
 
 // mgPackage is a package's record of the fixture: its renditions, as

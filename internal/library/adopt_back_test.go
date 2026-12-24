@@ -389,21 +389,21 @@ func TestARevertTellsAFileFromAnotherOfItsName(t *testing.T) {
 	}{
 		{"another before the film", func(t *testing.T, f *migrationFixture) string {
 			return inOtherMove(t, f.inTrash(t, "Film.mkv"), "00000000", "Film.mkv", theirs)
-		}, StateReverted, "", true},
+		}, StateReverted, "stays in the trash: ", true},
 		{"another before the extra's", func(t *testing.T, f *migrationFixture) string {
 			return inOtherMove(t, f.inTrash(t, "trailer.mov"), "00000000", "trailer.mov", theirs)
-		}, StateReverted, "", true},
+		}, StateReverted, "stays in the trash: ", true},
 		{"another before the extra's, whose row lost its quick hash", func(t *testing.T, f *migrationFixture) string {
 			storetest.Exec(t, f.st, `UPDATE com_nalet_katalog_itemextras SET sourceqh1 = NULL, error = 'said since'`)
 			return inOtherMove(t, f.inTrash(t, "trailer.mov"), "00000000", "trailer.mov", theirs)
-		}, StateReverted, "", true},
+		}, StateReverted, "stays in the trash: ", true},
 		{"another before the subtitle file", func(t *testing.T, f *migrationFixture) string {
 			return inOtherMove(t, f.inTrash(t, "Film.en.srt"), "00000000", "Film.en.srt", theirs)
-		}, StateReverted, "", true},
+		}, StateReverted, "stays in the trash: ", true},
 		{"another before the film, its row without a quick hash", func(t *testing.T, f *migrationFixture) string {
 			storetest.Exec(t, f.st, `UPDATE com_nalet_katalog_itemsources SET qh1 = NULL`)
 			return inOtherMove(t, f.inTrash(t, "Film.mkv"), "00000000", "Film.mkv", strings.Repeat("x", len("the original of "+mgFilm)))
-		}, StateReverted, "", true},
+		}, StateReverted, "stays in the trash: ", true},
 		{"no quick hash of the film, another of another size", func(t *testing.T, f *migrationFixture) string {
 			unhashed(t, f)
 			return inOtherMove(t, f.inTrash(t, "Film.mkv"), "00000000", "Film.mkv", theirs)
