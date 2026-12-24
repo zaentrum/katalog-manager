@@ -370,6 +370,20 @@ func (s *Service) PreviewRemoval(ctx context.Context, id string) (graph.RemovalP
 // newRemoval reads the library's layout and takes the connection a removal of
 // the item id works on, with alone holding the removal's lock, until release.
 func (s *Service) newRemoval(ctx context.Context, id string, deleteFiles, deletePackages, alone bool) (*removal, func(), error) {
+	r, release, err := s.removalOn(ctx, deleteFiles, deletePackages, alone)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := r.aloneIn(ctx, id); err != nil {
+		release()
+		return nil, nil, err
+	}
+	return r, release, nil
+}
+
+// removalOn is a removal that knows no item yet: the library's layout read and
+// its connection taken, until release.
+func (s *Service) removalOn(ctx context.Context, deleteFiles, deletePackages, alone bool) (*removal, func(), error) {
 	set, err := library.ReadSettings(ctx, s.st.Pool())
 	if err != nil {
 		return nil, nil, fmt.Errorf("the library's settings could not be read, and nothing is removed: %w", err)
@@ -400,14 +414,24 @@ func (s *Service) newRemoval(ctx context.Context, id string, deleteFiles, delete
 		unmounted: slices.DeleteFunc(folders, func(f library.Folder) bool { return f.Dir != "" })}
 	r.look = s.lookAt(r.folders)
 	r.look.Tries = fileTries
-	if err = r.aloneIn(ctx, id); err == nil {
-		r.fileTables, err = fileTablesOf(ctx, conn)
-	}
-	if err != nil {
+	if r.fileTables, err = fileTablesOf(ctx, conn); err != nil {
 		release()
 		return nil, nil, err
 	}
 	return r, release, nil
+}
+
+// lockRemoval takes the removal's lock on the item id, alone or, with shared,
+// with others under it; false when another has it. It ends with the removal's
+// connection (release).
+func (r *removal) lockRemoval(ctx context.Context, id string, shared bool) (ok bool, err error) {
+	take := "pg_try_advisory_lock"
+	if shared {
+		take += "_shared"
+	}
+	const key = `hashtext('com_nalet_katalog_removal/' || current_schema() || ':' || $1)` // the catalog's
+	err = r.conn.QueryRow(ctx, `SELECT `+take+`(`+key+`)`, id).Scan(&ok)
+	return ok, err
 }
 
 // aloneIn finds the item id and, unless this is a preview, has the removal of
@@ -431,12 +455,10 @@ func (r *removal) aloneIn(ctx context.Context, id string) error {
 	if !r.alone {
 		return nil
 	}
-	const key = `hashtext('com_nalet_katalog_removal/' || current_schema() || ':' || $1)` // the catalog's
-	var ok bool
-	err = r.conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(`+key+`)`, id).Scan(&ok)
+	ok, err := r.lockRemoval(ctx, id, false)
 	for _, above := range []*string{parent, grandparent} {
 		if err == nil && ok && above != nil && *above != id {
-			err = r.conn.QueryRow(ctx, `SELECT pg_try_advisory_lock_shared(`+key+`)`, *above).Scan(&ok)
+			ok, err = r.lockRemoval(ctx, *above, true)
 		}
 	}
 	if err == nil && !ok {

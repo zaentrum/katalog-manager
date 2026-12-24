@@ -126,6 +126,14 @@ func (f *fakes) PreviewRemoval(_ context.Context, id string) (graph.RemovalPrevi
 	f.called("preview the removal of " + id)
 	return graph.RemovalPreview{Items: 1}, nil
 }
+func (f *fakes) Leftovers(_ context.Context, titleID string, _, _ int32) (graph.LeftoverPage, error) {
+	f.called("list the leftovers of " + titleID)
+	return graph.LeftoverPage{}, nil
+}
+func (f *fakes) RemoveLeftovers(_ context.Context, titleID string) (graph.LeftoverRemoval, error) {
+	f.called("remove the leftovers of " + titleID)
+	return graph.LeftoverRemoval{}, nil
+}
 func (f *fakes) RetryStep(_ context.Context, itemID, step string) (graph.RetryStepResult, error) {
 	f.called("retry " + itemID + " " + step)
 	return graph.RetryStepResult{ItemID: itemID, Step: step, Message: "left alone"}, nil
@@ -308,6 +316,7 @@ type titleActions interface {
 	graph.Packager
 	graph.Validator
 	graph.Remover
+	graph.LeftoverKeeper
 }
 
 type wiring struct {
@@ -377,14 +386,14 @@ func newInstanceWired(t *testing.T, w wiring) *instance {
 		reencode = q
 	}
 	services := graph.Services{Scanner: f, Enricher: f, People: f, Ratings: f, Packager: f, Validator: f, Remover: f,
-		Pipeline: pipe, Secrets: f, Extras: x, Sources: sources, Compliance: f, Rework: f, Retirement: f}
+		Leftovers: f, Pipeline: pipe, Secrets: f, Extras: x, Sources: sources, Compliance: f, Rework: f, Retirement: f}
 	deps := rest.Deps{Store: st, Cfg: cfg, Steps: processing.New(st.Pool()), Events: w.events, Extras: taker, Reencode: reencode}
 	if r, ok := pipe.(*retry.Service); ok {
 		deps.Analyses = r
 	}
 	if w.actions != nil {
 		a := w.actions(st, cfg)
-		services.Packager, services.Validator, services.Remover = a, a, a
+		services.Packager, services.Validator, services.Remover, services.Leftovers = a, a, a, a
 	}
 	var check *compliance.Service
 	var list *library.RetireList
@@ -584,6 +593,8 @@ var operations = []struct{ doc, calls string }{
 	{`mutation { packageExtras(itemId: "m1") { queued message extras { id } } }`, "package extras m1"},
 	{`mutation { holdOriginal(id: "m1", hold: true) { hold versions { id } } }`, ""},
 	{`{ removalPreview(id: "m1") { items files packages onlyCopies refused } }`, "preview the removal of m1"},
+	{`{ leftovers(titleId: "gone") { total unread rows { titleId state } } }`, "list the leftovers of gone"},
+	{`mutation { removeLeftovers(titleId: "gone") { removed bytes kept { path state } } }`, "remove the leftovers of gone"},
 	{`{ supersededOriginals(held: true, first: 10) { itemId title source { id hold holdLosses decision } } }`, ""},
 	{`mutation { decideSupersededOriginal(sourceId: "s-held", decision: KEEP) { itemId source { decision } } }`, ""},
 	{`{ libraries { id name folders { name titles } } }`, ""},

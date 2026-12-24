@@ -58,6 +58,7 @@ var fieldAccess = map[string]auth.Access{
 	"Query.captionReads":          auth.Admin,
 	"Query.supersededOriginals":   auth.Admin,
 	"Query.removalPreview":        auth.Admin,
+	"Query.leftovers":             auth.Admin,
 	"Query.replaceSourceDone":     auth.Ingest, // whom replaceSource is for (ReplaceSourceDone)
 	"Query.libraries":             auth.Admin,
 	"Query.library":               auth.Admin,
@@ -97,6 +98,7 @@ var fieldAccess = map[string]auth.Access{
 	"Mutation.createItem":               auth.Admin,
 	"Mutation.updateItem":               auth.Admin,
 	"Mutation.deleteItem":               auth.Admin,
+	"Mutation.removeLeftovers":          auth.Admin,
 	"Mutation.setItemGenres":            auth.Admin,
 	"Mutation.setItemTags":              auth.Admin,
 	"Mutation.createSetting":            auth.Admin,

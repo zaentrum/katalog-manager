@@ -1215,6 +1215,62 @@ type RemovalPreview {
   refused: String
 }
 
+enum LeftoverKind {
+  # the transcoder's handoff to the packager
+  HANDOFF
+  # a package's folder, in the package store or in the library's record
+  PACKAGE
+}
+
+# What holds for a leftover: the first of these that does. removeLeftovers
+# deletes a REMOVABLE one alone.
+enum LeftoverState {
+  # it is a link, lies behind one, or has one in it
+  LINK
+  # it could not be read whole
+  UNREADABLE
+  # the catalog has no removal of its id
+  UNKNOWN
+  # a title of the catalog has a file in it, or one is named in it
+  IN_USE
+  # it holds a file that may be an original
+  ORIGINAL
+  # it, or another folder of its id, was written within the step's timeout
+  WRITTEN
+  REMOVABLE
+}
+
+# A handoff or a package folder on disk, named by the id of a title or an extra
+# the catalog has no more: what a worker wrote after its removal, mostly. title
+# and removedAt are its removal's, null when UNKNOWN; sizeBytes is null where
+# the folder could not be read whole; detail is what there is to say of state.
+type Leftover {
+  titleId: ID!
+  title: String
+  removedAt: Time
+  kind: LeftoverKind!
+  path: String!
+  sizeBytes: Float
+  state: LeftoverState!
+  detail: String
+}
+
+# A page of the leftovers, by path, of total; unread are the folders that could
+# not be read, whose leftovers are not listed.
+type LeftoverPage {
+  rows: [Leftover!]!
+  total: Int!
+  unread: [String!]!
+}
+
+# What removeLeftovers did: the folders removed and their size, and those of the
+# id it kept.
+type LeftoverRemoval {
+  removed: Int!
+  bytes: Float!
+  kept: [Leftover!]!
+}
+
 type PackageResult {
   status: String
   alreadyActive: Boolean
@@ -1258,6 +1314,11 @@ type Query {
   supersededOriginals(held: Boolean, first: Int): [SupersededOriginal!]!
   # what deleteItem of the item would take now; it changes nothing
   removalPreview(id: ID!): RemovalPreview!
+  # The handoffs and packages on disk of titles and extras the catalog has no
+  # more, of the id titleId alone when given: at most first (1 to 200, else
+  # 50), from offset. A folder of a title or an extra the catalog has is never
+  # among them. It changes nothing.
+  leftovers(titleId: ID, first: Int, offset: Int): LeftoverPage!
   item(id: ID!): Item
   # The items, newest first, of type, genre and year, whose title holds
   # search, and with hasOriginal those whose Item.hasOriginal is that (never
@@ -1647,6 +1708,12 @@ type Mutation {
   # whole, and removing the item again finishes it.
   # removalPreview says before what would go.
   deleteItem(id: ID!, deleteFiles: Boolean, deletePackages: Boolean, reason: String, expectedEpisodes: Int): DeleteItemResult!
+  # Delete the REMOVABLE leftovers (leftovers) of the id titleId, a title or an
+  # extra the catalog removed, and answer those kept. Each goes as a removal's
+  # package folder goes, asked once more whether something of the catalog
+  # reaches it, and never with a file that may be an original. Refused: an id
+  # the catalog has (TITLE_STANDS), and one being removed (ITEM_BUSY).
+  removeLeftovers(titleId: ID!): LeftoverRemoval!
   setItemGenres(id: ID!, genres: [String!]!): Item!
   setItemTags(id: ID!, tags: [String!]!): Item!
 

@@ -284,6 +284,10 @@ func run() error {
 	if err := st.EnsureTitleFields(bgCtx); err != nil {
 		log.Printf("catalog: migration db/migrations/076_title_fields.sql is missing and could not be applied: %v; no title's field says its source, and a lock keeps all of a title's texts, until it is", err)
 	}
+	// The extras that left the catalog with their title (migration 077).
+	if err := st.EnsureRemovedExtras(bgCtx); err != nil {
+		log.Printf("catalog: migration db/migrations/077_removed_extras.sql is missing and could not be applied: %v; no folder of an extra is told to be a leftover until it is", err)
+	}
 	// Which deletion check held a superseded original (migration 074).
 	if err := st.EnsureSupersededHoldCheck(bgCtx); err != nil {
 		log.Printf("catalog: migration db/migrations/074_superseded_hold_check.sql is missing and could not be applied: %v; the retire job retires no superseded original until it is", err)
@@ -465,6 +469,7 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store) (*service, er
 		Packager:  actions,
 		Validator: actions,
 		Remover:   actions,
+		Leftovers: actions,
 		Pipeline:  retries,
 		// setSecretSetting checks a TMDB token with TMDB before it stores it.
 		Secrets: enricher,

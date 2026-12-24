@@ -31,6 +31,7 @@ type Services struct {
 	Packager  Packager
 	Validator Validator
 	Remover   Remover
+	Leftovers LeftoverKeeper
 	Pipeline  Pipeline
 	Secrets   SecretChecker
 	Extras    Extras

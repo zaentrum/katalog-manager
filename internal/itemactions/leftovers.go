@@ -1,0 +1,524 @@
+package itemactions
+
+import (
+	"context"
+	"fmt"
+	"io/fs"
+	"log"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/zaentrum/katalog-manager/internal/auth"
+	"github.com/zaentrum/katalog-manager/internal/extras"
+	"github.com/zaentrum/katalog-manager/internal/graph"
+	"github.com/zaentrum/katalog-manager/internal/library"
+	"github.com/zaentrum/katalog-manager/internal/processing"
+	"github.com/zaentrum/katalog-manager/internal/store"
+)
+
+// What a removal leaves behind: a transcoder or a packager at work on a title
+// when it was removed writes its handoff or its package afterwards. Listed are
+// the folders named by the id of a title or an extra the catalog has no more;
+// an admin removes those of one id, as a removal removes a package folder
+// (removePackage). Nothing is deleted by itself.
+
+// codeTitleStands refuses to remove leftovers of an id the catalog has.
+const codeTitleStands = "TITLE_STANDS"
+
+// The kinds of a leftover.
+const (
+	leftHandoff = "HANDOFF"
+	leftPackage = "PACKAGE"
+)
+
+// The states of a leftover: the first that holds. Only one REMOVABLE is deleted.
+const (
+	leftLink       = "LINK"
+	leftUnreadable = "UNREADABLE"
+	leftUnknown    = "UNKNOWN"
+	leftInUse      = "IN_USE"
+	leftOriginal   = "ORIGINAL"
+	leftWritten    = "WRITTEN"
+	leftRemovable  = "REMOVABLE"
+)
+
+// How many leftovers a page has.
+const (
+	leftoversDefault = 50
+	leftoversAtMost  = 200
+)
+
+// leftPlace is a folder whose entries are folders named by ids.
+type leftPlace struct {
+	// base is the folder looked in, root the configured folder it lies in,
+	// below which no link is followed, and stop where pruning the folders a
+	// deletion leaves empty ends.
+	base, root, stop, kind string
+	// shards says that its entries lie in folders of the ids' first two
+	// characters, inbox that one of them may be named extra-<id>, and replaced
+	// that one may be <id>.old-<stamp>, a package replaced and kept for a while.
+	// series says that it holds series' folders in the record, whose episodes'
+	// are looked at too while the series stands.
+	shards, inbox, replaced, series bool
+}
+
+// leftFolder is a folder on disk named by an id.
+type leftFolder struct {
+	place    leftPlace
+	id, path string
+}
+
+// packageCategories are the folders of the package store that hold packages:
+// those the packager puts them in, and items, where the catalog looks for one
+// of another type.
+var packageCategories = []string{"movies", "shows", "music", "items", "other", "extras"}
+
+// leftPlaces are the folders looked in with the layout v2 says.
+func (s *Service) leftPlaces(v2 bool) []leftPlace {
+	var out []leftPlace
+	seen := map[string]bool{}
+	add := func(p leftPlace) {
+		if p.root != "" && filepath.IsAbs(p.root) && p.root != "/" && !seen[p.base] {
+			seen[p.base] = true
+			out = append(out, p)
+		}
+	}
+	if store := s.cfg.PackagesRoot; store != "" {
+		store = filepath.Clean(store)
+		add(leftPlace{base: filepath.Join(store, "_inbox"), root: store, stop: store, kind: leftHandoff, inbox: true})
+		for _, c := range packageCategories {
+			add(leftPlace{base: filepath.Join(store, c), root: store, stop: store, kind: leftPackage, shards: true, replaced: true})
+		}
+	}
+	if v2 {
+		p := library.PathsOf(s.cfg)
+		inbox := filepath.Join(p.Work, library.WorkInbox)
+		add(leftPlace{base: inbox, root: p.Work, stop: inbox, kind: leftHandoff, inbox: true})
+		for _, d := range []string{library.MoviesDir, library.SeriesDir} {
+			base := filepath.Join(p.Root, d)
+			add(leftPlace{base: base, root: p.Root, stop: base, kind: leftPackage, shards: true, series: d == library.SeriesDir})
+		}
+	}
+	return out
+}
+
+// idOf is the id the entry name of p is named by.
+func (p leftPlace) idOf(name string) string {
+	for in, aside := asideName(name); aside; in, aside = asideName(name) {
+		name = in // left aside by a removal that was cut off
+	}
+	if p.replaced {
+		name, _, _ = strings.Cut(name, ".old-")
+	}
+	if p.inbox {
+		name = strings.TrimPrefix(name, "extra-")
+	}
+	return name
+}
+
+// entries are the folders, and the links, in dir; hidden names but for a
+// folder left aside are none. A dir that is not there has none, and one that
+// cannot be read is said in unread.
+func entries(dir string, unread *[]string) []string {
+	all, err := os.ReadDir(dir)
+	if err != nil {
+		if !notThere(err) {
+			*unread = append(*unread, dir)
+		}
+		return nil
+	}
+	var out []string
+	for _, e := range all {
+		if _, aside := asideName(e.Name()); !aside && strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		if e.IsDir() || e.Type()&fs.ModeSymlink != 0 {
+			out = append(out, e.Name())
+		}
+	}
+	return out
+}
+
+// foundFolders are the folders named by an id, in the places of the layout v2
+// says, of which the catalog has no title and no extra, by path: with what the
+// catalog removed of their ids, and the folders that could not be read.
+func (r *removal) foundFolders(ctx context.Context) (out []leftFolder, removed map[string]store.Removed, unread []string, err error) {
+	var all []leftFolder
+	var series []leftFolder
+	for _, p := range r.s.leftPlaces(r.v2) {
+		dirs := []string{p.base}
+		if p.shards {
+			dirs = nil
+			for _, shard := range entries(p.base, &unread) {
+				if len(shard) == 2 {
+					dirs = append(dirs, filepath.Join(p.base, shard))
+				}
+			}
+		}
+		for _, dir := range dirs {
+			for _, name := range entries(dir, &unread) {
+				f := leftFolder{place: p, id: p.idOf(name), path: filepath.Join(dir, name)}
+				if p.shards && (len(f.id) < 2 || !strings.EqualFold(f.id[:2], filepath.Base(dir))) {
+					continue // not where a title's folder lies
+				}
+				all = append(all, f)
+				if p.series {
+					series = append(series, f)
+				}
+			}
+		}
+	}
+	ids := func(of []leftFolder) []string {
+		out := make([]string, len(of))
+		for i, f := range of {
+			out[i] = f.id
+		}
+		return out
+	}
+	present, err := store.PresentIDs(ctx, r.conn, ids(series))
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	for _, f := range series {
+		if present[f.id] && filepath.Base(f.path) == f.id {
+			episodes := filepath.Join(f.path, "episodes")
+			p := leftPlace{base: episodes, root: f.place.root, stop: f.path, kind: leftPackage}
+			for _, name := range entries(episodes, &unread) {
+				all = append(all, leftFolder{place: p, id: p.idOf(name), path: filepath.Join(episodes, name)})
+			}
+		}
+	}
+	if present, err = store.PresentIDs(ctx, r.conn, ids(all)); err != nil {
+		return nil, nil, nil, err
+	}
+	if removed, err = store.RemovedIDs(ctx, r.conn, ids(all)); err != nil {
+		return nil, nil, nil, err
+	}
+	for _, f := range all {
+		// a name that is no id, and that no removal knows, is not a title's
+		if _, gone := removed[f.id]; !present[f.id] && (gone || library.ValidID(f.id)) {
+			out = append(out, f)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].path < out[j].path })
+	slices.Sort(unread)
+	return out, removed, unread, nil
+}
+
+// inFolder is what a walk of a leftover finds.
+type inFolder struct {
+	size   int64
+	newest time.Time // when anything in it was last written
+	// link, unreadable and original are the first such path, "" for none.
+	link, unreadable, original string
+}
+
+// handoffNames are the encodes the transcoder leaves in a handoff.
+var handoffNames = regexp.MustCompile(`^(prepared|v[0-9]+)\.mkv$`)
+
+// packagedDirs hold what a package plays, none of it an original.
+var packagedDirs = map[string]bool{"hls": true, "subs": true, "trickplay": true, "trailers": true, "metadata": true}
+
+// mayBeOriginal reports whether the file at rel in a folder of the kind may be
+// an original: a video or a disc image that is not what a worker writes there.
+func mayBeOriginal(kind, rel string) bool {
+	name := filepath.Base(rel)
+	if !extras.IsVideoFile(name) && !processing.IsDiscImage(name) {
+		return false
+	}
+	dirs := strings.Split(filepath.ToSlash(filepath.Dir(rel)), "/")
+	if kind == leftHandoff {
+		return !handoffNames.MatchString(name) || dirs[0] != "." && dirs[0] != "first" && dirs[0] != "again"
+	}
+	return !slices.ContainsFunc(dirs, func(d string) bool {
+		d, _, _ = strings.Cut(d, ".old-")
+		return packagedDirs[d]
+	})
+}
+
+// lookInto walks the folder f, following no link.
+func lookInto(f leftFolder) inFolder {
+	var out inFolder
+	note := func(at *string, path string) {
+		if *at == "" {
+			*at = path
+		}
+	}
+	// a link below the root, at the folder or above it
+	root, dir := resolvedRoot(f.place.root), filepath.Dir(f.path)
+	if real, err := filepath.EvalSymlinks(dir); err != nil {
+		note(&out.unreadable, dir)
+	} else if rel, err := filepath.Rel(filepath.Clean(f.place.root), dir); err != nil || real != filepath.Join(root, rel) {
+		note(&out.link, dir)
+		return out
+	}
+	err := filepath.WalkDir(f.path, func(path string, d fs.DirEntry, err error) error {
+		var info fs.FileInfo
+		if err == nil {
+			info, err = d.Info()
+		}
+		if err != nil {
+			if !notThere(err) {
+				note(&out.unreadable, path)
+			}
+			return nil
+		}
+		if info.ModTime().After(out.newest) {
+			out.newest = info.ModTime()
+		}
+		switch {
+		case d.Type()&fs.ModeSymlink != 0:
+			note(&out.link, path)
+		case info.Mode().IsRegular():
+			out.size += info.Size()
+			if rel, err := filepath.Rel(f.path, path); err == nil && mayBeOriginal(f.place.kind, rel) {
+				note(&out.original, path)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		note(&out.unreadable, f.path)
+	}
+	// a version's folder in it, by what the record's rule says may be one
+	if originals, unread, err := originalsIn(f.path); len(originals) > 0 {
+		note(&out.original, originals[0])
+	} else if err != nil {
+		note(&out.unreadable, unread)
+	}
+	return out
+}
+
+// writtenWithin is how long a folder of the kind kind is left alone after
+// anything in it was written: what the worker that writes it may be silent for
+// before the catalog takes its run for gone.
+func (s *Service) writtenWithin(kind string) time.Duration {
+	step := "package"
+	if kind == leftHandoff {
+		step = "transcode"
+	}
+	return s.cfg.RetryPolicy().Timeout(step)
+}
+
+// spotOf is where the folder f is deleted.
+func spotOf(f leftFolder) spot {
+	at := spot{path: f.path, real: f.path, stop: f.place.stop}
+	if real, err := filepath.EvalSymlinks(filepath.Dir(f.path)); err == nil {
+		at.real = filepath.Join(real, filepath.Base(f.path))
+	}
+	return at
+}
+
+// judge says of each of the folders of one id, all of them, what it is: its
+// state, and what there is to say of it. removed is what the catalog removed of
+// the id, nil for nothing. It reads the catalog by q and changes nothing.
+func (r *removal) judge(ctx context.Context, q library.Querier, folders []leftFolder, removed *store.Removed) ([]graph.Leftover, error) {
+	found := make([]inFolder, len(folders))
+	written := ""
+	for i, f := range folders {
+		found[i] = lookInto(f)
+		if newest := found[i].newest; !newest.IsZero() && time.Since(newest) < r.s.writtenWithin(f.place.kind) && written == "" {
+			written = fmt.Sprintf("%s was written at %s", f.path, newest.UTC().Format(time.RFC3339))
+		}
+	}
+	out := make([]graph.Leftover, len(folders))
+	for i, f := range folders {
+		l := graph.Leftover{TitleID: f.id, Kind: f.place.kind, Path: f.path}
+		if removed != nil {
+			l.Title, l.RemovedAt = ptrStr(removed.Title), removed.At
+		}
+		in := found[i]
+		if in.link == "" && in.unreadable == "" {
+			l.SizeBytes = &in.size
+		}
+		usedBy := ""
+		if in.link == "" && in.unreadable == "" && removed != nil {
+			var err error
+			if usedBy, err = r.usedBy(ctx, q, f); err != nil {
+				return nil, err
+			}
+		}
+		switch {
+		case in.link != "":
+			l.State, l.Detail = leftLink, ptrStr("link: "+in.link)
+		case in.unreadable != "":
+			l.State, l.Detail = leftUnreadable, ptrStr("not read: "+in.unreadable)
+		case removed == nil:
+			l.State = leftUnknown
+		case usedBy != "":
+			l.State, l.Detail = leftInUse, ptrStr(usedBy)
+		case in.original != "":
+			l.State, l.Detail = leftOriginal, ptrStr("file: "+in.original)
+		case written != "":
+			l.State, l.Detail = leftWritten, ptrStr(written)
+		default:
+			l.State = leftRemovable
+		}
+		out[i] = l
+	}
+	return out, nil
+}
+
+// usedBy says which title of the catalog has a file in the folder f, "" when
+// none has: asked as a removal asks of a package folder (keptIn, library.Look),
+// by the folder's own path and by the one it had before it was left aside.
+func (r *removal) usedBy(ctx context.Context, q library.Querier, f leftFolder) (string, error) {
+	at := spotOf(f)
+	var names []string // a series' folder holds its episodes'
+	if inside, err := os.ReadDir(filepath.Join(f.path, "episodes")); err == nil {
+		for _, e := range inside {
+			names = append(names, e.Name())
+		}
+	}
+	places := []spot{at}
+	if name, aside := asideName(filepath.Base(f.path)); aside {
+		places = append(places, spot{path: filepath.Join(filepath.Dir(f.path), name), real: at.real})
+	}
+	for _, p := range places {
+		by, err := r.keptIn(ctx, q, p, names)
+		if err != nil {
+			return "", err
+		}
+		if by != "" {
+			return "item: " + by, nil
+		}
+	}
+	file, hold := r.look.In(ctx, q, library.Going{Path: at.path, Real: at.real})
+	switch {
+	case hold.Unread != nil:
+		return "", hold.Unread
+	case hold.By != nil:
+		return "item: " + hold.By.Item + ", file: " + file, nil
+	}
+	return "", nil
+}
+
+// Leftovers implements graph.LeftoverKeeper: a page of what lies on disk of
+// titles and extras the catalog has no more, of the id titleID alone unless
+// that is "". It changes nothing.
+func (s *Service) Leftovers(ctx context.Context, titleID string, first, offset int32) (graph.LeftoverPage, error) {
+	page := graph.LeftoverPage{Rows: []graph.Leftover{}, Unread: []string{}}
+	r, release, err := s.removalOn(ctx, false, false, false)
+	if err != nil {
+		return page, err
+	}
+	defer release()
+	folders, removed, unread, err := r.foundFolders(ctx)
+	if err != nil {
+		return page, err
+	}
+	page.Unread = append(page.Unread, unread...)
+	byID := map[string][]leftFolder{}
+	for _, f := range folders {
+		byID[f.id] = append(byID[f.id], f)
+	}
+	if titleID != "" {
+		folders = byID[titleID]
+	}
+	page.Total = int32(len(folders))
+	if first < 1 || first > leftoversAtMost {
+		first = leftoversDefault
+	}
+	from := min(max(int(offset), 0), len(folders))
+	judged := map[string]graph.Leftover{} // by path
+	for _, f := range folders[from:min(from+int(first), len(folders))] {
+		if _, done := judged[f.path]; !done {
+			rows, err := r.judge(ctx, r.conn, byID[f.id], removalOf(removed, f.id))
+			if err != nil {
+				return page, err
+			}
+			for _, l := range rows {
+				judged[l.Path] = l
+			}
+		}
+		page.Rows = append(page.Rows, judged[f.path])
+	}
+	return page, nil
+}
+
+func removalOf(removed map[string]store.Removed, id string) *store.Removed {
+	if r, ok := removed[id]; ok {
+		return &r
+	}
+	return nil
+}
+
+// RemoveLeftovers implements graph.LeftoverKeeper: it deletes the REMOVABLE
+// folders of the id titleID, a title or an extra the catalog removed, and
+// answers those it kept. Each goes as a removal's package folder goes: asked
+// once more whether something of the catalog reaches it, and never a file that
+// may be an original with it. An id the catalog has is refused.
+func (s *Service) RemoveLeftovers(ctx context.Context, titleID string) (graph.LeftoverRemoval, error) {
+	out := graph.LeftoverRemoval{Kept: []graph.Leftover{}}
+	// packages, and never files: what may be an original stays with its folder
+	r, release, err := s.removalOn(ctx, false, true, true)
+	if err != nil {
+		return out, err
+	}
+	defer release()
+	r.caller = ctx
+	if ok, err := r.lockRemoval(ctx, titleID, false); err != nil {
+		return out, err
+	} else if !ok {
+		return out, graph.Refused(http.StatusConflict, codeItemBusy, "nothing was removed: %s is being removed already", titleID)
+	}
+	tx, err := r.conn.Begin(ctx)
+	if err != nil {
+		return out, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if err := library.LockItem(ctx, tx, titleID); err != nil {
+		return out, err
+	}
+	present, err := store.PresentIDs(ctx, tx, []string{titleID})
+	if err != nil {
+		return out, err
+	}
+	if present[titleID] {
+		return out, graph.Refused(http.StatusConflict, codeTitleStands, "nothing was removed: %s is in the catalog", titleID)
+	}
+	folders, removed, _, err := r.foundFolders(ctx)
+	if err != nil {
+		return out, err
+	}
+	folders = slices.DeleteFunc(folders, func(f leftFolder) bool { return f.id != titleID })
+	rows, err := r.judge(ctx, tx, folders, removalOf(removed, titleID))
+	if err != nil {
+		return out, err
+	}
+	f := &footprint{removedItem: removedItem{id: titleID}}
+	for i, l := range rows {
+		if l.State != leftRemovable {
+			out.Kept = append(out.Kept, l)
+			continue
+		}
+		went, notes := r.res.PackagesRemoved, len(r.notes)
+		err := r.removePackage(ctx, tx, f, spotOf(folders[i]))
+		if f.begun {
+			ctx = context.WithoutCancel(ctx) // what began to go goes to its end
+		}
+		switch {
+		case err != nil:
+			l.Detail = ptrStr(err.Error())
+			out.Kept = append(out.Kept, l)
+		case r.res.PackagesRemoved > went:
+			out.Removed++
+			out.Bytes += *l.SizeBytes
+		case len(r.notes) > notes:
+			// what the deletion itself found, after the list was made
+			l.State, l.Detail = leftInUse, ptrStr(r.notes[len(r.notes)-1].text)
+			out.Kept = append(out.Kept, l)
+		}
+	}
+	if len(rows) > 0 {
+		log.Printf("remove: the leftovers of %s, by %s: removed=%d bytes=%d kept=%d", titleID, auth.Actor(ctx, "katalog-manager"),
+			out.Removed, out.Bytes, len(out.Kept))
+	}
+	return out, nil
+}
