@@ -3955,9 +3955,9 @@ What could not be made is said in the log, and the default folder is shown as
 one that can't be reached ([Scanning](#scanning)); the service starts and
 answers, looks again every 15 seconds, and makes the folders once the volume
 is back. So it does where the database did not answer: nothing is made on a
-guess. A disk or a database that does not answer holds the start up for 10
-seconds, no longer. A new volume for a catalog in use that holds nothing at
-all needs `.work/` made on it once.
+guess. Making them holds the start up for 10 seconds at most, also where the
+disk or the database does not answer. A new volume for a catalog in use that
+holds nothing at all needs `.work/` made on it once.
 
 The library's settings are read on every use, as `extras.scan` is:
 
