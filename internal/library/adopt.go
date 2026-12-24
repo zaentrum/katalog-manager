@@ -1441,7 +1441,7 @@ func (m *Migration) revertUnit(ctx context.Context, j *Journal, ij *itemJournal,
 	}
 	for _, r := range g.restore {
 		if err := renameInto(r.From, r.To); err != nil {
-			return end(StateFailed, fmt.Sprintf("the original %s cannot be put back from the trash: %v", r.To, err))
+			return end(StateFailed, fmt.Sprintf("not put back: in the trash: %s; its place: %s; %v", r.From, r.To, err))
 		}
 		revertStep(backRestored, r.To)
 		if err := j.Add(JournalEntry{ItemID: u.ItemID, Op: OpMove, Kind: r.Kind, From: r.From, To: r.To, State: StateRestored}); err != nil {

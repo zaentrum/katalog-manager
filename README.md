@@ -4911,7 +4911,7 @@ The moves of an adoption and of a revert overwrite nothing:
 |---|---|---|
 | with a rename that overwrites nothing | by it | by it |
 | without one (a network share) | hard link, then its first name goes | plain rename, which replaces no file |
-| without either (a share, another user's file) | refused: the reason, the file's owner; to be moved by hand | plain rename |
+| without either (a share, another user's file) | `failed`: where it lies, its place, the reason, the file's owner; to be moved by hand, then asked again | plain rename |
 
 A tree written before 2026-10-08 is given the names the library gives its
 files by the schemas' `library-v2-neutral-names.py` (an original in its
