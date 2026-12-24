@@ -2312,9 +2312,10 @@ told by windows (`captionsKnown: false`, its `reason` "hevc: needs the
 packets' signature": an HEVC picture whose packets weren't read whole for a
 caption signature) is kept as the finding `unscanned`, the hold of a picture
 whose captions windows alone don't tell: no backoff, not handed out again
-while its record is as it was; once the record is written again with the
-picture's `captionSignature`, it is read again, and the read lets the hold
-go. Any other `captionsKnown: false` is a failed read. The plan's numbers
+while its record is as it was. A [scan of every
+packet](#the-scan-of-every-packet) that found none lets the hold go; and once
+the record is written again with the picture's `captionSignature`, it is read
+again, and the read lets it go. Any other `captionsKnown: false` is a failed read. The plan's numbers
 are constants of the code (`internal/library/captions.go`); a test holds
 them to the plan's values (the schemas' `library/v2/caption-windows.json`,
 vendored in `internal/library/testdata` and pinned by its sha256, every key
@@ -2517,12 +2518,15 @@ on disk
 
 - whose title has a complete version;
 - whose windows were read in full and show neither captions nor fields;
-- that the deletion check doesn't keep whatever a scan finds: of an HEVC
-  picture it takes no scan yet, so none is asked for
-  (`library.ScanTellsUnscanned`, the one place to switch once it does; the
-  originals set aside are asked for then);
-- that has no complete scan of its file (size and quick hash), its record
-  (`recordedat`) and the form the deletion check reads;
+- of an HEVC picture too, whose windows tell nothing: the deletion check takes
+  what a scan of it found (`library.ScanTellsUnscanned`, the one place to
+  switch that);
+- that has no complete scan of its file (size and quick hash) and its record
+  (`recordedat`). One in an older form than the deletion check reads (5) counts
+  as none to the check, and it is made again only once a deletion of the
+  original was looked at and waits for its captions: held for them, noted as
+  waiting for them alone, or left out of a retire list for them. One that found
+  captions stands in any form: the original is kept;
 - that fits in what is left of the window: 10 minutes at least, and three reads
   of its file at 50 MB/s.
 
@@ -2559,7 +2563,7 @@ check reads it. How it ends:
 | captions, however far it came | the read's captions, `captions` | none: the original is kept |
 | complete, and it tells nothing (packets fewer than the container counts, not to the file's end, a sha256 that is not the record's, …) | `untold` and why | none, until the file or its record is another |
 | `scanError`, not complete, no `scan`, of another file, windows not read in full | `failed` and why; the read before it stays | after 1 h, then 2 h; none after the third |
-| a scan of another form, or one that says more than the check knows (it reads as a scan without those keys) | `form` and the keys, no failure | no scan is asked for of any original for 24 h |
+| a scan of another form (an analyzer older or newer than the check), or one that says more than the check knows (it reads as a scan without those keys) | `form` and the keys, no failure | no scan is asked for of any original for 24 h, or until the catalog's check is of another record logic: then again at once, one at a time and within the day's pace |
 | after its lease ended | nothing (408); captions are kept | sent again for the original's next claim |
 | given back, `reason` `deadline`, `seconds` above 0 | the seconds | in another window with more than that left; none after the third |
 | given back, `reason` `away` (its storage ended it) | one of the day's scans, no failure | after 15 minutes, after the others |
@@ -2576,7 +2580,8 @@ can't be read, waits an hour, and that is no failure.
 scanned (`scanned`), those whose scan tells nothing (`scansInconclusive`), those
 no scan is asked for any more (`scansFailed`; the admin's mutation
 `retryCaptionScans` has them wait again), those no scan is asked for as the
-deletion check keeps them whatever one finds (`scansHeld`: HEVC), the reasons
+deletion check keeps them whatever one finds (`scansHeld`: 0 while it takes the
+scans of HEVC pictures), the reasons
 with how many originals each holds (`scanProblems`), the scans that run
 (`scanning`: whose analyzer said so within the lease) and were handed out in 24
 hours (`scansLastDay`), the settings (`scan`, `maxScansPerDay`), when an
@@ -2584,9 +2589,9 @@ analyzer that can make a scan last asked (`scannerSeenAt`), and why none is
 handed out now (`scanIdle`: the setting off, outside the window, no such
 analyzer within 2 hours, originals that wait for their windows to be read, …).
 
-A scan does not let every original go: that of an HEVC picture is kept until its
-source record carries the picture's `captionSignature`, whatever a scan of it
-finds.
+A scan that found no captions does not let every original go: the check holds the
+package to what the same scan counted, where each sound starts and how many
+lines each subtitle has ([The contract's deletion check](#the-library)).
 
 ## Scanning
 
@@ -4374,16 +4379,18 @@ that marks its picture as captions (the disposition `captions`; a
 or a read
 of every
 packet of its picture that found a caption signature, `captionSignature`
-true), is kept for good ("its
+true, or a scan of every packet, its record's or its read's, that found
+captions), is kept for good ("its
 original carries closed captions at start, 10%; an original that carries
 closed captions is not retired"). The captions of a picture of a codec
 whose captions a read of windows may not see (`hevc`, its suffix SEI) are
 known as none only where its record says a read of every packet of its
-picture found no caption signature (`captionSignature` false); without it,
-it is kept ("its closed captions can't be told by windows alone"), whatever
+picture found no caption signature (`captionSignature` false), or where a
+scan of every packet that the contract's check takes found none; without
+either, it is kept ("its closed captions can't be told by windows alone"), whatever
 its windows found, and so is a picture whose codec neither its record nor
 its stored probe states (it may be one of them). A read lets go of such a
-hold, once a record written again carries the signature. One whose captions can't be told is kept until a read
+hold, by its scan or once a record written again carries the signature. One whose captions can't be told is kept until a read
 tells, failing closed: no read, a read of another file than the one at its
 place now (its size and quick hash), a failed read, a window that decoded
 no frame, a window the read reports that is no window (a value of another
@@ -4437,7 +4444,7 @@ checked against its record again right before it is moved.
 **The contract's deletion check** runs beside the gate's own rules, and the gate
 keeps whatever it keeps. It is the schemas' record logic (its
 `tools/libv2_records.py`, the block "the deletion gate, shared", which the
-validator and the rebuild run as the same text), record logic 18, ported
+validator and the rebuild run as the same text), record logic 20, ported
 function for function under the same names (`internal/library/contract*.go`;
 `contract.go` says which file holds what). Its one answer is `VersionGate`:
 why the originals of a version stay, by key, or nothing. It computes what an
@@ -4445,8 +4452,9 @@ original and its package carry from their own records, and believes neither
 record's word for it. So an original goes only where, among the rest,
 
 - a scan of every packet of its picture found no closed captions: of the scan
-  form 4, of that very file by its size, its `qh1` and its `sha256`, ending
-  where the file ends, beside a read of the plan's windows that names the
+  form 5, which lists where every stream starts (`starts`: `index`, `at`,
+  `priming`) and the lines of every subtitle (`subtitles`), of that very file
+  by its size, its `qh1` and its `sha256`, ending where the file ends, beside a read of the plan's windows that names the
   file and counted no fields. No scan, one cut short, of another form or of
   another file: the original stays. A Matroska picture whose own tag ends it
   before its sound is held to that end only beside such a scan; the catalog's
@@ -4458,9 +4466,21 @@ record's word for it. So an original goes only where, among the rest,
   and the source record says what the probe says, stream by stream;
 - the package is as long as the original, and so are its picture and each
   sound, to a frame and half a second;
+- each sound of the package starts where it does in the original, against the
+  picture, to 50 ms, whether the samples its codec put in front of it count or
+  not (`soundStart`: both readings, by every scan there is); its top video
+  rendition has the pictures the read-through counted, two fewer or more at
+  most (`pictures`); and each subtitle, and the script of a styled one, has no
+  fewer lines than the scan counted and at most two of them, or 2 %, without
+  text (`subtitleCues:<index>`). A number the package or the scan doesn't give
+  is one not known: a package made before the packager wrote them keeps its
+  original until it is made again;
 - every sound, subtitle, attachment and data stream has its rendition by its
-  stream's index, every chapter its mark, and the picture its rate, its range,
-  its width, its shape and its height, none of it only assumed;
+  stream's index, every chapter its mark, and the picture its rate
+  (`frameRate`: of one whose rate varies, the faster of the two its probe
+  states), its range, its width, its shape, its
+  height and its colour detail beyond 4:2:0 (`chroma`), none of it only
+  assumed;
 - nothing of the picture is left unsaid that would be lost: HDR10 and HDR10+
   metadata, Dolby Vision, a second view, alpha, a crop or other side data
   nobody listed, a second programme;
@@ -4471,12 +4491,14 @@ A record of an older worker, a field nobody knows, a scan of a form to come,
 a value that is missing, null or of another type: kept. Where the record
 logic would raise, the port keeps the original for its captions and its
 fields both. No one accepts a loss of the captions, the fields, the package,
-the records, the length, a copied picture or unnamed sources
-(`NeverAccepted`); the other keys are losses the master spec drops by design
+the records, the length, the start of a sound, the number of pictures, a copied
+picture or unnamed sources (`NeverAccepted`); the other keys are losses the master spec drops by design
 or keeps, as above — lossless sound only where the record says that it is,
 not where nobody can tell what a sound is. A title's master made of another
 original is asked what no version stands for (`ContractAlone`) and what the
-master has less of (`contractAgainstMaster`); and while the folder of the
+master has less of (`contractAgainstMaster`: its pictures may be more than the
+original's, not fewer, and it has to say where its picture and its sounds
+start, which the other original's own times don't tell); and while the folder of the
 version made of the original is still there, that version's own check has to
 let it go too, since the original's `original-deleted` event names it.
 
@@ -4532,8 +4554,16 @@ every file by its sha256 (`SHA256SUMS`, itself pinned):
   `TestThePortAnswersTheContractsDiskVectors`: every question the schemas' own
   tests ask of the check, and of the disk, with the record logic's answer;
 - `TestThePortAnswersAsTheContract`: the titles of those questions with every
-  place of every record changed, one at a time and two at a time;
+  place of every record changed, one at a time and two at a time, and 30,000
+  titles made of them with several scans of forms 0 to 7, several renditions,
+  and numbers at the edges, missing, null, negative, text and huge
+  (`KATALOG_TEST_GATE_CHANGES` takes other counts);
 - `TestEveryConditionOfTheCheckKeepsByItsName`: each condition alone;
+- `TestThePackagesOwnNumbersAreHeldToItsOriginal`: where a sound starts, the
+  pictures and the lines, at either side of what each may be off;
+- `TestADeletionByAScanOfTheFormBeforeIsNoted`: what the validator says of a
+  deletion of before 2027-01-01 by a scan of form 4 (a note), and of a later
+  one (an error);
 - `TestNoPackageShorterThanItsOriginalLetsItGo`: the lengths, half as long, at
   either side of the tolerance, not said by the package or by the original, and
   a probe that is short itself;
@@ -4553,7 +4583,7 @@ the schemas>`, which copies the files, asks the schemas' tests for their
 questions again and writes `SHA256SUMS`; pin its sha256
 (`contractSumsSHA256`) and the record logic's (`recordLogicSHA256` of
 `internal/captions/differential_test.go`); bring each function that changed to the one of its
-name; and raise `RecordLogic`.
+name; and raise `RecordLogic`, and `ScanForm` with the scan's form.
 
 The check's arithmetic rounds as Python's does: a product is rounded before it
 is added (`float64(a*b) + c`), as the compiler may otherwise fuse the two into
