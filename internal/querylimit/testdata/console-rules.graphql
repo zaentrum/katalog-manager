@@ -1,0 +1,24 @@
+query Rules($kind: ComplianceKind, $rules: [ComplianceRule!], $search: String, $sort: ComplianceSort, $descending: Boolean, $first: Int, $after: String, $everyRule: Boolean!) {
+  libraryCompliance(kind: $kind, rules: $rules, search: $search, sort: $sort, descending: $descending, first: $first, after: $after) {
+    rules {
+      transcoder { worker version reportedAt rules { key label value detail } }
+      packager { worker version reportedAt rules { key label value detail } }
+    }
+    notEvaluated evaluatedAt evaluating
+    matching { titles originalBytes packageBytes estimatedBytes withoutEstimate }
+    queueable { titles originalBytes packageBytes estimatedBytes withoutEstimate fingerprint }
+    queue { queued processing processed failed }
+    processing { originals inflight window }
+    summary { rule titles packageBytes estimatedBytes withoutEstimate evaluated }
+    rows {
+      itemId title year kind seriesId seriesTitle season episode
+      resolution videoCodec videoBitrate videoBitrateEstimated bitrateCap packageAudio originalAudio
+      findings { rule text measured limit detail }
+      originalBytes packageBytes estimatedBytes outcome queue queueReason queueDetail reworkBlocked evaluatedAt
+    }
+    nextCursor
+  }
+  everyRule: libraryCompliance(kind: $kind, search: $search, first: 0) @include(if: $everyRule) {
+    matching { withoutEstimate }
+  }
+}

@@ -1,0 +1,17 @@
+query Item($id: ID!) {
+  item(id: $id) {
+    id type title year tagline rating description posterUrl runtimeMin isPackaged metadataLocked
+    overallStatus { overallStatus doneCount totalSteps }
+    processingSteps { step status attempts error finishedAt }
+    assets { path kind codec resolution sizeMB audioCodec audioChannels }
+    segments { kind startMs endMs source confidence }
+    chapters { ordinal title startMs endMs }
+    trailerLinks { site title url downloadedAt }
+    genres { name }
+    people { id role job character order episodeCount person { id name } }
+    tags
+    externalIds { source externalId }
+    diagnostics { sourcePath sourceSize notes }
+    episodeCount trackCount
+  }
+}
