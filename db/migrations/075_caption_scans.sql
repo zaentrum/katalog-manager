@@ -9,8 +9,10 @@
 --   scanstate        none (complete, and it tells that there are no captions),
 --                    captions (it found some), untold (complete, and it tells
 --                    nothing: scanreason), failed (scanreason), form (of
---                    another form than the check reads); null: none was made
---   scanreason       why it failed, or tells nothing
+--                    another form than the check reads), held (none is made:
+--                    the check keeps the original whatever one finds); null:
+--                    none was made
+--   scanreason       why it failed, or tells nothing, or waits
 --   scanfailures     scans of this file in a row that failed, or never
 --                    reported
 --   scanoverruns     scans of this file the end of the window cut
@@ -44,7 +46,7 @@ ALTER TABLE com_nalet_katalog_sourcecaptions
   DROP CONSTRAINT IF EXISTS sourcecaptions_scanstate;
 ALTER TABLE com_nalet_katalog_sourcecaptions
   ADD CONSTRAINT sourcecaptions_scanstate CHECK (scanstate IS NULL
-    OR scanstate IN ('none', 'captions', 'untold', 'failed', 'form'));
+    OR scanstate IN ('none', 'captions', 'untold', 'failed', 'form', 'held'));
 ALTER TABLE com_nalet_katalog_captionhandouts ADD COLUMN IF NOT EXISTS scan BOOLEAN NOT NULL DEFAULT false;
 CREATE TABLE IF NOT EXISTS com_nalet_katalog_captionscanners (
   worker VARCHAR(255) PRIMARY KEY,

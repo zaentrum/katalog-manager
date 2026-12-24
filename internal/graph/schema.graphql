@@ -2355,8 +2355,8 @@ type CaptionReadProgress {
   awaitingRecord: Int!
   toRead: Int!
   # Originals of titles with a complete version that wait for a scan of every
-  # packet, which their deletion needs: their windows show no captions, or
-  # can't tell them (HEVC). Part of read.
+  # packet, which their deletion needs: their windows show no captions. Part of
+  # read.
   awaitingScan: Int!
   # Originals with a complete scan that tells whether there are captions.
   scanned: Int!
@@ -2366,6 +2366,9 @@ type CaptionReadProgress {
   # Originals no scan is asked for any more, after three that failed; none of
   # awaitingScan. retryCaptionScans has them wait again.
   scansFailed: Int!
+  # Originals no scan is asked for, as the deletion check keeps them whatever
+  # one finds (HEVC); none of awaitingScan.
+  scansHeld: Int!
   # Why scans are missing, the commonest reasons first, 20 at most.
   scanProblems: [CaptionScanProblem!]!
   # Scans that run now, and those handed out in the last 24 hours.
@@ -2409,6 +2412,9 @@ enum CaptionScanProblemState {
   FAILED
   # The scan is complete and tells nothing.
   INCONCLUSIVE
+  # No scan is asked for: the deletion check keeps the original whatever one
+  # finds.
+  HELD
 }
 
 type CaptionScanProblem {

@@ -377,7 +377,7 @@ func (s *Service) Ask(ctx context.Context, a Asker) (Claim, error) {
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(`+claimLock+`)`); err != nil {
 		return Claim{}, err
 	}
-	if err := expire(ctx, tx, now, set.Lease); err != nil {
+	if err := expire(ctx, tx, now, set); err != nil {
 		return Claim{}, err
 	}
 	var inflight, scans, recent int
@@ -446,26 +446,24 @@ func (s *Service) Ask(ctx context.Context, a Asker) (Claim, error) {
 		}
 		out.Items = append(out.Items, job)
 	}
-	var noScan string
-	if len(cs) == 0 && a.Scan {
+	const allRead = "every original on disk has its closed captions read, or waits its backoff"
+	if len(cs) == 0 && a.Scan && set.Scan {
 		// nothing waits to be read: the scans' turn
-		scan, why, err := claimScan(ctx, tx, set, a.Worker, now)
+		scan, err := claimScan(ctx, tx, set, a.Worker, now)
 		if err != nil {
 			return Claim{}, err
 		}
-		if len(scan.Items) > 0 {
-			return scan, tx.Commit(ctx)
+		if scan.Idle != "" {
+			scan.Idle = allRead + "; no scan of every packet: " + scan.Idle
 		}
-		if set.Scan {
-			noScan = "; no scan of every packet: " + why
-		}
+		return scan, tx.Commit(ctx)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return Claim{}, err
 	}
 	if len(out.Items) == 0 {
 		if len(cs) == 0 {
-			return idle("every original on disk has its closed captions read, or waits its backoff"+noScan, time.Hour), nil
+			return idle(allRead, time.Hour), nil
 		}
 		return idle("the originals looked at were not on disk, or their records can't be read", time.Minute), nil
 	}
@@ -602,8 +600,8 @@ func failedWindow(col string) string {
 // their runs never reported back. A claim's token is kept as the lapsed one:
 // its run's report, late, is counted already. A scan's counts as a failed scan,
 // and its lease is ScanLeaseLeast at least.
-func expire(ctx context.Context, tx pgx.Tx, now time.Time, lease time.Duration) error {
-	scanLease := max(lease, ScanLeaseLeast)
+func expire(ctx context.Context, tx pgx.Tx, now time.Time, set Settings) error {
+	lease, scanLease := set.Lease, set.scanLease()
 	rows, err := tx.Query(ctx, `SELECT source_id, failures, claimscan, scanfailures FROM `+store.SourceCaptionsTable+`
 		WHERE claimedat IS NOT NULL AND claimedat <= CASE WHEN claimscan THEN $2::timestamptz ELSE $1::timestamptz END
 		FOR UPDATE`, now.Add(-lease), now.Add(-scanLease))
@@ -691,8 +689,10 @@ func backoff(failures int32) time.Duration {
 	return min(d, MaxBackoff)
 }
 
-// clip is s cut to at most n bytes, at a character's start.
+// clip is s without the zero bytes a column of text refuses, cut to at most n
+// bytes, at a character's start.
 func clip(s string, n int) string {
+	s = strings.ReplaceAll(s, "\x00", "")
 	if len(s) <= n {
 		return s
 	}

@@ -21,10 +21,10 @@ func TestCaptionReadsSaysHowTheScansStand(t *testing.T) {
 		scansize) VALUES ('g1-src', 'g1', 'read', false, '[{"at": 0, "start": 0, "end": 1.88, "frames": 48, "captions": false,
 		"interlacedFrames": 0, "repeatFrames": 0}]', '7.1.1', 48, now(), '{}', 6, '2026-11-01', 'failed', 'scan: not complete', 3, 6)`)
 	schema := MustSchema(NewResolver(st, testConfig, Services{}))
-	const ask = `{ captionReads { read awaitingScan scanned scansInconclusive scansFailed scanning scansLastDay scan maxScansPerDay
+	const ask = `{ captionReads { read awaitingScan scanned scansInconclusive scansFailed scansHeld scanning scansLastDay scan maxScansPerDay
 		scannerSeenAt scanIdle scanProblems { state reason originals } } }`
 	for _, c := range []struct{ query, want string }{
-		{ask, `{"captionReads":{"read":1,"awaitingScan":0,"scanned":0,"scansInconclusive":0,"scansFailed":1,"scanning":0,` +
+		{ask, `{"captionReads":{"read":1,"awaitingScan":0,"scanned":0,"scansInconclusive":0,"scansFailed":1,"scansHeld":0,"scanning":0,` +
 			`"scansLastDay":0,"scan":false,"maxScansPerDay":24,"scannerSeenAt":null,"scanIdle":"captions.scan is off",` +
 			`"scanProblems":[{"state":"FAILED","reason":"scan: not complete","originals":1}]}}`},
 		{`mutation { retryCaptionScans }`, `{"retryCaptionScans":1}`},
@@ -35,6 +35,13 @@ func TestCaptionReadsSaysHowTheScansStand(t *testing.T) {
 		if resp := schema.Exec(as(admin), c.query, "", nil); len(resp.Errors) > 0 || string(resp.Data) != c.want {
 			t.Errorf("%s:\n%s %v\nwant\n%s", c.query, resp.Data, resp.Errors, c.want)
 		}
+	}
+	storetest.Exec(t, st, `UPDATE com_nalet_katalog_sourcecaptions SET scanstate = 'held', scanrecordedat = '2026-11-01'`)
+	const held = `{"captionReads":{"awaitingScan":0,"scansHeld":1,"scanProblems":[{"state":"HELD",` +
+		`"reason":"codec of the picture: the deletion check takes no scan of it","originals":1}]}}`
+	if resp := schema.Exec(as(admin), `{ captionReads { awaitingScan scansHeld scanProblems { state reason originals } } }`, "",
+		nil); len(resp.Errors) > 0 || string(resp.Data) != held {
+		t.Errorf("one held:\n%s %v\nwant\n%s", resp.Data, resp.Errors, held)
 	}
 }
 

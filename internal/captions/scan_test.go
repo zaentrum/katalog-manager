@@ -47,9 +47,11 @@ func TestAScanThatFindsNoCaptionsLetsTheOriginalGo(t *testing.T) {
 	c.noScan(t, "no original waits for a scan")
 }
 
-// A scan of an HEVC picture is kept too. The original stays, held by the rule
-// that its source record carries the picture's signature.
+// A scan of an HEVC picture is kept too, where one is asked for. The original
+// stays, held by the rule that its source record carries the picture's
+// signature.
 func TestAScanOfAnHEVCPictureIsKept(t *testing.T) {
+	takesUnscanned(t)
 	c, f := scanned(t, "hevc")
 	job := c.scanJob(t, f)
 	r, err := f.put(t, c.svc, job.Token, f.with)
@@ -439,8 +441,9 @@ func TestTheWordThatAScanGoesOn(t *testing.T) {
 	}
 }
 
-// A scan given back counts for nothing, but one the window's end cut: that is
-// tried in another window, with more left than it had run, three times.
+// A scan given back is no failure. One not begun counts for nothing; one the
+// window's end cut is tried in another window, with more left than it had run,
+// three times; any other counts to the day's pace.
 func TestAScanGivenBack(t *testing.T) {
 	ctx := context.Background()
 	give := func(t *testing.T, c *scanCatalog, f *scanFilm, more string) {
@@ -456,7 +459,7 @@ func TestAScanGivenBack(t *testing.T) {
 	handouts := func(c *scanCatalog) int {
 		return storetest.Count(t, c.st, `SELECT count(*) FROM com_nalet_katalog_captionhandouts WHERE scan`)
 	}
-	for more, counted := range map[string]int{`, "reason": "away"`: 0, `, "reason": "deadline", "seconds": 0`: 0,
+	for more, counted := range map[string]int{`, "reason": "away"`: 1, `, "reason": "deadline", "seconds": 0`: 0,
 		`, "reason": "stopping", "seconds": 40`: 1, ``: 1} {
 		c, f := scanned(t, "h264")
 		give(t, c, f, more)
@@ -553,7 +556,8 @@ func TestAFileIsNotReadForNothing(t *testing.T) {
 	if err := os.Rename(f.media, f.media+".away"); err != nil {
 		t.Fatal(err)
 	}
-	c.noScan(t, "no original waits for a scan now")
+	const looked = "none of the originals looked at can be scanned"
+	c.noScan(t, looked)
 	if r := f.row(t); r.Reason != "original: not at its place" || r.Failures != 0 || r.Next == nil {
 		t.Errorf("away: %+v", r)
 	}
@@ -565,14 +569,14 @@ func TestAFileIsNotReadForNothing(t *testing.T) {
 	if err := os.Rename(src, src+".away"); err != nil {
 		t.Fatal(err)
 	}
-	c.noScan(t, "no original waits for a scan now")
+	c.noScan(t, looked)
 	if r := f.row(t); r.Reason != "record: not readable" || r.Failures != 0 {
 		t.Errorf("no record: %+v", r)
 	}
 	c, f = scanned(t, "h264")
 	delete(f.fixity(), "qh1")
 	f.Write(t, f.dir, librarytest.WholePackage, nil)
-	c.noScan(t, "no original waits for a scan now")
+	c.noScan(t, looked)
 	if r := f.row(t); r.State != library.ScanUntold || r.Reason != "size and qh1 in its record: missing" {
 		t.Errorf("a record that names no file: %+v", r)
 	}

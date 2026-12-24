@@ -2464,8 +2464,11 @@ runs at a time in the whole installation. A scan is asked for of an original
 on disk
 
 - whose title has a complete version;
-- whose windows were read in full and show neither captions nor fields, or
-  can't tell the captions of their picture (HEVC, `unscanned`);
+- whose windows were read in full and show neither captions nor fields;
+- that the deletion check doesn't keep whatever a scan finds: of an HEVC
+  picture it takes no scan yet, so none is asked for
+  (`library.ScanTellsUnscanned`, the one place to switch once it does; the
+  originals set aside are asked for then);
 - that has no complete scan of its file (size and quick hash), its record
   (`recordedat`) and the form the deletion check reads;
 - that fits in what is left of the window: 10 minutes at least, and three reads
@@ -2474,7 +2477,11 @@ on disk
 Reads go first: a scan is handed out only where no original waits for its
 windows to be read. A scan takes one place of `captions.backfill.inflight`, and
 one place is always left to the reads. Those a window's end cut go first, then
-those the retire job holds for their captions, then the oldest.
+those the retire job holds for their captions, then the oldest. An original
+that is not at its place, whose records can't be read, or whose storage went
+away during its scan comes after all of them, the one looked at longest ago
+first. Where a claim looked at originals (8 at most) and none can be scanned,
+the analyzer asks again after a minute, as it does for the reads.
 
 An analyzer that can make a scan says so in its claim, `{"worker": "…",
 "limit": 1, "scan": true}`; one that says nothing is handed out reads alone, as
@@ -2500,10 +2507,12 @@ check reads it. How it ends:
 | captions, however far it came | the read's captions, `captions` | none: the original is kept |
 | complete, and it tells nothing (packets fewer than the container counts, not to the file's end, a sha256 that is not the record's, …) | `untold` and why | none, until the file or its record is another |
 | `scanError`, not complete, no `scan`, of another file, windows not read in full | `failed` and why; the read before it stays | after 1 h, then 2 h; none after the third |
-| a scan of another form | `form` | no scan is asked for of any original for 24 h |
+| a scan of another form, or one that says more than the check knows (it reads as a scan without those keys) | `form` and the keys, no failure | no scan is asked for of any original for 24 h |
 | after its lease ended | nothing (408); captions are kept | sent again for the original's next claim |
 | given back, `reason` `deadline`, `seconds` above 0 | the seconds | in another window with more than that left; none after the third |
-| given back, `away`, `stopping`, or `deadline` not started | nothing | after 15 minutes |
+| given back, `reason` `away` (its storage ended it) | one of the day's scans, no failure | after 15 minutes, after the others |
+| given back, `stopping` | one of the day's scans, no failure | after 15 minutes |
+| given back, `deadline` not started | nothing | after 15 minutes |
 | nothing within the lease | `failed` | as a failure |
 
 An original whose records already say that no scan could tell (no plan, no size
@@ -2514,15 +2523,18 @@ can't be read, waits an hour, and that is no failure.
 `captionReads` says how the scans stand: those that wait (`awaitingScan`), those
 scanned (`scanned`), those whose scan tells nothing (`scansInconclusive`), those
 no scan is asked for any more (`scansFailed`; the admin's mutation
-`retryCaptionScans` has them wait again), the reasons with how many originals
-each holds (`scanProblems`), the scans that run (`scanning`) and were handed out
-in 24 hours (`scansLastDay`), the settings (`scan`, `maxScansPerDay`), when an
+`retryCaptionScans` has them wait again), those no scan is asked for as the
+deletion check keeps them whatever one finds (`scansHeld`: HEVC), the reasons
+with how many originals each holds (`scanProblems`), the scans that run
+(`scanning`: whose analyzer said so within the lease) and were handed out in 24
+hours (`scansLastDay`), the settings (`scan`, `maxScansPerDay`), when an
 analyzer that can make a scan last asked (`scannerSeenAt`), and why none is
 handed out now (`scanIdle`: the setting off, outside the window, no such
-analyzer within 2 hours, …).
+analyzer within 2 hours, originals that wait for their windows to be read, …).
 
-A scan alone does not let every original go: that of an HEVC picture is kept
-until its source record carries the picture's `captionSignature`.
+A scan does not let every original go: that of an HEVC picture is kept until its
+source record carries the picture's `captionSignature`, whatever a scan of it
+finds.
 
 ## Scanning
 

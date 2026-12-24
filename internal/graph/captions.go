@@ -64,6 +64,7 @@ func (r *captionsProgressResolver) AwaitingScan() int32          { return int32(
 func (r *captionsProgressResolver) Scanned() int32               { return int32(r.m.Scanned) }
 func (r *captionsProgressResolver) ScansInconclusive() int32     { return int32(r.m.ScansInconclusive) }
 func (r *captionsProgressResolver) ScansFailed() int32           { return int32(r.m.ScansFailed) }
+func (r *captionsProgressResolver) ScansHeld() int32             { return int32(r.m.ScansHeld) }
 func (r *captionsProgressResolver) Scanning() int32              { return int32(r.m.Scanning) }
 func (r *captionsProgressResolver) ScansLastDay() int32          { return int32(r.m.ScansLastDay) }
 func (r *captionsProgressResolver) Scan() bool                   { return r.m.Settings.Scan }

@@ -16,8 +16,9 @@ import (
 // Progress says how many originals wait for a scan, why none is handed out
 // (the setting off, no worker that can, a scan running, nothing left), and how
 // many came to an end and why. An HEVC original waits for a scan, not for its
-// record.
+// record, once the deletion check takes one.
 func TestTheProgressSaysWhatWaitsForAScan(t *testing.T) {
+	takesUnscanned(t)
 	ctx := context.Background()
 	c := newScanCatalog(t)
 	fs := []*scanFilm{c.film(t, "f1", "hevc", true), c.film(t, "f2", "h264", true), c.film(t, "f3", "h264", true),

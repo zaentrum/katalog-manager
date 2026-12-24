@@ -47,6 +47,7 @@ func TestTheCaptionScansMigration(t *testing.T) {
 	if n := storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_sourcecaptions WHERE scanstate = 'none'`); n != 1 {
 		t.Error("applied again, it changed a scan")
 	}
+	storetest.Exec(t, st, `UPDATE com_nalet_katalog_sourcecaptions SET scanstate = 'held'`)
 	if _, err := st.Pool().Exec(ctx, `UPDATE com_nalet_katalog_sourcecaptions SET scanstate = 'perhaps'`); err == nil {
 		t.Error("a state there is not is kept")
 	}

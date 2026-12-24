@@ -78,11 +78,45 @@ func scanOfFile(c, s string) string {
 		AND (` + c + `.scanqh1 IS NULL OR ` + s + `.qh1 IS NULL OR ` + c + `.scanqh1 = ` + s + `.qh1))`
 }
 
+// Why an original whose scan is asked for waits, for no fault of its own.
+const (
+	waitsPlace   = "original: not at its place"
+	waitsRecord  = "record: not readable"
+	waitsStorage = "storage: away during the scan"
+)
+
+// scanSetBack is the SQL condition that the original of the row c was looked
+// at for a scan and waits for no fault of its own: the others go before it.
+func scanSetBack(c string) string {
+	return `COALESCE(` + c + `.scanreason IN ('` + waitsPlace + `', '` + waitsRecord + `', '` + waitsStorage + `'), false)`
+}
+
 // scanWaited is the SQL condition that the original of the source s, whose
-// read the row c keeps, waits for a scan of every packet: its windows were
-// read and show neither captions nor fields, its title has a complete version,
-// and it has no complete scan of the file, the record and the form of now.
+// read the row c keeps, waits for a scan of every packet: its deletion needs
+// one (scanNeeded), and could be let go by one (scanHeld).
 func scanWaited(c, s string) string {
+	return `(` + scanNeeded(c, s) + ` AND NOT ` + scanHeld(c, s) + `)`
+}
+
+// scanHeld is the SQL condition that the deletion check keeps the original of
+// the source s whatever a scan of it finds, so that none is asked for: its read
+// says its windows can't tell its captions (library.FindingUnscanned: HEVC), or
+// its records said so when it was looked at (library.ScanHeldBy). Of none, once
+// the check takes the scan (library.ScanTellsUnscanned).
+func scanHeld(c, s string) string {
+	if library.ScanTellsUnscanned {
+		return `false`
+	}
+	return `COALESCE(` + c + `.finding = '` + library.FindingUnscanned + `' OR (` + c + `.scanstate = '` + library.ScanHeld + `'
+		AND ` + scanOfFile(c, s) + ` AND ` + c + `.scanrecordedat IS NOT DISTINCT FROM ` + s + `.recordedat), false)`
+}
+
+// scanNeeded is the SQL condition that the deletion of the original of the
+// source s, whose read the row c keeps, needs a scan of every packet: its
+// windows were read and show neither captions nor fields, its title has a
+// complete version, and it has no complete scan of the file, the record and
+// the form of now.
+func scanNeeded(c, s string) string {
 	return `(` + readUsable(c, s) + `
 		AND ((` + c + `.state = 'read' AND ` + c + `.captions IS NOT TRUE AND COALESCE(` + c + `.captionstreams, 0) = 0
 				AND COALESCE(jsonb_array_length(` + c + `.offlist), 0) = 0 AND NOT ` + fieldsCounted(c+".captionwindows") + `)
@@ -112,8 +146,10 @@ func scanGivenUp(c, s string) string {
 // for: $2 seconds of it (null: any time), more than a scan of the file that
 // the window cut had run, and of a window that opened ($3) after that cut.
 // Those a window cut go first, as they need the whole of one; then those the
-// retire job holds for their captions; of each, the oldest first.
-var scanCandidatesSQL = `
+// retire job holds for their captions; of each, the oldest first. Those set
+// back (scanSetBack) go after all of them, the one looked at longest ago first.
+func scanCandidatesSQL() string {
+	return `
 	SELECT s.id, s.item_id, s.arrivalpath, s.sizebytes, s.qh1, s.recorddir, s.recordedat
 	FROM com_nalet_katalog_itemsources s JOIN ` + store.SourceCaptionsTable + ` c ON c.source_id = s.id
 	WHERE s.state IN ('present', 'superseded') AND COALESCE(s.arrivalpath, '') <> '' AND s.recordedat IS NOT NULL
@@ -121,8 +157,10 @@ var scanCandidatesSQL = `
 	  AND c.claimedat IS NULL AND (c.scannextat IS NULL OR c.scannextat <= $1)
 	  AND ($2::float8 IS NULL OR (` + scanLeastSQL + ` <= $2 AND COALESCE(c.scanseconds, 0) < $2
 		AND (c.scancutat IS NULL OR c.scancutat < $3)))
-	ORDER BY c.scancutat IS NOT NULL DESC, COALESCE(s.error LIKE $5 || '%' OR s.error LIKE $6 || '%', false) DESC, s.createdat, s.id
+	ORDER BY ` + scanSetBack("c") + `, CASE WHEN ` + scanSetBack("c") + ` THEN c.scannextat END,
+		c.scancutat IS NOT NULL DESC, COALESCE(s.error LIKE $5 || '%' OR s.error LIKE $6 || '%', false) DESC, s.createdat, s.id
 	LIMIT $4`
+}
 
 // scansNow is how the scans stand: those that run, those handed out in the
 // last 24 hours, and whether one of the last 24 hours came in another form
@@ -132,14 +170,19 @@ type scansNow struct {
 	otherForm        bool
 }
 
-func readScansNow(ctx context.Context, q library.Querier, now time.Time) (s scansNow, err error) {
+// readScansNow reads how the scans stand at now; of those that run, the ones
+// whose worker said so since heard (the zero time: every one claimed).
+func readScansNow(ctx context.Context, q library.Querier, now, heard time.Time) (s scansNow, err error) {
 	err = q.QueryRow(ctx, `SELECT
-			(SELECT count(*) FROM `+store.SourceCaptionsTable+` WHERE claimscan AND claimedat IS NOT NULL),
+			(SELECT count(*) FROM `+store.SourceCaptionsTable+` WHERE claimscan AND claimedat > $2),
 			(SELECT count(*) FROM `+store.CaptionHandoutsTable+` WHERE scan AND handedoutat > $1),
 			EXISTS (SELECT 1 FROM `+store.SourceCaptionsTable+` WHERE scanstate = '`+library.ScanFormed+`' AND scanat > $1)`,
-		now.Add(-scanDay)).Scan(&s.running, &s.lastDay, &s.otherForm)
+		now.Add(-scanDay), heard).Scan(&s.running, &s.lastDay, &s.otherForm)
 	return s, err
 }
+
+// scanLease is how long a claim with a scan is its worker's without a word.
+func (s Settings) scanLease() time.Duration { return max(s.Lease, ScanLeaseLeast) }
 
 // held is why no scan is handed out by the settings and by how the scans
 // stand, "" when one may be.
@@ -171,58 +214,76 @@ func scannerAsked(ctx context.Context, q library.Querier, worker string, now tim
 }
 
 // claimScan hands out one original to be scanned, in the claim's transaction
-// tx, or none and why.
-func claimScan(ctx context.Context, tx pgx.Tx, set Settings, worker string, now time.Time) (Claim, string, error) {
-	stand, err := readScansNow(ctx, tx, now)
+// tx, or none, why, and when to ask again: in an hour, or in a minute where
+// originals were looked at and none can be scanned, as others may wait behind
+// them.
+func claimScan(ctx context.Context, tx pgx.Tx, set Settings, worker string, now time.Time) (Claim, error) {
+	stand, err := readScansNow(ctx, tx, now, time.Time{})
 	if err != nil {
-		return Claim{}, "", err
+		return Claim{}, err
 	}
 	if why := stand.held(set); why != "" {
-		return Claim{}, why, nil
+		return idle(why, time.Hour), nil
 	}
 	// the window's end alone is the scan's deadline: its lease moves (Hold)
 	left, opened, closes := set.Window.room(now)
-	cs, err := readCandidates(ctx, tx, scanCandidatesSQL, now, left, opened, candidates, library.ClosedCaptionsUntold,
+	cs, err := readCandidates(ctx, tx, scanCandidatesSQL(), now, left, opened, candidates, library.ClosedCaptionsUntold,
 		library.CaptionsUnscanned)
 	if err != nil {
-		return Claim{}, "", err
+		return Claim{}, err
 	}
 	for _, c := range cs {
 		// nothing of the file is read for a reason its disk or its records
-		// give already: a disk that is away waits, and records by which no
-		// scan could tell anything are said
-		if fi, err := os.Stat(c.path); err != nil || !fi.Mode().IsRegular() {
-			if err := scanWaits(ctx, tx, c.id, "original: not at its place", now); err != nil {
-				return Claim{}, "", err
+		// give already
+		wait, none := scanFor(c)
+		switch {
+		case wait != "":
+			err = scanWaits(ctx, tx, c.id, wait, now)
+		case none != nil:
+			err = keepVerdict(ctx, tx, c.id, *none, &c.size, c.qh1, c.recorded, now)
+		default:
+			job, err := handOut(ctx, tx, c, worker, true, now)
+			if err != nil {
+				return Claim{}, err
 			}
-			continue
+			return Claim{Items: []Job{job}, Deadline: closes}, nil
 		}
-		var never string
-		unread := recordReadable(c.dir) != ""
-		if !unread {
-			never, err = library.ScanCantTell(textOf(c.dir), c.id)
-			unread = err != nil
-		}
-		if unread {
-			if err := scanWaits(ctx, tx, c.id, "record: not readable", now); err != nil {
-				return Claim{}, "", err
-			}
-			continue
-		}
-		if never != "" {
-			if err := keepVerdict(ctx, tx, c.id, library.ScanVerdict{State: library.ScanUntold, Why: never,
-				Form: library.ScanForm}, &c.size, c.qh1, c.recorded, now); err != nil {
-				return Claim{}, "", err
-			}
-			continue
-		}
-		job, err := handOut(ctx, tx, c, worker, true, now)
 		if err != nil {
-			return Claim{}, "", err
+			return Claim{}, err
 		}
-		return Claim{Items: []Job{job}, Deadline: closes}, "", nil
 	}
-	return Claim{}, "no original waits for a scan now", nil
+	if len(cs) > 0 {
+		return idle("none of the originals looked at can be scanned", time.Minute), nil
+	}
+	return idle("no original waits for a scan now", time.Hour), nil
+}
+
+// scanFor is why the original c waits for its scan (its disk is away, or its
+// records can't be read now), or the verdict by which none is made of it: the
+// deletion check keeps it whatever one finds, or its records say that none
+// could tell anything. Neither: it can be scanned.
+func scanFor(c candidate) (wait string, none *library.ScanVerdict) {
+	if fi, err := os.Stat(c.path); err != nil || !fi.Mode().IsRegular() {
+		return waitsPlace, nil
+	}
+	if recordReadable(c.dir) != "" {
+		return waitsRecord, nil
+	}
+	held, err := library.ScanHeldBy(textOf(c.dir))
+	if err != nil {
+		return waitsRecord, nil
+	}
+	if held {
+		return "", &library.ScanVerdict{State: library.ScanHeld, Why: library.ScanHeldWhy}
+	}
+	never, err := library.ScanCantTell(textOf(c.dir), c.id)
+	if err != nil {
+		return waitsRecord, nil
+	}
+	if never != "" {
+		return "", &library.ScanVerdict{State: library.ScanUntold, Why: never, Form: library.ScanForm}
+	}
+	return "", nil
 }
 
 // scanWaits has the original id wait for its scan, why, counting nothing.
@@ -240,8 +301,9 @@ func keepVerdict(ctx context.Context, tx pgx.Tx, id string, v library.ScanVerdic
 		v.Logic = nil
 	}
 	_, err := tx.Exec(ctx, `UPDATE `+store.SourceCaptionsTable+` SET scanstate = $2, scanreason = NULLIF($3, ''),
-			scanform = LEAST($4::bigint, 2147483647), scanlogic = $5, scansize = $6,scanqh1 = $7, scanrecordedat = $8, scanat = $9, scanfailures = 0,
-			scanoverruns = 0, scanseconds = NULL, scancutat = NULL, scannextat = NULL, modifiedat = $9
+			scanform = LEAST($4::bigint, 2147483647), scanlogic = $5, scansize = $6, scanqh1 = $7,
+			scanrecordedat = $8, scanat = $9, scanfailures = 0, scanoverruns = 0, scanseconds = NULL, scancutat = NULL,
+			scannextat = NULL, modifiedat = $9
 		WHERE source_id = $1`, id, v.State, clip(v.Why, 500), v.Form, v.Logic, size, qh1, recorded, now)
 	return err
 }
@@ -284,12 +346,15 @@ func keepScan(ctx context.Context, tx pgx.Tx, kept *Read, v library.ScanVerdict,
 }
 
 // scanClaimed notes on the original id, just handed out, that its claim asks
-// for a scan. What is said of the scans of another file is forgotten.
+// for a scan. What is said of the scans of another file is forgotten, and so is
+// why it waited, or was held.
 func scanClaimed(ctx context.Context, tx pgx.Tx, id string) error {
 	const same = `scansize IS NOT DISTINCT FROM claimsize AND scanqh1 IS NOT DISTINCT FROM claimqh1`
-	_, err := tx.Exec(ctx, `UPDATE `+store.SourceCaptionsTable+` SET claimscan = true, scansize = claimsize,
+	const held = `COALESCE(scanstate = '` + library.ScanHeld + `', false)`
+	_, err := tx.Exec(ctx, `UPDATE `+store.SourceCaptionsTable+` c SET claimscan = true, scansize = claimsize,
 			scanqh1 = claimqh1, scannextat = NULL,
-			scanstate = CASE WHEN `+same+` THEN scanstate END, scanreason = CASE WHEN `+same+` THEN scanreason END,
+			scanstate = CASE WHEN `+same+` AND NOT `+held+` THEN scanstate END,
+			scanreason = CASE WHEN `+same+` AND NOT `+held+` AND NOT `+scanSetBack("c")+` THEN scanreason END,
 			scanfailures = CASE WHEN `+same+` THEN scanfailures ELSE 0 END,
 			scanoverruns = CASE WHEN `+same+` THEN scanoverruns ELSE 0 END,
 			scanseconds = CASE WHEN `+same+` THEN scanseconds END, scancutat = CASE WHEN `+same+` THEN scancutat END
@@ -313,8 +378,9 @@ const (
 )
 
 // scanReleased gives the original id, claimed for a scan, back: no failure of
-// it. One the window's end cut is counted as that. One whose disk is away, and
-// one that was not started, count for nothing, the day's pace included.
+// it. One the window's end cut is counted as that. One its disk ended counts to
+// the day's pace alone, for what it read, and the others go before it. One that
+// was not started counts for nothing, the day's pace included.
 func scanReleased(ctx context.Context, tx pgx.Tx, id string, r Report, now time.Time) error {
 	ran := int64(0)
 	if r.Seconds != nil && *r.Seconds > 0 {
@@ -330,7 +396,10 @@ func scanReleased(ctx context.Context, tx pgx.Tx, id string, r Report, now time.
 			scanreason = 'window: ended before the scan', scanoverruns = scanoverruns + 1,
 			scanseconds = GREATEST(scanseconds, $2), scancutat = $3, scanat = $3 WHERE source_id = $1`, id, ran, now)
 		return err
-	case r.Reason == releasedDeadline || r.Reason == releasedAway:
+	case r.Reason == releasedAway:
+		_, err := tx.Exec(ctx, `UPDATE `+store.SourceCaptionsTable+` SET scanreason = $2 WHERE source_id = $1`, id, waitsStorage)
+		return err
+	case r.Reason == releasedDeadline:
 		_, err := tx.Exec(ctx, `DELETE FROM `+store.CaptionHandoutsTable+` h USING `+store.SourceCaptionsTable+` c
 			WHERE c.source_id = $1 AND h.source_id = $1 AND h.scan AND h.handedoutat = c.lastclaimedat`, id)
 		return err
@@ -368,7 +437,7 @@ func (s *Service) Hold(ctx context.Context, sourceID, token string) (*Read, erro
 		return nil, ErrNotTheClaim
 	}
 	if !owns {
-		stand, err := readScansNow(ctx, tx, now)
+		stand, err := readScansNow(ctx, tx, now, time.Time{})
 		if err != nil {
 			return nil, err
 		}
