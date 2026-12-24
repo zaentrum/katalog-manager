@@ -114,7 +114,8 @@ func (p *Projector) heldAt(at time.Time) []string {
 // with titles recorded in it, movies/ or series/, which hold their records. A
 // disk that is away says nothing about what it holds, and neither does the
 // empty mount point it leaves. people/ alone does not make it the library: a
-// write into that mount point makes one.
+// write into that mount point made one (MkdirAll refuses it now). A new or
+// emptied volume of a library with titles recorded needs movies/ made once.
 func (p *Projector) libraryThere(ctx context.Context) error {
 	root := PathsOf(p.cfg).Root
 	fi, err := os.Stat(root)
@@ -124,10 +125,19 @@ func (p *Projector) libraryThere(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("the library's folder cannot be read: %w", err)
 	}
+	var failed error
 	for _, top := range []string{MoviesDir, SeriesDir} {
-		if _, err := os.Stat(filepath.Join(root, top)); err == nil {
+		_, err := os.Stat(filepath.Join(root, top))
+		if err == nil {
 			return nil
 		}
+		if failed == nil && !NotThere(err) {
+			failed = err
+		}
+	}
+	// A folder the disk says something else of is not one that is missing.
+	if failed != nil {
+		return failed
 	}
 	// A new library holds nothing yet.
 	var recorded bool
@@ -136,8 +146,8 @@ func (p *Projector) libraryThere(ctx context.Context) error {
 		return err
 	}
 	if recorded {
-		return fmt.Errorf("%s holds neither %s/ nor %s/, and titles are recorded in the library: is its volume mounted?",
-			root, MoviesDir, SeriesDir)
+		return fmt.Errorf("%s holds neither %s/ nor %s/, and titles are recorded in the library: is its volume mounted? "+
+			"A new or emptied one needs %s made once", root, MoviesDir, SeriesDir, filepath.Join(root, MoviesDir))
 	}
 	return nil
 }
@@ -288,21 +298,37 @@ type projected struct {
 // projectItem writes the item id's projection as q reads the catalog (the
 // pool, or a transaction whose changes it reflects): nil for an item whose
 // folder holds no record, said once. The caller notes the state it
-// reflects.
+// reflects. It never makes the title's folder: one that went since its record
+// was seen there, with its volume, is an error.
 func (p *Projector) projectItem(ctx context.Context, q Querier, id string) (*projected, error) {
 	r, err := p.render(ctx, q, id, Timestamp(p.now()), "katalog-manager")
 	if err != nil || r == nil {
 		return nil, err
 	}
-	images, err := writeImages(filepath.Join(r.dir, "metadata"), r.files)
+	projecting(r.dir)
+	metadata := filepath.Join(r.dir, "metadata")
+	if len(r.files) > 0 {
+		if err := os.Mkdir(metadata, DirMode); err != nil && !errors.Is(err, fs.ErrExist) {
+			return nil, err
+		}
+	}
+	images, err := writeImages(metadata, r.files, writeFile)
 	if err != nil {
 		return nil, err
 	}
-	if err := WriteRecord(filepath.Join(r.dir, "metadata.json"), r.doc); err != nil {
+	b, err := Encode(r.doc)
+	if err != nil {
+		return nil, err
+	}
+	if err := writeFile(filepath.Join(r.dir, "metadata.json"), b); err != nil {
 		return nil, err
 	}
 	return &projected{dir: r.dir, modified: r.modified, images: images}, nil
 }
+
+// projecting is a test's seam: called right before an item's projection is
+// written into its folder dir.
+var projecting = func(dir string) {}
 
 // rendered is an item's projection as the projector writes it, not
 // written: its folder, metadata.json's record, the images it lists, and
@@ -553,9 +579,9 @@ func isUndefinedColumn(err error) bool {
 }
 
 // writeImages writes the images a projection lists that dir does not hold
-// yet: an image is written once, by the name of its bytes. It answers the
-// names it wrote.
-func writeImages(dir string, files []ImageFile) ([]string, error) {
+// yet, each with write: an image is written once, by the name of its bytes. It
+// answers the names it wrote.
+func writeImages(dir string, files []ImageFile, write func(string, []byte) error) ([]string, error) {
 	var wrote []string
 	for _, f := range files {
 		path := filepath.Join(dir, f.Name)
@@ -569,7 +595,7 @@ func writeImages(dir string, files []ImageFile) ([]string, error) {
 		if err != nil {
 			return wrote, err
 		}
-		if err := WriteFile(path, b); err != nil {
+		if err := write(path, b); err != nil {
 			return wrote, err
 		}
 		wrote = append(wrote, f.Name)
@@ -661,7 +687,7 @@ const personSnapshot = `SELECT json_build_object(
 // ProjectPerson writes the person id's projection, person.json and the
 // portraits it lists, and the catalog notes the state it reflects; false for a
 // person there is nothing to write of. A library that went while they were
-// written is an error, and nothing is noted: the write makes its folder again.
+// written is an error, and nothing is noted.
 func (p *Projector) ProjectPerson(ctx context.Context, id string) (bool, error) {
 	var rowJSON []byte
 	var modified *time.Time
@@ -690,7 +716,7 @@ func (p *Projector) ProjectPerson(ctx context.Context, id string) (bool, error) 
 		return false, err
 	}
 	dir := PathsOf(p.cfg).PersonDir(id)
-	if _, err := writeImages(dir, files); err != nil {
+	if _, err := writeImages(dir, files, WriteFile); err != nil {
 		return false, err
 	}
 	if err := WriteRecord(filepath.Join(dir, "person.json"), doc); err != nil {
