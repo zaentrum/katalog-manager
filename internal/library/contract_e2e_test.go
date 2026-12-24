@@ -19,14 +19,14 @@ import (
 )
 
 // The schemas' validator and what it reads, vendored in testdata/contract at
-// 71999959 and pinned file by file (SHA256SUMS, its own sha256 pinned
-// here): tools/validate-library-v2.py, the library's schemas
+// record logic RecordLogic (vendor.py) and pinned file by file (SHA256SUMS,
+// its own sha256 pinned here): tools/validate-library-v2.py, the library's schemas
 // (library/v2/*.schema.json) and the example library's series and people,
 // which the record logic wrote.
 const (
 	contractDir         = "testdata/contract"
-	contractSumsSHA256  = "4b663b41ff0e893881d0d55e3cc7cdf48ea31ed0943cb697182047d76971feb0"
-	validatorSHA256     = "351434af70627b79a06983eb8ad07ab9bd78fd8bcc17a6745db593c1b624bdb6"
+	contractSumsSHA256  = "93e444a25b7caaff419949dc14339f82761cf9f8c3a0a53bf325d90978bc49f2"
+	validatorSHA256     = "ed1b182c97b42b630299ba3b4b8d70d2c758ee599ec21e728cc8ba29a5f17e40"
 	exampleSeries       = "8dae7353-070a-5ff5-8ee3-a2d54615f984"
 	exampleEpisode      = "fb7dca21-b87b-5a41-af9f-a837fc5f0d1c"
 	exampleVersion      = "d40ee9b9-0cf6-5e72-881e-84eb858082b7"
@@ -136,21 +136,19 @@ func resum(t *testing.T, sums, name string, content []byte) {
 
 // retiredLibrary is the example library the record logic wrote (a series,
 // its episodes, its people), its one episode whose original lies in its
-// version's folder as the record logic recorded it once its picture was
-// read - its packets read whole for a caption signature (none; HEVC), its
-// static HDR metadata as its picture states it (none), its package's video
-// rendition saying the transcoder's encoder -, its source record as change
-// leaves it; the catalog holding it as the adopt does, with a read of its
-// frames the analyzer sent (its six windows, none showing captions); and the
-// retire job's pass over it. It answers the library's root, the episode's
-// folder, the pass, the source after it and the read as the catalog kept
-// it. The contract's own check of a source record applies
-// (sourceRecordRefused), as in the service.
+// version's folder a whole title (wholeRecords: every record of it as the
+// record logic writes it, the scan of every packet of the original and the
+// proof of every frame in them), its source record as change leaves it; the
+// catalog holding it as the adopt does, with a read of its frames the
+// analyzer sent; and the retire job's pass over it. It answers the library's
+// root, the episode's folder, the pass, the source after it and the read as
+// the catalog kept it. The contract's own checks apply, as in the service.
 func retiredLibrary(t *testing.T, change func(d Doc) Doc) (root, itemDir string, rep Report, s *Source, read *CaptionsRead) {
 	t.Helper()
 	keep := sourceRecordCheck
 	sourceRecordCheck = sourceRecordRefused
 	t.Cleanup(func() { sourceRecordCheck = keep })
+	withTheContract(t)
 
 	st := storetest.Open(t)
 	ctx := context.Background()
@@ -164,29 +162,34 @@ func retiredLibrary(t *testing.T, change func(d Doc) Doc) (root, itemDir string,
 	p := PathsOf(cfg)
 	itemDir = p.EpisodeDir(exampleSeries, exampleEpisode)
 	versionDir, sourceDir := VersionDir(itemDir, exampleVersion), SourceDir(itemDir, exampleSource)
-	// as the record logic records the original once its picture was read,
-	// then as change leaves it
-	record := rewriteJSON(t, filepath.Join(sourceDir, "source.json"), func(d Doc) Doc {
-		streams, _ := listOf(d, "streams")
-		streams[0] = streams[0].(Doc).With("captionSignature", false)
-		e, _ := d.Get("essence")
-		return change(d.With("streams", streams).With("essence", e.(Doc).With("hdr10Metadata", false)))
-	})
-	resum(t, filepath.Join(sourceDir, SumsFile), "source.json", record)
-	pkg := rewriteJSON(t, filepath.Join(versionDir, PackageFile), func(d Doc) Doc {
-		r, _ := d.Get("renditions")
-		video, _ := listOf(r.(Doc), "video")
-		video[0] = video[0].(Doc).With("encoder", "hevc_nvenc")
-		return d.With("renditions", r.(Doc).With("video", video))
-	})
-	if err := os.WriteFile(filepath.Join(versionDir, ".complete"), []byte("sha256:"+SHA256(pkg)+"\n"), 0o644); err != nil {
+	original := filepath.Join(versionDir, "original.mkv")
+	content, err := os.ReadFile(original)
+	if err != nil {
 		t.Fatal(err)
 	}
-	original := filepath.Join(versionDir, "original.mkv")
 	size, qh1, err := QH1(original)
 	if err != nil {
 		t.Fatal(err)
 	}
+	// the episode's own records are a whole title's of that file, its version
+	// record the example's
+	w := wholeRecords(t, exampleSource, size, qh1, "sha256:"+SHA256(content))
+	w.VersionID = exampleVersion
+	version, err := os.ReadFile(filepath.Join(versionDir, VersionFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(version, &w.Version); err != nil {
+		t.Fatal(err)
+	}
+	w.Package["role"] = "derived" // its version keeps its original in its folder
+	w.Write(t, itemDir, examplePackage, nil)
+	if err := os.WriteFile(original, content, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// as change leaves it
+	record := rewriteJSON(t, filepath.Join(sourceDir, "source.json"), change)
+	resum(t, filepath.Join(sourceDir, SumsFile), "source.json", record)
 	// the catalog as the adopt leaves it
 	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_settings (id, key, valuetext) VALUES
 		('s1', 'library.layout', 'v2'), ('s2', 'library.originals', 'delete-after-package')`)
@@ -208,29 +211,16 @@ func retiredLibrary(t *testing.T, change func(d Doc) Doc) (root, itemDir string,
 			t.Fatal(err)
 		}
 	}
-	// a packager that makes stereo alone, as the example's package is
+	// a packager that makes stereo alone, as the title's package is
 	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_workerrules (worker, version, rules, ruleshash, reportedat, changedat)
 		VALUES ('packager', '1', '{"surroundAudio": "off"}'::jsonb, 'h', now(), now())`)
 	f := &retireFixture{st: st, cfg: cfg, p: p}
 	f.settle(t, exampleEpisode, exampleSource, exampleVersion)
-	// the read the analyzer sent of it: its six windows over the 2700 s its
-	// record gives, at 24 frames a second, none showing captions, as the
-	// catalog keeps it (its report as sent beside)
-	var ws []string
-	for _, w := range []struct{ at, start float64 }{{0, 0}, {0.1, 270}, {0.3, 810}, {0.5, 1350}, {0.7, 1890}, {0.9, 2430}} {
-		ws = append(ws, fmt.Sprintf(`{"at": %g, "start": %g, "end": %g, "frames": 48, "captions": false, "interlacedFrames": 0, `+
-			`"repeatFrames": 0}`, w.at, w.start, w.start+2))
-	}
-	report := `{"captionWindows": [` + strings.Join(ws, ", ") + `], "duration": 2700, "span": {"start": 0, "end": 2700}, ` +
-		`"gop": 2, "sizeBytes": ` + fmt.Sprint(size) + `, "ffprobe": "7.1.5"}`
-	var parsed []CaptionWindow
-	if err := json.Unmarshal([]byte(`[`+strings.Join(ws, ", ")+`]`), &parsed); err != nil {
-		t.Fatal(err)
-	}
-	windows, _ := json.Marshal(parsed)
-	storetest.Exec(t, st, `UPDATE com_nalet_katalog_sourcecaptions SET captionwindows = $2::jsonb, duration = 2700,
-		readspanstart = 0, readspanend = 2700, readgop = 2, readreport = $3, ffprobeversion = '7.1.5',
-		readat = now() - interval '10 minutes' WHERE source_id = $1`, exampleSource, string(windows), report)
+	// the read the analyzer sent of it, its scan of every packet in it, as the
+	// catalog keeps it
+	f.readOf(t, w)
+	storetest.Exec(t, st, `UPDATE com_nalet_katalog_sourcecaptions SET ffprobeversion = '7.1.5',
+		readat = now() - interval '10 minutes' WHERE source_id = $1`, exampleSource)
 	f.r = NewRetirer(st.Pool(), cfg, processing.New(st.Pool()))
 	read, _, _, err = SourceCaptions(ctx, st.Pool(), exampleSource)
 	if err != nil || read == nil {
@@ -249,10 +239,11 @@ func validate(t *testing.T, py, root string) (bool, string) {
 }
 
 // A library katalog-manager retired an original in passes the schemas'
-// validator at 71999959 (retiredLibrary): the retire job lets the original
-// go and writes its original-deleted event, the read it decided on in it
-// (captionsRead) - that read, its windows as the record logic keeps them
-// with their counts, its span and gop, the ffprobe that read it and when.
+// validator (retiredLibrary): the retire job lets the original go and writes
+// its original-deleted event, the read it decided on in it (captionsRead) -
+// that read, its windows as the record logic keeps them with their counts,
+// its span and gop, the file it read and its scan of every packet of it, the
+// ffprobe that read it and when.
 // The validator, run on the library as it is then, finds nothing wrong: not
 // the event, nor its read, nor what it accepted.
 func TestALibraryARetireWroteInPassesTheValidator(t *testing.T) {
@@ -276,14 +267,23 @@ func TestALibraryARetireWroteInPassesTheValidator(t *testing.T) {
 	// the read the gate decided on, as the analyzer sent it and the record
 	// logic keeps one
 	var windows []string
-	for _, w := range []struct{ at, start string }{{"0.0", "0.0"}, {"0.1", "270.0"}, {"0.3", "810.0"}, {"0.5", "1350.0"},
-		{"0.7", "1890.0"}, {"0.9", "2430.0"}} {
+	for _, w := range []struct{ at, start string }{{"0.0", "0.0"}, {"0.1", "100.0"}, {"0.3", "300.0"}, {"0.5", "500.0"},
+		{"0.7", "700.0"}, {"0.9", "900.0"}} {
 		start, _ := strconv.ParseFloat(w.start, 64)
-		windows = append(windows, `{"at":`+w.at+`,"start":`+w.start+`,"end":`+strconv.FormatFloat(start+2, 'f', 1, 64)+
+		windows = append(windows, `{"at":`+w.at+`,"start":`+w.start+`,"end":`+strconv.FormatFloat(start+1.92, 'f', 2, 64)+
 			`,"frames":48,"captions":false,"interlacedFrames":0,"repeatFrames":0}`)
 	}
-	want := `{"windows":[` + strings.Join(windows, ",") + `],"span":{"start":0.0,"end":2700.0},"gop":2.0,"ffprobe":"7.1.5",` +
-		`"at":"` + Timestamp(*read.ReadAt) + `"}`
+	sent, err := LoadRecord(read.Report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scan, err := json.Marshal(pyGet(sent, "scan"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"windows":[` + strings.Join(windows, ",") + `],"span":{"start":0.0,"end":1000.0},"gop":1.0,"sizeBytes":` +
+		fmt.Sprint(pyGet(sent, "sizeBytes")) + `,"qh1":"` + pyGet(sent, "qh1").(string) + `","scan":` + string(scan) +
+		`,"ffprobe":"7.1.5","at":"` + Timestamp(*read.ReadAt) + `"}`
 	got, _ := ev.Get("captionsRead")
 	if b, err := json.Marshal(got); err != nil || string(b) != want {
 		t.Errorf("the event's read: %s, %v; want the read it decided on, %s", b, err, want)

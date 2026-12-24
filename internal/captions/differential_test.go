@@ -4,24 +4,22 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
 	"github.com/zaentrum/katalog-manager/internal/library"
 )
 
-// The record logic the differential holds the gate to: the schemas'
-// tools/libv2_records.py at 71999959, vendored in testdata/differential and
-// pinned by its sha256, as the plan's file is. A copy that differs fails
-// the test.
+// The record logic the differential holds the gate to is the schemas'
+// tools/libv2_records.py, vendored with the contract's other files in
+// internal/library/testdata/contract and pinned by its sha256.
 const (
 	differentialDir      = "testdata/differential"
-	recordLogicSHA256    = "5109334f5645d99a90ce728d541b64dcc0dd7802312d0771bc25b104b5b0d3db"
+	recordLogicFile      = "../library/testdata/contract/tools/libv2_records.py"
+	recordLogicSHA256    = "42ed8650f9f856e5671574de0543e81ff0b9d5e6c981c2c96407f223e67cf5a3"
 	differentialMaxShown = 40
 	// differentialSource is the source the inputs are of (differential.py's
 	// SOURCE), its records in the folder its id names
@@ -32,7 +30,7 @@ const (
 // it is one made on purpose, its pin with it), and the least it must make:
 // of every input, and of each family (the part of an id before its first
 // /), so that a generator that makes fewer compares fewer and fails.
-const generatorSHA256 = "9cc452427f51531381ff45308a3b17afd2adf5631225d2fa8d3781dd5a773908"
+const generatorSHA256 = "e7cac584fa993fbdad5d74cd4c20c02c9188456ec956b599b92c4b319685368f"
 
 var differentialFloor = map[string]int{"": 64780, "C": 3426, "E": 227, "J": 168, "L": 481, "P": 594, "R": 58243, "S": 247, "W": 1018, "X": 375}
 
@@ -65,35 +63,27 @@ func putText(t *testing.T, path string, text *string) {
 	}
 }
 
-// loaded is the record text as the record logic's loaders read one (nil:
-// none, or one that can't be read).
-func loaded(text *string) any {
-	if text == nil {
-		return nil
-	}
-	d, err := library.LoadRecord([]byte(*text))
-	if err != nil {
-		return nil
-	}
-	return d
-}
-
-// The gate holds what the record logic holds. The differential of the
-// review, input by input: differential.py makes the inputs (a title's
-// records, its stored probe, its packages, and a read's report, each varied
-// at every edge the contract draws), the gate says what it does with each
-// (the read taken the way the PUT takes one, kept the way the catalog keeps
-// one), its port of the record logic's gate (library.RecordLogicHolds) what
-// that says of the same records, and the vendored record logic what the
-// contract says. Where the record logic holds an original, neither the gate
-// nor its port lets it go, and the port holds each key it holds (its closed
-// captions, its fields; a raise holds both): any such input fails the test.
-// The inputs the gate holds and the record logic lets go are counted by their
-// kind, which the pull request's text names, each with why. The generator is
-// pinned, and it must have made at least the inputs it makes now
-// (differentialFloor), of every family. It needs python3 (3.11 or later); CI
-// has it, and fails without it; CI runs it once more where the compiler
-// fuses (TestTheBuildFusesAMultiplyAndAnAdd).
+// The gate keeps what the record logic keeps, asked as the service asks it:
+// of the files of an item folder, and of a read taken the way the PUT takes
+// one and kept the way the catalog keeps one. differential.py makes the
+// inputs (a whole title's records, its stored probe, its packages, and a
+// read's report with its scan, each varied at every edge the contract draws,
+// and as a text no loader reads), the gate says what it does with each and
+// what the port of the contract's check in it answered, and the vendored
+// record logic what the contract says. Where the record logic keeps an
+// original the gate lets none go, and the port names each key it names, with
+// its reason, word for word: any other input fails the test, but for the
+// times only Python's float() reads (portHoldsAlone), which the port keeps. Of
+// a read the PUT refused, a scan of no stream it names, or a probe or a
+// version's record the catalog's loader takes for none, the port is held to
+// what the record logic says without it (asked_with there).
+// The inputs the gate keeps and the record logic lets go are counted by their
+// kind. The generator is pinned, and it must have made at least the inputs it
+// makes now (differentialFloor), of every family. It needs python3 (3.11 or
+// later); CI has it, and fails without it; CI runs it once more where the
+// compiler fuses (TestTheBuildFusesAMultiplyAndAnAdd). The port alone, of more
+// records and of two changes at a time: TestThePortAnswersAsTheContract of
+// internal/library.
 func TestTheGateHoldsWhatTheRecordLogicHolds(t *testing.T) {
 	py, err := exec.LookPath("python3")
 	if err != nil {
@@ -102,7 +92,7 @@ func TestTheGateHoldsWhatTheRecordLogicHolds(t *testing.T) {
 		}
 		t.Skip("no python3 on the PATH: the differential is not run")
 	}
-	b, err := os.ReadFile(filepath.Join(differentialDir, "libv2_records.py"))
+	b, err := os.ReadFile(recordLogicFile)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,8 +132,15 @@ func TestTheGateHoldsWhatTheRecordLogicHolds(t *testing.T) {
 		n++
 		family, _, _ := strings.Cut(c.ID, "/")
 		families[family]++
-		verdict, note, why := gateVerdict(t, filepath.Join(base, fmt.Sprint(n)), c)
-		port := portVerdict(c)
+		dir := filepath.Join(base, fmt.Sprint(n))
+		verdict, note, why, held := gateVerdict(t, dir, c)
+		port, err := json.Marshal(held)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.RemoveAll(dir); err != nil {
+			t.Fatal(err)
+		}
 		fmt.Fprintf(out, "%s\t%s\t%s\t%s\t%s\n", c.ID, verdict, clean(note), clean(why), port)
 	}
 	if err := sc.Err(); err != nil {
@@ -157,13 +154,13 @@ func TestTheGateHoldsWhatTheRecordLogicHolds(t *testing.T) {
 		t.Fatalf("differential.py cmp: %v\n%s", err, cmp)
 	}
 	var s struct {
-		Cases      int            `json:"cases"`
-		Agree      map[string]int `json:"agree"`
-		Must       [][]string     `json:"must"`
-		Lesser     map[string]int `json:"lesser"`
-		PortMust   [][]string     `json:"port_must"`
-		PortLesser map[string]int `json:"port_lesser"`
-		PortHeld   []string       `json:"port_held"`
+		Cases     int            `json:"cases"`
+		Asked     int            `json:"asked"`
+		Agree     map[string]int `json:"agree"`
+		Must      [][]string     `json:"must"`
+		Lesser    map[string]int `json:"lesser"`
+		PortLoose [][]string     `json:"port_loose"`
+		PortOther [][]string     `json:"port_other"`
 	}
 	sb, err := os.ReadFile(summary)
 	if err != nil {
@@ -181,7 +178,7 @@ func TestTheGateHoldsWhatTheRecordLogicHolds(t *testing.T) {
 			}
 		}
 	}
-	t.Logf("agree %v; the gate holds and the record logic lets go, by kind: %v; the port: %v", s.Agree, s.Lesser, s.PortLesser)
+	t.Logf("agree %v; the gate keeps and the record logic lets go, by kind: %v", s.Agree, s.Lesser)
 	if s.Cases != n || n < differentialFloor[""] {
 		t.Fatalf("the comparison read %d cases of %d; want at least %d", s.Cases, n, differentialFloor[""])
 	}
@@ -196,33 +193,41 @@ func TestTheGateHoldsWhatTheRecordLogicHolds(t *testing.T) {
 		}
 		t.Errorf("the gate lets go where the record logic holds: %v", m)
 	}
-	for i, m := range s.PortMust {
+	for i, m := range s.PortLoose {
 		if i == differentialMaxShown {
 			break
 		}
 		t.Errorf("the port lets go what the record logic holds: %v", m)
 	}
-	if len(s.Must) > 0 || len(s.PortMust) > 0 {
+	if len(s.Must) > 0 || len(s.PortLoose) > 0 {
 		t.Errorf("%d inputs the gate lets go where the record logic holds, %d the port lets go a key of", len(s.Must),
-			len(s.PortMust))
+			len(s.PortLoose))
 	}
-	// and the port holds a key the record logic doesn't only of a time
-	// written as Python's float() alone reads it (its digits split by
-	// underscores, of another width, or set off by a separator Python
-	// strips): no plan, which holds
-	for _, id := range s.PortHeld {
-		if !portHoldsAlone(id) {
-			t.Errorf("the port holds what the record logic lets go: %s", id)
+	// the port was asked of nearly all: of the others a record can't be read
+	// at all, which keeps them before it is asked
+	if s.Asked < n*9/10 {
+		t.Errorf("the port was asked of %d inputs of %d", s.Asked, n)
+	}
+	other := 0
+	for _, m := range s.PortOther {
+		if portHoldsAlone(m[0]) {
+			continue
 		}
+		if other++; other <= differentialMaxShown {
+			t.Errorf("the port says something else than the record logic: %v", m)
+		}
+	}
+	if other > 0 {
+		t.Errorf("%d inputs the port says something else of", other)
 	}
 }
 
 // portHoldsAlone reports whether the case id is of a kind the port holds and
-// the record logic lets go: a time of the plan written as float() alone
-// reads it.
+// the record logic reads: a time of the plan written as Python's float()
+// alone reads it (its digits split by underscores, or of another width), which
+// is no plan here, and holds.
 func portHoldsAlone(id string) bool {
-	return strings.HasPrefix(id, "P/") && (strings.HasSuffix(id, "/underscore") || strings.HasSuffix(id, "/fullwidth") ||
-		strings.HasSuffix(id, "/fs"))
+	return strings.HasPrefix(id, "P/") && (strings.HasSuffix(id, "/underscore") || strings.HasSuffix(id, "/fullwidth"))
 }
 
 func clean(s string) string {
@@ -234,9 +239,18 @@ func clean(s string) string {
 }
 
 // gateVerdict is what the gate does with the case c, its files written in
-// the item folder dir: GOES, KEPT or ERR, how the PUT took its read, and why.
-func gateVerdict(t *testing.T, dir string, c differentialCase) (verdict, note, why string) {
+// the item folder dir: GOES, KEPT or ERR, how the PUT took its read, why, and
+// what the contract's check in it named (nil: kept before it was asked).
+func gateVerdict(t *testing.T, dir string, c differentialCase) (verdict, note, why string, held map[string]string) {
 	t.Helper()
+	// the checksums and the marker beside the package, which stand for it
+	// (differential.py's SUMS_TEXT)
+	sums := strings.Repeat("0", 64) + "  version.json\n"
+	putText(t, filepath.Join(dir, "versions", "v-a", "checksums.sha256"), &sums)
+	if c.Package != nil {
+		marker := "sha256:" + library.SHA256([]byte(*c.Package)) + "\n"
+		putText(t, filepath.Join(dir, "versions", "v-a", ".complete"), &marker)
+	}
 	putText(t, filepath.Join(dir, "sources", differentialSource, "source.json"), c.Source)
 	putText(t, filepath.Join(dir, "sources", differentialSource, "ffprobe.json"), c.Probe)
 	putText(t, filepath.Join(dir, "versions", "v-a", "package.json"), c.Package)
@@ -282,41 +296,12 @@ func gateVerdict(t *testing.T, dir string, c differentialCase) (verdict, note, w
 	g, err := library.ReadGateWith(dir, "v-a", facts, differentialSource)
 	switch {
 	case err != nil:
-		return "ERR", note, err.Error()
+		return "ERR", note, err.Error(), nil
 	case g.Unknown != "":
-		return "KEPT", note, "unknown: " + g.Unknown
+		return "KEPT", note, "unknown: " + g.Unknown, g.Contract()
 	case len(g.Beyond()) > 0:
-		return "KEPT", note, "beyond: " + strings.Join(g.Beyond(), ",") + " | " + g.Scan + " | " + g.Captions
+		return "KEPT", note, "beyond: " + strings.Join(g.Beyond(), ",") + " | " + g.Scan + " | " + g.Captions,
+			g.Contract()
 	}
-	return "GOES", note, ""
-}
-
-// portVerdict is what the port of the record logic's gate says of the case
-// c's records and read, as the record logic reads them: HOLD and the keys it
-// holds ("HOLD closedCaptions,interlaced"), or GO.
-func portVerdict(c differentialCase) string {
-	packages := []any{}
-	var pkgEssence any
-	if c.Package != nil {
-		own := loaded(c.Package)
-		packages = append(packages, own)
-		if d, ok := own.(library.Doc); ok {
-			pkgEssence, _ = d.Get("essence")
-		}
-	}
-	for _, o := range c.Others {
-		if o.Package != nil {
-			packages = append(packages, loaded(o.Package))
-		}
-	}
-	var reads []any
-	if c.Read != nil {
-		reads = []any{library.RecordLogicRead([]byte(*c.Read))}
-	}
-	held := library.RecordLogicHolds(loaded(c.Source), loaded(c.Probe), packages, pkgEssence, reads)
-	if len(held) == 0 {
-		return "GO"
-	}
-	keys := slices.Sorted(maps.Keys(held))
-	return "HOLD " + strings.Join(keys, ",")
+	return "GOES", note, "", g.Contract()
 }

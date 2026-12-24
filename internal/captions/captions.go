@@ -232,8 +232,8 @@ type FileReport struct {
 	FFprobe        string   `json:"ffprobe"`
 	Error          string   `json:"error,omitempty"`
 	// raw is the report as the analyzer sent it, which the catalog keeps
-	// with a read (readreport) for the contract's deletion gate to read as
-	// the record logic does (library.RecordLogicHolds)
+	// with a read (readreport), its scan of every packet in it: the
+	// contract's deletion check reads it as the record logic does
 	raw []byte
 }
 
