@@ -19,7 +19,8 @@ import (
 // read, and reports what it read of each. katalog-manager reads no media.
 type ClosedCaptions interface {
 	Record(ctx context.Context, sourceID string, r captions.Report) (*captions.Read, error)
-	Claim(ctx context.Context, worker string, limit int) (captions.Claim, error)
+	Ask(ctx context.Context, a captions.Asker) (captions.Claim, error)
+	Hold(ctx context.Context, sourceID, token string) (*captions.Read, error)
 }
 
 // captionsReadJSON is what the catalog keeps of an original's closed
@@ -67,7 +68,9 @@ func rawOrNull(b []byte) json.RawMessage {
 // originals to read, {"worker": "<its name>", "limit": n}, and is handed out
 // at most what the backfill's pace allows (captions.Claim): {"items":
 // [{"sourceId", "itemId", "path", "packets", "token"}], "deadline"}, or no
-// items, "idle" (why) and "retryAfterSeconds". 503 without migration 058.
+// items, "idle" (why) and "retryAfterSeconds". A worker that can make a scan
+// of every packet says "scan": true, and may be handed out one original with
+// "scan": true (captions.scan). 503 without migration 058.
 func (h *Handlers) postCaptionsClaim(w http.ResponseWriter, r *http.Request) {
 	if h.d.Captions == nil {
 		writeError(w, http.StatusServiceUnavailable, "the closed captions are not configured")
@@ -76,6 +79,7 @@ func (h *Handlers) postCaptionsClaim(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Worker string `json:"worker"`
 		Limit  int    `json:"limit"`
+		Scan   any    `json:"scan"` // true alone says it can
 	}
 	if r.ContentLength != 0 {
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body); err != nil {
@@ -87,7 +91,7 @@ func (h *Handlers) postCaptionsClaim(w http.ResponseWriter, r *http.Request) {
 	if worker == "" {
 		worker = "a worker"
 	}
-	c, err := h.d.Captions.Claim(reqCtx(r), worker, body.Limit)
+	c, err := h.d.Captions.Ask(reqCtx(r), captions.Asker{Worker: worker, Limit: body.Limit, Scan: body.Scan == true})
 	if captionsError(w, err) {
 		return
 	}
@@ -108,7 +112,10 @@ func (h *Handlers) postCaptionsClaim(w http.ResponseWriter, r *http.Request) {
 // can't be taken (no read, no ffprobe or one that is not 7.1, a read
 // without windows, a key of the report given twice), 404 for no such
 // original, 409 for a token that is not the claim's, 503 without migration
-// 058.
+// 058. {"token", "scanning": true} says that the scan a claim asked for goes
+// on (captions.Hold): 409 or 410 (scans were switched off) ends it. A scan
+// reported after its claim's lease ended is answered 408: its report is sent
+// again for the original's next claim.
 func (h *Handlers) putCaptions(w http.ResponseWriter, r *http.Request) {
 	if h.d.Captions == nil {
 		writeError(w, http.StatusServiceUnavailable, "the closed captions are not configured")
@@ -128,7 +135,12 @@ func (h *Handlers) putCaptions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "the body is no report of a read: "+err.Error())
 		return
 	}
-	c, err := h.d.Captions.Record(reqCtx(r), chi.URLParam(r, "sourceId"), rep)
+	var c *captions.Read
+	if rep.Scanning && !rep.Released && rep.Original == nil {
+		c, err = h.d.Captions.Hold(reqCtx(r), chi.URLParam(r, "sourceId"), rep.Token)
+	} else {
+		c, err = h.d.Captions.Record(reqCtx(r), chi.URLParam(r, "sourceId"), rep)
+	}
 	if captionsError(w, err) {
 		return
 	}
@@ -147,6 +159,10 @@ func captionsError(w http.ResponseWriter, err error) bool {
 		writeError(w, http.StatusNotFound, err.Error())
 	case errors.Is(err, captions.ErrNotTheClaim):
 		writeError(w, http.StatusConflict, err.Error())
+	case errors.Is(err, captions.ErrLate):
+		writeError(w, http.StatusRequestTimeout, err.Error())
+	case errors.Is(err, captions.ErrScanOff):
+		writeError(w, http.StatusGone, err.Error())
 	case errors.As(err, &bad):
 		writeError(w, http.StatusBadRequest, bad.Error())
 	default:
