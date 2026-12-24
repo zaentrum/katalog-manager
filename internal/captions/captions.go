@@ -634,10 +634,12 @@ func Record(ctx context.Context, st *store.Store, sourceID string, r Report, now
 		}
 	}
 	pool := st.Pool()
-	var itemID string
+	// the catalog's own id of it names the folder its records are read of,
+	// never the text the report came with
+	var id, itemID string
 	var dir *string
-	err := pool.QueryRow(ctx, `SELECT item_id, recorddir FROM com_nalet_katalog_itemsources WHERE id = $1`, sourceID).
-		Scan(&itemID, &dir)
+	err := pool.QueryRow(ctx, `SELECT id, item_id, recorddir FROM com_nalet_katalog_itemsources WHERE id = $1`, sourceID).
+		Scan(&id, &itemID, &dir)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNoSource
 	}
@@ -649,7 +651,7 @@ func Record(ctx context.Context, st *store.Store, sourceID string, r Report, now
 	// the read: sourcerecordedat)
 	var scan library.ScanVerdict
 	if o.report != nil {
-		scan = library.JudgeScan(textOf(dir), sourceID, o.report)
+		scan = library.JudgeScan(textOf(dir), id, o.report)
 	}
 	tx, err := pool.Begin(ctx)
 	if err != nil {
