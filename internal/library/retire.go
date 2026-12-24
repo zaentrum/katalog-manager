@@ -270,6 +270,8 @@ type Retirer struct {
 	// folders got in this process: the versions completed up to then.
 	legacyAt time.Time
 	legacyID string
+	// legacyAgain are those whose folder stayed as it was looked at last.
+	legacyAgain []packaged
 	// said is what say logged last of each subject, under its lock saying:
 	// two runs of a list may ask the check of a title at once, and work a disk
 	// did not answer goes on beside the next (within).

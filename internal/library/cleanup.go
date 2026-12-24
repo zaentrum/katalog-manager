@@ -311,8 +311,8 @@ func LegacyPackageDir(packagesRoot, typ, id string) string {
 
 // legacyPackages moves aside the legacy package folders of the items whose
 // v2 version has been complete for library.superseded.grace: each version is
-// looked at once in a process, a batch a pass. One a revert put back is left
-// (putBackByARevert). It answers how many folders it moved.
+// looked at once in a process, a batch a pass, and one whose folder stays
+// (legacyPackage) in each pass after. It answers how many folders it moved.
 func (r *Retirer) legacyPackages(ctx context.Context, p Paths, set Settings, now time.Time) (int, error) {
 	root := filepath.Clean(r.cfg.PackagesRoot)
 	if r.cfg.PackagesRoot == "" || !filepath.IsAbs(root) {
@@ -327,13 +327,9 @@ func (r *Retirer) legacyPackages(ctx context.Context, p Paths, set Settings, now
 	if err != nil {
 		return 0, fmt.Errorf("the versions to look for a legacy package folder of: %w", err)
 	}
-	type seen struct {
-		id, item, typ string
-		at            time.Time
-	}
-	var batch []seen
+	var batch []packaged
 	for rows.Next() {
-		var s seen
+		var s packaged
 		if err := rows.Scan(&s.id, &s.item, &s.typ, &s.at); err != nil {
 			rows.Close()
 			return 0, err
@@ -346,56 +342,132 @@ func (r *Retirer) legacyPackages(ctx context.Context, p Paths, set Settings, now
 	}
 	moved := 0
 	var errs []error
-	for _, s := range batch {
-		dir := LegacyPackageDir(root, s.typ, s.item)
-		if fi, err := os.Stat(dir); err == nil && fi.IsDir() && !r.putBackByARevert(p, s.item) {
-			rel, _ := filepath.Rel(root, dir)
-			to := filepath.Join(p.LegacyDay(now), "packages", rel)
-			if _, err := os.Stat(to); err == nil {
-				to += "-" + NewID()[:8]
-			}
-			if err := MkdirAll(filepath.Dir(to)); err != nil {
-				errs = append(errs, err)
-				break
-			}
-			if err := os.Rename(dir, to); err != nil {
-				if errors.Is(err, syscall.EXDEV) {
-					r.say("legacy", fmt.Sprintf("the legacy package folders are on another filesystem than the legacy folder %s: "+
-						"they are left where they are", p.LegacyDir()))
-					return moved, nil
-				}
-				errs = append(errs, fmt.Errorf("the legacy package folder %s cannot be moved aside: %w", dir, err))
-				break
-			}
-			pruneEmpty(filepath.Dir(dir), root)
+	again := r.legacyAgain
+	r.legacyAgain = nil
+	for n, s := range append(slices.Clone(again), batch...) {
+		did, stays, err := r.legacyPackage(ctx, p, root, now, s)
+		if errors.Is(err, syscall.EXDEV) {
+			r.say("legacy", fmt.Sprintf("the legacy package folders are on another filesystem than the legacy folder %s: "+
+				"they are left where they are", p.LegacyDir()))
+			r.legacyAgain = append(r.legacyAgain, again[min(n, len(again)):]...)
+			return moved, nil
+		}
+		if err != nil {
+			errs = append(errs, err)
+		}
+		if did {
 			moved++
 		}
-		r.legacyAt, r.legacyID = s.at, s.id
+		if stays || err != nil {
+			r.legacyAgain = append(r.legacyAgain, s)
+		}
+		if n >= len(again) {
+			r.legacyAt, r.legacyID = s.at, s.id
+		}
 	}
 	return moved, errors.Join(errs...)
 }
 
+// packaged is a version of the library whose item may have a package folder in the store
+// before it still.
+type packaged struct {
+	id, item, typ string
+	at            time.Time // when it was completed
+}
+
+// legacyPackage moves the package folder in the store before the library aside that the
+// version s took the place of, and says whether it did. It is asked under the title's
+// lock, which an adoption and a revert hold, right before the folder moves: s is there
+// as it was, and no revert put the folder back. One whose lock another holds, or that a
+// revert put back, stays, to be asked of again.
+func (r *Retirer) legacyPackage(ctx context.Context, p Paths, root string, now time.Time, s packaged) (moved, stays bool, err error) {
+	dir := LegacyPackageDir(root, s.typ, s.item)
+	moveStep(stepLegacy, dir)
+	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
+		return false, err != nil && !NotThere(err), nil
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return false, true, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if locked, err := tryLockItem(ctx, tx, s.item); err != nil || !locked {
+		return false, true, err
+	}
+	var is bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM com_nalet_katalog_itemversions
+		WHERE id = $1 AND item_id = $2 AND state = 'complete' AND completedat = $3)`, s.id, s.item, s.at).Scan(&is); err != nil {
+		return false, true, err
+	}
+	if !is {
+		return false, false, nil
+	}
+	if back, why := putBackByARevert(p, s.item); back {
+		r.say("legacy:"+s.item, fmt.Sprintf("the package folder %s in the store before the library is left where it is: %s", dir, why))
+		return false, true, nil
+	}
+	rel, _ := filepath.Rel(root, dir)
+	to := filepath.Join(p.LegacyDay(now), "packages", rel)
+	if _, err := os.Stat(to); err == nil {
+		to += "-" + NewID()[:8]
+	}
+	if err := MkdirAll(filepath.Dir(to)); err != nil {
+		return false, true, err
+	}
+	if err := os.Rename(dir, to); err != nil {
+		return false, true, fmt.Errorf("the legacy package folder %s cannot be moved aside: %w", dir, err)
+	}
+	pruneEmpty(filepath.Dir(dir), root)
+	return true, false, nil
+}
+
 // putBackByARevert reports whether the package folder of the item in the store before
-// the library is one a revert put back that did not come to its end, or runs: a run of
-// the library's migration adopted the item, which took that folder away, and its journal
-// has it adopted still. So where the journal can't be read.
-func (r *Retirer) putBackByARevert(p Paths, item string) bool {
-	units, _ := filepath.Glob(filepath.Join(p.Work, WorkMigration, "*", "units", item+".json"))
-	for _, unit := range units {
-		journal := filepath.Join(filepath.Dir(filepath.Dir(unit)), "journal.jsonl")
-		if there, err := lies(journal); err == nil && !there {
+// the library may be one a revert put back that did not come to its end, or runs, and
+// why: a run of the library's migration adopted the item, which took that folder away,
+// and its journal has it adopted still, or an adoption or a revert of it begun. So where
+// a folder on the way to the runs, or a journal, can't be read, or the work folder holds
+// nothing, as one that is not mounted: nothing is told by that.
+func putBackByARevert(p Paths, item string) (bool, string) {
+	all := filepath.Join(p.Work, WorkMigration)
+	runs, err := os.ReadDir(all)
+	if NotThere(err) {
+		var some bool
+		if some, err = HoldsSome(p.Work); err == nil && !some {
+			err = errors.New("empty")
+		}
+		if err != nil {
+			return true, fmt.Sprintf("the work folder %s: %v", p.Work, err)
+		}
+		return false, ""
+	}
+	if err != nil {
+		return true, err.Error()
+	}
+	for _, run := range runs {
+		dir := filepath.Join(all, run.Name())
+		if there, err := lies(filepath.Join(dir, "units", item+".json")); err != nil {
+			return true, err.Error()
+		} else if !there {
+			continue
+		}
+		f, err := os.Open(filepath.Join(dir, "journal.jsonl"))
+		if NotThere(err) {
 			continue // nothing of the run is adopted
 		}
-		j, err := OpenJournal(journal, r.now)
 		if err != nil {
-			return true
+			return true, err.Error()
 		}
-		_ = j.Close()
-		if j.items()[item].state() == StateAdopted {
-			return true
+		j := &Journal{}
+		err = j.read(f)
+		_ = f.Close()
+		if err != nil {
+			return true, fmt.Sprintf("%s: %v", f.Name(), err)
+		}
+		if ij := j.items()[item]; ij != nil && (ij.state() == StateAdopted || len(ij.open) > 0) {
+			return true, "run " + run.Name() + " has the title adopted, and may have put it back"
 		}
 	}
-	return false
+	return false, ""
 }
 
 // purge deletes the days of the trash whose library.trash.grace is over

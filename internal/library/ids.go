@@ -62,6 +62,12 @@ func LockItem(ctx context.Context, tx pgx.Tx, itemID string) error {
 	return err
 }
 
+// tryLockItem is LockItem that waits for nobody: false where another holds the lock.
+func tryLockItem(ctx context.Context, tx pgx.Tx, itemID string) (locked bool, err error) {
+	err = tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock(hashtext('com_nalet_katalog_library:' || $1))`, itemID).Scan(&locked)
+	return locked, err
+}
+
 // LegacyDay is the legacy folder of the day t: <WORK>/legacy/<YYYYMMDD>,
 // what was taken out of the record that day, deleted after its grace.
 func (p Paths) LegacyDay(t time.Time) string {
