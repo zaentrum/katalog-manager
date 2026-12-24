@@ -81,6 +81,14 @@ func TestKC6WhatAMatchDoesNotSayIsNotItsOwn(t *testing.T) {
 	wantFrom(t, st, "a match without a year", besideFilm, map[string]store.FieldSource{details.Title: "ENRICHMENT",
 		store.HandSortTitle: "ENRICHMENT", details.Year: "FILE_NAME", store.FieldTagline: "ENRICHMENT",
 		details.Description: "FILE_NAME", details.Genres: "ENRICHMENT"})
+
+	// Nor is it an episode's, which its series' look-up matches.
+	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_itemexternalids (id, item_id, source, externalid) VALUES ('x2', $1, 'tmdb', '20')`,
+		besideShow)
+	storetest.Exec(t, st, `UPDATE com_nalet_katalog_items SET tagline = 'Handed over.' WHERE id = $1`, besideEp)
+	enrichBeside(t, s, besideShow)
+	wantFrom(t, st, "an episode", besideEp, map[string]store.FieldSource{details.Title: "ENRICHMENT",
+		store.HandSortTitle: "ENRICHMENT", details.Year: "ENRICHMENT", store.FieldTagline: "FILE_NAME", details.Description: "ENRICHMENT"})
 }
 
 // K.C6: a tagline changed by hand stays through a refresh and a re-match.
