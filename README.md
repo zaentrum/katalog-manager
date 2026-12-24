@@ -806,13 +806,29 @@ not always rightly: a film without dialogue tagged `und`, English tagged
   by the copies its source's record keeps of them, and a file has to be read
   to find its copy. One that is not there is then not told, and named in the
   step like any other left out, as is one without a copy. While its disk may be
-  away (the folder the arrivals, the media or a library's files lie in is
-  missing or empty), and while it or the record cannot be read, the packager
-  is answered 503, so that its run waits (500 where this service may not read
-  it), with the file's name. The analyzer and the transcoder, which read no
-  subtitle file, get the record without `subtitleFiles` then: the item's steps
-  tell whose turn it is. A step that ends while the names cannot be told says
-  `subs_left_out=unknown`:
+  away, and while it or the record cannot be read, the packager is answered
+  503, so that its run waits (500 where this service may not read it), with the
+  file's name. The `package` or `takein` step it waits in says
+  `waits_for=storage subtitle_file=<name>` (`waits_for=permission` for the 500)
+  until the record is handed out with the file.
+
+  A disk may be away when a library's volume is not mounted, when a configured
+  folder (the media root, the arrivals, the record's folders, a library's) is
+  missing or is itself empty, or when a link in the way leads nowhere. A folder
+  below a configured folder that is empty was emptied by whoever removed the
+  last file in it: **a disk mounted below a configured folder has to be a
+  library folder of its own**, or its empty mount point counts as emptied and
+  the files on it are left out. Nor is a disk told to be away once something was
+  written into the folder it is mounted on.
+
+  The packager is the worker asking as far as the item's steps tell: while a
+  take-in is open, or once the transcode has ended and the package is not done;
+  not for a title with no step, nor for one taken in after its package failed
+  until the package is enqueued again. Every other worker reads no subtitle
+  file and gets the record without `subtitleFiles`, with
+  `"subtitleFilesWithheld": true`. A packager that reads that (its step changed
+  between its two readings) has to wait and read the record again. A step that
+  ends while the names cannot be told says `subs_left_out=unknown`:
 
   ```json
   {"id": "…", "type": "movie", "title": "Sintel", "path": "/var/lib/katalog/media/Sintel/Sintel.mkv", "…": "…",
