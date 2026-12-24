@@ -114,10 +114,13 @@ func (l *leftLibrary) packageFiles(t *testing.T, id string) string {
 	if l.layout == "v2" {
 		vid := "9" + id[1:]
 		librarytest.WriteVersion(t, library.VersionDir(l.pack(id), vid), librarytest.Version{VersionID: vid, PackageID: library.NewID(),
-			SourceIDs: []string{"s-" + id[:8]}, CreatedAt: "2026-10-06T10:00:00Z"})
+			SourceIDs: []string{"s-" + id[:8]}, CreatedAt: "2026-10-06T10:00:00Z",
+			// by the names the packager gives its files
+			Files: map[string]string{"hls/master.m3u8": "#EXTM3U\n", "hls/v0/playlist.m3u8": "#EXTM3U\n", "hls/v0/init.mp4": "init",
+				"hls/v0/seg-00001.m4s": "a segment", "subs/0.vtt": "WEBVTT\n", "trickplay/sprite-0001.jpg": "a sprite"}})
 		return l.pack(id)
 	}
-	return write(t, l.pack(id), "manifest.json", "hls/master.m3u8", "hls/v0/init.mp4", "hls/v0/s1.m4s", ".complete",
+	return write(t, l.pack(id), "manifest.json", "hls/master.m3u8", "hls/v0/init.mp4", "hls/v0/seg-00001.m4s", ".complete",
 		".next/hls/v0/init.mp4")
 }
 
@@ -190,13 +193,16 @@ func (l *leftLibrary) removeLeft(t *testing.T, id string) graph.LeftoverRemoval 
 	return res
 }
 
-// remove removes the title with its files and packages.
+// remove removes the title with its files and packages, three days ago as the
+// catalog tells it: before whatever a test then writes, however far back it
+// ages it.
 func (l *leftLibrary) remove(t *testing.T, id string) {
 	t.Helper()
 	res, err := l.svc.RemoveItem(context.Background(), id, true, true, "")
 	if err != nil || !res.Deleted || len(res.Errors) > 0 {
 		t.Fatalf("RemoveItem: %+v, %v", res, err)
 	}
+	l.removedEarlier(t, 72*time.Hour)
 }
 
 func allGone(t *testing.T, when string, paths ...string) {
@@ -560,9 +566,10 @@ func TestLeftoversAsideAndInASeriesFolder(t *testing.T) {
 	storetest.AddItem(t, l.st, episode2, "episode", "Second", series)
 	l.movie(t, lfGone, "A Film")
 	l.remove(t, lfGone)
-	aside := write(t, asideOf(l.p.MovieDir(lfGone)), "metadata.json")
+	const master = "versions/99999999-0000-4000-8000-000000000001/hls/master.m3u8"
+	aside := write(t, asideOf(l.p.MovieDir(lfGone)), master)
 	l.remove(t, episode2)
-	left := write(t, l.p.EpisodeDir(series, episode2), "metadata.json")
+	left := write(t, l.p.EpisodeDir(series, episode2), master)
 	stands := write(t, l.p.EpisodeDir(series, episode1), "metadata.json")
 	age(t, longAgo, l.cfg.LibraryRoot)
 	l.listed(t, "aside and in a series", "", map[string]string{aside: leftRemovable, left: leftRemovable})

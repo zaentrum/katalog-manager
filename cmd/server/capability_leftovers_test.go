@@ -70,10 +70,20 @@ func TestTheLeftoversFromATerminal(t *testing.T) {
 		t.Errorf("the API lists %s, want %s", b, want)
 	}
 
+	// a folder the title's package could lie in, that cannot be read
+	shut := filepath.Join(packages, "shows", gone[:2])
+	if err := os.MkdirAll(shut, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(shut, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(shut, 0o755) })
+
 	removed := c.does(t, "leftovers remove", given{"id": gone})
 	has(t, "the plan of leftovers remove", removed.plan, "title A Lost Film", "kind handoff", "state removable", "path "+handoff,
 		"goes for good: the folders that are removable. this cannot be undone.")
-	has(t, "leftovers remove", removed.out, "removed: 1")
+	has(t, "leftovers remove", removed.out, "removed: 1", shut)
 	if _, err := os.Stat(handoff); !os.IsNotExist(err) {
 		t.Errorf("the handoff is there still: %v", err)
 	}
