@@ -3104,7 +3104,8 @@ language and flags attached again is the subtitle there is, `200` with
 `created: false`. A title with no such version — neither packaged nor taken
 in (its file not in the library yet, or a new one since), packaged before the
 library, a series — is `409`, saying so; an episode another's file covers
-answers for its holder, whose file it is (`itemId`).
+answers for its holder, whose file it is (`itemId`). While the library is
+away ([The library](#the-library)) the answer is `503`.
 
 Players reach it as they reach every subtitle of a title: katalog-api lists
 the title's rows (`include=subtitles`), chino-api gives each its URL, and
@@ -3943,14 +3944,15 @@ is read or written: the service works as before.
 **The work folder's folders.** With `v2` the service makes them at its start,
 `ARRIVALS_ROOT` and `EXTRAS_ROOT` among them. A catalog that holds nothing
 yet, no title, none it removed, no file and no package, gets all of them,
-with the folders above them. That is who makes them on a new, empty volume:
-the transcoder and the packager make a store only where the folder above it
-holds something. A catalog in use gets nothing made on a volume that is away,
-as what is made in its empty mount point would pass for the volume:
+with the folders above them, and `movies/` in the library's root where none
+of them lies in it. That is who makes them on a new, empty volume: the
+transcoder and the packager make a store only where the folder above it holds
+something. A catalog in use gets nothing made on a volume that is away, as
+what is made in its empty mount point would pass for the volume:
 
 - A folder is made below the library's root only where that is there and
   holds something, one level at a time, and the root itself is never made.
-  `people/` alone does not count: a write into the empty mount point makes
+  `people/` alone does not count: a write into the empty mount point made
   it.
 - A folder that `WORK_ROOT`, `ARRIVALS_ROOT` or `EXTRAS_ROOT` sets, outside
   the library's root or below it, may be a volume of its own, and is judged
@@ -3967,9 +3969,29 @@ away or does not answer, the default folder is shown as one that can't be
 reached ([Scanning](#scanning)). The service looks again every 15 seconds and
 makes the folders once the volume is back. So it does where the database did
 not answer: nothing is made on a guess. Making them holds the start up for 10
-seconds at most, also where the disk or the database does not answer. A new
-volume for a catalog in use that holds nothing at all needs one folder made
-on it once, which the log names: `.work/` in the library's root.
+seconds at most, also where the disk or the database does not answer.
+
+**While the library is away.** A volume that is not mounted leaves its empty
+mount point, and a folder made in it would pass for the library from then on.
+In either layout katalog-manager makes a folder below the library's root only
+while the library is there: its folder holds something, and, for a folder
+under `movies/` or `series/`, something besides `people/`. It asks the disk
+alone, so a library of any shape that holds something is written to. What is
+refused waits, and nothing is noted as written or failed for it:
+
+- A worker record that would record its title, a packaging report and an
+  attached subtitle answer 503, and are asked again.
+- A retirement that cannot write its event stays as it is, its retire step
+  pending, and goes on at a later pass.
+- The removal of a recorded extra is answered with an error, and is to be
+  asked again.
+- The projector does nothing while the library is not there
+  (`library.layout`, below), and never makes a title's folder.
+
+A new or emptied library of a catalog in use needs one folder made in it once,
+which the log names: **`movies/`** in the library's root. A new catalog needs
+no step. A mount point that holds folders already, as an earlier version
+could leave them by writing into it, cannot be told from the library.
 
 The library's settings are read on every use, as `extras.scan` is:
 
@@ -3986,9 +4008,10 @@ The library's settings are read on every use, as `extras.scan` is:
   payload of a version or an extra (a refused one's folder goes to
   `.work/legacy/<day>/refused/`); the projector writes `metadata.json` and
   `person.json` from the catalog, and nothing while the library is not there:
-  its folder cannot be read, or holds neither `movies/` nor `series/` although
-  titles are recorded in it (a volume that is not mounted leaves such a
-  folder). The layout does not change while a title's or an extra's transcode
+  its folder, `movies/` or `series/` cannot be read, or it holds neither
+  `movies/` nor `series/` although titles are recorded in it (a volume that is
+  not mounted leaves such a folder; in a new or emptied one, make `movies/`
+  once). The layout does not change while a title's or an extra's transcode
   waits for its packager (`LAYOUT_BUSY`).
 - `library.originals`: `keep` (default) or `delete-after-package`: the
   retire job's policy, which an admin's list of originals to retire leaves
