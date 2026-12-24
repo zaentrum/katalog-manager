@@ -25,7 +25,7 @@ import (
 // which the record logic wrote.
 const (
 	contractDir         = "testdata/contract"
-	contractSumsSHA256  = "93e444a25b7caaff419949dc14339f82761cf9f8c3a0a53bf325d90978bc49f2"
+	contractSumsSHA256  = "be72b7e75718dd1124192d46ae4a0884ad084fe8aecee42bb1be4bdd1f78f6d3"
 	validatorSHA256     = "ed1b182c97b42b630299ba3b4b8d70d2c758ee599ec21e728cc8ba29a5f17e40"
 	exampleSeries       = "8dae7353-070a-5ff5-8ee3-a2d54615f984"
 	exampleEpisode      = "fb7dca21-b87b-5a41-af9f-a837fc5f0d1c"

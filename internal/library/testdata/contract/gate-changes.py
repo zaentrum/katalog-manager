@@ -6,8 +6,10 @@ usage: gate-changes.py <gate-vectors.jsonl.gz> <values> <pairs> <shard> <shards>
 
 The titles are those the vectors let go, so that whatever a change keeps is kept for that change; and some they keep.
 Every place in every record of a title is changed: left out, null, of another type, a little more and less, the edges of
-a count, and each word any record of the vectors has under the same name. Of the first title every place takes every
-value; of the others, each place takes <values> of them, by a seed of their own. Then <pairs> times two changes at once.
+a count, and each word any record of the vectors has under the same name; every object, the record itself among them,
+gets a key more, one of them without a name. Of the first title every place takes every value; of the others, each place
+takes <values> of them, by a seed of their own, and every object the key without a name. Then <pairs> times two changes
+at once.
 One line is {"doc": <a record>}, numbered from 0, or
 {"is": <what was changed>, "gate": [version, [sources], package, standing, [packages], [probes], [[reads]]], "says": ...}
 where a record is its number or {"is": <the changed one>}, and says is {key: why}, or text where the record logic raised.
@@ -53,8 +55,13 @@ def near(v):
     if isinstance(v, list):
         return [v[:-1], v + v[:1], v[::-1], v + [None], v + [{}], v + ["x"]]
     if isinstance(v, dict):
-        return [{**v, "zz": 1}]
+        return [{**v, "zz": 1}, *nameless(v)]
     return []
+
+
+def nameless(v):
+    """v with one more key, of no name, that says nothing, no, and a word: an object may have one at any level."""
+    return [{**v, "": x} for x in (None, False, "x")]
 
 
 def places(v, at=()):
@@ -206,6 +213,12 @@ def main():
                 ask(said(title, i, (), v), title, {i: v})
             if not isinstance(doc, dict):
                 continue
+            # every object of every title once, whatever <values> takes of its place
+            for at in [(), *places(doc)]:
+                old = reach(doc, at)
+                if isinstance(old, dict):
+                    v = nameless(old)[0]
+                    ask(said(title, i, (*at, ""), None), title, {i: put(doc, at, v)})
             for at in [(), *places(doc)]:
                 if at:
                     some = values(doc, at)

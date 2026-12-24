@@ -637,18 +637,19 @@ func contractPackageEssence(man any, source Doc, streams any) Doc {
 }
 
 // contractEssenceAgainst is the record logic's essence_against: which keys of
-// an essence as a record states it are not what its own record makes of it.
-func contractEssenceAgainst(stated any, computed Doc, skip string) []string {
+// an essence as a record states it are not what its own record makes of it,
+// but for the keys skip. A key of no name is one like any other.
+func contractEssenceAgainst(stated any, computed Doc, skip ...string) []string {
 	said := pyDict(stated)
 	var out []string
 	for _, f := range computed {
 		v, has := said.Get(f.Key)
-		if f.Key != skip && !(has && contractSame(v, f.Value)) {
+		if !slices.Contains(skip, f.Key) && !(has && contractSame(v, f.Value)) {
 			out = append(out, f.Key)
 		}
 	}
 	for _, f := range said {
-		if f.Key != skip && !pyHas(computed, f.Key) {
+		if !slices.Contains(skip, f.Key) && !pyHas(computed, f.Key) {
 			out = append(out, f.Key)
 		}
 	}
@@ -680,7 +681,7 @@ func contractSourceAgainst(recordV, probeV any) string {
 // contractPackageAgainst is the record logic's package_against: why what a
 // package record says it carries can't be relied on, "" where it can.
 func contractPackageAgainst(pkg, essence Doc, streams any) string {
-	if other := contractEssenceAgainst(pyGet(pkg, "essence"), contractPackageEssence(pkg, essence, streams), ""); len(other) > 0 {
+	if other := contractEssenceAgainst(pyGet(pkg, "essence"), contractPackageEssence(pkg, essence, streams)); len(other) > 0 {
 		return "the essence its package states is not what its renditions, subtitles and fonts say: " + strings.Join(other, ", ")
 	}
 	return ""
