@@ -3935,6 +3935,30 @@ katalog-manager decides every path in it, by the path rules of
 records (`library`, contract 1). With `legacy`, the default, nothing of it
 is read or written: the service works as before.
 
+**The work folder's folders.** With `v2` the service makes them at its start,
+`ARRIVALS_ROOT` and `EXTRAS_ROOT` among them. A catalog that holds nothing
+yet, no title, none it removed, no file and no package, gets all of them,
+with the folders above them. That is who makes them on a new, empty volume:
+the transcoder and the packager make a store only where the folder above it
+holds something. A catalog in use gets nothing made on a volume that is away,
+as what is made in its empty mount point would pass for the volume:
+
+- A folder is made below the library's root only where that is there and
+  holds something, one level at a time, and the root itself is never made.
+- A folder the configuration puts outside the library's root (`WORK_ROOT`,
+  `ARRIVALS_ROOT`, `EXTRAS_ROOT`) may be a volume of its own, and is judged
+  by itself: it is made only where the folder above it holds something, and
+  nothing is made in it while it holds nothing. The other volumes' folders
+  are made all the same.
+
+What could not be made is said in the log, and the default folder is shown as
+one that can't be reached ([Scanning](#scanning)); the service starts and
+answers, looks again every 15 seconds, and makes the folders once the volume
+is back. So it does where the database did not answer: nothing is made on a
+guess. A disk or a database that does not answer holds the start up for 10
+seconds, no longer. A new volume for a catalog in use that holds nothing at
+all needs `.work/` made on it once.
+
 The library's settings are read on every use, as `extras.scan` is:
 
 - `library.layout`: `legacy` (default) or `v2`, to which it does not change
