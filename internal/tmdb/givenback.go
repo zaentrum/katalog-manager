@@ -203,10 +203,15 @@ func (s *Service) idOf(ctx context.Context, id, source string) (string, error) {
 	return ext, nil
 }
 
+// year32 is the year y, nil for one that is none.
 func year32(y *int) *int32 {
 	if y == nil {
 		return nil
 	}
-	n := int32(*y)
-	return &n
+	n := *y
+	if n < 1 || n > 9999 {
+		return nil
+	}
+	year := int32(n)
+	return &year
 }

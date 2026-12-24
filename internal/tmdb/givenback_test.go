@@ -202,6 +202,15 @@ func TestKC6EnrichmentAnswersForTheMatchItWasAskedBy(t *testing.T) {
 	}
 }
 
+// K.C6: a number that is no year is given as none.
+func TestKC6ANumberThatIsNoYear(t *testing.T) {
+	for y, is := range map[int]bool{-5: false, 0: false, 1: true, 9999: true, 10000: false, 1<<32 + 2020: false} {
+		if got := year32(&y); (got != nil) != is || is && int(*got) != y {
+			t.Errorf("%d: %v", y, got)
+		}
+	}
+}
+
 // K.C6: a match by hand leaves what was there before it, and that it does not
 // give, as it was: not enrichment's.
 func TestKC6AMatchByHandNotesWhatWasThereBefore(t *testing.T) {

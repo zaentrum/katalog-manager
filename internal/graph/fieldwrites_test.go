@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 
@@ -265,7 +266,7 @@ func TestKC6AVariableNotSentLeavesItsFieldOut(t *testing.T) {
 		written(t, st, svc, admin, `id: "m1", set: {originalTitle: "Der Film", genres: ["Drama"], tags: ["one"], minAge: 12}`)
 		return st, func(q string, vars map[string]any) string {
 			t.Helper()
-			resp := MustSchema(NewResolver(st, testConfig, svc)).Exec(as(admin), q, "", vars)
+			resp := MustSchema(NewResolver(st, testConfig, svc)).Exec(as(admin), q, "", maps.Clone(vars))
 			if len(resp.Errors) > 0 {
 				t.Fatalf("%s: %v", q, resp.Errors)
 			}

@@ -65,8 +65,9 @@ func (s *Scanner) NameFields(ctx context.Context, id string) (store.NameFields, 
 func seriesNamed(paths []string, made, root string) store.NameFields {
 	named := func(raw string) store.NameFields {
 		f := store.NameFields{Title: showTitle(raw)}
-		if y := int32(showYear(raw)); y > 0 {
-			f.Year = &y
+		if y := showYear(raw); y > 0 && y <= 9999 {
+			year := int32(y)
+			f.Year = &year
 		}
 		return f
 	}
