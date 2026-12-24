@@ -3956,10 +3956,11 @@ A call that moves a file may end long after it was made, the database having
 ended its transaction meanwhile: so the same transaction is asked again once the
 file lies there, and once more the one that notes the deletion. Where it ended, or
 the title may not go any more, the original and what went with it are put back by
-a hard link, over nothing. Where another file lies at its place by then, or the
-share has no hard links, the original stays in the trash, its source `retiring` or
+a hard link, over nothing, or, where the file gets none, by a rename that fails where
+something is. Where another file lies at its place by then, or the
+filesystem has neither, the original stays in the trash, its source `retiring` or
 what it was, its row and the log saying where it lies and why, until a person takes
-the other file away, or puts it back; for want of hard links the pass names it in
+the other file away, or puts it back; for want of both the pass names it in
 its error too. Only once `deleted` is committed is a file
 unlinked, with a grace of `0`, or left to its grace. What a stop leaves, the next
 pass tells by where the file lies:
@@ -3975,6 +3976,13 @@ pass tells by where the file lies:
 
 An extra's original goes the same way; nothing claims it, so what a stop leaves of
 it in the trash is put back, and it is looked at from the start.
+
+| The original | A hard link | The rename that fails where something is |
+|---|---|---|
+| the service's own file | yes, where the share has them | on a local ext4, xfs or btrfs |
+| another user's, the service may write it | the same | the same |
+| another user's, the service may only read it | no: Linux, with `fs.protected_hardlinks` set (most distributions) | the same |
+| any, on a network share mounted by NFS | as above | no: put back by hand |
 
 What changes about the title counts until its deletion is noted, its event
 recorded or not. Right before the move, under the title's lock, the job asks

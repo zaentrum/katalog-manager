@@ -74,18 +74,20 @@ func moveStep(step, path string) {
 	}
 }
 
-// linkFile and renameFile are os.Link and os.Rename: a test's own, of a share that
-// has no hard links, or of a trash on another filesystem.
+// linkFile, renameFile and renameNew are os.Link, os.Rename and renameOver nothing: a
+// test's own, of a share that has no hard links, or of a trash on another filesystem.
 var (
 	linkFile   = os.Link
 	renameFile = os.Rename
+	renameNew  = renameOverNothing
 )
 
 var (
 	// errTaken says a file is not put back: something lies at its place.
 	errTaken = errors.New("another file at its place")
 	// errNoLink says a file is not put back: its file system gives it no second name,
-	// and a rename could overwrite what comes there meanwhile. A person puts it back.
+	// has no rename that overwrites nothing (renameNew), and any other could overwrite
+	// what comes there meanwhile. A person puts it back.
 	errNoLink = errors.New("no hard links on its file system: to be put back by hand")
 )
 
@@ -436,9 +438,12 @@ func (a aside) clean() {
 
 // putIn puts the file at in back at place, under root, over nothing: errTaken where
 // something lies there. It gets its place as a second name and loses the other
-// after, so that a stop leaves it under one at least. Where the share gives no
-// second name it stays where it is (errNoLink): no look at the place keeps a rename
-// from overwriting what comes there after it.
+// after, so that a stop leaves it under one at least. Where it gets no second name (a
+// share without them, or a file of another user's, which Linux links for its owner
+// alone where fs.protected_hardlinks is set) it is renamed, if the filesystem has a
+// rename that fails where something is (renameNew); else it stays where it is
+// (errNoLink): no look at the place keeps any other rename from overwriting what comes
+// there after it.
 func putIn(in, place, root string) error {
 	dir := filepath.Dir(place)
 	if _, err := os.Stat(dir); NotThere(err) {
@@ -471,7 +476,7 @@ func putIn(in, place, root string) error {
 		default:
 			for _, never := range []error{syscall.EPERM, syscall.ENOTSUP, syscall.EOPNOTSUPP, syscall.ENOSYS, syscall.EMLINK, syscall.EXDEV} {
 				if errors.Is(err, never) {
-					return errNoLink
+					return putNew(in, place)
 				}
 			}
 			return err
@@ -479,6 +484,23 @@ func putIn(in, place, root string) error {
 	}
 	moveStep(stepLinked, place)
 	return os.Remove(in)
+}
+
+// putNew is putIn of a file that gets no second name.
+func putNew(in, place string) error {
+	err := renameNew(in, place)
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, os.ErrExist):
+		return errTaken
+	}
+	for _, never := range []error{syscall.EINVAL, syscall.ENOSYS, syscall.ENOTSUP, syscall.EOPNOTSUPP, syscall.EXDEV} {
+		if errors.Is(err, never) {
+			return errNoLink
+		}
+	}
+	return err
 }
 
 // underTitle has do go on under the title's lock, in a transaction of its own that

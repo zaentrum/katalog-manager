@@ -44,8 +44,8 @@ func otherDisk(t *testing.T, p Paths) {
 			return do(from, to)
 		}
 	}
-	renameFile, linkFile = across(os.Rename), across(os.Link)
-	t.Cleanup(func() { renameFile, linkFile = os.Rename, os.Link })
+	renameFile, linkFile, renameNew = across(os.Rename), across(os.Link), across(renameOverNothing)
+	t.Cleanup(func() { renameFile, linkFile, renameNew = os.Rename, os.Link, renameOverNothing })
 }
 
 // inOtherMove puts a file with the content b into the folder of the trash that has the
@@ -313,20 +313,22 @@ func TestTheFolderBesideAnOriginalIsNotForgotten(t *testing.T) {
 	}
 }
 
-// A share that gives no hard links has nothing put back by a rename, which could
-// overwrite a file that comes there meanwhile: the original stays in the trash, the
-// pass and the row name it, and nothing purges it.
+// A share that gives no hard links, and has no rename that overwrites nothing, has
+// nothing put back by any other, which could overwrite a file that comes there
+// meanwhile: the original stays in the trash, the pass and the row name it, and nothing
+// purges it.
 func TestNothingIsPutBackByARename(t *testing.T) {
 	const theirs = "another film, put here by a person"
 	noLinks := func(t *testing.T, f *retireFixture) {
 		linkFile = func(string, string) error { return syscall.ENOTSUP }
+		renameNew = func(string, string) error { return syscall.EINVAL }
 		renameFile = func(from, to string) error {
 			if to == f.original { // comes there right before the rename
 				librarytest.Write(t, to, []byte(theirs))
 			}
 			return os.Rename(from, to)
 		}
-		t.Cleanup(func() { linkFile, renameFile = os.Link, os.Rename })
+		t.Cleanup(func() { linkFile, renameFile, renameNew = os.Link, os.Rename, renameOverNothing })
 	}
 	check := func(t *testing.T, f *retireFixture, was, state string) {
 		t.Helper()
