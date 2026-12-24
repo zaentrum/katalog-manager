@@ -9,6 +9,8 @@ import (
 	"time"
 
 	graphql "github.com/graph-gophers/graphql-go"
+
+	"github.com/zaentrum/katalog-manager/internal/querylimit"
 )
 
 //go:embed schema.graphql
@@ -22,6 +24,9 @@ func MustSchema(root *Resolver) *graphql.Schema {
 		graphql.UseStringDescriptions(),
 		graphql.Tracer(notSentVariables{}),
 	}
+	// The query library's own limits, whoever runs a document; the endpoint's
+	// handler holds the rest (querylimit).
+	opts = append(opts, querylimit.Default.Options()...)
 	return graphql.MustParseSchema(sdl, root, opts...)
 }
 

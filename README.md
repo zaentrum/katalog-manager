@@ -291,6 +291,25 @@ A person's portrait is held to neither, and so may be kept by any cache. The
 answers about a title depend on who asks: they carry `Vary: Authorization`,
 and a title's artwork may be kept seven days by the caller alone (`private`).
 
+## Limits of a GraphQL request
+
+`/query` (and `/graphql`, and both under `/api/manage`) holds every request to
+these limits (`internal/querylimit`). The REST routes have their own.
+
+| Limit | `extensions.limit` | Value | Of the callers' largest |
+|---|---|---|---|
+| the request's body, variables and all | `request size` | 2 MiB (answered 413) | 10 000 ids, 0.4 MiB |
+| the query's bytes | `query length` | 16 KiB | 1 382 |
+| fields within fields, fragments spread | `depth` | 20 | 5 |
+| fields and spreads, fragments spread | `selections` | 1 000 | 87 |
+| pairs of overlapping fields compared | `overlapping fields` | 10 000 | 0 |
+| a query's time | `query time` | 5 minutes | 60 s (`zae`'s wait) |
+
+A refused request answers in the GraphQL error form, `extensions.code`
+`LIMIT_EXCEEDED`, and none of it is carried out. A mutation has **no** limit of
+time: what it does would stop where it is, so it runs as long as its caller
+waits. A `GET` with its query in the URL, and a batch, are not taken.
+
 ## Data
 
 The base schema comes with the platform's chart (`files/sql/schema-postgres.sql` and

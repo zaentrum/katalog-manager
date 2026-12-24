@@ -5,10 +5,10 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	graphql "github.com/graph-gophers/graphql-go"
-	"github.com/graph-gophers/graphql-go/relay"
 
 	"github.com/zaentrum/katalog-manager/internal/auth"
 	"github.com/zaentrum/katalog-manager/internal/capability"
+	"github.com/zaentrum/katalog-manager/internal/querylimit"
 	"github.com/zaentrum/katalog-manager/internal/rest"
 )
 
@@ -22,7 +22,9 @@ func routes(r chi.Router, authn func(http.Handler) http.Handler, pol auth.Policy
 	r.Get(capability.Path, capability.Handler)
 	r.Group(func(pr chi.Router) {
 		pr.Use(authn)
-		gqlHandler := &relay.Handler{Schema: schema}
+		// Within the limits of a request's size, of what its document asks for
+		// and of a query's time (querylimit).
+		gqlHandler := &querylimit.Handler{Schema: schema, Limits: querylimit.Default}
 		pr.Handle("/query", gqlHandler)
 		pr.Handle("/graphql", gqlHandler)
 		// Also serve GraphQL under the /api/manage prefix so it resolves behind
