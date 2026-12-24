@@ -326,7 +326,8 @@ func (s *Service) reap(ctx context.Context) (int, error) {
 			error = m.msg, lasterror = m.msg,
 			failures = s.failures + 1,
 			nextretryat = now() + make_interval(secs => ($7::float8[])[s.failures + 1]),
-			dispatchedat = NULL
+			dispatchedat = NULL,
+			details = CASE WHEN starts_with(s.details, '`+store.WaitsFor+`') THEN NULL ELSE s.details END
 		FROM stale, LATERAL (SELECT CASE stale.status
 			WHEN 'in_progress' THEN 'timed out: no word from its worker for ' || stale.label || ' (the step''s timeout)'
 			ELSE 'timed out: its trigger was sent again and no worker started it within ' || stale.label || ' (the step''s timeout)'

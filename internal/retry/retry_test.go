@@ -264,6 +264,29 @@ func TestTheReaperTakesSilentStepsForFailedRuns(t *testing.T) {
 	}
 }
 
+// A step the reaper fails says no longer what it waits for; what else it says
+// is kept.
+func TestAReapedStepSaysNoLongerThatItWaits(t *testing.T) {
+	st := catalog(t)
+	s := newService(t, st, &bus{})
+	const silent = `modifiedat = localtimestamp - interval '3 hours', details = `
+	put(t, st, "m1", "package", "in_progress", silent+`'waits_for=storage subtitle_file=a.de.srt'`)
+	put(t, st, "m2", "package", "in_progress", silent+`'subs=2'`)
+	if reaped, _, err := s.Sweep(context.Background()); err != nil || reaped != 2 {
+		t.Fatalf("Sweep: reaped %d, %v; want both", reaped, err)
+	}
+	for item, want := range map[string]string{"m1": "failed -", "m2": "failed subs=2"} {
+		var got string
+		if err := st.Pool().QueryRow(context.Background(), `SELECT status || ' ' || COALESCE(details, '-')
+			FROM com_nalet_katalog_itemprocessingsteps WHERE item_id = $1 AND step = 'package'`, item).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got != want {
+			t.Errorf("%s: %q, want %q", item, got, want)
+		}
+	}
+}
+
 // A step the policy retries is retried until its attempts are used up: a
 // worker's failure schedules it, the sweep sends it, the worker fails it
 // again, and after the last attempt it is left for an admin.
