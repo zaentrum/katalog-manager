@@ -359,6 +359,11 @@ func (h *Handlers) ingestNew(ctx context.Context, w http.ResponseWriter, req *in
 		fail(err)
 		return
 	}
+	// The size the caller does not say is the file's: a refusal tells the titles'
+	// files by it (library.Unplayed).
+	if req.SizeBytes <= 0 && was != nil && was.Mode().IsRegular() {
+		req.SizeBytes = was.Size()
+	}
 	folder, ref, err := h.folderNow(ctx, tx, req.Path, v2)
 	var t *taken
 	if err == nil && ref == nil {
@@ -451,6 +456,12 @@ func (h *Handlers) writeNew(ctx context.Context, tx pgx.Tx, req *ingestRequest, 
 		ParentID: req.ParentID, SeasonNumber: req.SeasonNumber, EpisodeNumber: req.EpisodeNumber,
 	}
 	own := in.own
+	if err := store.HoldParent(ctx, tx, req.ParentID); errors.Is(err, store.ErrNoParent) {
+		return nil, &refusal{status: http.StatusBadRequest, body: map[string]any{"error": "parentId " + *req.ParentID +
+			" is no item of the catalog"}}, nil
+	} else if err != nil {
+		return nil, nil, err
+	}
 	var series string
 	switch {
 	case len(in.series) > 0:
@@ -472,12 +483,7 @@ func (h *Handlers) writeNew(ctx context.Context, tx pgx.Tx, req *ingestRequest, 
 		t.seriesID, iw.ParentID = series, &series
 	case req.Type == "episode" && req.EpisodeEnd != nil:
 		var err error
-		series, err = library.ParentSeries(ctx, tx, *req.ParentID)
-		if errors.Is(err, library.ErrNoItem) {
-			return nil, &refusal{status: http.StatusBadRequest, body: map[string]any{"error": "parentId " + *req.ParentID +
-				" is no item of the catalog: the episodes a file of several covers are its parent's series'"}}, nil
-		}
-		if err != nil {
+		if series, err = library.ParentSeries(ctx, tx, *req.ParentID); err != nil {
 			return nil, nil, err
 		}
 	case req.Type == "movie" && len(own) > 0:
@@ -930,7 +936,7 @@ func keptAt(k *library.Source, path string) bool {
 // otherwise why it names none. It is called with no transaction open.
 func (h *Handlers) refuse(ctx context.Context, w http.ResponseWriter, path string, ref *refusal) {
 	if item, ok := ref.body["itemId"].(string); ok {
-		why, err := library.Unplayed(ctx, h.d.Store.Pool(), path, item)
+		why, err := library.Unplayed(ctx, h.d.Store.Pool(), h.d.Cfg, path, item)
 		if err != nil {
 			log.Printf("ingest: whether a title plays %s could not be told: %v", path, err)
 			why = "whether a title plays it could not be told"

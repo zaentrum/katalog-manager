@@ -2643,12 +2643,13 @@ pipeline runs. It knows nothing of how the file got there.
 
 - **`path`, `type` and `title`** are required; `year`, `description`,
   `sortTitle`, `sizeBytes` and `metadataLocked` (enrichment leaves the
-  metadata given alone) go with the title. A disc image is refused (see
-  [Disc images](#disc-images)).
+  metadata given alone) go with the title. Without `sizeBytes` the size the file
+  has is kept. A disc image is refused (see [Disc images](#disc-images)).
 - **An episode names its series one way**, with its `seasonNumber` and
   `episodeNumber`: by its catalog id (`parentId`, a series or a season of
   one) or by its identity (`series`). One with neither, or with both, is
-  refused (400): an episode with no series would play as an orphan.
+  refused (400): an episode with no series would play as an orphan. So is a
+  `parentId`, of any title, that is no item of the catalog.
 - **An identity** is an object of ids by reference database, one or more of
   `tmdb`, `tvdb` and `imdb`, each a string of its form (digits; `tt` and
   digits); any other key or form is refused (400). `series` is the series'
@@ -2734,13 +2735,29 @@ the rows:
 - **`itemId` names the other item only when no title plays the file handed
   over**, as the caller may delete it for that one. No title has it at its
   path, and none by another name: the files, originals and extras of its size
-  (or of a size nobody noted) are looked at, links followed, and again while
-  nobody writes the catalog's files, so that a title that comes to play it
-  meanwhile is seen. A file that cannot be told from another, or a catalog that
-  is written for longer than 2 seconds, counts as played. The reason then says
-  to keep the file, and why. An ingest of a path the catalog holds, and of an
-  old original kept at its place, is refused without an `itemId` always. A file
-  is never to be deleted for a 409 without one.
+  are looked at, links followed, and those kept with no size, 0 or one under
+  4 KiB, which can be a link's own. They are looked at again while nobody writes
+  the catalog's files, so that a title written before the check ends is seen.
+  The reason says to keep the file, and why, and no item is named, also when:
+  - whether a title's file is the one handed over cannot be told: its disk is
+    not there by the rule a scan goes by (a root missing or empty, a volume not
+    mounted), its folder is empty, it lies in no folder of the catalog, or the
+    disk answers with an error or not within 2 seconds;
+  - more than 5,000 files would have to be looked at, or the catalog is written
+    for longer than 2 seconds;
+  - what is handed over is a folder, or lies under the packages root;
+  - the other item has no file that can be read, nor has the episode that covers
+    it: the file handed over may be the only one there is.
+
+  An ingest of a path the catalog holds, and of an old original kept at its
+  place, is refused without an `itemId` always. A file is never to be deleted
+  for a 409 without one.
+- **What a named item does not say.** A title a scan or an ingest makes of the
+  file after the answer is not seen. Nor is one that plays it by another name
+  and was kept with a size that is wrong: the caller gave another than the
+  file's, or the file changed since and no scan met it. To compare those every
+  file of the library would have to be read from its disk. The files of the item
+  named are compared whatever their size.
 - **To be made again (503)**, with `{"error"}` and nothing written: someone
   else is changing the title at the path, or removed it, while its file is
   handed over. The same ingest a moment later goes through.

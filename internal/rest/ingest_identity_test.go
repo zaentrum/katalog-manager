@@ -417,7 +417,7 @@ func TestIngestRefusesWhatContradictsTheCatalog(t *testing.T) {
 		storetest.AddItem(t, f.st, id, "episode", "A", series)
 		storetest.Exec(t, f.st, `UPDATE com_nalet_katalog_items SET seasonnumber = 1, episodenumber = $2 WHERE id = $1`, id, n)
 	}
-	storetest.Exec(t, f.st, `INSERT INTO com_nalet_katalog_playbackassets (id, item_id, path, isprimary) VALUES ('a2', $1, '/m/A.S01E02E03.mkv', true)`, e02)
+	storetest.Exec(t, f.st, `INSERT INTO com_nalet_katalog_playbackassets (id, item_id, path, isprimary) VALUES ('a2', $1, $2, true)`, e02, f.file(t, "A/A.S01E02E03.mkv"))
 	storetest.Exec(t, f.st, `UPDATE com_nalet_katalog_items SET coveredby = $1 WHERE id = $2`, e02, e03)
 	items += 3
 	for name, c := range map[string]struct {

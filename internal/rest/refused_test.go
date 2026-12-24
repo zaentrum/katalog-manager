@@ -148,6 +148,81 @@ func TestARefusalNamesNoItemForAFileOfTheLibrary(t *testing.T) {
 	}
 }
 
+// An ingest that does not say how large its file is notes the size the file has.
+// What one kept without a size before plays is looked at all the same, and no
+// item is named for a file that is the only one left, or for a folder.
+func TestARefusalOfAnIngestThatSaysNoSize(t *testing.T) {
+	for _, v2 := range []bool{false, true} {
+		t.Run(fmt.Sprint("v2 ", v2), func(t *testing.T) {
+			f := newScanning(t, v2)
+			own := f.write(t, "a/Film.mkv", "the film's file")
+			_, first := f.ingest(t, film(own, "5"))
+			file := f.write(t, "a/Another.mkv", "the file handed over")
+			if code, a := f.ingest(t, film(file, "7")); code != http.StatusOK {
+				t.Fatal(code, a)
+			}
+			if n := storetest.Count(t, f.st, `SELECT count(*) FROM com_nalet_katalog_playbackassets WHERE path = $1 AND sizebytes = $2`, file, len("the file handed over")); n != 1 {
+				t.Error("the file's size is not kept")
+			}
+			link := filepath.Join(filepath.Dir(file), "link.mkv")
+			if err := os.Symlink(file, link); err != nil {
+				t.Fatal(err)
+			}
+			storetest.Exec(t, f.st, `UPDATE com_nalet_katalog_playbackassets SET sizebytes = 0`)
+			code, a := f.ingest(t, film(link, "5"))
+			namesNobody(t, code, a, "a title of the library has this very file")
+			if !v2 {
+				code, a = f.ingest(t, film(filepath.Dir(file), "5"))
+				namesNobody(t, code, a, "it is no file")
+			}
+			again := f.write(t, "a/Again.mkv", "a third file")
+			code, a = f.ingest(t, film(again, "5"))
+			namesItem(t, code, a, first["itemId"])
+			if err := os.Remove(own); err != nil {
+				t.Fatal(err)
+			}
+			code, a = f.ingest(t, film(again, "5"))
+			namesNobody(t, code, a, "this may be the only one there is")
+		})
+	}
+}
+
+// A title is not taken in under a parent that is none, also one that goes while
+// the ingest waits for it: that is the caller's mistake (400), and nothing is
+// written. An empty parentId names none.
+func TestAnIngestNamesNoParentThatIsGone(t *testing.T) {
+	const series = "5e500000-0000-4000-8000-000000000001"
+	f := newScanning(t, false)
+	storetest.AddItem(t, f.st, series, "series", "Show", "")
+	refused := func(code int, a map[string]any, parent string) {
+		t.Helper()
+		if code != http.StatusBadRequest || keysOf(a) != "error" || a["error"] != "parentId "+parent+" is no item of the catalog" {
+			t.Errorf("%d %v, want 400", code, a)
+		}
+		if n := storetest.Count(t, f.st, `SELECT count(*) FROM com_nalet_katalog_items WHERE id <> $1`, series); n != 0 {
+			t.Errorf("%d titles were made", n)
+		}
+	}
+	body := map[string]any{"path": f.file(t, "Show.S01E01.mkv"), "type": "episode", "title": "Show", "parentId": "gone", "seasonNumber": 1, "episodeNumber": 1}
+	code, a := f.ingest(t, body)
+	refused(code, a, "gone")
+	movie := film(f.file(t, "Film.mkv"), "5")
+	movie["parentId"] = "gone"
+	code, a = f.ingest(t, movie)
+	refused(code, a, "gone")
+	body["parentId"] = series
+	done := f.behind(t, func(tx pgx.Tx) {
+		if _, err := tx.Exec(t.Context(), `DELETE FROM com_nalet_katalog_items WHERE id = $1`, series); err != nil {
+			t.Fatal(err)
+		}
+	}, body)
+	refused(done.code, done.answer, series)
+	movie["parentId"] = ""
+	if code, a = f.ingest(t, movie); code != http.StatusOK || a["created"] != true {
+		t.Errorf("no parent: %d %v", code, a)
+	}
+}
+
 // While a refusal is made the catalog changes: a title comes to play the file
 // handed over by a name of its own, the item in the way is removed, or whoever
 // writes the catalog's files does not come to an end. None is named then.
@@ -250,8 +325,15 @@ func TestACopyOfAnOriginalNamesItsTitleUnlessItIsTheOriginal(t *testing.T) {
 			f := newScanning(t, true)
 			original := f.write(t, "Film.mkv", "the original")
 			_, first := f.ingest(t, film(original, "5"))
+			manifest := filepath.Join(f.cfg.PackagesRoot, "film/manifest.json")
+			if err := os.MkdirAll(filepath.Dir(manifest), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(manifest, []byte("{}"), 0o644); err != nil {
+				t.Fatal(err)
+			}
 			for _, sql := range c.sql {
-				storetest.Exec(t, f.st, sql, first["itemId"])
+				storetest.Exec(t, f.st, strings.Replace(sql, "/packages", f.cfg.PackagesRoot, 1), first["itemId"])
 			}
 			path := original
 			if !c.at {

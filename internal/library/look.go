@@ -342,13 +342,19 @@ func (l *Look) leads(path string, n name, away outOfReach) (bool, error) {
 	if is || w.gone == "" {
 		return is, err
 	}
+	return false, l.whyAway(path, w, err, away)
+}
+
+// whyAway says why the file at path, whose way w ends where nothing is, may be
+// out of reach and not gone, nil when it is gone: err is what following it said.
+func (l *Look) whyAway(path string, w way, err error, away outOfReach) error {
 	if err == nil && !slices.ContainsFunc(l.known, func(dir string) bool { return Within(dir, path) }) {
 		err = &Away{"it is not there, and it lies in no folder the catalog looks in: its disk may not be mounted", fixGone}
 	}
 	if by := away.of(path, w.gone); by != nil {
 		err = by
 	}
-	return false, err
+	return err
 }
 
 // atATime is how many of the rows of which nothing can be told are read again at

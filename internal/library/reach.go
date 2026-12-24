@@ -349,15 +349,21 @@ func NewLook(cfg config.Config, mounts []*Mount) *Look {
 }
 
 func (l *Look) outOfReach(ctx context.Context, q Querier) (away outOfReach, err error) {
-	for _, m := range l.mounts {
-		if l.lost[m.Path] = l.lost[m.Path] || !m.There(); l.lost[m.Path] {
-			away.dirs = append(away.dirs, m.Path)
-		}
-	}
+	away.dirs = l.awayDirs()
 	if away.folders, err = AddedFolders(ctx, q, l.cfg); err != nil {
 		err = fmt.Errorf("the libraries' folders could not be read: %w", err)
 	}
 	return away, err
+}
+
+// awayDirs are the mounts that are away now, or were once.
+func (l *Look) awayDirs() (away []string) {
+	for _, m := range l.mounts {
+		if l.lost[m.Path] = l.lost[m.Path] || !m.There(); l.lost[m.Path] {
+			away = append(away, m.Path)
+		}
+	}
+	return away
 }
 
 func (l *Look) leftEmpty(fi os.FileInfo) bool {
