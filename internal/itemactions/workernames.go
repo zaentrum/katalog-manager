@@ -3,6 +3,7 @@ package itemactions
 import (
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/zaentrum/katalog-manager/internal/library"
@@ -60,6 +61,12 @@ var (
 	// is being written: the packager's, the catalog's.
 	replacedName = regexp.MustCompile(`\.old-[0-9]{8}T[0-9]{6}\.[0-9]{6}Z$`)
 	catalogTemp  = regexp.MustCompile(`^\.(.+)\.tmp-[0-9a-f]{8}$`)
+
+	// A film, a sound or a subtitle, by the extension: what the scanner and the
+	// extras take in, and what else such files are called.
+	mediaName = regexp.MustCompile(`(?i)\.(avi|divx|flv|img|iso|m2ts|m4v|mk3d|mkv|mov|mp4|mpe?g|mts|ogm|ogv|ts|vob|webm|wmv` +
+		`|aac|ac3|aiff?|alac|ape|dts|dtshd|eac3|flac|m4a|mka|mp2|mp3|oga|ogg|opus|thd|truehd|wav|wma|wv` +
+		`|ass|dvb|idx|mks|smi|srt|ssa|sub|sup|ttml|vtt)$`)
 )
 
 // isAttached reports whether rel, in a package's folder, is a subtitle
@@ -71,12 +78,17 @@ func isAttached(rel string) bool {
 
 // notAWorkers reports whether the file at rel, a slash path, in a folder of the
 // layout has no name a worker or the catalog gives: it may be an original. A
-// file operating systems drop into a shared folder is none.
+// file operating systems and NAS software drop into a shared folder is none, nor
+// what they keep in a folder of theirs, but for a film, a sound or a subtitle
+// there by its extension (mediaName).
 func notAWorkers(l folderLayout, rel string) bool {
 	parts := strings.Split(rel, "/")
 	last := len(parts) - 1
 	if library.IsArtefact(parts[last]) {
 		return false
+	}
+	if slices.ContainsFunc(parts[:last], library.IsArtefact) {
+		return mediaName.MatchString(parts[last])
 	}
 	if l == handoffLayout {
 		return !handoffFile.MatchString(rel)

@@ -86,6 +86,22 @@ func behindLink(at spot, root, id string) spot {
 	return at
 }
 
+// asideBehind is the folder a removal that was cut off left beside the place the
+// link at leads to, which is not there (behindLink, asideOf); "" for none.
+func asideBehind(at string) string {
+	to, err := os.Readlink(at)
+	if err != nil {
+		return ""
+	}
+	if !filepath.IsAbs(to) {
+		to = filepath.Join(filepath.Dir(at), to)
+	}
+	if exists(to) || !exists(asideOf(to)) {
+		return ""
+	}
+	return asideOf(to)
+}
+
 // there reports whether something lies at s.
 func (s spot) there() bool { return s.real != "" && exists(s.real) }
 
@@ -149,21 +165,22 @@ func (r *removal) footprint(ctx context.Context, tx pgx.Tx, it removedItem, back
 		if f.known, err = r.knownFiles(ctx, tx, it.id, r.deleteFiles); err != nil {
 			return nil, err
 		}
-	}
-	packages := &footprint{removedItem: it}
-	if r.v2 || r.deletePackages {
-		if err := r.s.packagesOf(ctx, tx, packages, extras, r.v2); err != nil {
-			var disk *fs.PathError
-			if r.deletePackages || !errors.As(err, &disk) {
-				return nil, err
-			}
-			log.Printf("remove: %s: whether a removal left a folder of it aside could not be read: %v", it.id, err)
-		}
-	}
-	if r.v2 {
-		if err := r.findAsides(f, packages, back); err != nil {
+		if err := r.partsOf(ctx, tx, it.id); err != nil {
 			return nil, err
 		}
+	}
+	packages := &footprint{removedItem: it}
+	if err := r.s.packagesOf(ctx, tx, packages, extras, r.v2); err != nil {
+		var disk *fs.PathError
+		if r.deletePackages || !errors.As(err, &disk) {
+			return nil, err
+		}
+		log.Printf("remove: %s: whether a removal left a folder of it aside could not be read: %v", it.id, err)
+	}
+	if err := r.findAsides(f, packages, back); err != nil {
+		return nil, err
+	}
+	if r.v2 {
 		if f.recorded, err = r.s.recordedOriginals(ctx, tx, it.id, back); err != nil {
 			return nil, err
 		}
@@ -296,14 +313,12 @@ func (r *removal) keepOwn(ctx context.Context, tx pgx.Tx, f *footprint, extras [
 // those of episodes that are in the catalog no more. With back each goes back to
 // its place. What stays is noted: one whose place another folder has taken, and
 // one of a removal that was not asked for the packages. One of an episode the
-// removal does not take is none of its folders: it goes back to its place, and
-// stays (strangersIn).
+// removal does not take stays, back in its place (strangersIn).
 func (r *removal) findAsides(f, of *footprint, back bool) error {
 	places := slices.Clone(of.packages)
 	if of.seriesDir != nil {
 		places = append(places, *of.seriesDir)
 	}
-	own := len(places)
 	if of.seriesDir != nil && of.seriesDir.real != "" {
 		episodes := filepath.Join(of.seriesDir.real, "episodes")
 		if fi, err := os.Lstat(episodes); err == nil && fi.IsDir() {
@@ -316,7 +331,7 @@ func (r *removal) findAsides(f, of *footprint, back bool) error {
 			}
 		}
 	}
-	for i, at := range places {
+	for _, at := range places {
 		if at.real == "" {
 			continue
 		}
@@ -341,9 +356,6 @@ func (r *removal) findAsides(f, of *footprint, back bool) error {
 			}
 			log.Printf("remove: %s: %s, which a removal that was cut off had begun to delete, is back in its place", f.id, at.path)
 			r.back[at.real], waits = true, at.real
-		}
-		if r.deletePackages && i >= own && !r.taken[filepath.Base(at.real)] {
-			continue
 		}
 		f.asides = append(f.asides, leftAside{at, waits})
 		if !r.deletePackages {
@@ -619,6 +631,10 @@ func (s *Service) packagesOf(ctx context.Context, tx pgx.Tx, f *footprint, extra
 			if ok {
 				at = behindLink(at, record, f.id)
 				f.seriesDir = &at
+				if left := asideBehind(at.real); left != "" {
+					f.notes = append(f.notes, note{path: left, text: fmt.Sprintf("package: %s, which a removal that was cut off left, stays: "+
+						"it was the folder the link %s leads to", left, at.path)})
+				}
 			}
 		}
 		for dir, stop := range folders {
@@ -926,9 +942,6 @@ func (r *removal) removePackage(ctx context.Context, q library.Beginner, f *foot
 	}
 	o := r.ownedIn(f, dir)
 	why, by, err := r.staysFor(ctx, q, dir, nil)
-	if err == nil && why == "" && o.layout == handoffLayout { // no original of it is put back out of one
-		why = o.strangersIn(dir.real, nil).why(dir.path)
-	}
 	if err == nil && why == "" {
 		if err = r.begin(f); err == nil {
 			why, err = putBack(dir.path, f.recorded, r.deleteFiles)
@@ -950,7 +963,7 @@ func (r *removal) removePackage(ctx context.Context, q library.Beginner, f *foot
 			return fmt.Errorf("package: %w", err)
 		}
 		if len(stays) > 0 {
-			f.went = went
+			f.went, r.staying = went, append(r.staying, dir)
 			if only {
 				log.Printf("remove: %s (%s): its package, the only copy, stays: %s", f.id, r.titles[f.id], stays[0].text)
 			}
@@ -961,7 +974,7 @@ func (r *removal) removePackage(ctx context.Context, q library.Beginner, f *foot
 	case why != "" && r.taken[by]:
 		r.later = append(r.later, laterPackage{f, dir, why})
 	case why != "":
-		r.notes = append(r.notes, note{path: dir.path, text: "package: " + why})
+		r.notes, r.staying = append(r.notes, note{path: dir.path, text: "package: " + why}), append(r.staying, dir)
 	default:
 		r.res.PackagesRemoved++
 		pruneAbove(dir, r.added)
@@ -1093,8 +1106,8 @@ func clearJudged(at spot, judge func(now spot) (why string, err error)) (why str
 	aside := at
 	if _, already := asideName(filepath.Base(at.real)); !already {
 		aside = spot{path: asideOf(at.path), real: asideOf(at.real), stop: at.stop}
-		if exists(aside.real) {
-			return fmt.Sprintf("%s, which a removal left, is in the way: %s stays", aside.real, at.path), nil
+		if why = inTheWay(at); why != "" {
+			return why, nil
 		}
 		if err := os.Rename(at.real, aside.real); err != nil {
 			return "", err
@@ -1117,6 +1130,15 @@ func clearJudged(at spot, judge func(now spot) (why string, err error)) (why str
 		return why, errors.Join(err, fmt.Errorf("%s is in %s now, and could not go back: %w", at.path, aside.real, back))
 	}
 	return why, err
+}
+
+// inTheWay says that the folder at cannot be taken out of its place (asideOf), as
+// one a removal left lies there, "" when none does.
+func inTheWay(at spot) string {
+	if aside := asideOf(at.real); exists(aside) {
+		return fmt.Sprintf("%s, which a removal left, is in the way: %s stays", aside, at.path)
+	}
+	return ""
 }
 
 // linkedAbove says that a folder above dir is not the one it was when dir was
@@ -1145,6 +1167,17 @@ func staysWith(dir spot, files []spot) string {
 			if in == filepath.Dir(in) {
 				break
 			}
+		}
+	}
+	return ""
+}
+
+// staysAround says why the folder dir stays: one of folders, which stay, lies in
+// it. "" when none does.
+func staysAround(dir spot, folders []spot) string {
+	for _, in := range folders {
+		if underRoot(dir.real, in.real) {
+			return fmt.Sprintf("the folder %s, which stays, lies in it: %s stays", in.path, dir.path)
 		}
 	}
 	return ""
@@ -1192,17 +1225,22 @@ func (r *removal) removeSeriesDir(ctx context.Context, tx pgx.Tx, f *footprint) 
 		return "", nil
 	}
 	o := r.ownedIn(f, at)
-	others := o.strangersIn(at.real, nil)
+	said := map[string]bool{} // the episodes' folders that stay
+	for _, dir := range r.staying {
+		said[dir.real] = true
+	}
+	others := o.strangersIn(at.real, said)
 	var names []string
-	if others.nLinks == 0 {
-		inside, _ := os.ReadDir(filepath.Join(at.real, "episodes")) // one that cannot be read is a stranger
-		for _, e := range inside {
-			names = append(names, e.Name())
-		}
+	inside, _ := os.ReadDir(filepath.Join(at.real, "episodes")) // one that cannot be read is a stranger
+	for _, e := range inside {
+		names = append(names, e.Name())
 	}
 	why, by, err := r.staysFor(ctx, tx, at, names)
 	if err != nil {
 		return "", err
+	}
+	if why == "" {
+		why = staysAround(at, r.staying)
 	}
 	notes, err := others.notes(ctx, tx, at.path, at.path, by)
 	if err != nil {

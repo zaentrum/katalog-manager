@@ -253,6 +253,10 @@ func TestWhatARemovalLeavesIsDeletedOrListed(t *testing.T) {
 				}
 				if c.packed {
 					l.packageFiles(t, lfGone)
+					if layout == "v2" { // the version the packager was asked to build
+						storetest.Exec(t, l.st, `INSERT INTO com_nalet_katalog_itemversions (id, item_id, sourceids, state)
+							VALUES ($1, $2, '{}', 'building')`, "9"+lfGone[1:], lfGone)
+					}
 				}
 				running := c.transcode == "in_progress" || c.pack == "in_progress"
 				l.step(t, lfGone, "transcode", c.transcode, heard)

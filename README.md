@@ -3449,8 +3449,11 @@ layout, it is renamed `.<name>.removing` beside its place and looked at once
 more; what came into it since keeps it. One left so by a service that ended is
 counted by `removalPreview` as the package it is, an original of the title in it
 as a file; the next removal deletes it, and one without
-`deletePackages` puts it back in its place and says so. A title whose package is
-the only copy is logged, by id and name, before the package goes.
+`deletePackages` puts it back in its place and says so. When the title was
+packaged again meanwhile both folders stay, each named. One left behind the link
+that is a series' folder is not put back, and is named. A title whose package is
+the only copy is logged, by id and name, before the package goes; one whose
+package stays is not among the `onlyCopies`.
 
 With `deletePackages` the title's own handoffs go too: the one in the package
 store (`_inbox/<id>/`) and, with the `v2` layout, the one in the work folder
@@ -3467,16 +3470,21 @@ Anything else keeps the folder whole, whatever the removal was asked to delete:
   the catalog does not have, never read in or removed before with its package
   kept, or one of another item;
 - the folder of another id in a film's or an episode's folder;
+- a folder in `versions/`, `extras/` or `sources/` by an id the catalog has no
+  version, extra or original of the title by, whatever the files in it are called;
 - a file by any other name, an original the catalog does not know among them;
 - a link, which is not followed either; only a series' folder that is itself a
   link to a folder of the library, and to no other id's, goes with what lies there;
 - what cannot be read.
 
-`removalPreview` names each in `kept` before anything is deleted, every folder
-of such an episode by itself, and the removal in `errors`. It refuses nothing
-and stops nothing: the titles go from the catalog, and are not to be removed
-again. A series' folder that stays keeps the series' record beside the unknown
-episode, which says whose it was, and is `UNKNOWN` in the list below.
+`removalPreview` names each in `kept` before anything is deleted, and the removal
+in `errors`, once each: every such folder by itself, and one no worker makes (a
+season's, say) too, and of the files in one folder the first five and how many
+more there are. It refuses nothing and stops nothing: the titles go from the
+catalog, and are not to be removed again. A file replaced under the same name
+between the preview and the removal is deleted: it is known by its name. A
+series' folder that stays keeps the series' record beside the unknown episode,
+which says whose it was, and is `UNKNOWN` in the list below.
 
 ### What a removal leaves behind
 
@@ -3529,7 +3537,9 @@ The names, from the workers' and the catalog's code:
   `source/`, beside `.packaging` and `.original`. A version's folder holds only its
   record and chain beside its package's folders, as a removal asks of it too.
 
-A file an operating system drops into a shared folder is left out. A worker
+A file an operating system drops into a shared folder is left out, and so is what
+it or a NAS keeps in a folder of its own there (`@eaDir`, `.@__thumb`, `#recycle`,
+`.AppleDouble`), but for a film, a sound or a subtitle by its extension. A worker
 that comes to write under another name keeps its folder until the name is
 listed (`internal/itemactions/workernames.go`).
 

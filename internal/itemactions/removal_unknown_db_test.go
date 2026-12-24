@@ -168,26 +168,29 @@ func TestASeriesRemovalKeepsAnEpisodeRemovedBefore(t *testing.T) {
 // name no worker gives, a version's stray original, and a link.
 func TestARemovalKeepsWhatIsNotTheTitlesInItsFolder(t *testing.T) {
 	both(t, func(t *testing.T, layout string) {
-		for name, in := range map[string]string{
-			"another id's folder":       unknownEpisodeID + "/original.mkv",
-			"another id's package":      unknownEpisodeID + "/manifest.json",
-			"an episode in an episode":  "episodes/" + unknownEpisodeID + "/item.json",
-			"a file by another name":    "holiday.mkv",
-			"a version's stray":         "versions/78787878-0000-4000-8000-000000000099/original.mkv",
-			"a file among the segments": "hls/v0/holiday.mkv",
+		// each with what of its path is named: a folder of another's by itself
+		for name, c := range map[string]struct{ named, in string }{
+			"another id's folder":       {unknownEpisodeID, "original.mkv"},
+			"another id's package":      {unknownEpisodeID, "manifest.json"},
+			"an episode in an episode":  {"episodes/" + unknownEpisodeID, "item.json"},
+			"episodes of no series":     {"episodes/notes/item.json", ""},
+			"a file by another name":    {"holiday.mkv", ""},
+			"a version's stray":         {"versions/78787878-0000-4000-8000-000000000099", "original.mkv"},
+			"a file among the segments": {"hls/v0/holiday.mkv", ""},
 		} {
 			for _, tick := range ticks {
 				t.Run(fmt.Sprintf("%s, %+v", name, tick), func(t *testing.T) {
 					ctx := context.Background()
 					r := newRemoving(t, layout)
-					at := filepath.Join(r.folder(rmRetired), filepath.FromSlash(in))
+					named := filepath.Join(r.folder(rmRetired), filepath.FromSlash(c.named))
+					at := filepath.Join(named, c.in)
 					librarytest.Write(t, at, []byte(notOurs))
 					plan, err := r.svc.PreviewRemoval(ctx, rmRetired)
-					if err != nil || !says(plan.Kept, at) || plan.Packages != 0 {
-						t.Errorf("PreviewRemoval: %+v, %v; want %s named, no package", plan, err, at)
+					if err != nil || !says(plan.Kept, named) || plan.Packages != 0 {
+						t.Errorf("PreviewRemoval: %+v, %v; want %s named, no package", plan, err, named)
 					}
 					res, err := r.svc.RemoveItem(ctx, rmRetired, tick.files, tick.packages, "")
-					if err != nil || !res.Deleted || r.has(t, rmRetired) || tick.packages && (len(res.Errors) == 0 || !says(res.Errors, r.folder(rmRetired))) {
+					if err != nil || !res.Deleted || r.has(t, rmRetired) || tick.packages && !says(res.Errors, named) {
 						t.Errorf("RemoveItem: %+v, %v", res, err)
 					}
 					intact(t, at)
@@ -215,16 +218,16 @@ func TestAFilmsRemovalKeepsTheFolderOfAnotherIdInIts(t *testing.T) {
 					storetest.AddItem(t, r.st, film, "movie", "A Film", "")
 					librarytest.Write(t, filepath.Join(dir, "manifest.json"), []byte("{}"))
 				}
-				at := filepath.Join(dir, filepath.FromSlash(in))
+				at, named := filepath.Join(dir, filepath.FromSlash(in)), filepath.Join(dir, unknownEpisodeID)
 				if in != "" {
 					librarytest.Write(t, at, []byte(notOurs))
 				}
 				plan, err := r.svc.PreviewRemoval(ctx, film)
-				if err != nil || says(plan.Kept, at) != (in != "") {
+				if err != nil || says(plan.Kept, named) != (in != "") {
 					t.Errorf("%q: PreviewRemoval: %+v, %v", in, plan, err)
 				}
 				res, err := r.svc.RemoveItem(ctx, film, tick.files, tick.packages, "")
-				if err != nil || !res.Deleted || says(res.Errors, at) != (in != "" && tick.packages) {
+				if err != nil || !res.Deleted || says(res.Errors, named) != (in != "" && tick.packages) {
 					t.Errorf("%q, %+v: RemoveItem: %+v, %v", in, tick, res, err)
 				}
 				if in != "" {
@@ -276,6 +279,44 @@ func TestARemovalFollowsNoLinkInATitlesFolder(t *testing.T) {
 			_ = dir
 		})
 	}
+}
+
+// A link in the place of a title's folder that leads nowhere is named and stays
+// too.
+func TestALinkThatLeadsNowhereIsNamed(t *testing.T) {
+	ctx := context.Background()
+	r := newRemoving(t, "v2")
+	dir := r.itemDir(rmRetired)
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	link(t, filepath.Join(r.p.Root, "nowhere"), dir)
+	plan, err := r.svc.PreviewRemoval(ctx, rmRetired)
+	if err != nil || !says(plan.Kept, dir) {
+		t.Errorf("PreviewRemoval: %+v, %v", plan, err)
+	}
+	res, err := r.svc.RemoveItem(ctx, rmRetired, true, true, "")
+	if _, gone := os.Lstat(dir); err != nil || !res.Deleted || !says(res.Errors, dir) || gone != nil {
+		t.Errorf("RemoveItem: %+v, %v; the link: %v", res, err, gone)
+	}
+}
+
+// The preview counts no folder that stays for one in it: a series' for a file in
+// the folder of an episode of its own.
+func TestThePreviewCountsNoFolderAroundOneThatStays(t *testing.T) {
+	ctx := context.Background()
+	r := newRemoving(t, "v2")
+	at := filepath.Join(r.itemDir(rmRetired), "holiday.mkv")
+	librarytest.Write(t, at, []byte(notOurs))
+	plan, err := r.svc.PreviewRemoval(ctx, series)
+	if err != nil || plan.Packages != 3 || !says(plan.Kept, at) {
+		t.Errorf("PreviewRemoval: %+v, %v; want the 3 other episodes' packages", plan, err)
+	}
+	res, err := r.svc.RemoveItem(ctx, series, true, true, "")
+	if err != nil || res.PackagesRemoved != plan.Packages || !says(res.Errors, at) {
+		t.Errorf("RemoveItem: %+v, %v; the preview counted %d", res, err, plan.Packages)
+	}
+	intact(t, at)
 }
 
 // What cannot be read stays, and is named: neither the preview nor the removal of
@@ -375,7 +416,8 @@ func TestTheFolderAVersionIsBuiltInGoesWithItsTitle(t *testing.T) {
 		at := filepath.Join(r.p.StagingDir(vid), filepath.FromSlash(c.file))
 		librarytest.Write(t, at, []byte("{}"))
 		res, err := r.svc.RemoveItem(context.Background(), rmRetired, true, true, "")
-		if err != nil || there(r.p.StagingDir(vid)) != c.stays || says(res.Errors, at) != c.stays {
+		named := strings.TrimSuffix(at, "/version.json") // a folder no worker makes is named by itself
+		if err != nil || there(r.p.StagingDir(vid)) != c.stays || says(res.Errors, named) != c.stays {
 			t.Errorf("%s: %+v, %v; the folder is there: %v, want %v", c.file, res, err, there(r.p.StagingDir(vid)), c.stays)
 		}
 	}
@@ -436,8 +478,8 @@ func TestWhatComesBetweenTheLookAndTheDeletionStays(t *testing.T) {
 						}
 						if taken { // it stops there, and names what is unknown where it lies now
 							named := c.in
-							if rest, ok := strings.CutPrefix(c.in, "episodes/"); ok {
-								named = "episodes/" + strings.Split(rest, "/")[0]
+							if before, _, ok := strings.Cut(c.in, unknownEpisodeID); ok {
+								named = before + unknownEpisodeID
 							}
 							refusal(t, err, codeRemovalUnfinished, "could not go back", filepath.Join(lies, filepath.FromSlash(named)))
 						}
@@ -455,7 +497,7 @@ func TestAnEpisodesFolderWrittenAgainGoesWithItsSeries(t *testing.T) {
 	episode := r.itemDir(rmDirect)
 	seams(t, func() {}, func(aside string) {
 		if aside == asideOf(episode) {
-			librarytest.Write(t, filepath.Join(episode, "versions", "78787878-0000-4000-8000-000000000099", "hls", "master.m3u8"), []byte("x"))
+			librarytest.Write(t, filepath.Join(r.pkg[rmDirect], "hls", "master.m3u8"), []byte("x"))
 		}
 	})
 	res, err := r.svc.RemoveItem(context.Background(), series, true, true, "")

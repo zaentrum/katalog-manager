@@ -282,18 +282,18 @@ func TestTheRemovalPreviewSaysWhatStays(t *testing.T) {
 // until the removal is asked again.
 func TestAFolderIsLookedAtAgainOutOfItsPlace(t *testing.T) {
 	r := newRemoving(t, "v2")
-	rm := &removal{s: r.svc, v2: true}
+	rm := &removal{s: r.svc, v2: true, parts: map[string]bool{partOf(rmSeasonal, "versions", filepath.Base(r.pkg[rmSeasonal])): true}}
 	dir := filepath.Dir(filepath.Dir(r.pkg[rmSeasonal]))
 	at, aside := spot{path: dir, real: dir}, asideOf(dir)
 	placed := filepath.Join(dir, "versions", "77777777-0000-4000-8000-000000000077", "original.mkv")
 	librarytest.Write(t, placed, []byte("an original"))
 	clear := func() ([]note, error) {
-		return rm.clear(context.Background(), r.st.Pool(), at, rm.ownedIn(&footprint{}, at))
+		return rm.clear(context.Background(), r.st.Pool(), at, rm.ownedIn(&footprint{removedItem: removedItem{id: rmSeasonal}}, at))
 	}
-	if stays, err := clear(); err != nil || len(stays) != 1 || !strings.Contains(stays[0].text, placed) || !there(placed) || there(aside) {
+	if stays, err := clear(); err != nil || len(stays) != 1 || !strings.Contains(stays[0].text, filepath.Dir(placed)) || !there(placed) || there(aside) {
 		t.Errorf("clear with an original placed: %+v, %v; it is there: %v", stays, err, there(placed))
 	}
-	if err := os.Remove(placed); err != nil {
+	if err := os.RemoveAll(filepath.Dir(placed)); err != nil {
 		t.Fatal(err)
 	}
 	free := stuck(t, r.pkg[rmSeasonal])

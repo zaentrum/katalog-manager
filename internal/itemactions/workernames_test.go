@@ -5,7 +5,33 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/zaentrum/katalog-manager/internal/config"
+	"github.com/zaentrum/katalog-manager/internal/library"
 )
+
+// A folder is asked for the names given where it lies: its own record is no file
+// of another kind of folder.
+func TestAFolderIsAskedForTheNamesOfItsPlace(t *testing.T) {
+	const id = "abababab-0000-4000-8000-000000000001"
+	s := &Service{cfg: config.Config{LibraryRoot: "/library", WorkRoot: "/library/.work", PackagesRoot: "/packages"}}
+	p := library.PathsOf(s.cfg)
+	for _, c := range []struct {
+		dir, own string
+		layout   folderLayout
+	}{
+		{p.InboxDir(id), "renditions.json", handoffLayout},
+		{"/packages/_inbox/" + id, "prepared.mkv", handoffLayout},
+		{"/packages/movies/ab/" + id, "manifest.json", storeLayout},
+		{p.MovieDir(id), "item.json", recordLayout},
+		{library.ExtraDir(p.MovieDir(id), id), "extra.json", extraLayout},
+		{p.StagingDir(id), ".packaging", stagingLayout},
+	} {
+		if got := s.layoutOf(c.dir); got != c.layout || notAWorkers(got, c.own) || !notAWorkers(got, "holiday.mkv") {
+			t.Errorf("%s: layout %d, want %d; %s is a worker's: %v", c.dir, got, c.layout, c.own, !notAWorkers(got, c.own))
+		}
+	}
+}
 
 // Every file of the titles the library's contract shows as examples has a name a
 // worker or the catalog gives, but for the originals: one that has none would keep

@@ -81,6 +81,11 @@ type removal struct {
 	// after theirs, asked for once more at its end.
 	stay  []spot
 	later []laterPackage
+	// staying are the package folders that stay, each said already.
+	staying []spot
+	// parts are the versions, the extras and the originals of its items
+	// (owned).
+	parts map[string]bool
 	// added are the libraries' added folders, which it never prunes, and
 	// folders those the catalog's files lie in.
 	added      []string
@@ -419,6 +424,7 @@ func (s *Service) removalOn(ctx context.Context, deleteFiles, deletePackages, al
 	}
 	r := &removal{s: s, conn: conn, v2: set.V2(), deleteFiles: deleteFiles, deletePackages: deletePackages,
 		alone: alone, identities: map[string]store.Identity{}, taken: map[string]bool{}, added: added, back: map[string]bool{},
+		parts: map[string]bool{},
 		keeps: map[string]string{}, folders: s.mountsOf(set.V2(), added),
 		unmounted: slices.DeleteFunc(folders, func(f library.Folder) bool { return f.Dir != "" })}
 	r.look = s.lookAt(r.folders)
@@ -602,9 +608,10 @@ func (r *removal) check(ctx context.Context) (graph.RemovalPreview, *graph.Extra
 	}
 	for from := 0; from < len(r.items); from += checkedAtOnce {
 		some := r.items[from:min(from+checkedAtOnce, len(r.items))]
-		plans, media, packages, kept := plan, len(found.media), len(found.packages), len(found.kept)
+		plans, media, packages, kept, only := plan, len(found.media), len(found.packages), len(found.kept), len(found.only)
 		if err := store.Again(func() error {
 			plan, found.media, found.packages, found.kept = plans, found.media[:media], found.packages[:packages], found.kept[:kept]
+			found.only = found.only[:only]
 			return r.checkSome(ctx, some, &found, &plan)
 		}); err != nil {
 			return plan, nil, err
@@ -641,13 +648,11 @@ func (r *removal) check(ctx context.Context) (graph.RemovalPreview, *graph.Extra
 		asked[p.real] = true
 	}
 	var staying []spot
+	var places []string // of those staying
 	for _, dir := range found.packages {
 		why := staysWith(dir.spot, held)
-		if i := slices.IndexFunc(staying, func(in spot) bool { return underRoot(dir.real, in.real) }); why == "" && i >= 0 {
-			why = fmt.Sprintf("the folder %s, which stays, lies in it: %s stays", staying[i].path, dir.path)
-		}
-		if why != "" {
-			found.kept = append(found.kept, note{path: dir.path, text: "package: " + why})
+		if why == "" {
+			why = staysAround(dir.spot, staying)
 		}
 		var others []note
 		if !r.alone { // a removal looks as each goes
@@ -656,13 +661,24 @@ func (r *removal) check(ctx context.Context) (graph.RemovalPreview, *graph.Extra
 				return plan, nil, err
 			}
 		}
+		if why == "" && len(others) == 0 && dir.lies.real == dir.real {
+			why = inTheWay(dir.spot)
+		}
+		if why != "" {
+			found.kept = append(found.kept, note{path: dir.path, text: "package: " + why})
+		}
 		found.kept = append(found.kept, others...)
 		if why == "" && len(others) == 0 {
 			plan.Packages++
 		} else {
-			staying = append(staying, dir.lies)
+			staying, places = append(staying, dir.lies), append(places, dir.path)
 		}
 		asked[dir.lies.real] = true
+	}
+	for _, c := range found.only {
+		if !slices.Contains(places, c.dir) {
+			plan.OnlyCopies = append(plan.OnlyCopies, c.title)
+		}
 	}
 	plan.Kept = named(found.kept)
 	unlinked, err := r.uncovered(ctx)
@@ -768,7 +784,12 @@ func (r *removal) uncovered(ctx context.Context) ([]string, error) {
 // others', and how many more there are.
 func named(kept []note) []string {
 	var out, others []string
+	said := map[string]bool{}
 	for _, n := range kept {
+		if said[n.text] {
+			continue
+		}
+		said[n.text] = true
 		if n.stranger {
 			out = append(out, n.text)
 		} else {
@@ -797,7 +818,11 @@ type findings struct {
 	media     []spot
 	packages  []foundPackage
 	kept      []note
+	only      []onlyCopy
 }
+
+// onlyCopy is a title whose package in the folder dir is its only copy.
+type onlyCopy struct{ title, dir string }
 
 // checkSome is check of the items some, in one transaction.
 func (r *removal) checkSome(ctx context.Context, some []removedItem, found *findings, plan *graph.RemovalPreview) error {
@@ -858,7 +883,14 @@ func (r *removal) checkSome(ctx context.Context, some []removedItem, found *find
 			found.packages = append(found.packages, p)
 		}
 		if f.onlyCopy != "" {
-			plan.OnlyCopies = append(plan.OnlyCopies, r.titles[it.id])
+			// in one of them: the deepest, as a series' folder holds its episodes'
+			dir := ""
+			for _, p := range f.packages {
+				if underRoot(p.path, f.onlyCopy) && len(p.path) > len(dir) {
+					dir = p.path
+				}
+			}
+			found.only = append(found.only, onlyCopy{r.titles[it.id], dir})
 		}
 	}
 	return nil
@@ -938,8 +970,9 @@ func (e *heldUp) Error() string { return e.why }
 // with nothing of the item changed, three times in all (store.Again).
 func (r *removal) take(ctx context.Context, it removedItem) (begun bool, err error) {
 	notes, only, stay, later, again := len(r.notes), len(r.res.OnlyCopies), len(r.stay), len(r.later), slices.Clone(r.again)
+	staying := len(r.staying)
 	back := func() {
-		r.stay, r.later, r.again = r.stay[:stay], r.later[:later], slices.Clone(again)
+		r.stay, r.later, r.staying, r.again = r.stay[:stay], r.later[:later], r.staying[:staying], slices.Clone(again)
 	}
 	defer func() {
 		if err != nil {
@@ -1092,7 +1125,7 @@ func (r *removal) settle(ctx context.Context) {
 	}
 	r.later = nil
 	for _, n := range r.notes {
-		if exists(n.path) {
+		if exists(n.path) && !slices.Contains(r.res.Errors, n.text) {
 			r.res.Errors = append(r.res.Errors, n.text)
 		}
 	}
