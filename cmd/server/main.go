@@ -31,6 +31,7 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/graph"
 	"github.com/zaentrum/katalog-manager/internal/itemactions"
 	"github.com/zaentrum/katalog-manager/internal/library"
+	"github.com/zaentrum/katalog-manager/internal/mediatool"
 	"github.com/zaentrum/katalog-manager/internal/picture"
 	"github.com/zaentrum/katalog-manager/internal/processing"
 	"github.com/zaentrum/katalog-manager/internal/rest"
@@ -384,6 +385,10 @@ type service struct {
 func wire(ctx context.Context, cfg config.Config, st *store.Store) (*service, error) {
 	// No writer makes a folder in the mount point of a library that is away.
 	library.Guard(cfg)
+	// The image carries ffmpeg; the service starts without it too (L.C16).
+	if _, ok := mediatool.Find(); !ok {
+		log.Printf("media tool: no %s on the PATH — no package is joined into a file", mediatool.Name)
+	}
 	steps := processing.New(st.Pool()).WithPolicy(cfg.RetryPolicy())
 
 	// Auth: bearer JWT (issuer-only MVP) + stream-token (artwork only).
