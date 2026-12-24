@@ -344,6 +344,9 @@ func (s *Service) swapIn(ctx context.Context, tx pgx.Tx, id, typ string, sw *swa
 	if locked {
 		return false, nil
 	}
+	if err := store.LockIDs(ctx, tx, typ, sw.ids); err != nil {
+		return false, err
+	}
 	plan, err := store.PlanFileIDs(ctx, tx, id, typ, sw.ids)
 	if err != nil || plan.Held || plan.Match != sw.from {
 		return false, err

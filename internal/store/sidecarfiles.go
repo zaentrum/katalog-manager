@@ -185,6 +185,17 @@ func (s *Store) putDetails(ctx context.Context, itemID string, put []SidecarFile
 	if err != nil {
 		return nil, err
 	}
+	// The locks of the files' ids come first, after the title's row: what is
+	// written below may wait for whoever holds one of them (LockIDs).
+	if takesIDs {
+		var ids []map[string]string
+		for _, f := range slices.Concat(had, put) {
+			ids = append(ids, details.Merge(f.Gave).IDs)
+		}
+		if err := LockIDs(ctx, tx, typ, ids...); err != nil {
+			return nil, err
+		}
+	}
 	before := DetailsGive(had).Fields()
 	hand, err := handFieldsOf(ctx, tx, itemID)
 	if err != nil {

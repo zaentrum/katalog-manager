@@ -3,6 +3,7 @@ package tmdb
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -261,7 +262,8 @@ func TestLC11ANewMatchGoneWhenReadChangesNothing(t *testing.T) {
 }
 
 // A match that says who made it follows the file, one a hand-over's id found
-// too; a person's stays, also by an IMDb id alone.
+// too; a person's stays, also by an IMDb id alone, and so does one from before
+// the mark, by whichever id it is held.
 func TestLC11WhoseMatchItIs(t *testing.T) {
 	const moved = "tmdb 11 details"
 	for name, c := range map[string]struct {
@@ -285,7 +287,15 @@ func TestLC11WhoseMatchItIs(t *testing.T) {
 		"an IMDb id of no maker alone": {func(t *testing.T, h *household, id string) {
 			storetest.Exec(t, h.st, `DELETE FROM com_nalet_katalog_itemexternalids WHERE item_id = $1 AND source = 'tmdb'`, id)
 			storetest.Exec(t, h.st, `UPDATE com_nalet_katalog_itemexternalids SET setby = NULL WHERE item_id = $1`, id)
-		}, moved},
+			// As the mark found it.
+			storetest.Exec(t, h.st, `UPDATE com_nalet_katalog_items SET namedby = NULL WHERE id = $1`, id)
+		}, "imdb tt0000010"},
+		"a TVDB id of no maker alone": {func(t *testing.T, h *household, id string) {
+			storetest.Exec(t, h.st, `UPDATE com_nalet_katalog_itemexternalids SET source = 'tvdb', externalid = '7010', setby = NULL
+				WHERE item_id = $1 AND source = 'imdb'`, id)
+			storetest.Exec(t, h.st, `DELETE FROM com_nalet_katalog_itemexternalids WHERE item_id = $1 AND source = 'tmdb'`, id)
+			storetest.Exec(t, h.st, `UPDATE com_nalet_katalog_items SET namedby = NULL WHERE id = $1`, id)
+		}, "tvdb 7010"},
 		"a person's IMDb id alone": {func(t *testing.T, h *household, id string) {
 			storetest.Exec(t, h.st, `DELETE FROM com_nalet_katalog_itemexternalids WHERE item_id = $1 AND source = 'tmdb'`, id)
 			storetest.Exec(t, h.st, `UPDATE com_nalet_katalog_itemexternalids SET setby = 'person' WHERE item_id = $1`, id)
@@ -570,6 +580,115 @@ func TestLC11AnIDTakenWhileAskingIsNotGivenTwice(t *testing.T) {
 			if got := h.is(t, id); got != cellarIs {
 				t.Errorf("is %q, want %q", got, cellarIs)
 			}
+		})
+	}
+}
+
+// heldAside holds the ids' table so that it is read and not written, runs the
+// two until both wait, and lets them go.
+func (h *household) heldAside(t *testing.T, one, other func()) {
+	t.Helper()
+	ctx := context.Background()
+	gate, err := h.st.Pool().Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = gate.Rollback(ctx) }()
+	var holder int32
+	if err := gate.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&holder); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gate.Exec(ctx, `LOCK TABLE com_nalet_katalog_itemexternalids IN EXCLUSIVE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{}, 2)
+	for _, run := range []func(){one, other} {
+		go func() {
+			defer func() { done <- struct{}{} }()
+			run()
+		}()
+	}
+	// Each waits for the table, or for the one that does.
+	for waiting, until := "", time.Now().Add(20*time.Second); waiting != "2"; {
+		if time.Now().After(until) {
+			t.Errorf("%s of the two wait", waiting)
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+		waiting = column(t, h.st, `WITH first AS (SELECT pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))
+			SELECT count(*)::text FROM pg_stat_activity a WHERE a.pid IN (SELECT pid FROM first)
+				OR pg_blocking_pids(a.pid) && ARRAY(SELECT pid FROM first)`, holder)
+	}
+	if err := gate.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	<-done
+}
+
+// Two titles look up one id at the same moment, each before the other has
+// written: one gets it, and the other keeps what it had and says why.
+func TestLC11TwoLookUpsAtOnceGiveAnIDToOneTitle(t *testing.T) {
+	films := func(t *testing.T) (*household, []string, []string) {
+		h := newHousehold(t, configNone)
+		h.db.movie(12, "A Third")
+		h.put(t, cellarMKV, "video")
+		h.put(t, meadowMKV, "other video")
+		h.scanAll(t)
+		return h, []string{h.item(t, cellarMKV), h.item(t, meadowMKV)}, []string{cellarNFO, meadowNFO}
+	}
+	shows := func(t *testing.T) (*household, []string, []string) {
+		h, a, b := twoShows(t)
+		h.db.tv(12, "A Third")
+		return h, []string{a, b}, []string{lane + "tvshow.nfo", court + "tvshow.nfo"}
+	}
+	for name, c := range map[string]struct {
+		titles  func(t *testing.T) (*household, []string, []string)
+		matched bool
+		said    string
+	}{
+		"two new films":     {films, false, "not given to a second title"},
+		"two matched films": {films, true, "the match stays"},
+		"two new shows":     {shows, false, "not given to a second title"},
+		"two matched shows": {shows, true, "the match stays"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, ids, files := c.titles(t)
+			had := make([]string, 2)
+			for i, id := range ids {
+				if c.matched {
+					h.enrich(t, id)
+				}
+				had[i] = idsBy(t, h.st, id)
+			}
+			for _, file := range files {
+				if strings.HasSuffix(file, "tvshow.nfo") {
+					h.put(t, file, "<tvshow>"+tmdbID("12")+"</tvshow>")
+				} else {
+					h.put(t, file, nfo(tmdbID("12")))
+				}
+			}
+			h.scanAll(t)
+			look := func(id string) func() {
+				return func() {
+					if _, _, err := h.s.EnrichOne(context.Background(), id); err != nil {
+						t.Error(err)
+					}
+				}
+			}
+			h.heldAside(t, look(ids[0]), look(ids[1]))
+			got := 0
+			if !strings.Contains(idsBy(t, h.st, ids[got]), "tmdb 12 ") {
+				got = 1
+			}
+			lost := 1 - got
+			if winner := idsBy(t, h.st, ids[got]); !strings.Contains(winner, "tmdb 12 ") {
+				t.Errorf("neither has it: %q", winner)
+			}
+			if now := idsBy(t, h.st, ids[lost]); now != had[lost] {
+				t.Errorf("the other's ids %q, had %q", now, had[lost])
+			}
+			h.says(t, ids[lost], "the TMDB id 12 of ", "is item "+ids[got]+"'s", c.said)
 		})
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -50,9 +51,8 @@ func PlanFileIDs(ctx context.Context, q Querier, itemID, typ string, gave map[st
 	if err != nil {
 		return p, err
 	}
-	if heldIDs(have) {
-		p.Held = true
-		return p, nil
+	if p.Held, err = heldIDs(ctx, q, itemID, have); err != nil || p.Held {
+		return p, err
 	}
 	if m, ok := have["tmdb"]; ok && m.By != ByDetailsUnknown {
 		p.Match = m.ID
@@ -73,18 +73,33 @@ func PlanFileIDs(ctx context.Context, q Querier, itemID, typ string, gave map[st
 	return p, nil
 }
 
-// heldIDs reports whether the files' ids are left out of a title that holds
-// the ids have: one a person set, or a TMDB id nobody noted the maker of, as of
-// a match from before the mark. An episode's TMDB id has another source and is
-// no match of its own: its series' is.
-func heldIDs(have map[string]SetBy) bool {
+// heldIDs reports whether the files' ids are left out of the title itemID that
+// holds the ids have: one a person set, or a match nobody noted the maker of,
+// as one from before the mark. That is its TMDB id, or, where it has none, its
+// IMDb or TheTVDB id of a title whose name nothing says the origin of, as of
+// every title nobody has changed since the mark: a person's words that found
+// nothing leave such an id behind and no match. An episode's TMDB id has
+// another source and is no match of its own: its series' is.
+func heldIDs(ctx context.Context, q Querier, itemID string, have map[string]SetBy) (bool, error) {
 	for _, src := range []string{"tmdb", EpisodeSource("tmdb"), "imdb", "tvdb"} {
 		if have[src].By == ByPerson {
-			return true
+			return true, nil
 		}
 	}
-	match, ok := have["tmdb"]
-	return ok && match.By == ""
+	if match, ok := have["tmdb"]; ok {
+		return match.By == "", nil
+	}
+	if _, ok := have[EpisodeSource("tmdb")]; ok {
+		return false, nil
+	}
+	unmarked := func(src string) bool { h, ok := have[src]; return ok && h.By == "" }
+	if !unmarked("imdb") && !unmarked("tvdb") {
+		return false, nil
+	}
+	var held bool
+	err := q.QueryRow(ctx, `SELECT to_jsonb(i)->>'namedby' IS NULL FROM com_nalet_katalog_items i WHERE i.id = $1`,
+		itemID).Scan(&held)
+	return held, err
 }
 
 func ofDetails(by string) bool { return by == ByDetails || by == ByDetailsUnknown }
@@ -116,6 +131,29 @@ func confirmedBy(have map[string]SetBy, gave map[string]string) bool {
 // Item, has.
 type TakenID struct{ Source, ID, Item string }
 
+// LockIDs takes, in tx and until it ends, the lock of each of the ids for a
+// title of the type typ. Whoever asks whether another title has an id and then
+// writes it holds the id's lock, so that no two take one at once. The caller
+// holds its title's row first, and waits for no other title's row after; the
+// locks are taken in one order.
+func LockIDs(ctx context.Context, tx pgx.Tx, typ string, ids ...map[string]string) error {
+	var keys []string
+	for _, of := range ids {
+		for src, id := range of {
+			// An episode's TMDB id is kept under another source, of one lock.
+			keys = append(keys, typ+"/"+strings.TrimSuffix(src, "-episode")+"/"+id)
+		}
+	}
+	slices.Sort(keys)
+	for _, key := range slices.Compact(keys) {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('katalog-title-id/' || current_schema() || '/' || $1::text))`,
+			key); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // TakenByOther answers a title of the type typ, other than itemID, that has
 // the id ext of the source; "" for none.
 func TakenByOther(ctx context.Context, q Querier, typ, itemID, source, ext string) (other string, err error) {
@@ -140,7 +178,10 @@ func (s *Store) GiveFileIDs(ctx context.Context, tx pgx.Tx, itemID, typ string, 
 		return nil, err
 	}
 	have, err := ExternalIDsSetBy(ctx, tx, itemID)
-	if err != nil || heldIDs(have) {
+	if err != nil {
+		return nil, err
+	}
+	if held, err := heldIDs(ctx, tx, itemID, have); err != nil || held {
 		return nil, err
 	}
 	own := "tmdb"
@@ -162,7 +203,10 @@ func (s *Store) GiveFileIDs(ctx context.Context, tx pgx.Tx, itemID, typ string, 
 // another title has, which are not added.
 func (s *Store) KeepFileIDs(ctx context.Context, tx pgx.Tx, itemID, typ string, gave map[string]string) ([]TakenID, error) {
 	have, err := ExternalIDsSetBy(ctx, tx, itemID)
-	if err != nil || heldIDs(have) {
+	if err != nil {
+		return nil, err
+	}
+	if held, err := heldIDs(ctx, tx, itemID, have); err != nil || held {
 		return nil, err
 	}
 	given := maps.Clone(gave)
@@ -218,6 +262,12 @@ func (s *Store) ReplaceFileIDs(ctx context.Context, tx pgx.Tx, itemID, typ strin
 // more. It answers those another title of the type has: they are not written.
 func giveFileIDs(ctx context.Context, tx pgx.Tx, itemID, typ string, have map[string]SetBy, given map[string]string,
 	drop ...string) (taken []TakenID, err error) {
+	// The locks of those it does not hold, before any is asked about.
+	fresh := maps.Clone(given)
+	maps.DeleteFunc(fresh, func(src, ext string) bool { h, ok := have[src]; return ok && h.ID == ext })
+	if err := LockIDs(ctx, tx, typ, fresh); err != nil {
+		return nil, err
+	}
 	for _, src := range slices.Sorted(maps.Keys(given)) {
 		ext := given[src]
 		h, ok := have[src]

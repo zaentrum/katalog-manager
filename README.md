@@ -2684,12 +2684,14 @@ format, and gives the title what it says. The catalog writes, moves and deletes 
   look-up by id included) leaves the step `failed`, which is retried. A match by an IMDb id
   alone that gets a TMDB id is looked up anew.
 - **Where an id changes nothing**, the title's tmdb step says which id of which file: one
-  TMDB knows nothing of on a title that has a match, one of the other kind (a film's beside a
-  show), and one another title of the same type has, which also names that title and is never
-  given to a second one. A title without a match keeps the file's details where TMDB knows
-  none of its ids: its step is `skipped`, its match “not matched”.
+  TMDB knows nothing of on a title that has a match, an `imdb` or `tvdb` id of the other kind
+  (a film's beside a show), and one another title of the same type has, which also names that
+  title and is never given to a second one. A title without a match keeps the file's details
+  where TMDB knows none of its ids: its step is `skipped`, its match “not matched”.
 - **Whose ids are left out**: a title matched by hand, a locked title, and a movie or series
-  whose TMDB match nothing says the maker of, as of every match from before migration 073.
+  whose match nothing says the maker of, as of every match from before migration 073: its TMDB
+  id, or, without one, the IMDb or TheTVDB id of a title nobody has changed since. (A match
+  from before it held by such an id alone, on a title changed since, takes a file's id.)
   Matches made since note their maker, a hand-over's too. To move such a title, match it by
   hand. A file that breaks or goes keeps the ids it gave. A hand-over's ids are kept out by a
   file's id of the same source alone.
