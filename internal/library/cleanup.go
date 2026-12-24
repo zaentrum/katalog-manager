@@ -26,9 +26,9 @@ import (
 //     item whose v2 version is complete for the same grace: moved to
 //     .work/legacy/<day>/packages/, never in the record, so no event;
 //   - the trash's days (.work/trash/<YYYYMMDD>) once library.trash.grace is
-//     over after their day, and after what is in them was moved, of originals
-//     noted as deleted alone, and the legacy folder's days once
-//     library.superseded.grace is.
+//     over after their day, and after what is in them was moved: of originals
+//     noted as deleted alone, file by file, each only as the one recorded; and
+//     the legacy folder's days once library.superseded.grace is.
 
 // RemovedBy is who removes a superseded version, as its event says.
 const RemovedBy = "katalog-manager (library.superseded.grace)"
@@ -303,12 +303,14 @@ func (r *Retirer) purge(ctx context.Context, p Paths, set Settings, now time.Tim
 	return purged, errors.Join(errs...)
 }
 
-// purgeTrash deletes, of the day folder dir of the trash, the folders of the
+// purgeTrash deletes, of the day folder dir of the trash, the files of the
 // originals and the extras whose deletion the catalog has noted before before, and
 // that were last moved into before it: a retirement gone on with later than it was
-// claimed moves its original into the folder of the day of its claim. Every other
-// one stays, said in the log: its original is not deleted, or nothing says so. It
-// answers whether the day is gone, empty.
+// claimed moves its original into the folder of the day of its claim. Each file is
+// asked by itself (trashed.stays): one a late call took from its place, whatever was
+// put there meanwhile, is not the one noted. Every other one stays, said in the log:
+// its original is not deleted, or nothing says so, or the disk its files lie on
+// beside its place is away. It answers whether the day is gone, empty.
 func (r *Retirer) purgeTrash(ctx context.Context, p Paths, dir string, before time.Time) (bool, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -329,7 +331,8 @@ func (r *Retirer) purgeTrash(ctx context.Context, p Paths, dir string, before ti
 			_ = os.RemoveAll(folder)
 			continue
 		}
-		at, deleted := noted[e.Name()]
+		keeps := func(why string) { r.say("trash:"+folder, "the trash keeps "+folder+": "+why) }
+		d, deleted := noted[e.Name()]
 		if !e.IsDir() || !deleted {
 			if e.IsDir() { // what a move that did not come about left empty
 				aside{trash: folder}.clean()
@@ -337,30 +340,117 @@ func (r *Retirer) purgeTrash(ctx context.Context, p Paths, dir string, before ti
 					continue
 				}
 			}
-			r.say("trash:"+folder, "the trash keeps "+folder+": the catalog has no deleted original of it")
+			keeps("the catalog has no deleted original of it")
 			continue
 		}
-		beside := markedBeside(folder)
+		beside, mark := markedBeside(folder), filepath.Join(folder, besideMark)
 		if last, err := lastMoved(folder, beside); err != nil {
 			errs = append(errs, err)
 			continue
-		} else if last.After(before) || at.After(before) { // the share's clock, and the job's
+		} else if last.After(before) || d.at.After(before) { // the share's clock, and the job's
 			continue
 		}
-		// what the folder names goes before it
-		for _, d := range named([]string{beside, folder}) {
-			if err := os.RemoveAll(d); err != nil {
-				errs = append(errs, fmt.Errorf("%s cannot be deleted: %w", d, err))
-				break
+		a := aside{trash: folder}
+		if beside != "" {
+			a.besides = []string{beside}
+			if _, err := os.Lstat(beside); err != nil {
+				if NotThere(err) {
+					err = surelyNot(r.besideRoot(p, beside), beside, filepath.Dir(beside))
+				}
+				if err != nil {
+					keeps(fmt.Sprintf("its files lie in %s: %v", beside, err))
+					continue
+				}
+				_ = os.Remove(mark)
 			}
-			if d == beside { // the folder it lay in, once empty
+		}
+		files, err := a.files()
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if !strings.HasPrefix(e.Name(), extraPrefix) {
+			if pl, err := PlaceOf(ctx, r.pool, d.item); err == nil {
+				d.record = SourceDir(p.ItemDir(pl), e.Name())
+			} else if !notPlaced(err) {
+				return false, err
+			}
+		}
+		var stay []string
+		for _, path := range files {
+			if why := d.stays(path); why != "" {
+				stay = append(stay, path+": "+why)
+			} else if err := os.Remove(path); err != nil {
+				errs = append(errs, fmt.Errorf("%s cannot be deleted: %w", path, err))
+			}
+		}
+		if beside == "" && statOK(mark) {
+			if len(files) > 0 { // which lay here, whatever it names
+				_ = os.Remove(mark)
+			} else {
+				stay = append(stay, mark+": names no folder of its original, which may lie beside its place")
+			}
+		}
+		a.clean()
+		if beside != "" { // the folder it lay in, once empty
+			if _, err := os.Lstat(beside); NotThere(err) {
 				if root, err := r.rootOf(p, beside); err == nil {
 					pruneEmpty(filepath.Dir(beside), root)
 				}
 			}
 		}
+		if _, err := os.Lstat(folder); err == nil {
+			if len(stay) == 0 {
+				stay = []string{"something else than a file of its original is in it"}
+			}
+			keeps(strings.Join(stay, "; "))
+		}
 	}
-	return os.Remove(dir) == nil, errors.Join(errs...)
+	err = os.Remove(dir) // or it went with the last of its folders
+	return err == nil || NotThere(err), errors.Join(errs...)
+}
+
+// besideRoot is the root that has to be there for the folder beside an original to
+// be told of: rootOf, or the library's for one in a version's folder.
+func (r *Retirer) besideRoot(p Paths, beside string) string {
+	if root, err := r.rootOf(p, beside); err == nil {
+		return root
+	}
+	return p.Root
+}
+
+// trashed is what the catalog has of an original it noted as deleted: the title's or
+// an extra's.
+type trashed struct {
+	at     time.Time // when it was noted
+	lay    bool      // in the trash then
+	item   string
+	size   int64
+	qh1    *string
+	record string // the folder of its record, "" for none
+}
+
+// stays is why the file at path, in the trash's folder of the original d, is not
+// deleted, "" where it is: it is the original as it was recorded, and lay there when
+// its deletion was noted, or a file that came with it, whose bytes its record has.
+func (d trashed) stays(path string) string {
+	its, err := theOriginal(d.size, d.qh1)(path)
+	switch {
+	case err != nil:
+		return err.Error()
+	case its && d.lay:
+		return ""
+	case its:
+		return "the original, not there when its deletion was noted"
+	}
+	if d.record != "" {
+		if copied, err := keptIn(d.record, path); err != nil {
+			return err.Error()
+		} else if copied {
+			return ""
+		}
+	}
+	return "neither the original as recorded nor a file its record has a copy of"
 }
 
 // keptIn reports whether the record of a source, its folder record, has a copy of the
@@ -396,19 +486,21 @@ func keptIn(record, path string) (bool, error) {
 }
 
 // notedDeleted are those of names, folders of the trash, whose original the
-// catalog has noted as deleted, and when: a source's by its id, an extra's by its own.
-func (r *Retirer) notedDeleted(ctx context.Context, names []string) (map[string]time.Time, error) {
-	noted := map[string]time.Time{}
+// catalog has noted as deleted: a source's by its id, an extra's by its own.
+func (r *Retirer) notedDeleted(ctx context.Context, names []string) (map[string]trashed, error) {
+	noted := map[string]trashed{}
 	for _, sql := range []string{
-		`SELECT id, COALESCE(deletedat, 'epoch') FROM com_nalet_katalog_itemsources WHERE id = ANY($1) AND state = 'deleted'`,
-		`SELECT '` + extraPrefix + `' || id, sourcedeletedat FROM com_nalet_katalog_itemextras
+		`SELECT id, COALESCE(deletedat, 'epoch'), trashpath IS NOT NULL, item_id, sizebytes, qh1
+			FROM com_nalet_katalog_itemsources WHERE id = ANY($1) AND state = 'deleted'`,
+		`SELECT '` + extraPrefix + `' || id, sourcedeletedat, sourceqh1 IS NOT NULL, item_id, COALESCE(sourcesize, -1), sourceqh1
+			FROM com_nalet_katalog_itemextras
 			WHERE '` + extraPrefix + `' || id = ANY($1) AND sourcepath IS NULL AND sourcedeletedat IS NOT NULL`} {
 		rows, err := r.pool.Query(ctx, sql, nonNil(names))
 		if err == nil {
 			var id string
-			var at time.Time
-			_, err = pgx.ForEachRow(rows, []any{&id, &at}, func() error {
-				noted[id] = at
+			var d trashed
+			_, err = pgx.ForEachRow(rows, []any{&id, &d.at, &d.lay, &d.item, &d.size, &d.qh1}, func() error {
+				noted[id] = d
 				return nil
 			})
 		}

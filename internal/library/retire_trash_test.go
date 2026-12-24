@@ -1,9 +1,11 @@
 package library
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -44,6 +46,15 @@ func otherDisk(t *testing.T, p Paths) {
 	}
 	renameFile, linkFile = across(os.Rename), across(os.Link)
 	t.Cleanup(func() { renameFile, linkFile = os.Rename, os.Link })
+}
+
+// inOtherMove puts a file with the content b into the folder of the trash that has the
+// file at in, as a move of its own does.
+func inOtherMove(t *testing.T, in, move, name, b string) string {
+	t.Helper()
+	path := filepath.Join(filepath.Dir(filepath.Dir(in)), movingPrefix+move, name)
+	librarytest.Write(t, path, []byte(b))
+	return path
 }
 
 // An original that a stop left in the trash is not taken for one that is gone while
@@ -99,6 +110,148 @@ func TestAnOriginalInATrashThatIsAwayIsWaitedFor(t *testing.T) {
 					}
 				})
 			}
+		}
+	}
+}
+
+// An original found nowhere is noted as deleted without a folder in the trash, and
+// nothing that turns up there after is purged for it: nobody can tell that it went.
+// So with an extra's.
+func TestWhatIsNowhereIsNotPurgedLater(t *testing.T) {
+	f := newRetireFixture(t)
+	f.recordedBefore(t, "maxAudioChannels")
+	was := content(t, f.original)
+	in := filepath.Join(deref(f.source(t, rtSource).TrashPath), "moving-01234567", "Example Film.mkv")
+	well(t, os.MkdirAll(filepath.Dir(in), 0o775))
+	well(t, os.Rename(f.original, in)) // and its row says nothing of it
+	back := away(t, filepath.Join(f.p.Work, WorkTrash), false)
+	if rep := f.pass(t); rep.Originals != 1 {
+		t.Fatalf("the pass: %+v", rep)
+	}
+	if s := f.source(t, rtSource); s.State != SourceDeleted || s.TrashPath != nil {
+		t.Errorf("the source: %s, its trash %q", s.State, deref(s.TrashPath))
+	}
+	back()
+	days(t, f.r, 6)
+	if !exists(in) || content(t, in) != was {
+		t.Error("the original is purged")
+	}
+	if said := f.r.said["trash:"+filepath.Dir(filepath.Dir(in))]; !strings.Contains(said, in+": the original, not there when its deletion was noted") {
+		t.Errorf("the log says %q", said)
+	}
+
+	g, src := goingExtra(t)
+	in = filepath.Join(g.p.ExtraTrashDir(time.Now(), theExtra), "moving-01234567", "Trailer.mkv")
+	well(t, os.MkdirAll(filepath.Dir(in), 0o775))
+	well(t, os.Rename(src, in))
+	back = away(t, filepath.Join(g.p.Work, WorkTrash), false)
+	// not looked for: the trash is away as its strays are put back
+	if rep := g.pass(t); rep.Extras != 1 || !g.extraNoted(t) {
+		t.Fatalf("the extra's: %+v", rep)
+	}
+	back()
+	days(t, g.r, 6)
+	if !exists(in) {
+		t.Error("the extra's original is purged")
+	}
+}
+
+// The purge takes the original as it was recorded, and the files its record has a copy
+// of. Any other file of its folder stays, and the log names it: one of its name a late
+// call took, and one of which nothing is recorded.
+func TestThePurgeComparesEachFile(t *testing.T) {
+	const theirs = "another film, put here by a person"
+	t.Run("an original", func(t *testing.T) {
+		f := newRetireFixture(t)
+		was := content(t, f.original)
+		f.pass(t)
+		in := f.inTheTrash(t, "Example Film.mkv")
+		// the last two of the size recorded
+		want := []string{
+			inOtherMove(t, in, "0000000a", "Example Film.mkv", theirs),
+			inOtherMove(t, in, "0000000b", "Example Film.mkv", strings.Repeat("x", len(was))),
+			inOtherMove(t, in, "0000000c", "Example Film.en.srt", "1\n00:00:01,000 --> 00:00:02,000\nAdieu\n"),
+		}
+		days(t, f.r, 6)
+		for _, path := range want {
+			if !exists(path) {
+				t.Errorf("%s is purged", path)
+			}
+			if said := f.r.said["trash:"+filepath.Dir(filepath.Dir(in))]; !strings.Contains(said, path+": neither the original as recorded") {
+				t.Errorf("the log says %q; want it to name %s", said, path)
+			}
+		}
+		if got := f.trashed(t); len(got) != 3 {
+			t.Errorf("the trash: %v; want theirs alone", got)
+		}
+	})
+	t.Run("an original of which nothing is recorded", func(t *testing.T) {
+		f := newRetireFixture(t)
+		f.pass(t)
+		f.execSQL(t, `UPDATE com_nalet_katalog_itemsources SET qh1 = NULL WHERE id = $1`, rtSource)
+		days(t, f.r, 6)
+		if got := f.trashed(t); !slices.Equal(got, []string{"Example Film.mkv"}) {
+			t.Errorf("the trash: %v", got)
+		}
+	})
+	t.Run("an extra's", func(t *testing.T) {
+		f, src := goingExtra(t)
+		f.pass(t)
+		if exists(src) || len(f.trashed(t)) != 1 {
+			t.Fatalf("at its place %v, the trash %v", exists(src), f.trashed(t))
+		}
+		in := f.inTheTrash(t, "Trailer.mkv")
+		their := inOtherMove(t, in, "0000000a", "Trailer.mkv", theirs)
+		days(t, f.r, 6)
+		if exists(in) || !exists(their) {
+			t.Errorf("the extra's there %v, theirs %v", exists(in), exists(their))
+		}
+	})
+}
+
+// Where the trash is on another filesystem, the folder beside an original is named in
+// the trash as long as the disk it lies on is away, and the purge leaves all of it: a
+// film in it is put back, or purged, once the disk is there.
+func TestTheFolderBesideAnOriginalIsNotForgotten(t *testing.T) {
+	for _, empty := range []bool{false, true} {
+		for _, deleted := range []bool{false, true} {
+			t.Run(map[bool]string{false: "stopped, held", true: "deleted"}[deleted]+map[bool]string{false: ", away", true: ", mounted empty"}[empty], func(t *testing.T) {
+				f := newRetireFixture(t)
+				f.recordedBefore(t, "maxAudioChannels")
+				otherDisk(t, f.p)
+				was := content(t, f.original)
+				if deleted {
+					f.pass(t)
+				} else {
+					f.diesAt(t, stepMoved, f.original)
+					f.hold(t, true)
+				}
+				mark := f.inTheTrash(t, besideMark)
+				if !exists(mark) || exists(f.original) {
+					t.Fatalf("the trash %v, the original at its place %v", f.trashed(t), exists(f.original))
+				}
+				back := away(t, f.p.Arrivals, empty)
+				next := f.another(t)
+				days(t, next, 5)
+				if !exists(mark) {
+					t.Error("the folder beside it is forgotten")
+				}
+				if said := next.said["trash:"+filepath.Dir(mark)]; deleted && !strings.Contains(said, "its files lie in "+filepath.Join(f.folder, besideName(rtSource))) {
+					t.Errorf("the log says %q", said)
+				}
+				back()
+				days(t, next, 6)
+				if deleted {
+					if exists(f.folder) || len(f.trashed(t)) != 0 {
+						t.Errorf("there again: left %v, the trash %v", files(t, f.folder), f.trashed(t))
+					}
+					return
+				}
+				f.kept(t)
+				if content(t, f.original) != was || exists(filepath.Join(f.folder, besideName(rtSource))) {
+					t.Error("another file is put back, or the folder beside it is there")
+				}
+			})
 		}
 	}
 }
@@ -224,5 +377,17 @@ func TestALateUnlinkMeetsNoOriginal(t *testing.T) {
 	days(t, other, 5)
 	if exists(f.original) && content(t, f.original) != was || !exists(f.original) && f.source(t, rtSource).State != SourceDeleted {
 		t.Errorf("the source %s; at its place %v, the trash %v", f.source(t, rtSource).State, exists(f.original), f.trashed(t))
+	}
+}
+
+// A file system's own files in the folder of a move are no reason to keep it.
+func TestAFolderOfAMoveWithDroppingsGoes(t *testing.T) {
+	f := newRetireFixture(t)
+	f.pass(t)
+	in := f.inTheTrash(t, "Example Film.mkv")
+	librarytest.Write(t, filepath.Join(filepath.Dir(in), ".DS_Store"), bytes.Repeat([]byte("x"), 10))
+	days(t, f.r, 6)
+	if got := f.trashed(t); len(got) != 0 {
+		t.Errorf("the trash: %v", got)
 	}
 }
