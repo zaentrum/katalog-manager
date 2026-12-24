@@ -811,7 +811,9 @@ not always rightly: a film without dialogue tagged `und`, English tagged
   file's name. The `package` or `takein` step it waits in says
   `waits_for=storage subtitle_file=<name>` (`waits_for=permission` for the 500,
   `record=<name>` where it is the source's record that cannot be read) until the
-  record is handed out with the file.
+  record is handed out with the file, or the step fails for its worker's
+  silence. A `package` step made only to say so goes with that record, and a
+  change of the library's layout does not wait for it.
 
   A disk may be away when a library's volume is not mounted, when a configured
   folder (the media root, the arrivals, the record's folders, a library's) is
@@ -823,10 +825,14 @@ not always rightly: a film without dialogue tagged `und`, English tagged
   written into the folder it is mounted on.
 
   The packager is the worker asking as far as the item's steps tell: while a
-  take-in is open, or once the transcode has ended and the package is not done;
-  not for a title with no step, nor for one taken in after its package failed
-  until the package is enqueued again. Every other worker reads no subtitle
-  file and gets the record without `subtitleFiles`, with
+  take-in is open, or while the package is not done and no transcode step is
+  unfinished. That is so once the transcode has ended, and also without a
+  transcode step: a title that has only a `scan` and a `chapter` step is
+  answered 503 too. It is not so for a title with no step, nor for one taken
+  in after its package failed until the package is enqueued again; for those
+  two a file the service may not read is still answered 500. A package step
+  that failed keeps what it says and names no file. Every other worker reads no
+  subtitle file and gets the record without `subtitleFiles`, with
   `"subtitleFilesWithheld": true`. A packager that reads that (its step changed
   between its two readings) has to wait and read the record again. A step that
   ends while the names cannot be told says `subs_left_out=unknown`:
