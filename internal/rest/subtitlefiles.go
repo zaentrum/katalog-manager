@@ -214,15 +214,18 @@ func (h *Handlers) mayBeAway(ctx context.Context, path string) (why, failed erro
 // once its transcode has ended, and leaves every other. The analyzer and the
 // transcoder, which ask before that, read no subtitle file. A title with no
 // step is no packager's, nor one taken in after its package failed until that
-// is enqueued again.
-func (h *Handlers) packagersTurn(ctx context.Context, itemID string) (bool, error) {
+// is enqueued again. Where the service may not read the file (mayNotRead),
+// those two count as the packager's: its lookup fails and the title with it
+// after its time, where a record without its files would have a packager wait
+// without end.
+func (h *Handlers) packagersTurn(ctx context.Context, itemID string, mayNotRead bool) (bool, error) {
 	var turn bool
 	err := h.d.Store.Pool().QueryRow(ctx, `SELECT COALESCE(bool_or(step = 'takein' AND NOT ended), false)
-			OR count(*) > 0
-			AND NOT COALESCE(bool_or(step = 'package' AND ended OR step = 'transcode' AND NOT ended), false)
-			AND NOT (COALESCE(bool_or(step = 'takein' AND ended), false) AND COALESCE(bool_or(step = 'package' AND status = 'failed'), false))
+			OR NOT COALESCE(bool_or(step = 'package' AND ended OR step = 'transcode' AND NOT ended), false)
+			AND ($2::boolean OR count(*) > 0
+				AND NOT (COALESCE(bool_or(step = 'takein' AND ended), false) AND COALESCE(bool_or(step = 'package' AND status = 'failed'), false)))
 		FROM (SELECT step, status, status IN ('done', 'skipped', 'not_applicable') AS ended
-			FROM com_nalet_katalog_itemprocessingsteps WHERE item_id = $1) s`, itemID).Scan(&turn)
+			FROM com_nalet_katalog_itemprocessingsteps WHERE item_id = $1) s`, itemID, mayNotRead).Scan(&turn)
 	return turn, err
 }
 

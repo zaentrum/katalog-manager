@@ -10,14 +10,15 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/store/storetest"
 )
 
-// steps puts the film's steps: "step status, step status".
+// steps puts the film's steps: "step status, step status", each with its times
+// as every writer of the service sets them.
 func (f *v2Film) steps(t *testing.T, steps string) {
 	t.Helper()
 	storetest.Exec(t, f.st, `DELETE FROM com_nalet_katalog_itemprocessingsteps`)
 	for _, s := range strings.Split(steps, ", ") {
 		if step, status, ok := strings.Cut(s, " "); ok {
-			storetest.Exec(t, f.st, `INSERT INTO com_nalet_katalog_itemprocessingsteps (id, item_id, step, status) VALUES ($1, $2, $1, $3)`,
-				step, filmItem, status)
+			storetest.Exec(t, f.st, `INSERT INTO com_nalet_katalog_itemprocessingsteps (id, createdat, modifiedat, item_id, step, status)
+				VALUES ($1, now(), now(), $2, $1, $3)`, step, filmItem, status)
 		}
 	}
 }
@@ -45,26 +46,53 @@ func TestARecordWithoutItsSubtitleFilesSaysSo(t *testing.T) {
 }
 
 // A title taken in because its package failed, and one without step rows, are
-// no packager's turn.
+// no packager's turn while the storage is away; a file the service may not read
+// fails their lookup as it does the packager's. Another worker's turn stays
+// another's with either.
 func TestNoPackagersTurnOnceATitleIsTakenIn(t *testing.T) {
 	f, _, sub := aTakenFilm(t)
-	looksFail(t, sub, syscall.ESTALE)
-	for steps, waits := range map[string]bool{
-		"": false,
-		"transcode done, package failed, takein done":      false,
-		"transcode skipped, package failed, takein done":   false,
-		"transcode done, package pending, takein done":     true,
-		"transcode done, package in_progress, takein done": true,
-		"transcode done, takein done":                      true,
-		"transcode done, package failed, takein pending":   true,
-		"transcode done, package failed, takein failed":    true,
-		"transcode done, package failed":                   true,
+	const waits, untold, others = "waits", "told of no packager", "another worker's"
+	for steps, turn := range map[string]string{
+		"": untold,
+		"transcode done, package failed, takein done":      untold,
+		"transcode skipped, package failed, takein done":   untold,
+		"transcode done, package pending, takein done":     waits,
+		"transcode done, package in_progress, takein done": waits,
+		"transcode done, takein done":                      waits,
+		"transcode done, package failed, takein pending":   waits,
+		"transcode done, package failed, takein failed":    waits,
+		"transcode done, package failed":                   waits,
+		"transcode in_progress":                            others,
+		"transcode done, package done":                     others,
+		"transcode pending, package failed, takein done":   others,
 	} {
-		f.steps(t, steps)
-		code, body := f.record()
-		if waits != (code == http.StatusServiceUnavailable) ||
-			!waits && (code != http.StatusOK || !strings.Contains(body, `"subtitleFilesWithheld":true`)) {
-			t.Errorf("%q: %d %s, want that it waits: %v", steps, code, body, waits)
+		for err, status := range map[syscall.Errno]int{syscall.ESTALE: http.StatusServiceUnavailable, syscall.EACCES: http.StatusInternalServerError} {
+			mended := looksFail(t, sub, err)
+			f.steps(t, steps)
+			code, body := f.record()
+			mended()
+			want := status
+			if turn == others || turn == untold && err == syscall.ESTALE {
+				want = http.StatusOK
+			}
+			if code != want || want == http.StatusOK && !strings.Contains(body, `"subtitleFilesWithheld":true`) {
+				t.Errorf("%q, %v: %d %s, want %d", steps, err, code, body, want)
+			}
 		}
+	}
+}
+
+// Another worker's record leaves what a waiting step says.
+func TestAWithheldRecordLeavesWhatAWaitingStepSays(t *testing.T) {
+	f, _, sub := aTakenFilm(t)
+	looksFail(t, sub, syscall.ESTALE)
+	const says = "waits_for=storage subtitle_file=A Film (2024).de.srt"
+	f.steps(t, "transcode in_progress, package pending")
+	storetest.Exec(t, f.st, `UPDATE com_nalet_katalog_itemprocessingsteps SET details = $1 WHERE step = 'package'`, says)
+	if code, body := f.record(); code != http.StatusOK {
+		t.Fatalf("the transcoder's turn: %d %s", code, body)
+	}
+	if got := f.stepSays(t, "package"); got != "pending|"+says {
+		t.Errorf("after another worker's record the package step says %q", got)
 	}
 }

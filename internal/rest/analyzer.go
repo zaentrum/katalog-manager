@@ -200,7 +200,7 @@ func (h *Handlers) getAnalyzeItem(w http.ResponseWriter, r *http.Request) {
 	}
 	subtitles, err := h.subtitleFilesOf(reqCtx(r), it.ID, source, set.V2())
 	if away := (*outOfReach)(nil); errors.As(err, &away) {
-		turn, err := h.packagersTurn(reqCtx(r), it.ID)
+		turn, err := h.packagersTurn(reqCtx(r), it.ID, away.status() == http.StatusInternalServerError)
 		if err != nil {
 			log.Printf("getAnalyzeItem: the steps of %s: %v", it.ID, err)
 			http.Error(w, "item lookup failed", http.StatusInternalServerError)
