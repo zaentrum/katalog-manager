@@ -158,6 +158,8 @@ func aTakenFilm(t *testing.T) (f *v2Film, sdir, sub string) {
 	storetest.Exec(t, f.st, `UPDATE com_nalet_katalog_itemversions SET state = 'taken', dir = $2 WHERE id = $1`, filmVersion, vdir)
 	storetest.Exec(t, f.st, `UPDATE com_nalet_katalog_itemsources SET arrivalpath = $2, recordedat = now() WHERE id = $1`, filmSource, original)
 	storetest.Exec(t, f.st, `UPDATE com_nalet_katalog_playbackassets SET path = $1 WHERE id = 'src-f1'`, original)
+	// its transcode ended: the record is the packager's to read
+	storetest.Exec(t, f.st, `INSERT INTO com_nalet_katalog_itemprocessingsteps (id, item_id, step, status) VALUES ('t', $1, 'transcode', 'done')`, filmItem)
 	return f, sdir, sub
 }
 
@@ -359,7 +361,7 @@ func TestOnlyThePackagerWaitsForASubtitleFile(t *testing.T) {
 	f, _, sub := aTakenFilm(t)
 	looksFail(t, sub, syscall.ESTALE)
 	for steps, waits := range map[string]bool{
-		"":                                     true,
+		"":                                     false,
 		"transcode pending":                    false,
 		"transcode in_progress, package done":  false,
 		"transcode failed":                     false,
@@ -384,7 +386,7 @@ func TestOnlyThePackagerWaitsForASubtitleFile(t *testing.T) {
 			}
 		}
 		code, body := f.record()
-		if waits != (code == http.StatusServiceUnavailable) || !waits && (code != http.StatusOK || strings.Contains(body, "subtitleFiles")) {
+		if waits != (code == http.StatusServiceUnavailable) || !waits && (code != http.StatusOK || strings.Contains(body, `"subtitleFiles":`)) {
 			t.Errorf("%q: %d %s, want that it waits: %v", steps, code, body, waits)
 		}
 	}

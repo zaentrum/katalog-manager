@@ -212,12 +212,16 @@ func (h *Handlers) mayBeAway(ctx context.Context, path string) (why, failed erro
 // packagersTurn reports whether the packager is the worker that asks for the
 // item's record, as far as its steps tell: it takes an item in, or packages it
 // once its transcode has ended, and leaves every other. The analyzer and the
-// transcoder, which ask before that, read no subtitle file.
+// transcoder, which ask before that, read no subtitle file. A title with no
+// step is no packager's, nor one taken in after its package failed until that
+// is enqueued again.
 func (h *Handlers) packagersTurn(ctx context.Context, itemID string) (bool, error) {
 	var turn bool
 	err := h.d.Store.Pool().QueryRow(ctx, `SELECT COALESCE(bool_or(step = 'takein' AND NOT ended), false)
-			OR NOT COALESCE(bool_or(step = 'package' AND ended OR step = 'transcode' AND NOT ended), false)
-		FROM (SELECT step, status IN ('done', 'skipped', 'not_applicable') AS ended
+			OR count(*) > 0
+			AND NOT COALESCE(bool_or(step = 'package' AND ended OR step = 'transcode' AND NOT ended), false)
+			AND NOT (COALESCE(bool_or(step = 'takein' AND ended), false) AND COALESCE(bool_or(step = 'package' AND status = 'failed'), false))
+		FROM (SELECT step, status, status IN ('done', 'skipped', 'not_applicable') AS ended
 			FROM com_nalet_katalog_itemprocessingsteps WHERE item_id = $1) s`, itemID).Scan(&turn)
 	return turn, err
 }

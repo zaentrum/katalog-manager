@@ -47,6 +47,9 @@ type claimItem struct {
 	// packager that reads neither expects.
 	TrackLanguages []trackLanguage
 	SubtitleFiles  []subtitleFile
+	// The subtitle files cannot be told now and are left out, for a worker that
+	// reads none: a packager that finds it said waits and reads again.
+	SubtitleFilesWithheld bool
 	// With the setting library.layout=v2, where the item's records go and
 	// what the run works on; left out otherwise, and the workers keep their
 	// legacy ways.
@@ -123,6 +126,10 @@ func (c claimItem) MarshalJSON() ([]byte, error) {
 		if err := w("subtitleFiles", c.SubtitleFiles, false); err != nil {
 			return nil, err
 		}
+	}
+	if c.SubtitleFilesWithheld {
+		b = append(b, ',')
+		_ = w("subtitleFilesWithheld", true, false)
 	}
 	if c.Library != nil {
 		b = append(b, ',')
@@ -206,7 +213,7 @@ func (h *Handlers) getAnalyzeItem(w http.ResponseWriter, r *http.Request) {
 		}
 		// Another worker waits for no subtitle file: it reads none.
 		log.Printf("getAnalyzeItem: %s is handed out without its subtitle files: %s", it.ID, away.where())
-		subtitles.files = nil
+		subtitles.files, it.SubtitleFilesWithheld = nil, true
 	} else if err != nil {
 		log.Printf("getAnalyzeItem: the subtitle files of %s: %v", it.ID, err)
 		http.Error(w, "item lookup failed", http.StatusInternalServerError)
