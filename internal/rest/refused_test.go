@@ -380,7 +380,8 @@ func TestIngestsOfOneFileAtOnceAreOneTitle(t *testing.T) {
 	for _, scan := range []bool{false, true} {
 		t.Run(fmt.Sprintf("with a scan %v", scan), func(t *testing.T) {
 			refused := 0
-			for n := range files {
+			// A test of its own for each file closes its connections with it.
+			one := func(t *testing.T, n int) {
 				f := newScanning(t, true)
 				path := f.write(t, fmt.Sprintf("Film %d (2024).mkv", n), strings.Repeat(fmt.Sprint(n), 400000))
 				h, iss := extrasServer(t, f.st, f.cfg, &kafkaRecorder{})
@@ -419,6 +420,9 @@ func TestIngestsOfOneFileAtOnceAreOneTitle(t *testing.T) {
 						}
 					}
 				}
+			}
+			for n := range files {
+				t.Run(fmt.Sprint(n), func(t *testing.T) { one(t, n) })
 			}
 			if refused > 0 {
 				t.Errorf("%d of %d ingests are not answered with the file's title", refused, files*times)
