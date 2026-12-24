@@ -154,6 +154,13 @@ func (r *Retirer) removeVersion(ctx context.Context, p Paths, now time.Time, v *
 		PackageID: deref(v.PackageID), Reason: &reason}); err != nil {
 		return err
 	}
+	// asked again: a file put into it since is no part of the version
+	moveStep(stepRemoving, dir)
+	if names, err := MayBeOriginals(dir); err != nil {
+		return fmt.Errorf("its folder %s cannot be read: %v", dir, err)
+	} else if len(names) > 0 {
+		return fmt.Errorf("%w (%s)", errHoldsOriginal, strings.Join(names, ", "))
+	}
 	if err := os.RemoveAll(dir); err != nil {
 		return fmt.Errorf("its folder %s cannot be deleted: %v", dir, err)
 	}

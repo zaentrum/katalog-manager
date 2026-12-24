@@ -521,6 +521,24 @@ func TestNothingIsPutBackOnADiskThatIsAway(t *testing.T) {
 	f.kept(t)
 }
 
+// A version's folder is asked again right before it goes: a file put into it since its
+// removal was noted stays.
+func TestAVersionsFolderIsAskedAgainBeforeItGoes(t *testing.T) {
+	f := newRetireFixture(t)
+	f.supersede(t, true, withFiveOne)
+	f.set(t, SettingSupersededGrace, "0")
+	f.execSQL(t, `UPDATE com_nalet_katalog_itemsources SET state = 'deleted' WHERE id = $1`, rtSource)
+	put := filepath.Join(f.versionDir, "original.mkv")
+	atStep(t, stepRemoving, f.versionDir, func() { librarytest.Write(t, put, []byte("another")) })
+	if rep := f.pass(t); rep.Versions != 0 || rep.Failed != 0 || !exists(put) {
+		t.Errorf("the pass: %+v; the file there %v", rep, exists(put))
+	}
+	well(t, os.Remove(put))
+	if rep := f.pass(t); rep.Versions != 1 || exists(f.versionDir) {
+		t.Errorf("once it is gone: %+v; the folder there %v", rep, exists(f.versionDir))
+	}
+}
+
 // Where another file lies at its place by the time an original is to be put back,
 // nothing is overwritten: it stays in the trash under its source, its row says so,
 // and nothing deletes it. Once the other file is gone it is put back.

@@ -57,6 +57,8 @@ const (
 	stepSettled = "all its files in the trash, its deletion not noted yet"
 	stepNoted   = "its deletion noted, nothing cleaned up yet"
 	stepLinked  = "put back, its name in the trash there still"
+	// of a superseded version's folder (removeVersion)
+	stepRemoving = "its removal noted, its folder there still"
 )
 
 // atMove is a test's seam: told of each step of the move of the file at path; nil
