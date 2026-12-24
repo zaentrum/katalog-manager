@@ -417,7 +417,7 @@ func (s *Scanner) walkScan(ctx context.Context, sc *scan) (scanResult, error) {
 		if d.IsDir() {
 			if path != root && strings.HasPrefix(d.Name(), ".") {
 				_, _, added := xs.folderOf(absOf(path))
-				if lib != nil || added {
+				if lib != nil || added || library.IsBeside(d.Name()) {
 					return fs.SkipDir
 				}
 			}

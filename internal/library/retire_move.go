@@ -142,7 +142,16 @@ func (rt *retirement) aside(p Paths) aside {
 
 // besideName is the name of the folder beside an original its files go to, name
 // being that of its folder in the trash.
-func besideName(name string) string { return "." + name + ".trash" }
+func besideName(name string) string { return "." + name + besideSuffix }
+
+const besideSuffix = ".trash"
+
+// IsBeside reports whether a folder's name is a besideName: no scan reads it, in
+// either layout.
+func IsBeside(name string) bool {
+	of, ok := strings.CutSuffix(name, besideSuffix)
+	return ok && len(of) > 1 && of[0] == '.'
+}
 
 // markedBeside is the folder beside the original that the folder dir of the trash
 // names, "" for none.

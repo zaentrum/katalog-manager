@@ -3787,7 +3787,8 @@ No original is unlinked at its place, whatever `library.trash.grace` is. It is
 renamed into its folder of the trash, each file into a folder of its own there,
 `moving-<8 hex>/`, a name used once, where it stays; or, where the trash is on
 another filesystem, into the same of `.<sourceId>.trash/` beside its place, which
-the folder in the trash names (`.beside`) as long as that disk is away. Where the
+the folder in the trash names (`.beside`) as long as that disk is away, and which no
+scan reads, whichever the layout. Where the
 original goes is noted in its source's row first, so that one found nowhere while
 the trash is away is known to have left its place.
 A call that moves a file may end long after it was made, the database having

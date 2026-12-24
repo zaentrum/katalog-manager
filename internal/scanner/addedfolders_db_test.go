@@ -204,7 +204,8 @@ func TestLC5ALibrarysFolderIsNoFolderOfExtras(t *testing.T) {
 }
 
 // A hidden folder in a library's folder is passed over, wherever that lies, as a
-// volume's trash is; in the default folder it is read as before.
+// volume's trash is; in the default folder it is read as before, but the folder
+// beside an original its files go to is not, whichever the layout.
 func TestLC5AHiddenFolderInALibrarysFolder(t *testing.T) {
 	st := storetest.Open(t)
 	f := newShare(t, st)
@@ -216,9 +217,12 @@ func TestLC5AHiddenFolderInALibrarysFolder(t *testing.T) {
 	f.write(t, "kids/B Film (2024).mkv")
 	f.write(t, "kids/.trash/Deleted Film (2024).mkv")
 	f.write(t, ".more/C Film (2024).mkv")
-	if res := f.scan(t); res.itemsInserted != 3 || storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_playbackassets
+	f.write(t, ".trash/D Film (2024).mkv")
+	f.write(t, "E Film (2024)/.0b6c7d8e-9f0a-4b1c-8d2e-3f4a5b6c7d8e.trash/moving-01234567/Deleted E Film (2024).mkv")
+	f.write(t, "E Film (2024)/.0b6c7d8e-9f0a-4b1c-8d2e-3f4a5b6c7d8e.trash/Deleted E Film (2024)-trailer.mkv")
+	if res := f.scan(t); res.itemsInserted != 4 || storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_playbackassets
 		WHERE path LIKE '%/Deleted%'`) != 0 {
-		t.Errorf("the scan made %d titles, want 3:\n%s", res.itemsInserted, f.titles(t))
+		t.Errorf("the scan made %d titles, want 4:\n%s", res.itemsInserted, f.titles(t))
 	}
 }
 
