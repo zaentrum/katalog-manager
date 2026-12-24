@@ -304,6 +304,38 @@ func NoteFieldSources(ctx context.Context, q Querier, itemID string, sources map
 	return err
 }
 
+// backOfLockedKey is the key of fieldsources, beside the fields, whose value names
+// those of backOfLocked an admin gave back while the title was locked, by blanks.
+const backOfLockedKey = "backoflocked"
+
+// backOfLocked are the fields a details file gives that a locked title takes from
+// none, though no lock sets them by hand: one given back since is the files'
+// again, which no missing mark of a hand says, as it does of lockKeeps.
+var backOfLocked = []string{details.OriginalTitle, details.Genres}
+
+// BackOfLocked are the fields of backOfLocked given back since the item was
+// locked. It needs migration 076.
+func (s *Store) BackOfLocked(ctx context.Context, q Querier, itemID string) (map[string]bool, error) {
+	var names string
+	err := q.QueryRow(ctx, `SELECT COALESCE(fieldsources->>'`+backOfLockedKey+`', '') FROM com_nalet_katalog_items WHERE id = $1`, itemID).Scan(&names)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
+	out := map[string]bool{}
+	for _, f := range strings.Fields(names) {
+		out[f] = true
+	}
+	return out, nil
+}
+
+// noteBackOfLocked notes, in q, that fields are BackOfLocked's.
+func noteBackOfLocked(ctx context.Context, q querier, itemID string, fields []string) error {
+	_, err := q.Exec(ctx, `UPDATE com_nalet_katalog_items SET fieldsources = CASE WHEN $2::text = '' THEN fieldsources - '`+backOfLockedKey+`'
+			ELSE COALESCE(fieldsources, '{}') || jsonb_build_object('`+backOfLockedKey+`', $2::text) END
+		WHERE id = $1 AND COALESCE(fieldsources->>'`+backOfLockedKey+`', '') <> $2::text`, itemID, strings.Join(fields, " "))
+	return err
+}
+
 // NoteHandedOver notes, in q, that the item's fields given are those it was
 // handed over with, but for those kept: nothing else says where they come from,
 // and any other source may replace them. Nothing without migration 076.

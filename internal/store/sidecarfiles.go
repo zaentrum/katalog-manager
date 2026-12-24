@@ -190,7 +190,13 @@ func (s *Store) putDetails(ctx context.Context, itemID string, put []SidecarFile
 	if err != nil {
 		return nil, err
 	}
-	partly := locked && fields && !lockKeepsAll(hand)
+	back := map[string]bool{}
+	if locked && fields {
+		if back, err = s.BackOfLocked(ctx, tx, itemID); err != nil {
+			return nil, err
+		}
+	}
+	partly := locked && fields && (len(back) > 0 || !lockKeepsAll(hand))
 	locked = locked && !partly
 	if len(drop) > 0 && !locked {
 		if _, err := tx.Exec(ctx, `DELETE FROM `+sidecarFilesTable+` WHERE item_id = $1 AND role = $2 AND path = ANY($3)`,
@@ -233,7 +239,10 @@ func (s *Store) putDetails(ctx context.Context, itemID string, put []SidecarFile
 		return nil, tx.Commit(ctx)
 	}
 	if partly {
-		hand[details.Genres], hand[details.Rating], hand[details.OriginalTitle] = true, true, true
+		hand[details.Rating] = true
+		for _, f := range backOfLocked {
+			hand[f] = hand[f] || !back[f]
+		}
 	}
 	// A show is found again by the name it was made under: one without keeps
 	// the name it has as that, before a file renames it.

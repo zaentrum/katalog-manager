@@ -34,6 +34,7 @@ type sidecarStore interface {
 	ForgetGenresGone(ctx context.Context, q store.Querier, item string) error
 	TitleFieldsReady(ctx context.Context, q store.Querier) (bool, error)
 	SettleFieldSources(ctx context.Context, q store.Querier, item string) error
+	BackOfLocked(ctx context.Context, q store.Querier, item string) (map[string]bool, error)
 }
 
 // writer is the pool, or a transaction on it, as enrichment writes a title's
@@ -171,7 +172,7 @@ func (s *Service) writeBeside(ctx context.Context, itemID string, write func(q w
 		has := store.DetailsGive(files).Fields()
 		keep := keeps{title: hand[details.Title], year: hand[details.Year], description: hand[details.Description],
 			rating: hand[details.Rating], genres: hand[details.Genres], tagline: hand[store.FieldTagline],
-			original: hand[details.OriginalTitle] || on && !locked && has[details.OriginalTitle], locked: locked}
+			original: hand[details.OriginalTitle] || on && has[details.OriginalTitle], locked: locked}
 		if keep.fields, err = s.sidecars.TitleFieldsReady(ctx, tx); err != nil {
 			return err
 		}
@@ -185,7 +186,13 @@ func (s *Service) writeBeside(ctx context.Context, itemID string, write func(q w
 			keep.rating = keep.rating || has[details.Rating]
 			keep.genres = keep.genres || has[details.Genres]
 		}
-		keep.genresBack = !locked && (gone || !on && has[details.Genres])
+		back := map[string]bool{details.Genres: !locked}
+		if locked && keep.fields {
+			if back, err = s.sidecars.BackOfLocked(ctx, tx, itemID); err != nil {
+				return err
+			}
+		}
+		keep.genresBack = back[details.Genres] && (gone || !on && has[details.Genres])
 		keep.sorttitle = keep.title || hand[store.HandSortTitle]
 		since, err := handedSince(ctx, tx, itemID)
 		if err != nil {

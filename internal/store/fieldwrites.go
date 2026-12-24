@@ -196,6 +196,12 @@ func (s *Store) writeFields(ctx context.Context, itemID string, w FieldsWrite, f
 	if err := NoteFieldSources(ctx, tx, itemID, now.noted); err != nil {
 		return false, err
 	}
+	was := strings.Fields(string(t.noted[backOfLockedKey]))
+	if err := noteBackOfLocked(ctx, tx, itemID, slices.DeleteFunc(slices.Clone(backOfLocked), func(f string) bool {
+		return !t.locked || slices.Contains(w.Set, f) || !slices.Contains(was, f) && !slices.Contains(back, f)
+	})); err != nil {
+		return false, err
+	}
 	// What a file gives it gives as a scan does, which keeps what the title is
 	// called apart from it.
 	if err := giveFromFile(ctx, tx, itemID, gave, back); err != nil {

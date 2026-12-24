@@ -169,6 +169,96 @@ func TestKC6OMDbGivesWhatItGivesALookUp(t *testing.T) {
 	ask("it knows no such title", "||-|||", 1, details.Title)
 }
 
+// K.C6: what enrichment gives is of the match read before it was asked: where the
+// title is matched anew meanwhile, it is not written, but asked for again.
+func TestKC6EnrichmentAnswersForTheMatchItWasAskedBy(t *testing.T) {
+	st, f, s := besideCatalog(t)
+	ctx := context.Background()
+	was, err := store.MatchOf(ctx, st.Pool(), besideFilm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	arrived, release := f.hold("/3/movie/10")
+	defer release()
+	type answer struct {
+		m   store.MatchFields
+		err error
+	}
+	done := make(chan answer, 1)
+	back := []string{details.Description}
+	go func() {
+		m, err := s.EnrichedFields(ctx, besideFilm, back)
+		done <- answer{m, err}
+	}()
+	<-arrived
+	storetest.Exec(t, st, `UPDATE com_nalet_katalog_itemexternalids SET externalid = '11' WHERE item_id = $1 AND source = 'tmdb'`, besideFilm)
+	release()
+	got := <-done
+	if got.err != nil || got.m.Of != was {
+		t.Fatalf("asked by %q, %v, want %q", got.m.Of, got.err, was)
+	}
+	if _, err := st.WriteFields(ctx, besideFilm, store.FieldsWrite{Back: back}, true, store.NameFields{}, &got.m); !errors.Is(err, store.ErrAskEnrichment) {
+		t.Errorf("the old match's words: %v, want it to be asked again", err)
+	}
+}
+
+// K.C6: a match by hand leaves what was there before it, and that it does not
+// give, as it was: not enrichment's.
+func TestKC6AMatchByHandNotesWhatWasThereBefore(t *testing.T) {
+	st, f, s := besideCatalog(t)
+	storetest.Exec(t, st, `DELETE FROM com_nalet_katalog_itemexternalids`)
+	storetest.Exec(t, st, `UPDATE com_nalet_katalog_items SET description = 'Handed over.', fieldsources = NULL`)
+	f.details("movie/10", map[string]any{"overview": ""})
+	if status, message, err := s.IdentifyOne(context.Background(), besideFilm, "", ptrTo(int64(10))); err != nil || status != statusDone {
+		t.Fatalf("the match: %s %s %v", status, message, err)
+	}
+	of, err := st.FieldSourcesOf(context.Background(), besideFilm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if of[details.Title] != store.SourceEnrichment || of[details.Description] != store.SourceFileName {
+		t.Errorf("the sources %v, want the match's title and nobody's description", of)
+	}
+}
+
+// K.C6: the order of the sources holds for a locked title too: a refresh leaves
+// what a file gives, also of a field given back to it.
+func TestKC6ARefreshLeavesTheFilesFieldsOfALockedTitle(t *testing.T) {
+	for _, locked := range []bool{false, true} {
+		t.Run(fmt.Sprintf("locked %v", locked), func(t *testing.T) {
+			st, f, s := besideCatalog(t)
+			ctx := context.Background()
+			f.details("movie/10", map[string]any{"original_title": "Der Film"})
+			g := details.Gave{Title: "From The File", OriginalTitle: "Aus der Datei", Description: "The file's words.", Genres: []string{"Filed"}}
+			gives(t, st, besideFilm, g)
+			storetest.Exec(t, st, `UPDATE com_nalet_katalog_items SET metadatalocked = $1 WHERE id = $2`, locked, besideFilm)
+			all := []string{details.Title, details.OriginalTitle, details.Description, details.Genres}
+			for _, w := range []store.FieldsWrite{{Set: all, Title: "T", OriginalTitle: "O", Description: "D", Genres: []string{"G"}}, {Back: all}} {
+				if _, err := st.WriteFields(ctx, besideFilm, w, true, store.NameFields{}, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			is := func(what, want string) {
+				t.Helper()
+				if got := column(t, st, `SELECT concat_ws('|', title, COALESCE(originaltitle, '-'), description) FROM com_nalet_katalog_items WHERE id = $1`,
+					besideFilm) + "|" + genresOf(t, st, besideFilm); got != want {
+					t.Errorf("%s: %s, want %s", what, got, want)
+				}
+			}
+			is("given back", "From The File|Aus der Datei|The file's words.|Filed")
+			enrichBeside(t, s, besideFilm)
+			is("refreshed", "From The File|Aus der Datei|The file's words.|Filed")
+			g.OriginalTitle, g.Genres = "Neu", []string{"New"}
+			gives(t, st, besideFilm, g)
+			is("the file changed", "From The File|Neu|The file's words.|New")
+			g.OriginalTitle, g.Genres = "", nil
+			gives(t, st, besideFilm, g)
+			enrichBeside(t, s, besideFilm)
+			is("the file gives them no more", "From The File|Der Film|The file's words.|Matched")
+		})
+	}
+}
+
 // K.C6: fields written while a refresh runs stay as written, and the refresh
 // writes the others; one given back meanwhile is enrichment's.
 func TestKC6AWriteWhileARefreshRuns(t *testing.T) {

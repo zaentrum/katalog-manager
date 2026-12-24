@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/zaentrum/katalog-manager/internal/details"
 	"github.com/zaentrum/katalog-manager/internal/store"
 	"github.com/zaentrum/katalog-manager/internal/store/storetest"
@@ -287,32 +289,201 @@ func TestKC6ALockedTitlesFieldsAreWritten(t *testing.T) {
 	}
 }
 
-// K.C6: a write waits for whoever writes the title, a scan or a refresh, and
-// what they wrote of the fields it does not name stays.
-func TestKC6AWriteWaitsForTheTitlesRow(t *testing.T) {
+// K.C6: an original title and genres given back while the title is locked are
+// the next source's from then on, a changed file's too; those that were not stay,
+// and so do those given back before the title was locked or set again.
+func TestKC6AChangedFileGivesALockedTitleWhatWasGivenBack(t *testing.T) {
+	file := func(st *store.Store, original, genre string) {
+		t.Helper()
+		if err := putDetails(st, details.Gave{Title: "From The File", OriginalTitle: original, Genres: []string{genre}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	both := []string{details.OriginalTitle, details.Genres}
+	lock := func(t *testing.T, st *store.Store, locked bool) {
+		t.Helper()
+		if _, err := st.UpdateItem(context.Background(), sidecarTitle, store.ItemWrite{MetadataLocked: &locked}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for what, c := range map[string]struct {
+		do func(t *testing.T, st *store.Store)
+		is string // once the file changed
+	}{
+		"not given back": {func(*testing.T, *store.Store) {}, "From The File|Alt|Old"},
+		"both": {func(t *testing.T, st *store.Store) {
+			write(t, st, store.FieldsWrite{Back: both}, true, store.NameFields{}, nil)
+		}, "From The File|Neu|New"},
+		"one after the other": {func(t *testing.T, st *store.Store) {
+			write(t, st, store.FieldsWrite{Back: both[:1]}, true, store.NameFields{}, nil)
+			write(t, st, store.FieldsWrite{Back: both[1:]}, true, store.NameFields{}, nil)
+		}, "From The File|Neu|New"},
+		"the genres": {func(t *testing.T, st *store.Store) {
+			write(t, st, store.FieldsWrite{Back: both[1:]}, true, store.NameFields{}, nil)
+		}, "From The File|Alt|New"},
+		"both, and one set again": {func(t *testing.T, st *store.Store) {
+			write(t, st, store.FieldsWrite{Back: both}, true, store.NameFields{}, nil)
+			write(t, st, typed(details.OriginalTitle), true, store.NameFields{}, nil)
+		}, "From The File|Getippt|New"},
+		"both, and locked again": {func(t *testing.T, st *store.Store) {
+			write(t, st, store.FieldsWrite{Back: both}, true, store.NameFields{}, nil)
+			lock(t, st, true)
+		}, "From The File|Alt|Old"},
+		"both, given back and locked": {func(t *testing.T, st *store.Store) {
+			write(t, st, store.FieldsWrite{Back: both}, true, store.NameFields{}, nil)
+			lock(t, st, false)
+			storetest.Exec(t, st, `UPDATE com_nalet_katalog_items SET metadatalocked = true`)
+		}, "From The File|Alt|Old"},
+		"both before it was locked": {func(t *testing.T, st *store.Store) {
+			storetest.Exec(t, st, `UPDATE com_nalet_katalog_items SET metadatalocked = false`)
+			write(t, st, store.FieldsWrite{Back: both}, true, store.NameFields{}, nil)
+			storetest.Exec(t, st, `UPDATE com_nalet_katalog_items SET metadatalocked = true`)
+		}, "From The File|Alt|Old"},
+	} {
+		t.Run(what, func(t *testing.T) {
+			st := enrichedTitle(t)
+			file(st, "Alt", "Old")
+			storetest.Exec(t, st, `UPDATE com_nalet_katalog_items SET metadatalocked = true`)
+			c.do(t, st)
+			file(st, "Neu", "New")
+			f := strings.Split(nineOf(t, st), "|")
+			if got := strings.Join([]string{f[0], f[2], f[6]}, "|"); got != c.is {
+				t.Errorf("the title holds %s, want %s", got, c.is)
+			}
+		})
+	}
+}
+
+// K.C6: a minimum age emptied by hand stays so while other fields are written.
+func TestKC6AMinimumAgeEmptiedStaysAnAdmins(t *testing.T) {
 	st := enrichedTitle(t)
-	ctx := context.Background()
-	tx, err := st.Pool().Begin(ctx)
-	if err != nil {
+	write(t, st, store.FieldsWrite{Set: []string{store.FieldMinAge}}, true, store.NameFields{}, nil)
+	write(t, st, typed(details.Title), true, store.NameFields{}, nil)
+	if got := sourcesOf(t, st, sidecarTitle); !strings.Contains(got, "minage MANUAL") {
+		t.Errorf("its sources: %s", got)
+	}
+}
+
+// K.C6: genres set or given back are no more those of a file that is gone, which
+// the next match replaces.
+func TestKC6GenresWrittenAreNoGoneFiles(t *testing.T) {
+	for what, w := range map[string]store.FieldsWrite{"set": typed(details.Genres), "given back": {Back: []string{details.Genres}}} {
+		t.Run(what, func(t *testing.T) {
+			st := enrichedTitle(t)
+			for _, g := range []details.Gave{{Genres: []string{"Filed"}}, {}} {
+				if err := putDetails(st, g); err != nil {
+					t.Fatal(err)
+				}
+			}
+			gone := func() bool {
+				t.Helper()
+				is, err := st.GenresGone(context.Background(), st.Pool(), sidecarTitle)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return is
+			}
+			if !gone() {
+				t.Fatal("the genres of the file that gives them no more are not noted")
+			}
+			write(t, st, w, true, store.NameFields{}, matchNow(t, st, store.MatchFields{Genres: []string{"Found"}}))
+			if gone() {
+				t.Error("they are noted still")
+			}
+		})
+	}
+}
+
+// K.C6: a sort title given back alone to a file goes with the file, though the
+// title stays by hand.
+func TestKC6ASortTitleGivenBackAloneGoesWithItsFile(t *testing.T) {
+	st := enrichedTitle(t)
+	if err := putDetails(st, details.Gave{Title: "From The File"}); err != nil {
 		t.Fatal(err)
 	}
+	write(t, st, typed(details.Title, store.HandSortTitle), true, store.NameFields{}, nil)
+	if err := putDetails(st, details.Gave{Title: "Named Anew"}); err != nil {
+		t.Fatal(err)
+	}
+	is := func(what, want string) {
+		t.Helper()
+		if got := lines(t, st, `SELECT concat_ws('|', title, sorttitle) FROM com_nalet_katalog_items`); got != want {
+			t.Errorf("%s: %s, want %s", what, got, want)
+		}
+	}
+	write(t, st, store.FieldsWrite{Back: []string{store.HandSortTitle}}, true, store.NameFields{}, nil)
+	is("given back", "Typed|named anew")
+	write(t, st, store.FieldsWrite{Back: []string{details.Title}}, true, store.NameFields{}, nil)
+	if _, err := st.PutDetails(context.Background(), sidecarTitle, nil, []string{"/films/a.nfo"}); err != nil {
+		t.Fatal(err)
+	}
+	is("without its file", "Matched|matched")
+}
+
+// K.C6: setItemTags waits for whoever writes the title's tags, and says by hand
+// of those they gave.
+func TestKC6TagsWaitForTheTitlesRow(t *testing.T) {
+	st := enrichedTitle(t)
+	ctx := context.Background()
+	storetest.Exec(t, st, `DELETE FROM com_nalet_katalog_itemtags`)
+	storetest.Exec(t, st, `UPDATE com_nalet_katalog_items SET namedby = 'person'`) // which SetItemTags would write first
+	tx, holder := holding(t, st, `UPDATE com_nalet_katalog_items SET modifiedby = 'other' RETURNING pg_backend_pid()`)
 	defer func() { _ = tx.Rollback(ctx) }()
-	var holder int
-	if err := tx.QueryRow(ctx, `UPDATE com_nalet_katalog_items SET title = 'Refreshed', description = 'Refreshed.'
-		RETURNING pg_backend_pid()`).Scan(&holder); err != nil {
+	if _, err := tx.Exec(ctx, `INSERT INTO com_nalet_katalog_itemtags (id, item_id, tag) VALUES ('t', $1, 'one')`, sidecarTitle); err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
-	go func() {
-		_, err := st.WriteFields(ctx, sidecarTitle, typed(details.Title), true, store.NameFields{}, nil)
-		done <- err
-	}()
+	go func() { done <- st.SetItemTags(ctx, sidecarTitle, nil) }()
+	waitedFor(t, st, holder)
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if got := sourcesOf(t, st, sidecarTitle); storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_itemtags`) != 0 ||
+		!strings.Contains(got, "tags MANUAL") {
+		t.Errorf("no tags, by hand: %s", got)
+	}
+}
+
+// holding begins a transaction that runs sql, which answers its process.
+func holding(t *testing.T, st *store.Store, sql string) (tx pgx.Tx, holder int) {
+	t.Helper()
+	tx, err := st.Pool().Begin(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.QueryRow(context.Background(), sql).Scan(&holder); err != nil {
+		t.Fatal(err)
+	}
+	return tx, holder
+}
+
+// waitedFor returns once something waits for what holder holds.
+func waitedFor(t *testing.T, st *store.Store, holder int) {
+	t.Helper()
 	for deadline := time.Now().Add(20 * time.Second); storetest.Count(t, st,
 		`SELECT count(*) FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))`, holder) == 0; time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("the write did not wait")
 		}
 	}
+}
+
+// K.C6: a write waits for whoever writes the title, a scan or a refresh, and
+// what they wrote of the fields it does not name stays.
+func TestKC6AWriteWaitsForTheTitlesRow(t *testing.T) {
+	st := enrichedTitle(t)
+	ctx := context.Background()
+	tx, holder := holding(t, st, `UPDATE com_nalet_katalog_items SET title = 'Refreshed', description = 'Refreshed.' RETURNING pg_backend_pid()`)
+	defer func() { _ = tx.Rollback(ctx) }()
+	done := make(chan error, 1)
+	go func() {
+		_, err := st.WriteFields(ctx, sidecarTitle, typed(details.Title), true, store.NameFields{}, nil)
+		done <- err
+	}()
+	waitedFor(t, st, holder)
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}

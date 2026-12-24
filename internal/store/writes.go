@@ -298,8 +298,13 @@ func (s *Store) updateItem(ctx context.Context, id string, w ItemWrite) (*model.
 				return nil, err
 			}
 			// Locked again, a title keeps what was given back since.
-			if w.MetadataLocked != nil && *w.MetadataLocked {
-				changed = append(changed, lockKeeps...)
+			if w.MetadataLocked != nil {
+				if err := noteBackOfLocked(ctx, tx, id, nil); err != nil {
+					return nil, err
+				}
+				if *w.MetadataLocked {
+					changed = append(changed, lockKeeps...)
+				}
 			}
 		}
 		if err := setHandFields(ctx, tx, id, changed); err != nil {
