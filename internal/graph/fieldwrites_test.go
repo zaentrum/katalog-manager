@@ -7,6 +7,7 @@ import (
 	"maps"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/graph-gophers/graphql-go/introspection"
 
@@ -405,6 +406,34 @@ func TestKC6AnotherOperationsVariablesAreLeft(t *testing.T) {
 		if len(vars) != want || got != ctx {
 			t.Errorf("%s: %v, %v", q, vars, got)
 		}
+	}
+}
+
+// K.C6: a long document of calls and variables is read in no time: it is before
+// anybody asks who sent it.
+func TestKC6ALongDocumentIsReadInNoTime(t *testing.T) {
+	const calls, uses = 4000, 200000
+	var q strings.Builder
+	q.WriteString(`mutation($l: String, $x: String) { `)
+	for i := range calls {
+		fmt.Fprintf(&q, `a%d: updateItemFields(id: "m1", set: {title: $l, tagline: $l, description: $l}) { id } `, i)
+	}
+	q.WriteString(`updateItem(id: "m1", input: {title: "T"`)
+	for range uses {
+		q.WriteString(` tagline: $x`)
+	}
+	q.WriteString(`}) { id } }`)
+	vars := map[string]any{}
+	began := time.Now()
+	ctx, _ := notSentVariables{}.TraceQuery(context.Background(), q.String(), "", vars, map[string]*introspection.Type{"l": {}, "x": {}})
+	if took := time.Since(began); took > time.Second {
+		t.Errorf("it took %v", took)
+	}
+	if ctx.Err() != nil || len(vars) != 1 || vars["l"] != (notSent{}) {
+		t.Errorf("%v %v, want l alone marked", vars, ctx.Err())
+	}
+	if fields, others := variableUses(q.String(), ""); len(fields) != 1 || len(others) != 1 {
+		t.Errorf("%d fields and %d others, want one of each", len(fields), len(others))
 	}
 }
 

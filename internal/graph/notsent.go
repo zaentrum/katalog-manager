@@ -41,7 +41,7 @@ func (n notSentVariables) TraceQuery(ctx context.Context, query, operation strin
 		return sent || declared[name] == nil
 	})
 	for _, name := range unsent {
-		if slices.Contains(others, name) {
+		if others[name] {
 			refused := &variableNotSent{name}
 			return refusedContext{ctx, refused}, func(errs []*gqlerrors.QueryError) {
 				for _, e := range errs {
@@ -93,20 +93,24 @@ type queryPart struct{ fields, others, spreads []string }
 
 // variableUses are the variables the operation of that name uses, itself and by
 // the fragments it reaches: those that stand for a field of updateItemFields'
-// set, and those used elsewhere. query is one graphql-go took. Its parser is
-// internal to it, so the query is read here, by the tokens its parser reads.
-func variableUses(query, operation string) (fields, others []string) {
+// set, each once, and those used elsewhere. query is one graphql-go took. Its
+// parser is internal to it, so the query is read here, by the tokens its parser
+// reads.
+func variableUses(query, operation string) (fields []string, others map[string]bool) {
 	if !strings.Contains(query, fieldsCall) {
 		return nil, nil
 	}
 	operations, fragments := queryParts(queryTokens(query))
-	seen := map[string]bool{}
+	seen, others := map[string]bool{}, map[string]bool{}
 	var add func(p *queryPart)
 	add = func(p *queryPart) {
 		if p == nil {
 			return
 		}
-		fields, others = append(fields, p.fields...), append(others, p.others...)
+		fields = append(fields, p.fields...)
+		for _, name := range p.others {
+			others[name] = true
+		}
 		for _, name := range p.spreads {
 			if !seen[name] {
 				seen[name] = true
@@ -115,7 +119,8 @@ func variableUses(query, operation string) (fields, others []string) {
 		}
 	}
 	add(operations[operation])
-	return fields, others
+	slices.Sort(fields)
+	return slices.Compact(fields), others
 }
 
 // queryTokens are the tokens of a query, a string as one, as graphql-go's lexer
