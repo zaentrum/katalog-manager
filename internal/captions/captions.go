@@ -74,18 +74,26 @@ type Read struct {
 	// Finding is what a read found that keeps the original for good of its
 	// file and its record (library.FindingLengthMismatch), nil none.
 	Finding *string
+	// ClaimScan says the claim asks for a scan of every packet, and
+	// ClaimRecordedAt when the record it handed out was written; ScanFailures
+	// is how many scans of its file failed in a row (scan.go).
+	ClaimScan       bool
+	ClaimRecordedAt *time.Time
+	ScanFailures    int32
 }
 
 const readColumns = `source_id, item_id, state, captionwindows, captions, ffprobeversion, framesdecoded, duration, reason,
 	readat, attempts, failures, nextattemptat, claimedat, claimtoken, lapsedtoken, claimsize, sourcesize, claimqh1, sourceqh1,
-	claimdurationms, finding, claimspanstart, claimspanend, claimspanstep, readspanstart, readspanend, readgop`
+	claimdurationms, finding, claimspanstart, claimspanend, claimspanstep, readspanstart, readspanend, readgop,
+	claimscan, claimrecordedat, scanfailures`
 
 func scanRead(row pgx.Row) (*Read, error) {
 	var r Read
 	err := row.Scan(&r.SourceID, &r.ItemID, &r.State, &r.Windows, &r.Captions, &r.FFprobeVersion, &r.FramesDecoded,
 		&r.Duration, &r.Reason, &r.ReadAt, &r.Attempts, &r.Failures, &r.NextAttemptAt, &r.ClaimedAt, &r.ClaimToken,
 		&r.LapsedToken, &r.ClaimSize, &r.SourceSize, &r.ClaimQH1, &r.SourceQH1, &r.ClaimDurationMs, &r.Finding,
-		&r.ClaimSpanStart, &r.ClaimSpanEnd, &r.ClaimSpanStep, &r.ReadSpanStart, &r.ReadSpanEnd, &r.ReadGop)
+		&r.ClaimSpanStart, &r.ClaimSpanEnd, &r.ClaimSpanStep, &r.ReadSpanStart, &r.ReadSpanEnd, &r.ReadGop,
+		&r.ClaimScan, &r.ClaimRecordedAt, &r.ScanFailures)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -93,6 +101,15 @@ func scanRead(row pgx.Row) (*Read, error) {
 		return nil, err
 	}
 	return &r, nil
+}
+
+// claimOf is whose claim token is: owns, the one the original is under;
+// lapsed, the one whose lease ended last. Neither of no read.
+func (r *Read) claimOf(token string) (owns, lapsed bool) {
+	if r == nil || token == "" {
+		return false, false
+	}
+	return r.ClaimedAt != nil && r.ClaimToken != nil && token == *r.ClaimToken, r.LapsedToken != nil && token == *r.LapsedToken
 }
 
 // sameFile reports whether the kept read is of the file the claim handed
@@ -140,6 +157,13 @@ type Report struct {
 	Token    string      `json:"token"`
 	Original *FileReport `json:"original"`
 	Released bool        `json:"released"`
+	// Reason and Seconds say why it is given back, and how long its work ran
+	// (scanReleased); read of a claim with a scan alone.
+	Reason  string   `json:"reason"`
+	Seconds *float64 `json:"seconds"`
+	// Scanning says that the scan of the original goes on, nothing else
+	// (Service.Hold).
+	Scanning bool `json:"scanning"`
 }
 
 // RepeatedKey names a key an object of the report b gives twice, quoted
@@ -231,6 +255,9 @@ type FileReport struct {
 	OffList        []string `json:"offList"`
 	FFprobe        string   `json:"ffprobe"`
 	Error          string   `json:"error,omitempty"`
+	// Scan is the read's scan of every packet, where it made one: judged of
+	// the report as sent (library.JudgeScan).
+	Scan json.RawMessage `json:"scan,omitempty"`
 	// raw is the report as the analyzer sent it, which the catalog keeps
 	// with a read (readreport), its scan of every packet in it: the
 	// contract's deletion check reads it as the record logic does
@@ -312,6 +339,7 @@ type outcome struct {
 	read      bool
 	found     bool
 	unscanned bool
+	untold    string // why its windows can't tell its captions (Reason)
 	span      *library.Span
 	gop       *float64
 	ws        []library.CaptionWindow
@@ -438,8 +466,13 @@ func (f *FileReport) check() (outcome, error) {
 		if reason == "" {
 			reason = "the read says its picture's captions aren't known"
 		}
-		o.why = clip(reason, 500)
-		return o, nil
+		o.untold = clip(reason, 500)
+		if !o.unscanned || f.Scan == nil {
+			o.why = o.untold
+			return o, nil
+		}
+		// beside a scan its windows are taken as any other's: the scan tells
+		// what they can't
 	}
 	if len(f.CaptionWindows) == 0 {
 		return outcome{}, &BadReport{what + ": a read names the windows it decoded (captionWindows: [{at, start, end, " +
@@ -522,6 +555,17 @@ func (o *outcome) holdTo(durationMs *int64, spanStart, spanEnd, spanStep *float6
 	return ""
 }
 
+// full reports whether every window of o decoded frames and says how many of
+// them are interlaced and repeat a field: a read in full (readUsable).
+func (o *outcome) full() bool {
+	for _, w := range o.ws {
+		if w.Frames == 0 || w.InterlacedFrames == nil || w.RepeatFrames == nil {
+			return false
+		}
+	}
+	return true
+}
+
 // sizeSaid says the size n, "no" for none.
 func sizeSaid(n *int64) string {
 	if n == nil {
@@ -591,12 +635,21 @@ func Record(ctx context.Context, st *store.Store, sourceID string, r Report, now
 	}
 	pool := st.Pool()
 	var itemID string
-	err := pool.QueryRow(ctx, `SELECT item_id FROM com_nalet_katalog_itemsources WHERE id = $1`, sourceID).Scan(&itemID)
+	var dir *string
+	err := pool.QueryRow(ctx, `SELECT item_id, recorddir FROM com_nalet_katalog_itemsources WHERE id = $1`, sourceID).
+		Scan(&itemID, &dir)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNoSource
 	}
 	if err != nil {
 		return nil, err
+	}
+	// what its scan of every packet says, by the records that lie there now
+	// (that they are the ones the claim handed out is asked with every use of
+	// the read: sourcerecordedat)
+	var scan library.ScanVerdict
+	if o.report != nil {
+		scan = library.JudgeScan(textOf(dir), sourceID, o.report)
 	}
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -616,13 +669,16 @@ func Record(ctx context.Context, st *store.Store, sourceID string, r Report, now
 	token := strings.TrimSpace(r.Token)
 	// owns: the report is of the claim the original is under; lapsed: of the
 	// claim whose lease ended last, counted a failure then
-	owns := kept != nil && token != "" && kept.ClaimedAt != nil && kept.ClaimToken != nil && token == *kept.ClaimToken
-	lapsed := kept != nil && token != "" && kept.LapsedToken != nil && token == *kept.LapsedToken
+	owns, lapsed := kept.claimOf(token)
 	if !owns && !lapsed {
 		return nil, ErrNotTheClaim
 	}
 	if r.Released {
-		if owns {
+		if owns && kept.ClaimScan {
+			if err := scanReleased(ctx, tx, sourceID, r, now); err != nil {
+				return nil, err
+			}
+		} else if owns {
 			if _, err := tx.Exec(ctx, `UPDATE `+store.SourceCaptionsTable+` SET claimedat = NULL, claimedby = NULL,
 				claimtoken = NULL, nextattemptat = GREATEST(nextattemptat, $2), modifiedat = $3
 				WHERE source_id = $1`, sourceID, now.Add(ReleaseWait), now); err != nil {
@@ -634,6 +690,28 @@ func Record(ctx context.Context, st *store.Store, sourceID string, r Report, now
 		}
 		return Of(ctx, pool, sourceID)
 	}
+	sameSize := o.size != nil && kept.ClaimSize != nil && *o.size == *kept.ClaimSize
+	if scan.Kept() && !sameSize {
+		scan = library.ScanVerdict{State: library.ScanFailed, Why: "file read: not the one handed out", Logic: scan.Logic}
+	}
+	if scan.State == library.ScanCaptions {
+		// captions a scan found are the worst it says, however far it came
+		o.captions, o.found = true, true
+		if o.windows == nil {
+			o.windows = []byte("[]")
+		}
+	}
+	if lapsed && !owns && scan.Kept() && !o.found {
+		// a scan after its claim is no word of "none"
+		if kept.ClaimedAt != nil {
+			return nil, ErrNotTheClaim
+		}
+		return nil, ErrLate
+	}
+	if o.unscanned && !scan.Kept() {
+		// its windows alone tell nothing
+		o.read, o.why = false, o.untold
+	}
 	// the claim ends with the report of it
 	if _, err := tx.Exec(ctx, `UPDATE `+store.SourceCaptionsTable+` SET
 			claimedat = CASE WHEN $2 THEN NULL ELSE claimedat END,
@@ -644,7 +722,6 @@ func Record(ctx context.Context, st *store.Store, sourceID string, r Report, now
 		return nil, err
 	}
 	// the file read is the one handed out: of the size the claim took
-	sameSize := o.size != nil && kept.ClaimSize != nil && *o.size == *kept.ClaimSize
 	if o.read && !sameSize {
 		o.read, o.why = false, fmt.Sprintf("the file read is of %s bytes, not the %s of the original handed out: "+
 			"another file, or one still being copied", sizeSaid(o.size), sizeSaid(kept.ClaimSize))
@@ -660,6 +737,13 @@ func Record(ctx context.Context, st *store.Store, sourceID string, r Report, now
 	// finding about the record or the file (noRecordLength, lengthMismatch),
 	// final for that file and that record, which keeps the original for good
 	finding := o.holdTo(kept.ClaimDurationMs, kept.ClaimSpanStart, kept.ClaimSpanEnd, kept.ClaimSpanStep)
+	if scan.Kept() && !found && !(o.read && o.full()) {
+		// a scan tells "none" beside windows read in full alone
+		scan = library.ScanVerdict{State: library.ScanFailed, Why: "windows of the read: " + o.why, Logic: scan.Logic}
+		if o.unscanned && finding == "" {
+			o.read, o.why = false, o.untold
+		}
+	}
 	if finding == "" && o.unscanned && sameSize {
 		// final for that file and that record: its record, written again
 		// with the picture's caption signature, has it read again
@@ -681,6 +765,10 @@ func Record(ctx context.Context, st *store.Store, sourceID string, r Report, now
 	switch {
 	case kept.found() && kept.sameFile():
 		// the worst read of the file once kept: no read since replaces it
+		what = keep
+	case kept.ClaimScan && !found && !scan.Kept() && (finding == "" || finding == library.FindingUnscanned):
+		// asked for its scan and made none that counts: the read whose windows
+		// had it asked for stays
 		what = keep
 	case found, o.read && !lapsed:
 		what = takeRead
@@ -729,6 +817,9 @@ func Record(ctx context.Context, st *store.Store, sourceID string, r Report, now
 	if err != nil {
 		return nil, err
 	}
+	if err := keepScan(ctx, tx, kept, scan, what == takeRead, what == keep, owns, found, o.why, now); err != nil {
+		return nil, err
+	}
 	// a report that leaves the original not read in full, nor found what
 	// keeps it, waits its backoff before it is handed out again (a lapsed
 	// claim's was counted when its lease ended); one that does is done
@@ -741,7 +832,7 @@ func Record(ctx context.Context, st *store.Store, sourceID string, r Report, now
 	case usable:
 		_, err = tx.Exec(ctx, `UPDATE `+store.SourceCaptionsTable+` SET failures = 0, nextattemptat = NULL
 			WHERE source_id = $1`, sourceID)
-	case !lapsed:
+	case !lapsed && !kept.ClaimScan:
 		f := kept.Failures + 1
 		_, err = tx.Exec(ctx, `UPDATE `+store.SourceCaptionsTable+` SET failures = $2, nextattemptat = $3
 			WHERE source_id = $1`, sourceID, f, now.Add(backoff(f)))

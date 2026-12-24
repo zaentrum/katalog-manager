@@ -95,17 +95,17 @@ func TestAWindowOfFramesThatCantBeReadIsKeptAsFound(t *testing.T) {
 	}
 }
 
-// An original whose record leaves its captions not known (it says no
-// length, or its picture needs its packets' signature) awaits its record:
-// counted on its own, none of read nor of to read, so that what waits for
-// nothing to read passes.
-func TestAnOriginalAwaitingItsRecordIsNoneToRead(t *testing.T) {
+// An original whose windows were read and can't tell the captions of its
+// picture (its packets' signature is needed) awaits no record: its windows are
+// read, and it counts as read, so that what waits for nothing to read passes.
+// (One whose record says no length awaits its record: plan_test.go.)
+func TestAnOriginalWhoseWindowsCantTellIsNoneToRead(t *testing.T) {
 	ctx := context.Background()
 	svc, source, token := claimedOf(t, tenMinuteRecord)
 	record(t, ctx, svc, source, token, `{"captionsKnown": false, "reason": "`+library.UnscannedReason+`", "duration": 600,
 		"span": {"start": 0, "end": 600}, "sizeBytes": 6, "ffprobe": "7.1.5"}`)
 	p, err := svc.Progress(ctx)
-	if err != nil || p.Originals != 1 || p.AwaitingRecord != 1 || p.ToRead != 0 || p.Read != 0 {
-		t.Errorf("the progress: %+v, %v; want it awaiting its record, nothing to read", p, err)
+	if err != nil || p.Originals != 1 || p.AwaitingRecord != 0 || p.ToRead != 0 || p.Read != 1 {
+		t.Errorf("the progress: %+v, %v; want it read, awaiting no record", p, err)
 	}
 }

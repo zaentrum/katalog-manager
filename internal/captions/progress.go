@@ -4,6 +4,8 @@ import (
 	"context"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
@@ -20,10 +22,11 @@ type Progress struct {
 	// record's, kept for good until their file or their record is another
 	// (LengthMismatches their source ids), a finding of its own and none of
 	// Read; AwaitingRecord those a read found its record leaves not known
-	// (it says no length, its records give no plan of its picture, or its
-	// picture's captions need its packets' signature), kept until the record
-	// is written again, which hands them
-	// out again, none of Read nor of ToRead; ToRead the rest.
+	// (it says no length, or its records give no plan of its picture), kept
+	// until the record is written again, which hands them out again, none of
+	// Read nor of ToRead; ToRead the rest. Read counts those too whose
+	// windows were read and can't tell the captions of their picture (HEVC):
+	// a scan of every packet does (AwaitingScan).
 	Originals, Read, WithCaptions, LengthMismatch, AwaitingRecord, ToRead int
 	LengthMismatches                                                      []string
 	// Failed are those whose last read failed or had a window that
@@ -38,7 +41,33 @@ type Progress struct {
 	// nothing now ("" when it may).
 	Settings Settings
 	Idle     string
+	// AwaitingScan is how many originals of titles with a complete version
+	// wait for a scan of every packet, which their deletion needs: their
+	// windows show no captions, and no scan of them came. Scanned is how many
+	// have one that tells, ScansInconclusive how many one that tells nothing,
+	// and ScansFailed how many no more are asked for (MaxScanFailures), none
+	// of AwaitingScan. ScanProblems are the reasons, of those that wait too.
+	AwaitingScan, Scanned, ScansInconclusive, ScansFailed int
+	ScanProblems                                          []ScanProblem
+	// Scanning is how many scans run now, ScansLastDay how many were handed
+	// out in the last 24 hours, ScannerSeenAt when a worker that can make one
+	// asked for work last, and ScanIdle why none is handed out now ("" when
+	// one may).
+	Scanning, ScansLastDay int
+	ScannerSeenAt          *time.Time
+	ScanIdle               string
 }
+
+// ScanProblem is a reason scans are missing for: the state of the originals it
+// holds (waiting: they are handed out again; failed: they are not;
+// inconclusive: their scan is complete and tells nothing), and how many.
+type ScanProblem struct {
+	State, Reason string
+	Originals     int
+}
+
+// maxScanProblems is how many reasons Progress names, the commonest.
+const maxScanProblems = 20
 
 // Progress reads how far the closed captions are.
 func (s *Service) Progress(ctx context.Context) (Progress, error) {
@@ -50,9 +79,9 @@ func (s *Service) Progress(ctx context.Context) (Progress, error) {
 	now := s.now().UTC()
 	full := readUsable("c", "s")
 	mismatch := full + ` AND c.finding IS NOT DISTINCT FROM '` + library.FindingLengthMismatch + `'`
-	awaiting := full + ` AND c.finding IN ('` + library.FindingNoLength + `', '` + library.FindingNoPlan + `', '` +
-		library.FindingUnscanned + `')`
-	if err := pool.QueryRow(ctx, `SELECT count(*), count(*) FILTER (WHERE `+full+` AND c.finding IS NULL),
+	awaiting := full + ` AND c.finding IN ('` + library.FindingNoLength + `', '` + library.FindingNoPlan + `')`
+	if err := pool.QueryRow(ctx, `SELECT count(*), count(*) FILTER (WHERE `+full+`
+				AND (c.finding IS NULL OR c.finding = '`+library.FindingUnscanned+`')),
 			count(*) FILTER (WHERE `+full+` AND c.finding IS NULL AND (c.captions OR COALESCE(c.captionstreams, 0) > 0)),
 			count(*) FILTER (WHERE `+mismatch+`),
 			COALESCE(array_agg(s.id ORDER BY s.id) FILTER (WHERE `+mismatch+`), '{}'),
@@ -75,16 +104,13 @@ func (s *Service) Progress(ctx context.Context) (Progress, error) {
 	if p.Settings, err = ReadSettings(ctx, pool); err != nil {
 		return p, err
 	}
+	if err := s.scanProgress(ctx, &p, now); err != nil {
+		return p, err
+	}
 	switch set := p.Settings; {
-	case !set.On:
-		p.Idle = SettingBackfill + " is off"
-	case set.Window.Never:
-		p.Idle = SettingWindow + " is no window"
-	case !set.Window.Contains(now):
-		p.Idle = "outside " + SettingWindow + " (" + set.Window.String() + ")"
-	case set.Rate == 0:
-		p.Idle = SettingRate + " is 0"
-	case p.InFlight >= set.Inflight:
+	case set.closed(now) != "":
+		p.Idle = set.closed(now)
+	case p.InFlight-p.Scanning >= set.reads(p.Scanning):
 		p.Idle = "originals enough are being read (" + SettingInflight + ")"
 	case p.HandedOutLastHour >= set.Rate:
 		p.Idle = "the hour's hand-outs were made (" + SettingRate + ")"
@@ -92,4 +118,85 @@ func (s *Service) Progress(ctx context.Context) (Progress, error) {
 		p.Idle = "every original on disk has its closed captions read"
 	}
 	return p, nil
+}
+
+// closed is why the settings hand out nothing at now, "" when they may.
+func (s Settings) closed(now time.Time) string {
+	switch {
+	case !s.On:
+		return SettingBackfill + " is off"
+	case s.Window.Never:
+		return SettingWindow + " is no window"
+	case !s.Window.Contains(now):
+		return "outside " + SettingWindow + " (" + s.Window.String() + ")"
+	case s.Rate == 0:
+		return SettingRate + " is 0"
+	}
+	return ""
+}
+
+// scanProgress reads how far the scans of every packet are into p.
+func (s *Service) scanProgress(ctx context.Context, p *Progress, now time.Time) error {
+	pool, set := s.st.Pool(), p.Settings
+	waits, given, settled := scanWaited("c", "s"), scanGivenUp("c", "s"), readUsable("c", "s")+` AND `+scanSettled("c", "s")
+	from := ` FROM com_nalet_katalog_itemsources s JOIN ` + store.SourceCaptionsTable + ` c ON c.source_id = s.id
+		WHERE s.state IN ('present', 'superseded') AND COALESCE(s.arrivalpath, '') <> ''`
+	if err := pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE `+waits+` AND NOT `+given+`),
+			count(*) FILTER (WHERE `+settled+` AND c.scanstate <> '`+library.ScanUntold+`'),
+			count(*) FILTER (WHERE `+settled+` AND c.scanstate = '`+library.ScanUntold+`'),
+			count(*) FILTER (WHERE `+waits+` AND `+given+`),
+			(SELECT max(seenat) FROM `+store.CaptionScannersTable+`)`+from).
+		Scan(&p.AwaitingScan, &p.Scanned, &p.ScansInconclusive, &p.ScansFailed, &p.ScannerSeenAt); err != nil {
+		return err
+	}
+	// a file whose scan no window has room for is said so, whatever its scans
+	// came to before
+	length := set.Window.Length().Seconds()
+	rows, err := pool.Query(ctx, `SELECT state, reason, count(*) FROM (
+			SELECT CASE WHEN `+settled+` THEN 'inconclusive' WHEN `+given+` THEN 'failed' ELSE 'waiting' END AS state,
+				CASE WHEN `+waits+` AND NOT `+given+` AND $1::float8 > 0
+						AND GREATEST(`+scanLeastSQL+`, c.scanseconds) >= $1
+					THEN '`+SettingWindow+`: shorter than a scan of the file'
+					WHEN `+scanOfFile("c", "s")+` THEN c.scanreason END AS reason`+from+`
+				AND ((`+settled+` AND c.scanstate = '`+library.ScanUntold+`') OR `+waits+`)) p
+		WHERE reason IS NOT NULL GROUP BY state, reason ORDER BY count(*) DESC, state, reason LIMIT $2`, length, maxScanProblems)
+	if err != nil {
+		return err
+	}
+	if p.ScanProblems, err = pgx.CollectRows(rows, pgx.RowToStructByPos[ScanProblem]); err != nil {
+		return err
+	}
+	stand, err := readScansNow(ctx, pool, now)
+	if err != nil {
+		return err
+	}
+	p.Scanning, p.ScansLastDay = stand.running, stand.lastDay
+	closed, held := set.closed(now), stand.held(set)
+	switch {
+	case !set.Scan:
+		p.ScanIdle = held
+	case closed != "":
+		p.ScanIdle = closed
+	case stand.running == 0 && (p.ScannerSeenAt == nil || now.Sub(*p.ScannerSeenAt) > scannerSeen):
+		// (one that scans asks for nothing meanwhile)
+		p.ScanIdle = "no analyzer that can make a scan asked for work within " + library.DurationText(scannerSeen)
+	default:
+		p.ScanIdle = held
+	}
+	if p.ScanIdle != "" {
+		return nil
+	}
+	left, opened, _ := set.Window.room(now)
+	var ready int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM (`+scanCandidatesSQL+`) c`, now, left, opened, 1,
+		library.ClosedCaptionsUntold, library.CaptionsUnscanned).Scan(&ready); err != nil {
+		return err
+	}
+	switch {
+	case p.AwaitingScan == 0:
+		p.ScanIdle = "no original waits for a scan"
+	case ready == 0:
+		p.ScanIdle = "the originals that wait for a scan wait out a failure, or need more than is left of the window"
+	}
+	return nil
 }

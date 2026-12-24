@@ -74,6 +74,8 @@ const (
 	SettingLease = "captions.backfill.lease"
 )
 
+// The settings of the scans of every packet are in scan.go.
+
 // The settings' defaults.
 const (
 	DefaultWindow   = "" // any time
@@ -94,6 +96,10 @@ type Settings struct {
 	Inflight int
 	Rate     int
 	Lease    time.Duration
+	// Scan is whether scans of every packet are asked for (SettingScan), and
+	// ScansPerDay how many in 24 hours at most.
+	Scan        bool
+	ScansPerDay int
 	// Problems says of each setting that could not be read what it held and
 	// what is used instead.
 	Problems []string
@@ -102,8 +108,13 @@ type Settings struct {
 // DefaultSettings are the settings of a catalog that sets none.
 func DefaultSettings() Settings {
 	w, _ := picture.ParseWindow(DefaultWindow)
-	return Settings{On: true, Window: Window{Window: w}, Inflight: DefaultInflight, Rate: DefaultRate, Lease: DefaultLease}
+	return Settings{On: true, Window: Window{Window: w}, Inflight: DefaultInflight, Rate: DefaultRate, Lease: DefaultLease,
+		ScansPerDay: DefaultScansPerDay}
 }
+
+// reads is how many reads may be handed out at once beside scans that run: each
+// of those takes a place of theirs, but never the last one.
+func (s Settings) reads(scans int) int { return max(s.Inflight-scans, 1) }
 
 // Window is when the backfill hands out originals: a daily span of UTC, as
 // the picture backfill's (picture.Window), or never, a setting that is no
@@ -133,6 +144,28 @@ func (w Window) Closes(t time.Time) time.Time {
 	return w.Window.Closes(t)
 }
 
+// Length is how long the window holds each day; 0 when it never ends (any
+// time).
+func (w Window) Length() time.Duration {
+	closed := w.Closes(time.Unix(0, 0))
+	if closed.IsZero() {
+		return 0
+	}
+	opens := w.Opens(closed)
+	return w.Closes(opens).Sub(opens)
+}
+
+// room is what is left at now of the window that holds now: the seconds (nil:
+// it never ends), when it opened, and when it closes.
+func (w Window) room(now time.Time) (left *float64, opened time.Time, closes *time.Time) {
+	end := w.Closes(now)
+	if end.IsZero() {
+		return nil, time.Time{}, nil
+	}
+	s := end.Sub(now).Seconds()
+	return &s, end.Add(-w.Length()), &end
+}
+
 // ReadSettings reads the backfill's settings, each key without the spaces
 // around it, and of a key the table holds twice the row of the lowest id. A
 // value that cannot be read is its default (a window that cannot be read
@@ -140,7 +173,7 @@ func (w Window) Closes(t time.Time) time.Time {
 func ReadSettings(ctx context.Context, q library.Querier) (Settings, error) {
 	s := DefaultSettings()
 	rows, err := q.Query(ctx, `SELECT DISTINCT ON (btrim(key)) btrim(key), valuetext FROM com_nalet_katalog_settings
-		WHERE btrim(key) LIKE 'captions.backfill%' ORDER BY btrim(key), id`)
+		WHERE btrim(key) LIKE 'captions.backfill%' OR btrim(key) LIKE 'captions.scan%' ORDER BY btrim(key), id`)
 	if err != nil {
 		return s, err
 	}
@@ -196,6 +229,22 @@ func (s *Settings) set(key, value string) {
 		} else if v != "" {
 			bad("a duration of a minute or more, as 10m or 1h; it is " + library.DurationText(DefaultLease))
 		}
+	case SettingScan:
+		switch strings.ToLower(v) {
+		case "on":
+			s.Scan = true
+		case "off", "":
+			s.Scan = false
+		default:
+			s.Scan = false
+			bad("on or off; no scan is asked for")
+		}
+	case SettingScansPerDay:
+		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+			s.ScansPerDay = n
+		} else if v != "" {
+			bad(fmt.Sprintf("a number of scans in 24 hours, 0 or more; it is %d", DefaultScansPerDay))
+		}
 	}
 }
 
@@ -212,6 +261,10 @@ type Job struct {
 	// (container.durationMs), that the analyzer holds the length it reads
 	// to; none where the record says none.
 	DurationMs *int64 `json:"durationMs,omitempty"`
+	// Scan asks for the scan of every packet of its picture too, which reads
+	// the whole file: only of a worker that says it can (Asker.Scan). Its
+	// claim is held by Hold, and its deadline is the window's end alone.
+	Scan bool `json:"scan,omitempty"`
 }
 
 // Claim is what a claim hands out: its originals and the time their reads
@@ -250,6 +303,9 @@ func (s *Service) ready(ctx context.Context) error {
 	if err == nil && ok {
 		ok, err = s.st.CaptionsSpanReady(ctx)
 	}
+	if err == nil && ok {
+		ok, err = s.st.CaptionScansReady(ctx)
+	}
 	if err != nil {
 		return err
 	}
@@ -267,12 +323,28 @@ const claimLock = `hashtext('captions-backfill/' || current_schema())`
 // one that is not on disk fails (and waits its backoff), and the next goes.
 const candidates = 8
 
-// Claim hands out up to limit originals to the worker (1 at least, at most
+// Asker is who asks for originals to read: the worker's name, how many it
+// takes at most, and whether it can make a scan of every packet.
+type Asker struct {
+	Worker string
+	Limit  int
+	Scan   bool
+}
+
+// Claim is Ask of a worker that makes no scan.
+func (s *Service) Claim(ctx context.Context, worker string, limit int) (Claim, error) {
+	return s.Ask(ctx, Asker{Worker: worker, Limit: limit})
+}
+
+// Ask hands out up to a.Limit originals to the worker (1 at least, at most
 // what the pace allows), or none and why: the backfill is set off, outside its
 // window, originals enough are in flight, the hour's rate is reached, or
 // every original on disk has its captions read. A claim whose lease ended
-// first counts as a failure of its original.
-func (s *Service) Claim(ctx context.Context, worker string, limit int) (Claim, error) {
+// first counts as a failure of its original. Where no original waits to be
+// read, one may be handed out for a scan of every packet (claimScan), alone. A
+// scan that runs takes a place of the in-flight limit, but never the last one,
+// so that reads go on beside it.
+func (s *Service) Ask(ctx context.Context, a Asker) (Claim, error) {
 	if err := s.ready(ctx); err != nil {
 		return Claim{}, err
 	}
@@ -281,6 +353,11 @@ func (s *Service) Claim(ctx context.Context, worker string, limit int) (Claim, e
 	set, err := ReadSettings(ctx, pool)
 	if err != nil {
 		return Claim{}, err
+	}
+	if a.Scan {
+		if err := scannerAsked(ctx, pool, a.Worker, now); err != nil {
+			return Claim{}, err
+		}
 	}
 	switch {
 	case !set.On:
@@ -303,20 +380,22 @@ func (s *Service) Claim(ctx context.Context, worker string, limit int) (Claim, e
 	if err := expire(ctx, tx, now, set.Lease); err != nil {
 		return Claim{}, err
 	}
-	var inflight, recent int
+	var inflight, scans, recent int
 	var oldest *time.Time
 	// the hour's hand-outs, each one (an original handed out again counts
-	// again), and those before it forgotten
-	if _, err := tx.Exec(ctx, `DELETE FROM `+store.CaptionHandoutsTable+` WHERE handedoutat <= $1`,
-		now.Add(-time.Hour)); err != nil {
+	// again), and those before it forgotten, a scan's after a day
+	if _, err := tx.Exec(ctx, `DELETE FROM `+store.CaptionHandoutsTable+` WHERE handedoutat <= $2 OR (NOT scan AND handedoutat <= $1)`,
+		now.Add(-time.Hour), now.Add(-scanDay)); err != nil {
 		return Claim{}, err
 	}
 	if err := tx.QueryRow(ctx, `SELECT (SELECT count(*) FROM `+store.SourceCaptionsTable+` WHERE claimedat IS NOT NULL),
+			(SELECT count(*) FROM `+store.SourceCaptionsTable+` WHERE claimedat IS NOT NULL AND claimscan),
 			count(*), min(handedoutat) FROM `+store.CaptionHandoutsTable+` WHERE handedoutat > $1`,
-		now.Add(-time.Hour)).Scan(&inflight, &recent, &oldest); err != nil {
+		now.Add(-time.Hour)).Scan(&inflight, &scans, &recent, &oldest); err != nil {
 		return Claim{}, err
 	}
-	if inflight >= set.Inflight {
+	places := set.reads(scans)
+	if inflight-scans >= places {
 		return idle(fmt.Sprintf("%d originals are being read (%s %d)", inflight, SettingInflight, set.Inflight),
 			time.Minute), tx.Commit(ctx)
 	}
@@ -328,29 +407,10 @@ func (s *Service) Claim(ctx context.Context, worker string, limit int) (Claim, e
 		return idle(fmt.Sprintf("%d hand-outs were made in the last hour (%s %d)", recent, SettingRate, set.Rate),
 			wait), tx.Commit(ctx)
 	}
-	n := min(max(limit, 1), set.Inflight-inflight, set.Rate-recent)
+	n := min(max(a.Limit, 1), places-(inflight-scans), set.Rate-recent)
 
-	rows, err := tx.Query(ctx, candidatesSQL, now, n*candidates)
+	cs, err := readCandidates(ctx, tx, candidatesSQL, now, n*candidates)
 	if err != nil {
-		return Claim{}, err
-	}
-	type candidate struct {
-		id, item, path string
-		size           int64
-		qh1, dir       *string
-		recorded       *time.Time
-	}
-	var cs []candidate
-	for rows.Next() {
-		var c candidate
-		if err := rows.Scan(&c.id, &c.item, &c.path, &c.size, &c.qh1, &c.dir, &c.recorded); err != nil {
-			rows.Close()
-			return Claim{}, err
-		}
-		cs = append(cs, c)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
 		return Claim{}, err
 	}
 	// the reads' deadline: the lease's end, or the window's when it comes
@@ -371,11 +431,6 @@ func (s *Service) Claim(ctx context.Context, worker string, limit int) (Claim, e
 			}
 			continue
 		}
-		job := Job{SourceID: c.id, ItemID: c.item, Path: c.path, Packets: Packets}
-		// the length its record says, which the read is held to, and the
-		// span of its picture its records give, which its windows are
-		// placed by (none of a record that says no length: its report is
-		// a finding of that)
 		// a record that can't be read is not handed out: what it says of the
 		// original's length can't be told, which is no finding of it (one
 		// that is read and says no length is, and so is one not yet written)
@@ -385,44 +440,88 @@ func (s *Service) Claim(ctx context.Context, worker string, limit int) (Claim, e
 			}
 			continue
 		}
-		var spanStart, spanEnd, spanStep *float64
-		if c.dir != nil {
-			job.DurationMs = library.RecordedDurationMs(*c.dir)
-			if span := library.RecordedSpan(*c.dir); span != nil && job.DurationMs != nil {
-				spanStart, spanEnd, spanStep = &span.Start, &span.End, &span.Step
-			}
-		}
-		var token string
-		if err := tx.QueryRow(ctx, `INSERT INTO `+store.SourceCaptionsTable+`
-				(source_id, item_id, state, claimedat, claimedby, claimtoken, lastclaimedat, attempts, claimsize, claimqh1,
-				 claimdurationms, claimrecordedat, claimspanstart, claimspanend, claimspanstep, createdat, modifiedat)
-			VALUES ($1, $2, 'pending', $3, $4, gen_random_uuid()::varchar, $3, 1, $5, $6, $7, $8, $9, $10, $11, $3, $3)
-			ON CONFLICT (source_id) DO UPDATE SET claimedat = $3, claimedby = $4, claimtoken = gen_random_uuid()::varchar,
-				lastclaimedat = $3, attempts = `+store.SourceCaptionsTable+`.attempts + 1, claimsize = $5, claimqh1 = $6,
-				claimdurationms = $7, claimrecordedat = $8, claimspanstart = $9, claimspanend = $10, claimspanstep = $11,
-				modifiedat = $3
-			RETURNING claimtoken`, c.id, c.item, now, clip(worker, 255), c.size, c.qh1, job.DurationMs,
-			c.recorded, spanStart, spanEnd, spanStep).Scan(&token); err != nil {
+		job, err := handOut(ctx, tx, c, a.Worker, false, now)
+		if err != nil {
 			return Claim{}, err
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO `+store.CaptionHandoutsTable+` (source_id, handedoutat) VALUES ($1, $2)`,
-			c.id, now); err != nil {
-			return Claim{}, err
-		}
-		job.Token = token
 		out.Items = append(out.Items, job)
+	}
+	var noScan string
+	if len(cs) == 0 && a.Scan {
+		// nothing waits to be read: the scans' turn
+		scan, why, err := claimScan(ctx, tx, set, a.Worker, now)
+		if err != nil {
+			return Claim{}, err
+		}
+		if len(scan.Items) > 0 {
+			return scan, tx.Commit(ctx)
+		}
+		if set.Scan {
+			noScan = "; no scan of every packet: " + why
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return Claim{}, err
 	}
 	if len(out.Items) == 0 {
 		if len(cs) == 0 {
-			return idle("every original on disk has its closed captions read, or waits its backoff", time.Hour), nil
+			return idle("every original on disk has its closed captions read, or waits its backoff"+noScan, time.Hour), nil
 		}
 		return idle("the originals looked at were not on disk, or their records can't be read", time.Minute), nil
 	}
 	out.Deadline = &deadline
 	return out, nil
+}
+
+// candidate is an original a claim may hand out.
+type candidate struct {
+	id, item, path string
+	size           int64
+	qh1, dir       *string
+	recorded       *time.Time
+}
+
+func readCandidates(ctx context.Context, tx pgx.Tx, sql string, args ...any) ([]candidate, error) {
+	rows, err := tx.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (c candidate, err error) {
+		return c, row.Scan(&c.id, &c.item, &c.path, &c.size, &c.qh1, &c.dir, &c.recorded)
+	})
+}
+
+// handOut claims the original c for worker, for a scan of every packet too
+// where scan says so: the job names the length its record says, which the read
+// is held to, and the claim keeps the span of its picture its records give,
+// which its windows are placed by (none of a record that says no length: its
+// report is a finding of that).
+func handOut(ctx context.Context, tx pgx.Tx, c candidate, worker string, scan bool, now time.Time) (Job, error) {
+	job := Job{SourceID: c.id, ItemID: c.item, Path: c.path, Packets: Packets, Scan: scan}
+	var spanStart, spanEnd, spanStep *float64
+	if c.dir != nil {
+		job.DurationMs = library.RecordedDurationMs(*c.dir)
+		if span := library.RecordedSpan(*c.dir); span != nil && job.DurationMs != nil {
+			spanStart, spanEnd, spanStep = &span.Start, &span.End, &span.Step
+		}
+	}
+	if err := tx.QueryRow(ctx, `INSERT INTO `+store.SourceCaptionsTable+`
+			(source_id, item_id, state, claimedat, claimedby, claimtoken, lastclaimedat, attempts, claimsize, claimqh1,
+			 claimdurationms, claimrecordedat, claimspanstart, claimspanend, claimspanstep, createdat, modifiedat)
+		VALUES ($1, $2, 'pending', $3, $4, gen_random_uuid()::varchar, $3, 1, $5, $6, $7, $8, $9, $10, $11, $3, $3)
+		ON CONFLICT (source_id) DO UPDATE SET claimedat = $3, claimedby = $4, claimtoken = gen_random_uuid()::varchar,
+			lastclaimedat = $3, attempts = `+store.SourceCaptionsTable+`.attempts + 1, claimsize = $5, claimqh1 = $6,
+			claimdurationms = $7, claimrecordedat = $8, claimspanstart = $9, claimspanend = $10, claimspanstep = $11,
+			claimscan = false, modifiedat = $3
+		RETURNING claimtoken`, c.id, c.item, now, clip(worker, 255), c.size, c.qh1, job.DurationMs,
+		c.recorded, spanStart, spanEnd, spanStep).Scan(&job.Token); err != nil {
+		return job, err
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO `+store.CaptionHandoutsTable+` (source_id, handedoutat, scan) VALUES ($1, $2, $3)`,
+		c.id, now, scan); err != nil || !scan {
+		return job, err
+	}
+	return job, scanClaimed(ctx, tx, c.id)
 }
 
 func idle(why string, after time.Duration) Claim {
@@ -501,21 +600,26 @@ func failedWindow(col string) string {
 
 // expire takes the claims whose lease ended for failures of their originals:
 // their runs never reported back. A claim's token is kept as the lapsed one:
-// its run's report, late, is counted already.
+// its run's report, late, is counted already. A scan's counts as a failed scan,
+// and its lease is ScanLeaseLeast at least.
 func expire(ctx context.Context, tx pgx.Tx, now time.Time, lease time.Duration) error {
-	rows, err := tx.Query(ctx, `SELECT source_id, failures FROM `+store.SourceCaptionsTable+`
-		WHERE claimedat IS NOT NULL AND claimedat <= $1 FOR UPDATE`, now.Add(-lease))
+	scanLease := max(lease, ScanLeaseLeast)
+	rows, err := tx.Query(ctx, `SELECT source_id, failures, claimscan, scanfailures FROM `+store.SourceCaptionsTable+`
+		WHERE claimedat IS NOT NULL AND claimedat <= CASE WHEN claimscan THEN $2::timestamptz ELSE $1::timestamptz END
+		FOR UPDATE`, now.Add(-lease), now.Add(-scanLease))
 	if err != nil {
 		return err
 	}
 	type lost struct {
-		id       string
-		failures int32
+		id           string
+		failures     int32
+		scan         bool
+		scanFailures int32
 	}
 	var ls []lost
 	for rows.Next() {
 		var l lost
-		if err := rows.Scan(&l.id, &l.failures); err != nil {
+		if err := rows.Scan(&l.id, &l.failures, &l.scan, &l.scanFailures); err != nil {
 			rows.Close()
 			return err
 		}
@@ -526,6 +630,17 @@ func expire(ctx context.Context, tx pgx.Tx, now time.Time, lease time.Duration) 
 		return err
 	}
 	for _, l := range ls {
+		if l.scan {
+			if _, err := tx.Exec(ctx, `UPDATE `+store.SourceCaptionsTable+` SET claimedat = NULL, claimedby = NULL,
+				lapsedtoken = claimtoken, claimtoken = NULL WHERE source_id = $1`, l.id); err != nil {
+				return err
+			}
+			if err := scanFailed(ctx, tx, l.id, "worker of the scan: no word within "+library.DurationText(scanLease),
+				l.scanFailures+1, now); err != nil {
+				return err
+			}
+			continue
+		}
 		f := l.failures + 1
 		if _, err := tx.Exec(ctx, `UPDATE `+store.SourceCaptionsTable+` SET claimedat = NULL, claimedby = NULL,
 			lapsedtoken = claimtoken, claimtoken = NULL, failures = $2, nextattemptat = $3, modifiedat = $4,
@@ -585,6 +700,14 @@ func clip(s string, n int) string {
 		n--
 	}
 	return s[:n]
+}
+
+// textOf is the text s, "" of none.
+func textOf(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
 }
 
 // recordReadable is library.RecordReadable of the record folder dir, ""
