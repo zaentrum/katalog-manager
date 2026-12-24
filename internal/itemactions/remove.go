@@ -28,7 +28,8 @@ import (
 // a folder named by its item's or its extra's id. The item's extras go with
 // it: their files under the media root, in a library's folder or under
 // EXTRAS_ROOT (never a library record's, which is written once), their packages
-// in packages/extras/ and the transcoder's handoffs left in the inbox. With the
+// in packages/extras/ and the transcoder's handoffs left in the inbox, as the
+// title's own with its packages. With the
 // library's v2 layout the files are the originals the item still has, where they arrived
 // (presentArrivals) or in its versions' folders (recordedOriginals), and the
 // packages are its folder in the record and its entries in the work folder
@@ -575,7 +576,9 @@ func (s *Service) packagesOf(ctx context.Context, tx pgx.Tx, f *footprint, extra
 	}
 	// Type-derived fallback covers partially-packaged leftovers with no
 	// packaged row yet.
-	folders = append(folders, folder{packageRoot(s.cfg.PackagesRoot, f.typ, f.id), f.id})
+	folders = append(folders, folder{packageRoot(s.cfg.PackagesRoot, f.typ, f.id), f.id},
+		// the handoff the transcoder left in the package store's inbox
+		folder{filepath.Join(s.cfg.PackagesRoot, "_inbox", f.id), f.id})
 	// The extras' packages, wherever their rows say they are and where
 	// the packager puts them, and their handoffs in the inbox.
 	for _, x := range extras {
@@ -1475,8 +1478,10 @@ func (s *Service) libraryFolders(ctx context.Context, tx pgx.Tx, id string, extr
 				out[dir] = stop
 			}
 		}
-		out[p.InboxDir(id)] = filepath.Dir(p.InboxDir(id))
 	}
+	// its handoff in the work folder, also of a title with no folder in the
+	// record
+	out[p.InboxDir(id)] = filepath.Dir(p.InboxDir(id))
 	rows, err := tx.Query(ctx, `SELECT id FROM com_nalet_katalog_itemversions WHERE item_id = $1`, id)
 	if err != nil {
 		return nil, "", err
