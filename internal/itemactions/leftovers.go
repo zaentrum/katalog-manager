@@ -8,17 +8,14 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/zaentrum/katalog-manager/internal/auth"
-	"github.com/zaentrum/katalog-manager/internal/extras"
 	"github.com/zaentrum/katalog-manager/internal/graph"
 	"github.com/zaentrum/katalog-manager/internal/library"
-	"github.com/zaentrum/katalog-manager/internal/processing"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
@@ -44,9 +41,19 @@ const (
 	leftUnknown    = "UNKNOWN"
 	leftInUse      = "IN_USE"
 	leftOriginal   = "ORIGINAL"
+	leftRestorable = "RESTORABLE"
+	leftKept       = "KEPT"
 	leftWritten    = "WRITTEN"
 	leftRemovable  = "REMOVABLE"
 )
+
+// leftoversJudged is called once a removal of leftovers has judged them. A test
+// stands in for it.
+var leftoversJudged = func() {}
+
+// clocksMayDiffer is how far the storage's clock may be off the database's:
+// what was written within it of a removal counts as written before it.
+const clocksMayDiffer = 10 * time.Minute
 
 // How many leftovers a page has.
 const (
@@ -63,9 +70,21 @@ type leftPlace struct {
 	// shards says that its entries lie in folders of the ids' first two
 	// characters, inbox that one of them may be named extra-<id>, and replaced
 	// that one may be <id>.old-<stamp>, a package replaced and kept for a while.
-	// series says that it holds series' folders in the record, whose episodes'
-	// are looked at too while the series stands.
-	shards, inbox, replaced, series bool
+	// record says that they are titles' folders in the record, and series that
+	// they are series', whose episodes' are looked at too while the series
+	// stands.
+	shards, inbox, replaced, record, series bool
+}
+
+// layout is what the folders of p are.
+func (p leftPlace) layout() folderLayout {
+	switch {
+	case p.kind == leftHandoff:
+		return handoffLayout
+	case p.record:
+		return recordLayout
+	}
+	return storeLayout
 }
 
 // leftFolder is a folder on disk named by an id.
@@ -102,7 +121,7 @@ func (s *Service) leftPlaces(v2 bool) []leftPlace {
 		add(leftPlace{base: inbox, root: p.Work, stop: inbox, kind: leftHandoff, inbox: true})
 		for _, d := range []string{library.MoviesDir, library.SeriesDir} {
 			base := filepath.Join(p.Root, d)
-			add(leftPlace{base: base, root: p.Root, stop: base, kind: leftPackage, shards: true, series: d == library.SeriesDir})
+			add(leftPlace{base: base, root: p.Root, stop: base, kind: leftPackage, shards: true, record: true, series: d == library.SeriesDir})
 		}
 	}
 	return out
@@ -147,16 +166,31 @@ func entries(dir string, unread *[]string) []string {
 
 // foundFolders are the folders named by an id, in the places of the layout v2
 // says, of which the catalog has no title and no extra, by path: with what the
-// catalog removed of their ids, and the folders that could not be read.
-func (r *removal) foundFolders(ctx context.Context) (out []leftFolder, removed map[string]store.Removed, unread []string, err error) {
+// catalog removed of their ids, and the folders that could not be read. only,
+// unless "", is the one id looked for, and only where it can lie is looked.
+func (r *removal) foundFolders(ctx context.Context, only string) (out []leftFolder, removed map[string]store.Removed, unread []string, err error) {
+	// an episode's folder lies in its series', whichever that is: the series'
+	// are listed for one, and for an id whose type no removal tells
+	episodes := true
+	if only != "" {
+		told, err := store.RemovedIDs(ctx, r.conn, []string{only})
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		if t, ok := told[only]; ok {
+			episodes = t.Type == "episode"
+		}
+	}
+	wanted := func(id string) bool { return only == "" || id == only }
 	var all []leftFolder
 	var series []leftFolder
 	for _, p := range r.s.leftPlaces(r.v2) {
+		every := p.series && episodes // every series' folder, to look into
 		dirs := []string{p.base}
 		if p.shards {
 			dirs = nil
 			for _, shard := range entries(p.base, &unread) {
-				if len(shard) == 2 {
+				if len(shard) == 2 && (only == "" || every || len(only) >= 2 && strings.EqualFold(shard, only[:2])) {
 					dirs = append(dirs, filepath.Join(p.base, shard))
 				}
 			}
@@ -167,8 +201,10 @@ func (r *removal) foundFolders(ctx context.Context) (out []leftFolder, removed m
 				if p.shards && (len(f.id) < 2 || !strings.EqualFold(f.id[:2], filepath.Base(dir))) {
 					continue // not where a title's folder lies
 				}
-				all = append(all, f)
-				if p.series {
+				if wanted(f.id) {
+					all = append(all, f)
+				}
+				if every {
 					series = append(series, f)
 				}
 			}
@@ -188,9 +224,11 @@ func (r *removal) foundFolders(ctx context.Context) (out []leftFolder, removed m
 	for _, f := range series {
 		if present[f.id] && filepath.Base(f.path) == f.id {
 			episodes := filepath.Join(f.path, "episodes")
-			p := leftPlace{base: episodes, root: f.place.root, stop: f.path, kind: leftPackage}
+			p := leftPlace{base: episodes, root: f.place.root, stop: f.path, kind: leftPackage, record: true}
 			for _, name := range entries(episodes, &unread) {
-				all = append(all, leftFolder{place: p, id: p.idOf(name), path: filepath.Join(episodes, name)})
+				if id := p.idOf(name); wanted(id) {
+					all = append(all, leftFolder{place: p, id: id, path: filepath.Join(episodes, name)})
+				}
 			}
 		}
 	}
@@ -213,33 +251,17 @@ func (r *removal) foundFolders(ctx context.Context) (out []leftFolder, removed m
 
 // inFolder is what a walk of a leftover finds.
 type inFolder struct {
-	size   int64
-	newest time.Time // when anything in it was last written
-	// link, unreadable and original are the first such path, "" for none.
-	link, unreadable, original string
-}
-
-// handoffNames are the encodes the transcoder leaves in a handoff.
-var handoffNames = regexp.MustCompile(`^(prepared|v[0-9]+)\.mkv$`)
-
-// packagedDirs hold what a package plays, none of it an original.
-var packagedDirs = map[string]bool{"hls": true, "subs": true, "trickplay": true, "trailers": true, "metadata": true}
-
-// mayBeOriginal reports whether the file at rel in a folder of the kind may be
-// an original: a video or a disc image that is not what a worker writes there.
-func mayBeOriginal(kind, rel string) bool {
-	name := filepath.Base(rel)
-	if !extras.IsVideoFile(name) && !processing.IsDiscImage(name) {
-		return false
-	}
-	dirs := strings.Split(filepath.ToSlash(filepath.Dir(rel)), "/")
-	if kind == leftHandoff {
-		return !handoffNames.MatchString(name) || dirs[0] != "." && dirs[0] != "first" && dirs[0] != "again"
-	}
-	return !slices.ContainsFunc(dirs, func(d string) bool {
-		d, _, _ = strings.Cut(d, ".old-")
-		return packagedDirs[d]
-	})
+	size int64
+	// when anything in it, or the folder, was first and last written, and
+	// which was first
+	oldest, newest time.Time
+	first          string
+	// link, unreadable and original are the first such path, "" for none, and
+	// attached the first attached subtitle's.
+	link, unreadable, original, attached string
+	// record is the item.json or metadata.json written last, and when.
+	record   string
+	recorded time.Time
 }
 
 // lookInto walks the folder f, following no link.
@@ -269,16 +291,27 @@ func lookInto(f leftFolder) inFolder {
 			}
 			return nil
 		}
-		if info.ModTime().After(out.newest) {
-			out.newest = info.ModTime()
+		at := info.ModTime()
+		if at.After(out.newest) {
+			out.newest = at
+		}
+		if out.oldest.IsZero() || at.Before(out.oldest) {
+			out.oldest, out.first = at, path
 		}
 		switch {
 		case d.Type()&fs.ModeSymlink != 0:
 			note(&out.link, path)
 		case info.Mode().IsRegular():
 			out.size += info.Size()
-			if rel, err := filepath.Rel(f.path, path); err == nil && mayBeOriginal(f.place.kind, rel) {
+			rel, err := filepath.Rel(f.path, path)
+			if err != nil || notAWorkers(f.place.layout(), filepath.ToSlash(rel)) {
 				note(&out.original, path)
+			}
+			if isAttached(rel) {
+				note(&out.attached, path)
+			}
+			if name := d.Name(); (name == library.ItemFile || name == metadataFile) && at.After(out.recorded) {
+				out.record, out.recorded = path, at
 			}
 		}
 		return nil
@@ -286,13 +319,44 @@ func lookInto(f leftFolder) inFolder {
 	if err != nil {
 		note(&out.unreadable, f.path)
 	}
-	// a version's folder in it, by what the record's rule says may be one
-	if originals, unread, err := originalsIn(f.path); len(originals) > 0 {
-		note(&out.original, originals[0])
-	} else if err != nil {
-		note(&out.unreadable, unread)
+	// the check the deletion makes of the versions' folders, which takes less
+	// for a record than the names above: what it keeps is not offered
+	if found, _, _ := originalsIn(f.path); len(found) > 0 {
+		note(&out.original, found[0])
 	}
 	return out
+}
+
+// metadataFile is the record the catalog writes of a title beside item.json.
+const metadataFile = "metadata.json"
+
+// unknownEpisode is the folder of an episode in the series' folder f that the
+// catalog neither has nor removed, "" for none.
+func (r *removal) unknownEpisode(ctx context.Context, q library.Querier, f leftFolder) (string, error) {
+	if !f.place.series {
+		return "", nil
+	}
+	var unread []string // the walk of the folder says what cannot be read
+	episodes := filepath.Join(f.path, "episodes")
+	names := entries(episodes, &unread)
+	ids := make([]string, len(names))
+	for i, name := range names {
+		ids[i] = f.place.idOf(name)
+	}
+	present, err := store.PresentIDs(ctx, q, ids)
+	if err != nil {
+		return "", err
+	}
+	removed, err := store.RemovedIDs(ctx, q, ids)
+	if err != nil {
+		return "", err
+	}
+	for i, id := range ids {
+		if _, gone := removed[id]; !gone && !present[id] {
+			return filepath.Join(episodes, names[i]), nil
+		}
+	}
+	return "", nil
 }
 
 // writtenWithin is how long a folder of the kind kind is left alone after
@@ -337,13 +401,21 @@ func (r *removal) judge(ctx context.Context, q library.Querier, folders []leftFo
 		if in.link == "" && in.unreadable == "" {
 			l.SizeBytes = &in.size
 		}
-		usedBy := ""
+		unknown, usedBy := "", ""
 		if in.link == "" && in.unreadable == "" && removed != nil {
 			var err error
+			if unknown, err = r.unknownEpisode(ctx, q, f); err != nil {
+				return nil, err
+			}
 			if usedBy, err = r.usedBy(ctx, q, f); err != nil {
 				return nil, err
 			}
 		}
+		// after is whether at is after the removal, whatever the clocks differ
+		after := func(at time.Time) bool {
+			return removed != nil && removed.At != nil && at.After(removed.At.Add(clocksMayDiffer))
+		}
+		pack := f.place.kind == leftPackage
 		switch {
 		case in.link != "":
 			l.State, l.Detail = leftLink, ptrStr("link: "+in.link)
@@ -351,10 +423,18 @@ func (r *removal) judge(ctx context.Context, q library.Querier, folders []leftFo
 			l.State, l.Detail = leftUnreadable, ptrStr("not read: "+in.unreadable)
 		case removed == nil:
 			l.State = leftUnknown
+		case unknown != "":
+			l.State, l.Detail = leftUnknown, ptrStr("no removal: "+unknown)
 		case usedBy != "":
 			l.State, l.Detail = leftInUse, ptrStr(usedBy)
 		case in.original != "":
 			l.State, l.Detail = leftOriginal, ptrStr("file: "+in.original)
+		case pack && in.attached != "":
+			l.State, l.Detail = leftRestorable, ptrStr("attached subtitle: "+in.attached)
+		case pack && after(in.recorded):
+			l.State, l.Detail = leftRestorable, ptrStr("record: "+in.record)
+		case pack && !after(in.oldest):
+			l.State, l.Detail = leftKept, ptrStr(fmt.Sprintf("oldest: %s, written at %s", in.first, in.oldest.UTC().Format(time.RFC3339)))
 		case written != "":
 			l.State, l.Detail = leftWritten, ptrStr(written)
 		default:
@@ -409,7 +489,7 @@ func (s *Service) Leftovers(ctx context.Context, titleID string, first, offset i
 		return page, err
 	}
 	defer release()
-	folders, removed, unread, err := r.foundFolders(ctx)
+	folders, removed, unread, err := r.foundFolders(ctx, titleID)
 	if err != nil {
 		return page, err
 	}
@@ -417,9 +497,6 @@ func (s *Service) Leftovers(ctx context.Context, titleID string, first, offset i
 	byID := map[string][]leftFolder{}
 	for _, f := range folders {
 		byID[f.id] = append(byID[f.id], f)
-	}
-	if titleID != "" {
-		folders = byID[titleID]
 	}
 	page.Total = int32(len(folders))
 	if first < 1 || first > leftoversAtMost {
@@ -483,15 +560,16 @@ func (s *Service) RemoveLeftovers(ctx context.Context, titleID string) (graph.Le
 	if present[titleID] {
 		return out, graph.Refused(http.StatusConflict, codeTitleStands, "nothing was removed: %s is in the catalog", titleID)
 	}
-	folders, removed, _, err := r.foundFolders(ctx)
+	folders, removed, unread, err := r.foundFolders(ctx, titleID)
 	if err != nil {
 		return out, err
 	}
-	folders = slices.DeleteFunc(folders, func(f leftFolder) bool { return f.id != titleID })
+	out.Unread = unread
 	rows, err := r.judge(ctx, tx, folders, removalOf(removed, titleID))
 	if err != nil {
 		return out, err
 	}
+	leftoversJudged()
 	f := &footprint{removedItem: removedItem{id: titleID}}
 	for i, l := range rows {
 		if l.State != leftRemovable {
@@ -513,6 +591,9 @@ func (s *Service) RemoveLeftovers(ctx context.Context, titleID string) (graph.Le
 		case len(r.notes) > notes:
 			// what the deletion itself found, after the list was made
 			l.State, l.Detail = leftInUse, ptrStr(r.notes[len(r.notes)-1].text)
+			if r.handoffKeeps(spotOf(folders[i])) != "" {
+				l.State = leftOriginal
+			}
 			out.Kept = append(out.Kept, l)
 		}
 	}

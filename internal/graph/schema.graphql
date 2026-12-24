@@ -1233,8 +1233,15 @@ enum LeftoverState {
   UNKNOWN
   # a title of the catalog has a file in it, or one is named in it
   IN_USE
-  # it holds a file that may be an original
+  # it holds a file with no name a worker or the catalog gives: it may be an
+  # original
   ORIGINAL
+  # it holds a record written after the removal, or an attached subtitle: it
+  # can be taken in again
+  RESTORABLE
+  # a package's folder with something in it, or itself, not written after the
+  # removal: kept when its title was removed
+  KEPT
   # it, or another folder of its id, was written within the step's timeout
   WRITTEN
   REMOVABLE
@@ -1263,12 +1270,14 @@ type LeftoverPage {
   unread: [String!]!
 }
 
-# What removeLeftovers did: the folders removed and their size, and those of the
-# id it kept.
+# What removeLeftovers did: the folders removed and their size, those of the id
+# it kept, and unread, the folders that could not be read where the id's may
+# lie: what they hold of it is neither removed nor kept.
 type LeftoverRemoval {
   removed: Int!
   bytes: Float!
   kept: [Leftover!]!
+  unread: [String!]!
 }
 
 type PackageResult {

@@ -1230,6 +1230,8 @@
                   "LINK": "link",
                   "UNREADABLE": "unreadable",
                   "UNKNOWN": "unknown",
+                  "RESTORABLE": "restorable",
+                  "KEPT": "kept",
                   "WRITTEN": "written"
                 }
               },
@@ -1253,7 +1255,7 @@
       "path": "/query",
       "role": "admin",
       "body": {
-        "query": "mutation RemoveLeftovers($titleId: ID!) { removeLeftovers(titleId: $titleId) { removed bytes kept { kind path state detail } } }",
+        "query": "mutation RemoveLeftovers($titleId: ID!) { removeLeftovers(titleId: $titleId) { removed bytes unread kept { kind path state detail } } }",
         "variables": {
           "titleId": "{id}"
         },
@@ -1324,6 +1326,8 @@
                       "LINK": "link",
                       "UNREADABLE": "unreadable",
                       "UNKNOWN": "unknown",
+                      "RESTORABLE": "restorable",
+                      "KEPT": "kept",
                       "WRITTEN": "written"
                     }
                   },
@@ -1370,6 +1374,14 @@
           },
           {
             "when": {
+              "path": "unread",
+              "set": true
+            },
+            "title": "folders not read",
+            "items": "unread"
+          },
+          {
+            "when": {
               "path": "kept",
               "set": true
             },
@@ -1394,6 +1406,8 @@
                   "LINK": "link",
                   "UNREADABLE": "unreadable",
                   "UNKNOWN": "unknown",
+                  "RESTORABLE": "restorable",
+                  "KEPT": "kept",
                   "WRITTEN": "written"
                 }
               },

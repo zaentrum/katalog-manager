@@ -48,11 +48,11 @@ func noteRemovedExtras(ctx context.Context, tx pgx.Tx, ids []string) error {
 }
 
 // Removed is a title or an extra the catalog removed: the title's name, its
-// own or that of the title the extra was of ("" when the log has none), and
-// when.
+// own or that of the title the extra was of ("" when the log has none), its
+// type ("extra" for an extra), and when.
 type Removed struct {
-	Title string
-	At    *time.Time
+	Title, Type string
+	At          *time.Time
 }
 
 // PresentIDs are those of ids that are an item's or an extra's of the catalog,
@@ -81,14 +81,14 @@ func PresentIDs(ctx context.Context, q Querier, ids []string) (map[string]bool, 
 // RemovedIDs are those of ids the catalog removed: a title in the deletion log
 // (a person is none), or an extra that left with its title (migration 077).
 func RemovedIDs(ctx context.Context, q Querier, ids []string) (map[string]Removed, error) {
-	sql := `SELECT id, title, deletedat AT TIME ZONE 'utc' FROM com_nalet_katalog_deleteditems
+	sql := `SELECT id, title, type, deletedat AT TIME ZONE 'utc' FROM com_nalet_katalog_deleteditems
 		WHERE id = ANY($1) AND type <> 'person'`
 	ready, err := RemovedExtrasReady(ctx, q)
 	if err != nil {
 		return nil, err
 	}
 	if ready {
-		sql += ` UNION ALL SELECT x.id, COALESCE(d.title, ''), x.removedat FROM ` + RemovedExtrasTable + ` x
+		sql += ` UNION ALL SELECT x.id, COALESCE(d.title, ''), 'extra', x.removedat FROM ` + RemovedExtrasTable + ` x
 			LEFT JOIN com_nalet_katalog_deleteditems d ON d.id = x.item_id WHERE x.id = ANY($1)`
 	}
 	rows, err := q.Query(ctx, sql, ids)
@@ -100,7 +100,7 @@ func RemovedIDs(ctx context.Context, q Querier, ids []string) (map[string]Remove
 	for rows.Next() {
 		var id string
 		var r Removed
-		if err := rows.Scan(&id, &r.Title, &r.At); err != nil {
+		if err := rows.Scan(&id, &r.Title, &r.Type, &r.At); err != nil {
 			return nil, err
 		}
 		out[id] = r

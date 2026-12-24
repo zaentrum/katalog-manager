@@ -36,11 +36,13 @@ type LeftoverPage struct {
 	Unread []string
 }
 
-// LeftoverRemoval is what removing an id's leftovers did.
+// LeftoverRemoval is what removing an id's leftovers did, with the folders that
+// could not be read: what they hold of the id is neither removed nor kept.
 type LeftoverRemoval struct {
 	Removed int32
 	Bytes   int64
 	Kept    []Leftover
+	Unread  []string
 }
 
 // Leftovers is Query.leftovers.
@@ -124,3 +126,4 @@ type leftoverRemovalResolver struct{ m LeftoverRemoval }
 func (r *leftoverRemovalResolver) Removed() int32            { return r.m.Removed }
 func (r *leftoverRemovalResolver) Bytes() float64            { return float64(r.m.Bytes) }
 func (r *leftoverRemovalResolver) Kept() []*leftoverResolver { return leftoverResolvers(r.m.Kept) }
+func (r *leftoverRemovalResolver) Unread() []string          { return append([]string{}, r.m.Unread...) }
