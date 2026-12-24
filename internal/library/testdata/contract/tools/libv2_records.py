@@ -1735,13 +1735,24 @@ def movie_part(path, *kinds):
 PLAYLIST_LINE = re.compile(r"#(?!EXT).*|#EXT-X-(VERSION|TARGETDURATION|PLAYLIST-TYPE):.*|#EXT-X-(DISCONTINUITY|INDEPENDENT-SEGMENTS|MEDIA-SEQUENCE:0)")
 
 
-def playlist_lacks(folder, path, listed, segments=None):
+def playlist_short(lasts, ends):
+    """Whether a playlist whose segments' durations are lasts, in seconds, is shorter than its rendition's record says it is
+    (durationMs, ends), or that says no length above 0. Each duration is written to the millisecond, so each may be half of one off,
+    and all of them together the plan's endTolerance (0.5 s)."""
+    total = 0.0
+    for x in lasts:  # one by one: sum() rounds otherwise from Python 3.12 on
+        total += x
+    ends = gate_number(ends)
+    return ends is None or ends <= 0 or total + CAPTION_PLAN["endTolerance"]["s"] + 0.0005 * len(lasts) < ends / 1000
+
+
+def playlist_lacks(folder, path, listed, segments=None, ends=None):
     """Why the media playlist of a rendition's folder (path, relative to the version's folder) is not that of a whole one, or
     None. Its name is playlist.m3u8. It begins (EXTM3U) and ends (EXT-X-ENDLIST), and holds between them segments, a duration above 0
     before each (EXTINF), their inits (EXT-X-MAP, of a URI alone) and lines that say nothing of either (PLAYLIST_LINE). It names no
     segment twice, and every file it names lies in its own folder, not deeper, and is listed with bytes. Of a picture or a sound
     segments is how many the record says there are: as many it names, and an init before the first, each a part of a movie to its
-    last byte (movie_part)."""
+    last byte (movie_part). ends is the length the record says it has (durationMs): the durations come to it (playlist_short)."""
     name = f"{path}/playlist.m3u8"
     if listed.get(name) in (None, NO_BYTES):
         return "has no playlist.m3u8 its checksums list"
@@ -1749,7 +1760,7 @@ def playlist_lacks(folder, path, listed, segments=None):
         lines = [x for x in (raw.strip(" \t\r") for raw in f.read().split("\n")) if x]
     if not lines or lines[0] != "#EXTM3U" or lines[-1] != "#EXT-X-ENDLIST":
         return "has a playlist without a beginning or an end"
-    parts, inits, order = [], [], ""
+    parts, inits, durations, order = [], [], [], ""
     for x in lines[1:-1]:
         init, lasts = re.fullmatch(r'#EXT-X-MAP:URI="([^"]*)"', x), re.fullmatch(r"#EXTINF:([0-9]+(\.[0-9]+)?)(,.*)?", x)
         if x[0] != "#":
@@ -1758,7 +1769,8 @@ def playlist_lacks(folder, path, listed, segments=None):
         elif init:
             inits.append(init.group(1))
             order += "i"
-        elif lasts and float(lasts.group(1)) > 0:
+        elif lasts and 0 < float(lasts.group(1)) < float("inf"):  # of 400 digits it is infinite
+            durations.append(float(lasts.group(1)))
             order += "d"
         elif not PLAYLIST_LINE.fullmatch(x):
             return f"has a playlist with the line {x[:80]!r}, which no whole one has"
@@ -1771,6 +1783,8 @@ def playlist_lacks(folder, path, listed, segments=None):
         return None
     if len(parts) != segments or order[0] != "i":
         return f"has a playlist of {len(parts)} segments, {len(inits)} inits among them, and its record says {segments!r}"
+    if playlist_short(durations, ends):
+        return f"lasts {sum(durations):.3f} s by its playlist, and its record says {ends!r} ms"
     for uri, kinds in [*((x, (b"moov",)) for x in inits), *((x, (b"moof", b"mdat")) for x in parts)]:
         if not movie_part(os.path.join(folder, path, uri), *kinds):
             return f"has {uri!r}, which is no whole part of a movie"
@@ -1782,7 +1796,7 @@ def files_lacking(package, listed, folder):
     checksums that list what there is close a chain round a package without its sound as well. folder is where they lie.
 
     The folder of each rendition (dir) holds a playlist and all it names, as many segments as the rendition says it has, at
-    least one, and their init (playlist_lacks); a subtitle's file is listed, of vobsub the .sub
+    least one, as long together as it says it is (durationMs), and their init (playlist_lacks); a subtitle's file is listed, of vobsub the .sub
     beside its .idx too, and so are its script (styled), its own rendition (hls), every font, the master playlist, the
     trickplay's thumbnails and each trailer's manifest. A file of no bytes is none, but a subtitle's: a stream without a
     cue makes one. No two of them are one folder or one file: what one of them has would be said of both. A part of the record that can't be read is lacking."""
@@ -1805,8 +1819,8 @@ def files_lacking(package, listed, folder):
         else:
             taken.add(path)
 
-    def need_folder(what, path, segments=None):
-        why = playlist_lacks(folder, path, listed, segments) if isinstance(path, str) and path else "is none"
+    def need_folder(what, path, segments=None, ends=None):
+        why = playlist_lacks(folder, path, listed, segments, ends) if isinstance(path, str) and path else "is none"
         if why:
             out.append(f"{what}, {path!r}, {why}")
         elif path in taken:
@@ -1820,7 +1834,7 @@ def files_lacking(package, listed, folder):
         out.append("package.json names no video rendition")
     for kind in ("video", "audio", "audioSurround"):
         for n, x in enumerate(rows(gate_dict(ren), kind, f"renditions.{kind}")):
-            need_folder(f"the folder of renditions.{kind}[{n}]", x.get("dir"), x.get("segments") if gate_count(x.get("segments")) else 0)
+            need_folder(f"the folder of renditions.{kind}[{n}]", x.get("dir"), x.get("segments") if gate_count(x.get("segments")) else 0, x.get("durationMs"))
     for n, x in enumerate(rows(package, "subtitles", "subtitles")):
         path = x.get("path")
         need(f"the file of subtitles[{n}]", path, empty=True)

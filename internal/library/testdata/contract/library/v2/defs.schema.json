@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://zaentrum.github.io/schemas/library/v2/defs.schema.json",
   "title": "zaentrum library v2 — shared definitions",
-  "description": "Types shared by the v2 records. The database is the working copy; the tree is the record that can rebuild it. Every record here is either written once and never touched again, or replaced whole by the one service that owns it, so nothing in this file models a document that is edited in place: v1's rev, audit and review are gone.",
+  "description": "Types shared by the v2 records. The database is the working copy; the tree is the record that can rebuild it. Every record here is either written once and never touched again, or replaced whole by the one service that owns it (one exception, which source.schema.json names: a source record that lacks the copy of a subtitle file may have it added), so nothing in this file models a document that is edited in place: v1's rev, audit and review are gone.",
   "$defs": {
     "uuid": {
       "type": "string",
