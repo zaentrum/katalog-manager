@@ -116,12 +116,14 @@ func TestAnAdoptionsMovesOnANetworkShare(t *testing.T) {
 	if b, err := os.ReadFile("/proc/sys/fs/protected_hardlinks"); err != nil || strings.TrimSpace(string(b)) == "0" || os.Geteuid() == 0 {
 		t.Skipf("this user links every file: %q, %v", b, err)
 	}
-	if out, err := exec.Command("sudo", "-n", "chown", "root:root", filepath.Join(served, "moves", "arrivals", "Film", "Film.mkv")).CombinedOutput(); err != nil {
+	// one the share's client has not seen yet: it keeps for a while whose a file was
+	librarytest.Write(t, filepath.Join(served, "theirs", "Film.mkv"), []byte("the film"))
+	if out, err := exec.Command("sudo", "-n", "chown", "root:root", filepath.Join(served, "theirs", "Film.mkv")).CombinedOutput(); err != nil {
 		t.Fatalf("chown: %v, %s", err, out)
 	}
-	at := filepath.Join(dir, "media", "again.mkv")
-	if err := renameInto(to, at); err == nil || !strings.Contains(err.Error(), "to be moved by hand; hard link: ") ||
-		!strings.Contains(err.Error(), "owner: user 0") || exists(at) || content(t, to) != "the film" {
+	theirs, at := filepath.Join(mounted, "theirs", "Film.mkv"), filepath.Join(mounted, "theirs", "again.mkv")
+	if err := renameInto(theirs, at); err == nil || !strings.Contains(err.Error(), "to be moved by hand; hard link: ") ||
+		!strings.Contains(err.Error(), "owner: user 0") || exists(at) || content(t, theirs) != "the film" {
 		t.Errorf("another user's file: %v", err)
 	}
 }
