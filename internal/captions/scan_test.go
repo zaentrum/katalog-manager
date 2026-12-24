@@ -237,7 +237,7 @@ func TestAReportThatIsNoScanOfTheOriginal(t *testing.T) {
 		{"another size", []any{"sizeBytes", 7}, library.ScanFailed, "file read: not the one"},
 		{"captions in another file", []any{"sizeBytes", 7, "scan.captions", true}, library.ScanFailed,
 			"file read: not the one handed out"},
-		{"another size in the scan",[]any{"scan.sizeBytes", 7, "scan.endsAt", 7}, library.ScanFailed,
+		{"another size in the scan", []any{"scan.sizeBytes", 7, "scan.endsAt", 7}, library.ScanFailed,
 			"file read: not the one its record names"},
 		{"a window that failed", []any{"captionWindows", nil, "error", "a window can't be read"}, library.ScanFailed,
 			"windows of the read: a window can't be read"},
