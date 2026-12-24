@@ -136,7 +136,7 @@ func within[T any](ctx context.Context, r *Retirer, of string, c *patience, work
 	var none T
 	key := hangingKey{r.pool, of}
 	if _, still := hanging.LoadOrStore(key, true); still {
-		return none, &unanswered{"disk: no answer yet"}
+		return none, &unanswered{msg: "disk: no answer yet"}
 	}
 	done := make(chan answer, 1)
 	inner, stop := context.WithCancel(ctx)
@@ -175,7 +175,7 @@ func within[T any](ctx context.Context, r *Retirer, of string, c *patience, work
 	if err := ctx.Err(); err != nil {
 		return none, err
 	}
-	return none, &unanswered{fmt.Sprintf("disk: no answer within %s", given.Round(time.Millisecond))}
+	return none, &unanswered{msg: fmt.Sprintf("disk: no answer within %s", given.Round(time.Millisecond))}
 }
 
 // waits are the originals the job leaves alone for now, as their disk did not

@@ -211,7 +211,7 @@ func (r *Retirer) retireExtra(ctx context.Context, p Paths, set Settings, now ti
 			if err := r.extraGoes(ctx, in, x); err != nil {
 				return err
 			}
-			to, err := a.take(x.path)
+			to, err := a.take(x.path, newMove())
 			if err != nil {
 				return fmt.Errorf("%s cannot be moved into the trash %s: %v", x.path, a.trash, err)
 			}
@@ -225,8 +225,6 @@ func (r *Retirer) retireExtra(ctx context.Context, p Paths, set Settings, now ti
 		})
 		if at == "" {
 			a.clean()
-		} else if err == nil && set.TrashGrace > 0 {
-			at = settle(at)
 		}
 		switch {
 		case err != nil:
@@ -299,7 +297,9 @@ func (r *Retirer) extraGoesStill(ctx context.Context, tx pgx.Tx, x pendingExtra,
 }
 
 // noteExtra notes the original of x as deleted, which lies in the trash at at, ""
-// where it is gone: asked once more in the transaction that notes it.
+// where it is gone: asked once more in the transaction that notes it. Of one that is
+// gone the quick hash goes too, as nothing else of the row tells that it did not lie
+// in the trash: a purge takes no file for it then, should the trash have been away.
 func (r *Retirer) noteExtra(ctx context.Context, now time.Time, x pendingExtra, at string, seen os.FileInfo) error {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
@@ -317,8 +317,9 @@ func (r *Retirer) noteExtra(ctx context.Context, now time.Time, x pendingExtra, 
 			return err
 		}
 	}
-	tag, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_itemextras SET sourcepath = NULL, sourcedeletedat = $3, modifiedat = now()
-		WHERE id = $1 AND sourcepath = $2`, x.id, x.path, now)
+	tag, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_itemextras SET sourcepath = NULL, sourcedeletedat = $3,
+			sourceqh1 = CASE WHEN $4 THEN sourceqh1 END, modifiedat = now()
+		WHERE id = $1 AND sourcepath = $2`, x.id, x.path, now, at != "")
 	if err != nil {
 		return err
 	}

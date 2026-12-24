@@ -155,7 +155,7 @@ func TestASupersededOriginalIsRetiredOnceItsTitlesMasterIsVerified(t *testing.T)
 		t.Fatalf("the old source: %+v", s)
 	}
 	trash := f.p.TrashDir(*s.RetireEventAt, rtSource)
-	if got := files(t, trash); len(got) != 1 || got[0] != "Example Film.mkv" {
+	if got := namesIn(t, trash); len(got) != 1 || got[0] != "Example Film.mkv" {
 		t.Errorf("the trash holds %v, want the old original alone", got)
 	}
 	for _, kept := range []string{f.en, f.de, f.nfo, cur} {

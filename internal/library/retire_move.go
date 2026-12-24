@@ -19,22 +19,25 @@ import (
 // the transaction it was asked in, and the title may be held, or have another file
 // there. So nothing is unlinked at its place, whatever library.trash.grace is:
 //
-//  1. It is renamed, to a name nobody else gives: <trash>/moving-<8 hex>/<name>,
-//     <trash> its folder in the trash. Where that is on another filesystem, the
-//     folder is one beside the original, .<sourceId>.trash, hidden from every
-//     scan, which the one in the trash names (besideMark).
-//  2. The transaction it was asked in is asked everything again (goesStill). Where
+//  1. Where an original goes is noted, and committed (noteMove): from then on one
+//     that is nowhere, while the trash is away, is no original that is gone.
+//  2. It is renamed, to a name nobody else gives, and used once:
+//     <trash>/moving-<8 hex>/<name>, <trash> its folder in the trash. Where that is
+//     on another filesystem, the folder is one beside the original,
+//     .<sourceId>.trash, hidden from every scan, which the one in the trash names
+//     (besideMark).
+//  3. The transaction it was asked in is asked everything again (goesStill). Where
 //     it ended, or the title may not go any more, the file is put back.
-//  3. It gets its name in <trash> itself (settle); one a stop left before that
-//     keeps the other.
-//  4. Its deletion is noted and committed (deleted), asked once more in there.
+//  4. Its deletion is noted and committed (deleted), asked once more in there, and
+//     whether it lay in the trash then (trashpath).
 //  5. With a trash grace of 0 it is unlinked, from the trash (finish). Else the
-//     purge deletes <trash>, only of what is noted deleted.
+//     purge deletes it there: only what is noted deleted and lay in the trash, and
+//     each file only as the one recorded (cleanup.go).
 //
 // Whoever stops in between leaves the file at its place, in the trash, or, while it
 // is put back, under both names: the next pass tells which (whereIs), and finishes
 // it or puts it back; so it does with one whose retirement was called off meanwhile
-// (strays).
+// (strays). A late unlink of the name a file had in the trash finds no other there.
 
 const (
 	// movingPrefix begins the name of the folder a file is moved into.
@@ -78,8 +81,24 @@ var (
 	renameFile = os.Rename
 )
 
-// errTaken says a file is not put back: something lies at its place.
-var errTaken = errors.New("another file at its place")
+var (
+	// errTaken says a file is not put back: something lies at its place.
+	errTaken = errors.New("another file at its place")
+	// errNoLink says a file is not put back: its file system gives it no second name,
+	// and a rename could overwrite what comes there meanwhile. A person puts it back.
+	errNoLink = errors.New("no hard links on its file system: to be put back by hand")
+)
+
+// newMove is the name of the folder one move takes its file into.
+func newMove() string { return movingPrefix + NewID()[:8] }
+
+// isMove reports whether the folder at path is one a move takes its file into.
+func isMove(path string) bool { return strings.HasPrefix(filepath.Base(path), movingPrefix) }
+
+// isMark reports whether name is that of a besideMark, or of one half written.
+func isMark(name string) bool {
+	return name == besideMark || strings.HasPrefix(name, "."+besideMark+".tmp-")
+}
 
 // aside is where the files of an original lie once they left their places, by the
 // name of its folder in the trash: trash, the one its retirement goes to ("" for
@@ -167,9 +186,9 @@ func (a aside) files() ([]string, error) {
 			}
 			for _, e := range entries {
 				switch path := filepath.Join(in[i], e.Name()); {
-				case i == 0 && e.IsDir() && strings.HasPrefix(e.Name(), movingPrefix):
+				case i == 0 && e.IsDir() && isMove(path):
 					in = append(in, path)
-				case e.Type().IsRegular() && e.Name() != besideMark && !IsArtefact(e.Name()):
+				case e.Type().IsRegular() && !isMark(e.Name()) && !IsArtefact(e.Name()):
 					out = append(out, path)
 				}
 			}
@@ -201,9 +220,7 @@ func (a aside) find(base string, is func(string) (bool, error)) (string, error) 
 // unasked is the file of the name base in a that was moved and nothing asked of it
 // after: it lies where a move left it.
 func (a aside) unasked(base string) (string, error) {
-	return a.find(base, func(path string) (bool, error) {
-		return strings.HasPrefix(filepath.Base(filepath.Dir(path)), movingPrefix), nil
-	})
+	return a.find(base, func(path string) (bool, error) { return isMove(filepath.Dir(path)), nil })
 }
 
 // theOriginal tells the original recorded with size and qh1 from another file.
@@ -266,7 +283,7 @@ func whereIs(place string, a aside, is func(string) (bool, error)) (string, erro
 
 // takenFrom says that the original in the trash at in can't go back.
 func takenFrom(in string) error {
-	return &unanswered{fmt.Sprintf("original in the trash: %s; at its place: another file", in)}
+	return &unanswered{msg: fmt.Sprintf("original in the trash: %s; at its place: another file", in)}
 }
 
 // locate notes where the original of rt lies (at), "" where it is nowhere.
@@ -280,13 +297,49 @@ func (r *Retirer) locate(rt *retirement) (err error) {
 // movedAway reports whether the original of rt lies in the trash.
 func (rt *retirement) movedAway() bool { return rt.at != "" && rt.at != deref(rt.src.ArrivalPath) }
 
-// take moves the file at path into a, and answers where it lies then.
-func (a aside) take(path string) (string, error) {
+// noteMove notes that the original of rt is about to go into the trash, and answers
+// the name of the folder it goes into there, which its row has as its trashpath from
+// now on: committed before it moves, by whoever holds its claim still.
+func (r *Retirer) noteMove(ctx context.Context, p Paths, rt *retirement) (string, error) {
+	s, move := *rt.src, newMove()
+	trash := trashOf(p, rt)
+	if trash == "" {
+		return "", errors.New("the catalog does not say where its trash is")
+	}
+	to := filepath.Join(trash, move)
+	tag, err := r.pool.Exec(ctx, `UPDATE com_nalet_katalog_itemsources SET trashpath = $2, modifiedat = now()
+		WHERE id = $1 AND state = 'retiring' AND retireeventid IS NOT DISTINCT FROM $3`, s.ID, to, s.RetireEventID)
+	if err != nil {
+		return "", err
+	}
+	if tag.RowsAffected() == 0 {
+		if err := r.claimedStill(ctx, rt); err != nil {
+			return "", err
+		}
+		return "", errors.New("where it goes could not be noted")
+	}
+	s.TrashPath = &to
+	rt.src = &s // its caller has the other
+	return move, nil
+}
+
+// moving is the folder of the trash the original of the source s went to, or was
+// about to, "" where nothing says that it left its place.
+func (s *Source) moving() string {
+	if to := deref(s.TrashPath); isMove(to) {
+		return to
+	}
+	return ""
+}
+
+// take moves the file at path into the folder move of a, and answers where it lies
+// then.
+func (a aside) take(path, move string) (string, error) {
 	moveStep(stepMoving, path)
 	if a.trash == "" {
 		return "", errors.New("the catalog does not say where its trash is")
 	}
-	to, err := moveApart(path, a.trash)
+	to, err := moveApart(path, a.trash, move)
 	if !errors.Is(err, syscall.EXDEV) {
 		return to, err
 	}
@@ -297,15 +350,15 @@ func (a aside) take(path string) (string, error) {
 	if err := WriteFile(filepath.Join(a.trash, besideMark), []byte(a.beside+"\n")); err != nil {
 		return "", fmt.Errorf("the trash %s cannot be written: %v", a.trash, err)
 	}
-	if to, err = moveApart(path, a.beside); err != nil {
+	if to, err = moveApart(path, a.beside, move); err != nil {
 		a.clean()
 	}
 	return to, err
 }
 
-// moveApart renames the file at path into a folder of its own in dir.
-func moveApart(path, dir string) (string, error) {
-	in := filepath.Join(dir, movingPrefix+NewID()[:8])
+// moveApart renames the file at path into the folder move of dir, its own.
+func moveApart(path, dir, move string) (string, error) {
+	in := filepath.Join(dir, move)
 	if err := MkdirAll(in); err != nil {
 		return "", fmt.Errorf("the trash %s cannot be made: %v", dir, err)
 	}
@@ -320,30 +373,20 @@ func moveApart(path, dir string) (string, error) {
 	return to, nil
 }
 
-// settle gives the file a move left at to its name in the trash's folder itself,
-// unless that is taken, and answers where it lies.
-func settle(to string) string {
-	dir := filepath.Dir(to)
-	at := filepath.Join(filepath.Dir(dir), filepath.Base(to))
-	if _, err := os.Lstat(at); !NotThere(err) {
-		return to
-	}
-	if err := os.Rename(to, at); err != nil {
-		if _, err := os.Lstat(at); err != nil {
-			return to
-		}
-	}
-	_ = os.Remove(dir)
-	return at
-}
-
-// clean removes the folders of a that hold nothing.
+// clean removes the folders of a that hold nothing but what operating systems drop
+// there. The one beside the original stays named in the trash while the folder it lies
+// in is not there either: its disk may be away, and a file in it is found by that name
+// alone.
 func (a aside) clean() {
-	empty := func(dir string) {
+	var empty func(dir string)
+	empty = func(dir string) {
 		entries, _ := os.ReadDir(dir)
 		for _, e := range entries {
-			if e.IsDir() && strings.HasPrefix(e.Name(), movingPrefix) {
-				_ = os.Remove(filepath.Join(dir, e.Name()))
+			switch path := filepath.Join(dir, e.Name()); {
+			case IsArtefact(e.Name()) || isMark(e.Name()) && e.Name() != besideMark:
+				_ = os.RemoveAll(path)
+			case e.IsDir() && isMove(path):
+				empty(path)
 			}
 		}
 		_ = os.Remove(dir)
@@ -353,7 +396,8 @@ func (a aside) clean() {
 	}
 	for _, dir := range a.trashes() {
 		if beside := markedBeside(dir); beside != "" {
-			if _, err := os.Lstat(beside); NotThere(err) {
+			_, err := os.Lstat(beside)
+			if _, above := os.Stat(filepath.Dir(beside)); NotThere(err) && above == nil {
 				_ = os.Remove(filepath.Join(dir, besideMark))
 			}
 		}
@@ -365,7 +409,8 @@ func (a aside) clean() {
 // putIn puts the file at in back at place, under root, over nothing: errTaken where
 // something lies there. It gets its place as a second name and loses the other
 // after, so that a stop leaves it under one at least. Where the share gives no
-// second name, it is renamed once nothing was seen there.
+// second name it stays where it is (errNoLink): no look at the place keeps a rename
+// from overwriting what comes there after it.
 func putIn(in, place, root string) error {
 	dir := filepath.Dir(place)
 	if _, err := os.Stat(dir); NotThere(err) {
@@ -396,8 +441,12 @@ func putIn(in, place, root string) error {
 		case gone != nil:
 			return gone
 		default:
-			log.Printf("library: %s is put back with a rename, nothing seen at its place: a hard link failed: %v", place, err)
-			return renameFile(in, place)
+			for _, never := range []error{syscall.EPERM, syscall.ENOTSUP, syscall.EOPNOTSUPP, syscall.ENOSYS, syscall.EMLINK, syscall.EXDEV} {
+				if errors.Is(err, never) {
+					return errNoLink
+				}
+			}
+			return err
 		}
 	}
 	moveStep(stepLinked, place)
@@ -475,24 +524,32 @@ func (r *Retirer) putBack(ctx context.Context, rt *retirement) error {
 	case !rt.movedAway(): // the original is where it was
 		log.Printf("library: the files beside original %s of item %s are not put back: %v", s.ID, s.ItemID, err)
 		return nil
-	case !errors.Is(err, errTaken):
-		return &unanswered{fmt.Sprintf("original in the trash: %s; not put back: %v", rt.at, err)}
+	case errors.Is(err, errTaken):
+		err = takenFrom(rt.at)
+	default:
+		err = &unanswered{fmt.Sprintf("original in the trash: %s; not put back: %v", rt.at, err), errors.Is(err, errNoLink)}
+		if !byHand(err) {
+			return err
+		}
 	}
-	r.noteTaken(ctx, s, a, rt.at)
-	return takenFrom(rt.at)
+	r.noteAside(ctx, s, a, rt.at, err)
+	return err
 }
 
-// noteTaken notes that the original s lies in the trash at in and can't go back,
-// in its row and in the log: a person has to tell which file is the title's.
-func (r *Retirer) noteTaken(ctx context.Context, s *Source, a aside, in string) {
-	why := takenFrom(in).Error()
+// noteAside notes that the original s lies in the trash at in and can't go back, for
+// why, in its row and in the log: a person has to see to it.
+func (r *Retirer) noteAside(ctx context.Context, s *Source, a aside, in string, why error) {
+	to := a.trashOfFile(in)
+	if dir := filepath.Dir(in); isMove(dir) {
+		to = filepath.Join(to, filepath.Base(dir))
+	}
 	if _, err := r.pool.Exec(context.WithoutCancel(ctx), `UPDATE com_nalet_katalog_itemsources SET error = $2, trashpath = $3,
 			modifiedat = now()
 		WHERE id = $1 AND state <> 'deleted' AND (error IS DISTINCT FROM $2 OR trashpath IS DISTINCT FROM $3)`,
-		s.ID, clip(why, 500), a.trashOfFile(in)); err != nil {
+		s.ID, clip(why.Error(), 500), to); err != nil {
 		log.Printf("library: that original %s lies in the trash could not be noted: %v", s.ID, err)
 	}
-	r.say("aside:"+s.ID, fmt.Sprintf("original %s of item %s: %s", s.ID, s.ItemID, why))
+	r.say("aside:"+s.ID, fmt.Sprintf("original %s of item %s: %v", s.ID, s.ItemID, why))
 }
 
 // trashOfFile is the folder in the trash of the file at path, which lies in a: the
@@ -552,14 +609,15 @@ func (r *Retirer) restBack(ctx context.Context, tx pgx.Tx, p Paths, rt *retireme
 }
 
 // backWith puts back what of rt lies in the trash, its retirement stopping for err,
-// and answers what is to be said of it.
+// and answers what is to be said of it: first where it lies when it can't go back,
+// as a row's text is cut.
 func (r *Retirer) backWith(ctx context.Context, rt *retirement, err error) error {
 	if !rt.movedAway() {
 		return err
 	}
 	back := r.putBack(ctx, rt)
 	if later := new(unanswered); errors.As(back, &later) {
-		return &unanswered{fmt.Sprintf("%v; %s", err, later.msg)}
+		return &unanswered{fmt.Sprintf("%s; %v", later.msg, err), later.byHand}
 	} else if back != nil {
 		return back
 	}
@@ -602,7 +660,7 @@ func (r *Retirer) goesStill(ctx context.Context, tx pgx.Tx, rt *retirement) erro
 	case errors.As(err, &called) || errors.As(err, &theirs):
 		return err
 	case err != nil:
-		return &unanswered{fmt.Sprintf("title after the move of its original: no answer (%v)", err)}
+		return &unanswered{msg: fmt.Sprintf("title after the move of its original: no answer (%v)", err)}
 	case why != "":
 		return &kept{fmt.Sprintf("the original %s stays: %s", place, why)}
 	}
@@ -619,10 +677,11 @@ func (r *Retirer) finish(p Paths, set Settings, rt *retirement) {
 		if rt.movedAway() {
 			_ = os.Remove(rt.at)
 		}
+		record := SourceDir(rt.itemDir, rt.src.ID)
 		for _, sc := range rt.sidecars {
 			in := rt.went[sc.path]
 			if in == "" && !sc.kept { // moved by a pass that stopped
-				in, _ = a.find(filepath.Base(sc.path), nil)
+				in, _ = a.find(filepath.Base(sc.path), func(path string) (bool, error) { return keptIn(record, path) })
 			}
 			if in != "" {
 				_ = os.Remove(in)
@@ -672,7 +731,8 @@ func (r *Retirer) goneFrom(ctx context.Context, root, path string) error {
 // strays puts back the files in the trash of originals that are not retired: one
 // moved by a call that ended after its retirement was called off, whoever made it
 // having stopped, and an extra's, which nothing claims while it goes. It answers
-// how many it looked at; what can't go back it says in the log.
+// how many it looked at; what can't go back it says in the log, and what a person has
+// to put back is an error.
 func (r *Retirer) strays(ctx context.Context, p Paths) (int, error) {
 	all := filepath.Join(p.Work, WorkTrash)
 	days, err := os.ReadDir(all)
@@ -694,6 +754,13 @@ func (r *Retirer) strays(ctx context.Context, p Paths) (int, error) {
 		}
 	}
 	n := 0
+	var errs []error
+	failed := func(key, what string, err error) {
+		r.say("aside:"+key, fmt.Sprintf("%s: %v", what, err))
+		if byHand(err) {
+			errs = append(errs, fmt.Errorf("%s: %v", what, err))
+		}
+	}
 	if len(sources) > 0 {
 		list, err := querySources(ctx, r.pool, `SELECT `+sourceCols+` FROM com_nalet_katalog_itemsources
 			WHERE id = ANY($1) AND state IN ('present', 'superseded') AND arrivalpath IS NOT NULL ORDER BY id`, sources)
@@ -706,7 +773,7 @@ func (r *Retirer) strays(ctx context.Context, p Paths) (int, error) {
 			}
 			n++
 			if err := r.straySource(ctx, p, s); err != nil {
-				r.say("aside:"+s.ID, fmt.Sprintf("original %s of item %s: %v", s.ID, s.ItemID, err))
+				failed(s.ID, fmt.Sprintf("original %s of item %s", s.ID, s.ItemID), err)
 			}
 		}
 	}
@@ -721,11 +788,11 @@ func (r *Retirer) strays(ctx context.Context, p Paths) (int, error) {
 			}
 			n++
 			if err := r.strayExtra(ctx, p, x); err != nil {
-				r.say("aside:"+x.id, fmt.Sprintf("the original of extra %s: %v", x.id, err))
+				failed(x.id, "the original of extra "+x.id, err)
 			}
 		}
 	}
-	return n, ctx.Err()
+	return n, errors.Join(append(errs, ctx.Err())...)
 }
 
 // straySource puts back what lies in the trash of the source s, which is not being
@@ -739,7 +806,7 @@ func (r *Retirer) straySource(ctx context.Context, p Paths, s *Source) error {
 	a := rt.aside(p)
 	if rt.at, err = whereIs(*s.ArrivalPath, a, nil); err != nil {
 		if in, _ := a.find(filepath.Base(*s.ArrivalPath), nil); in != "" && statOK(*s.ArrivalPath) {
-			r.noteTaken(ctx, s, a, in)
+			r.noteAside(ctx, s, a, in, takenFrom(in))
 			return nil
 		}
 		return err

@@ -17,14 +17,24 @@ import (
 // original, and no deletion is noted of one by it.
 
 // unanswered is what a disk did not answer, or what can't be told while it is
-// away: nothing is known of the original, which is asked again later.
-type unanswered struct{ msg string }
+// away: nothing is known of the original, which is asked again later. byHand says that
+// a person has to put it back (errNoLink).
+type unanswered struct {
+	msg    string
+	byHand bool
+}
 
 func (e *unanswered) Error() string { return e.msg }
 
+// byHand reports whether err says that a person has to put a file back.
+func byHand(err error) bool {
+	later := new(unanswered)
+	return errors.Is(err, errNoLink) || errors.As(err, &later) && later.byHand
+}
+
 // notReady is the unanswered of the disk of path, which said err.
 func notReady(path string, err error) error {
-	return &unanswered{fmt.Sprintf("disk of %s: not ready (%v)", path, err)}
+	return &unanswered{msg: fmt.Sprintf("disk of %s: not ready (%v)", path, err)}
 }
 
 // surelyNot is nil where what is not at path is certainly not there: root,
@@ -47,8 +57,11 @@ func surelyNot(root, path, mayBeEmpty string) error {
 }
 
 // trashOf is the folder in the trash the files of rt go to, "" when the catalog
-// does not say.
+// does not say: the one noted, or the one that has the folder noted (moving).
 func trashOf(p Paths, rt *retirement) string {
+	if to := rt.src.moving(); to != "" {
+		return filepath.Dir(to)
+	}
 	if trash := deref(rt.src.TrashPath); trash != "" || rt.src.RetireEventAt == nil {
 		return trash
 	}
@@ -60,8 +73,9 @@ const tellWait = 24 * time.Hour
 
 // left is nil where the original of rt, which is neither where it was nor in the
 // trash, is certainly gone, and nobody may have moved it elsewhere. An unanswered
-// where that can't be told: its disk is away, or its title is at work; tellWait
-// after it was claimed, a kept: no title stays retiring for ever.
+// where that can't be told: its disk is away, or that of the trash it went to, or
+// its title is at work; tellWait after it was claimed, a kept: no title stays
+// retiring for ever.
 func (r *Retirer) left(ctx context.Context, p Paths, rt *retirement) error {
 	err := r.wentBefore(ctx, p, rt)
 	later := new(unanswered)
@@ -75,17 +89,22 @@ func (r *Retirer) wentBefore(ctx context.Context, p Paths, rt *retirement) error
 	s := rt.src
 	path := deref(s.ArrivalPath)
 	if path == "" {
-		return &unanswered{"place of the original: not known"}
+		return &unanswered{msg: "place of the original: not known"}
 	}
 	if _, err := os.Lstat(path); err == nil {
-		return &unanswered{fmt.Sprintf("original %s: there again", path)}
+		return &unanswered{msg: fmt.Sprintf("original %s: there again", path)}
 	} else if !NotThere(err) {
 		return notReady(path, err)
 	}
 	if in, err := rt.aside(p).find(filepath.Base(path), theOriginal(s.SizeBytes, s.QH1)); err != nil {
 		return err
 	} else if in != "" { // moved since it was looked for: nothing of it is asked yet
-		return &unanswered{fmt.Sprintf("original in the trash: %s", in)}
+		return &unanswered{msg: fmt.Sprintf("original in the trash: %s", in)}
+	}
+	if to := s.moving(); to != "" { // a trash that is away, or mounted empty, has it still
+		if err := surelyNot(filepath.Join(p.Work, WorkTrash), to, ""); err != nil {
+			return err
+		}
 	}
 	root, err := r.originalRootOf(p, rt, path)
 	if err != nil {
@@ -101,7 +120,7 @@ func (r *Retirer) wentBefore(ctx context.Context, p Paths, rt *retirement) error
 		return err
 	}
 	if busy {
-		return &unanswered{fmt.Sprintf("original %s: not there, its title at work", path)}
+		return &unanswered{msg: fmt.Sprintf("original %s: not there, its title at work", path)}
 	}
 	return nil
 }

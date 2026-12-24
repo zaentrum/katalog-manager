@@ -210,7 +210,7 @@ func TestAStaleRetirementOfARecordedEventMovesNothing(t *testing.T) {
 	}
 	done := f.step(t, rtFilm)
 	// put back from the trash, as an admin puts a wrong retirement back
-	trashed := filepath.Join(f.p.TrashDir(*stale.RetireEventAt, rtSource), filepath.Base(f.original))
+	trashed := fileOf(t, f.p.TrashDir(*stale.RetireEventAt, rtSource), filepath.Base(f.original))
 	if err := os.MkdirAll(filepath.Dir(f.original), 0o755); err != nil {
 		t.Fatal(err)
 	}

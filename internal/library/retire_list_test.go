@@ -238,7 +238,7 @@ func TestAListRetiresTheOriginalsOfTheTitlesItNames(t *testing.T) {
 		t.Errorf("the event:\n%s", ev)
 	}
 	trashed := []string{"Example Film.de.srt", "Example Film.en.srt", "Example Film.mkv", "Example Film.nfo"}
-	if got := files(t, deref(s.TrashPath)); strings.Join(got, "|") != strings.Join(trashed, "|") ||
+	if got := namesIn(t, deref(s.TrashPath)); strings.Join(got, "|") != strings.Join(trashed, "|") ||
 		!strings.HasPrefix(deref(s.TrashPath), filepath.Join(f.p.Work, WorkTrash)) {
 		t.Errorf("the trash %s holds %v, want %v", deref(s.TrashPath), got, trashed)
 	}
@@ -1131,7 +1131,7 @@ func TestAListRetiresTheLibrarysNameOfAFileWithTwo(t *testing.T) {
 		t.Fatalf("a file of two names: %s", said(items[0]))
 	}
 	s := f.source(t, rtSource)
-	trashed := filepath.Join(deref(s.TrashPath), "Example Film.mkv")
+	trashed := fileOf(t, deref(s.TrashPath), "Example Film.mkv")
 	a, errA := os.Stat(trashed)
 	b, errB := os.Stat(other)
 	if errA != nil || errB != nil || !os.SameFile(a, b) || exists(f.original) {
@@ -1188,7 +1188,7 @@ func TestAListRetiresAnOriginalOfTheInstallationsShape(t *testing.T) {
 		t.Fatalf("the run: %s", said(items[0]))
 	}
 	s := f.source(t, rtSource)
-	if got := files(t, deref(s.TrashPath)); strings.Join(got, "|") != "original.mkv" {
+	if got := namesIn(t, deref(s.TrashPath)); strings.Join(got, "|") != "original.mkv" {
 		t.Errorf("the trash holds %v, want the original alone", got)
 	}
 	for _, p := range []string{f.en, f.de, f.nfo, oldSub, enCopy, filepath.Join(f.sourceDir, "subtitle-2.de.srt"),
@@ -1207,7 +1207,7 @@ func TestAListRetiresAnOriginalOfTheInstallationsShape(t *testing.T) {
 	if n, err := f.r.purge(ctx, f.p, set, time.Now().Add(72*time.Hour)); err != nil || n != 1 {
 		t.Fatalf("the purge: %d, %v", n, err)
 	}
-	if exists(filepath.Join(deref(s.TrashPath), "original.mkv")) || links(t, other) != 1 || !exists(oldSub) {
+	if exists(deref(s.TrashPath)) || links(t, other) != 1 || !exists(oldSub) {
 		t.Errorf("after the purge: the trash's name there, links %d, the other's sidecar there %v", links(t, other), exists(oldSub))
 	}
 	if got, _ := os.ReadFile(other); !bytes.Equal(got, content) {
@@ -1251,7 +1251,7 @@ func TestASidecarAnotherNamesStays(t *testing.T) {
 			if !exists(f.en) || exists(f.de) || exists(f.nfo) {
 				t.Errorf("the shared file there %v; the others there %v, %v", exists(f.en), exists(f.de), exists(f.nfo))
 			}
-			if got := files(t, deref(s.TrashPath)); strings.Join(got, "|") != "Example Film.de.srt|Example Film.mkv|Example Film.nfo" {
+			if got := namesIn(t, deref(s.TrashPath)); strings.Join(got, "|") != "Example Film.de.srt|Example Film.mkv|Example Film.nfo" {
 				t.Errorf("the trash holds %v", got)
 			}
 			var path string
@@ -1442,7 +1442,7 @@ func TestTheRecordIsNeverMovedIntoTheTrash(t *testing.T) {
 		filepath.Join(f.sourceDir, "subtitle-2.de.srt"))
 	_, items := f.run(t, false, rtFilm)
 	s := f.source(t, rtSource)
-	if got := files(t, deref(s.TrashPath)); said(items[0]) != "retired: " || strings.Join(got, "|") != "original.mkv" ||
+	if got := namesIn(t, deref(s.TrashPath)); said(items[0]) != "retired: " || strings.Join(got, "|") != "original.mkv" ||
 		!exists(enCopy) {
 		t.Errorf("%s; the trash %v; the record's copy there %v", said(items[0]), got, exists(enCopy))
 	}

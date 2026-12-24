@@ -113,12 +113,37 @@ func (f *retireFixture) hold(t *testing.T, held bool) {
 // trashed are the names of the files in the trash, wherever they lie in it.
 func (f *retireFixture) trashed(t *testing.T) []string {
 	t.Helper()
+	return namesIn(t, filepath.Join(f.p.Work, WorkTrash))
+}
+
+// namesIn are the names of the files under dir, whatever folder of it a move took
+// each into.
+func namesIn(t *testing.T, dir string) []string {
+	t.Helper()
 	var out []string
-	for _, path := range files(t, filepath.Join(f.p.Work, WorkTrash)) {
+	for _, path := range files(t, dir) {
 		out = append(out, filepath.Base(path))
 	}
 	slices.Sort(out)
 	return out
+}
+
+// fileOf is where the file name lies under dir, in the folder of its move: a path that
+// is not there where it does not.
+func fileOf(t *testing.T, dir, name string) string {
+	t.Helper()
+	for _, path := range files(t, dir) {
+		if filepath.Base(path) == name {
+			return filepath.Join(dir, path)
+		}
+	}
+	return filepath.Join(dir, "nowhere", name)
+}
+
+// inTheTrash is where the file name lies in the trash.
+func (f *retireFixture) inTheTrash(t *testing.T, name string) string {
+	t.Helper()
+	return fileOf(t, filepath.Join(f.p.Work, WorkTrash), name)
 }
 
 func content(t *testing.T, path string) string {
@@ -432,7 +457,7 @@ func TestADeletionIsAskedForAgainAsItIsNoted(t *testing.T) {
 		"held": func(t *testing.T, f *retireFixture) { f.hold(t, true) },
 		"its original in the trash changed": func(t *testing.T, f *retireFixture) {
 			when := time.Now().Add(-time.Hour)
-			well(t, os.Chtimes(filepath.Join(deref(f.source(t, rtSource).TrashPath), "Example Film.mkv"), when, when))
+			well(t, os.Chtimes(f.inTheTrash(t, "Example Film.mkv"), when, when))
 		},
 		"its package changed": func(t *testing.T, f *retireFixture) { f.touched(t) },
 	} {
@@ -544,56 +569,33 @@ func TestAVersionsFolderIsAskedAgainBeforeItGoes(t *testing.T) {
 // and nothing deletes it. Once the other file is gone it is put back.
 func TestAnOriginalWhosePlaceIsTakenStaysInTheTrash(t *testing.T) {
 	const theirs = "another film, put here by a person"
-	for _, links := range []bool{true, false} {
-		f := newRetireFixture(t)
-		f.r.limits.rest = 0
-		if !links {
-			linkFile = func(string, string) error { return syscall.EPERM }
-			t.Cleanup(func() { linkFile = os.Link })
-		}
-		f.recordedBefore(t, "maxAudioChannels")
-		was := content(t, f.original)
-		atStep(t, stepMoved, f.original, func() {
-			librarytest.Write(t, f.original, []byte(theirs))
-			f.touched(t)
-		})
-		f.passKeeping(t)
-		if said := f.r.said["aside:"+rtSource]; !strings.Contains(said, "at its place: another file") {
-			t.Errorf("the log says %q", said)
-		}
-		days(t, f.r, 6)
-		s := f.source(t, rtSource)
-		in := ""
-		for _, name := range files(t, deref(s.TrashPath)) {
-			if filepath.Base(name) == "Example Film.mkv" {
-				in = filepath.Join(deref(s.TrashPath), name)
-			}
-		}
-		if content(t, f.original) != theirs || in == "" || content(t, in) != was {
-			t.Fatalf("at its place %q, in the trash %q", content(t, f.original), in)
-		}
-		if s.State != SourceRetiring || !strings.Contains(deref(s.Error), "original in the trash: "+in+"; at its place: another file") {
-			t.Errorf("the source: %s, %q", s.State, deref(s.Error))
-		}
-		well(t, os.Remove(f.original))
-		f.hold(t, true)
-		f.pass(t)
-		f.kept(t)
-		if content(t, f.original) != was {
-			t.Error("what is put back is another file")
-		}
-		linkFile = os.Link
-	}
-}
-
-// A share with no hard links has an original put back by a rename.
-func TestAnOriginalIsPutBackWithoutHardLinks(t *testing.T) {
 	f := newRetireFixture(t)
-	linkFile = func(string, string) error { return syscall.ENOTSUP }
-	t.Cleanup(func() { linkFile = os.Link })
-	atStep(t, stepMoved, f.original, func() { f.touched(t) })
+	f.r.limits.rest = 0
+	f.recordedBefore(t, "maxAudioChannels")
+	was := content(t, f.original)
+	atStep(t, stepMoved, f.original, func() {
+		librarytest.Write(t, f.original, []byte(theirs))
+		f.touched(t)
+	})
 	f.passKeeping(t)
+	if said := f.r.said["aside:"+rtSource]; !strings.Contains(said, "at its place: another file") {
+		t.Errorf("the log says %q", said)
+	}
+	days(t, f.r, 6)
+	s, in := f.source(t, rtSource), f.inTheTrash(t, "Example Film.mkv")
+	if content(t, f.original) != theirs || content(t, in) != was || deref(s.TrashPath) != filepath.Dir(in) {
+		t.Fatalf("at its place %q, in the trash %q, noted in %q", content(t, f.original), in, deref(s.TrashPath))
+	}
+	if s.State != SourceRetiring || !strings.Contains(deref(s.Error), "original in the trash: "+in+"; at its place: another file") {
+		t.Errorf("the source: %s, %q", s.State, deref(s.Error))
+	}
+	well(t, os.Remove(f.original))
+	f.hold(t, true)
+	f.pass(t)
 	f.kept(t)
+	if content(t, f.original) != was {
+		t.Error("what is put back is another file")
+	}
 }
 
 // Where the trash is on another filesystem an original goes to a folder beside it,
@@ -697,7 +699,7 @@ func TestAStrayOriginalIsPutBack(t *testing.T) {
 			f.pass(t)
 		}
 		s := f.source(t, rtSource)
-		if !exists(in) || content(t, f.original) != "another" || deref(s.TrashPath) != filepath.Dir(filepath.Dir(in)) ||
+		if !exists(in) || content(t, f.original) != "another" || deref(s.TrashPath) != filepath.Dir(in) ||
 			deref(s.Error) != "original in the trash: "+in+"; at its place: another file" {
 			t.Errorf("in the trash %v; the source's trash %q, %q", exists(in), deref(s.TrashPath), deref(s.Error))
 		}
@@ -731,8 +733,8 @@ func TestThePurgeTakesWhatIsNotedDeletedAlone(t *testing.T) {
 	nobodys := f.p.TrashDir(old, "nobody")
 	extra := f.p.ExtraTrashDir(old, "e3e3e3e3-0000-4000-8000-000000000003")
 	anExtra(t, f, "e3e3e3e3-0000-4000-8000-000000000003")
-	for _, dir := range []string{nobodys, extra} {
-		librarytest.Write(t, filepath.Join(dir, "file"), []byte("x"))
+	for dir, b := range map[string][]byte{nobodys: []byte("x"), extra: bytes.Repeat([]byte("e3e3e3e3-0000-4000-8000-000000000003"), 5000)} {
+		librarytest.Write(t, filepath.Join(dir, "file"), b)
 		well(t, os.Chtimes(dir, old, old))
 		kept = append(kept, dir)
 	}
@@ -993,7 +995,7 @@ func TestAnExtrasDeletionIsAskedForAgainAsItIsNoted(t *testing.T) {
 		},
 		"its original in the trash changed": func(t *testing.T, f *retireFixture) {
 			when := time.Now().Add(-time.Hour)
-			well(t, os.Chtimes(filepath.Join(f.p.ExtraTrashDir(time.Now(), theExtra), f.trashed(t)[0]), when, when))
+			well(t, os.Chtimes(f.inTheTrash(t, "Trailer.mkv"), when, when))
 		},
 	} {
 		f, src := goingExtra(t)

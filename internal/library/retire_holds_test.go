@@ -266,8 +266,7 @@ func TestTheOriginalIsCheckedAgainRightBeforeItGoes(t *testing.T) {
 		}
 		other := []byte(strings.Repeat("x", len(b)))
 		librarytest.Write(t, f.original, other)
-		set, _ := ReadSettings(context.Background(), f.st.Pool())
-		if err := f.r.deleteFiles(context.Background(), f.p, set, rt); err == nil || !strings.Contains(err.Error(), "changed since it was recorded") {
+		if err := f.r.deleteFiles(context.Background(), f.p, rt); err == nil || !strings.Contains(err.Error(), "changed since it was recorded") {
 			t.Errorf("trash grace %q: the files of another file: %v; want it refused", grace, err)
 		}
 		if rep := f.passKeeping(t); rep.Originals != 0 {

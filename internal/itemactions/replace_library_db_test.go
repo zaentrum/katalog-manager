@@ -499,9 +499,9 @@ func TestAReplacedTitlesOldOriginalIsRetiredOnceItsNewVersionIsVerified(t *testi
 	if err != nil || src == nil || src.State != library.SourceDeleted || src.RetireEventAt == nil {
 		t.Fatalf("the old source: %+v %v", src, err)
 	}
-	trash := filepath.Join(library.PathsOf(iv.f.cfg).TrashDir(*src.RetireEventAt, ivSource), "original.mkv")
-	if _, err := os.Stat(trash); err != nil {
-		t.Errorf("the old original is not in the trash: %v", err)
+	trash := filepath.Join(library.PathsOf(iv.f.cfg).TrashDir(*src.RetireEventAt, ivSource), "moving-*", "original.mkv")
+	if in, err := filepath.Glob(trash); err != nil || len(in) != 1 {
+		t.Errorf("the old original is not in the trash: %v, %v", in, err)
 	}
 	if dir, _ := library.FindEvent(iv.itemDir, derefTest(src.RetireEventID), library.EventOriginalDeleted); dir == "" {
 		t.Error("no original-deleted event recorded")

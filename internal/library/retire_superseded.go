@@ -294,7 +294,7 @@ func (r *Retirer) retireSuperseded(ctx context.Context, p Paths, set Settings, n
 	}
 	where := "unlinked (library.trash.grace is 0)"
 	if set.TrashGrace > 0 {
-		where = "moved into the trash " + deref(rt.src.TrashPath)
+		where = "moved into the trash " + trashOf(p, rt)
 	}
 	master := "verified before"
 	if rt.ver != nil {

@@ -413,7 +413,7 @@ func TestTheRetireJobDeletesAnOriginalAfterPackaging(t *testing.T) {
 		t.Errorf("the trash: %s, want %s", deref(s.TrashPath), trash)
 	}
 	want := []string{"Example Film.de.srt", "Example Film.en.srt", "Example Film.mkv", "Example Film.nfo"}
-	if got := files(t, trash); strings.Join(got, "|") != strings.Join(want, "|") {
+	if got := namesIn(t, trash); strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Errorf("the trash holds %v, want %v", got, want)
 	}
 	if exists(f.folder) || !exists(f.p.Arrivals) {
@@ -691,7 +691,7 @@ func TestARetirementResumesWhereACrashStoppedIt(t *testing.T) {
 		}
 		if upTo == "move" {
 			rt.lookedAt(t)
-			if err := f.r.deleteFiles(ctx, f.p, set, rt); err != nil {
+			if err := f.r.deleteFiles(ctx, f.p, rt); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -987,7 +987,7 @@ func TestAnExtrasOriginalTheGateLetsGoIsDeletedAfterPackaging(t *testing.T) {
 		extra).Scan(&path, &deleted); err != nil || path != nil || deleted == nil {
 		t.Errorf("the extra: %v %v, %v", path, deleted, err)
 	}
-	if got := files(t, f.p.ExtraTrashDir(time.Now(), extra)); len(got) != 1 || got[0] != "Trailer.mkv" {
+	if got := namesIn(t, f.p.ExtraTrashDir(time.Now(), extra)); len(got) != 1 || got[0] != "Trailer.mkv" {
 		t.Errorf("the extra's trash: %v", got)
 	}
 	if exists(filepath.Dir(src[extra])) || !exists(f.p.Extras) {

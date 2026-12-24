@@ -67,7 +67,7 @@ func TestAnOriginalNobodyReadRightBeforeItGoesStays(t *testing.T) {
 	f := newRetireFixture(t)
 	rt := f.recorded(t)
 	rt.seen = nil
-	err := f.r.deleteFiles(ctx, f.p, f.settings(t), rt)
+	err := f.r.deleteFiles(ctx, f.p, rt)
 	if stays := new(kept); !errors.As(err, &stays) || !strings.Contains(err.Error(), "original on the disk: changed since it was read") {
 		t.Errorf("%v; want it kept", err)
 	}
@@ -264,9 +264,13 @@ func TestTheRetireJobClaimsNothingWhileOriginalsAreKept(t *testing.T) {
 func (f *retireFixture) inTrash(t *testing.T, id string, event, moved time.Time) string {
 	t.Helper()
 	dir := f.p.TrashDir(event, id)
-	storetest.Exec(t, f.st, `INSERT INTO com_nalet_katalog_itemsources (id, item_id, filename, sizebytes, state, trashpath)
-		VALUES ($1, $2, 'file', 1, 'deleted', $3)`, id, rtFilm, dir)
 	librarytest.Write(t, filepath.Join(dir, "file"), []byte("x"))
+	_, qh1, err := QH1(filepath.Join(dir, "file"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	storetest.Exec(t, f.st, `INSERT INTO com_nalet_katalog_itemsources (id, item_id, filename, sizebytes, qh1, state, trashpath)
+		VALUES ($1, $2, 'file', 1, $3, 'deleted', $4)`, id, rtFilm, qh1, dir)
 	if err := os.Chtimes(dir, moved, moved); err != nil {
 		t.Fatal(err)
 	}

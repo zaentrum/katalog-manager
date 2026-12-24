@@ -867,7 +867,7 @@ func (r *Retirer) goes(ctx context.Context, p Paths, set Settings, now time.Time
 	if err := r.claimedStill(ctx, rt); err != nil {
 		return false, r.backWith(ctx, rt, err)
 	}
-	if err := r.deleteFiles(ctx, p, set, rt); err != nil {
+	if err := r.deleteFiles(ctx, p, rt); err != nil {
 		return false, r.notGone(ctx, rt, err)
 	}
 	moveStep(stepSettled, deref(rt.src.ArrivalPath))
@@ -1592,8 +1592,11 @@ func (r *Retirer) sidecarsOf(ctx context.Context, rt *retirement, strict bool) (
 	// trash.
 	copied := func(path string) string {
 		digest, _, err := SHA256File(path)
-		if err != nil && s.TrashPath != nil {
-			digest, _, err = SHA256File(filepath.Join(*s.TrashPath, filepath.Base(path)))
+		if err != nil {
+			var in string
+			if in, err = rt.aside(PathsOf(r.cfg)).find(filepath.Base(path), nil); err == nil && in != "" {
+				digest, _, err = SHA256File(in)
+			}
 		}
 		if err != nil || len(byContent[digest]) == 0 {
 			return ""
@@ -1906,7 +1909,7 @@ func (r *Retirer) notGone(ctx context.Context, rt *retirement, err error) error 
 // does. Right before it goes the disk and the catalog are asked once more
 // (standing.changed, lastAsk), and right after each file went again (goesStill):
 // its caller puts back what went where that says no (notGone).
-func (r *Retirer) deleteFiles(ctx context.Context, p Paths, set Settings, rt *retirement) error {
+func (r *Retirer) deleteFiles(ctx context.Context, p Paths, rt *retirement) error {
 	s := rt.src
 	original := deref(s.ArrivalPath)
 	if original == "" {
@@ -1933,7 +1936,7 @@ func (r *Retirer) deleteFiles(ctx context.Context, p Paths, set Settings, rt *re
 		rt.pruned[filepath.Dir(f)] = root
 		if f == original && rt.movedAway() {
 			if !sameLook(rt.at, rt.seen) {
-				return &unanswered{fmt.Sprintf("original in the trash: %s; changed since it was read", rt.at)}
+				return &unanswered{msg: fmt.Sprintf("original in the trash: %s; changed since it was read", rt.at)}
 			}
 			continue
 		}
@@ -1998,6 +2001,12 @@ func (r *Retirer) deleteFiles(ctx context.Context, p Paths, set Settings, rt *re
 		if f == original && beforeOriginalMove != nil {
 			beforeOriginalMove()
 		}
+		move := newMove()
+		if f == original {
+			if move, err = r.noteMove(ctx, p, rt); err != nil {
+				return err
+			}
+		}
 		another := false // than the file seen went
 		hold, err := r.takeAway(ctx, look, f, stays, own, first, func() error {
 			if f == original {
@@ -2013,7 +2022,7 @@ func (r *Retirer) deleteFiles(ctx context.Context, p Paths, set Settings, rt *re
 					return err
 				}
 			}
-			to, err := a.take(f)
+			to, err := a.take(f, move)
 			if errors.Is(err, os.ErrNotExist) {
 				return nil // moved meanwhile, by whoever finishes the same retirement
 			}
@@ -2041,19 +2050,13 @@ func (r *Retirer) deleteFiles(ctx context.Context, p Paths, set Settings, rt *re
 		if another { // whatever became of the original, it is not its own
 			delete(rt.went, f)
 			if back := putIn(moved, f, root); back != nil {
-				return &unanswered{fmt.Sprintf("%s, beside the original, changed meanwhile; it lies in the trash: %s: %v", f, moved, back)}
+				return &unanswered{fmt.Sprintf("%s, beside the original, changed meanwhile; it lies in the trash: %s: %v", f, moved, back),
+					errors.Is(back, errNoLink)}
 			}
 			hold, moved = Hold{Why: "it changed meanwhile"}, ""
 		}
 		if moved == "" {
 			a.clean()
-		} else if err == nil && set.TrashGrace > 0 {
-			moved = settle(moved)
-			if f == original {
-				rt.at = moved
-			} else {
-				rt.went[f] = moved
-			}
 		}
 		switch {
 		case err != nil:
@@ -2218,6 +2221,8 @@ func pruneEmpty(dir, stop string) {
 // its record, its sidecars' rows repointed, and the retire step done,
 // saying what the deletion gave up. Of an original in the trash the title is asked
 // once more under its lock (goesStill): between its move and here nothing kept it.
+// Its trashpath says that it lay in the trash then, and where; of one that was
+// nowhere there is none, and the purge deletes no original of it.
 func (r *Retirer) deleted(ctx context.Context, now time.Time, rt *retirement) error {
 	err := r.noteDeleted(ctx, now, rt)
 	called, stays, later, theirs := new(off), new(kept), new(unanswered), new(retireFailed)
@@ -2236,6 +2241,11 @@ func (r *Retirer) noteDeleted(ctx context.Context, now time.Time, rt *retirement
 	lost, err := json.Marshal(nonNil(gaveUp))
 	if err != nil {
 		return err
+	}
+	var trash *string
+	if rt.movedAway() {
+		dir := rt.aside(PathsOf(r.cfg)).trashOfFile(rt.at)
+		trash = &dir
 	}
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
@@ -2258,8 +2268,8 @@ func (r *Retirer) noteDeleted(ctx context.Context, now time.Time, rt *retirement
 		by = rt.auth.By
 	}
 	tag, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_itemsources SET state = 'deleted', deletedat = $2, deletedby = $3,
-			arrivalpath = NULL, error = NULL, lost = $4, modifiedat = now()
-		WHERE id = $1 AND state = 'retiring' AND arrivalpath IS NOT DISTINCT FROM $5`, s.ID, now, clip(by, 255), lost, s.ArrivalPath)
+			arrivalpath = NULL, error = NULL, lost = $4, trashpath = $6, modifiedat = now()
+		WHERE id = $1 AND state = 'retiring' AND arrivalpath IS NOT DISTINCT FROM $5`, s.ID, now, clip(by, 255), lost, s.ArrivalPath, trash)
 	if err != nil {
 		return err
 	}

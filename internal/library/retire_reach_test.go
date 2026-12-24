@@ -118,7 +118,7 @@ func TestAnOriginalIsAskedForOnceMoreAsItGoes(t *testing.T) {
 				rt := f.recorded(t)
 				at := w.To(t, f.original)
 				f.otherAt(t, at)
-				err := f.r.deleteFiles(ctx, f.p, f.settings(t), rt)
+				err := f.r.deleteFiles(ctx, f.p, rt)
 				if err == nil || !strings.Contains(err.Error(), "the original "+f.original+" stays: ") || !strings.Contains(err.Error(), says(w, at)) {
 					t.Errorf("%v; want it kept, saying %q", err, says(w, at))
 				}
@@ -127,7 +127,7 @@ func TestAnOriginalIsAskedForOnceMoreAsItGoes(t *testing.T) {
 				}
 				storetest.Exec(t, f.st, `DELETE FROM com_nalet_katalog_playbackassets WHERE id = 'a-other'`)
 				rt.lookedAt(t) // another name of the file is a change of it
-				if err := f.r.deleteFiles(ctx, f.p, f.settings(t), rt); err != nil || exists(f.original) {
+				if err := f.r.deleteFiles(ctx, f.p, rt); err != nil || exists(f.original) {
 					t.Errorf("without the other title: %v; the original is there: %v", err, exists(f.original))
 				}
 			})
@@ -238,7 +238,7 @@ func TestARetirementAndATakeInWaitForEachOtherInNoCircle(t *testing.T) {
 	}{
 		"an original": {func(t *testing.T, f *retireFixture) (string, func() error) {
 			rt := f.recorded(t)
-			return f.original, func() error { return f.r.deleteFiles(ctx, f.p, f.settings(t), rt) }
+			return f.original, func() error { return f.r.deleteFiles(ctx, f.p, rt) }
 		}},
 		"a superseded original": {func(t *testing.T, f *retireFixture) (string, func() error) {
 			f.supersede(t, true, withFiveOne)
@@ -331,7 +331,7 @@ func TestNothingGoesForWhatIsNotThere(t *testing.T) {
 		rt := f.recorded(t)
 		manifest := filepath.Join(f.versionDir, PackageFile)
 		remove(t, manifest)
-		if err := f.r.deleteFiles(ctx, f.p, f.settings(t), rt); err == nil || !strings.Contains(err.Error(), "what stays in its place is not there: "+manifest) {
+		if err := f.r.deleteFiles(ctx, f.p, rt); err == nil || !strings.Contains(err.Error(), "what stays in its place is not there: "+manifest) {
 			t.Errorf("%v", err)
 		}
 		if !exists(f.original) || !exists(f.en) || !exists(f.de) {
@@ -342,7 +342,7 @@ func TestNothingGoesForWhatIsNotThere(t *testing.T) {
 		f := newRetireFixture(t)
 		rt := f.recorded(t)
 		storetest.Exec(t, f.st, `UPDATE com_nalet_katalog_itemversions SET state = 'removed'`)
-		if err := f.r.deleteFiles(ctx, f.p, f.settings(t), rt); err == nil || !strings.Contains(err.Error(), "the title has no complete version") || !exists(f.original) {
+		if err := f.r.deleteFiles(ctx, f.p, rt); err == nil || !strings.Contains(err.Error(), "the title has no complete version") || !exists(f.original) {
 			t.Errorf("%v; the original is there: %v", err, exists(f.original))
 		} else if stays := new(kept); !errors.As(err, &stays) {
 			t.Errorf("%v: its event is not taken back", err)
@@ -353,7 +353,7 @@ func TestNothingGoesForWhatIsNotThere(t *testing.T) {
 		rt := f.recorded(t)
 		remove(t, filepath.Join(f.versionDir, "subs/0.vtt"))
 		rt.lookedAt(t) // gone before the package was looked at: the original doesn't stay for it here
-		if err := f.r.deleteFiles(ctx, f.p, f.settings(t), rt); err != nil || exists(f.original) || !exists(f.en) || exists(f.de) {
+		if err := f.r.deleteFiles(ctx, f.p, rt); err != nil || exists(f.original) || !exists(f.en) || exists(f.de) {
 			t.Errorf("%v; the original is there: %v; the subtitle file whose rendition is gone: %v; the other: %v", err,
 				exists(f.original), exists(f.en), exists(f.de))
 		}

@@ -363,6 +363,38 @@ func (r *Retirer) purgeTrash(ctx context.Context, p Paths, dir string, before ti
 	return os.Remove(dir) == nil, errors.Join(errs...)
 }
 
+// keptIn reports whether the record of a source, its folder record, has a copy of the
+// file at path: its checksums list a file of those bytes, which is there and of that
+// size. No file of another size is read.
+func keptIn(record, path string) (bool, error) {
+	listed, err := ReadChecksums(filepath.Join(record, SumsFile))
+	if NotThere(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return false, err
+	}
+	digest := ""
+	for name, want := range listed {
+		if its, err := os.Stat(filepath.Join(record, filepath.FromSlash(name))); err != nil || its.Size() != fi.Size() {
+			continue
+		}
+		if digest == "" {
+			if digest, _, err = SHA256File(path); err != nil {
+				return false, err
+			}
+		}
+		if digest == want {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // notedDeleted are those of names, folders of the trash, whose original the
 // catalog has noted as deleted, and when: a source's by its id, an extra's by its own.
 func (r *Retirer) notedDeleted(ctx context.Context, names []string) (map[string]time.Time, error) {

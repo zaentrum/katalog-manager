@@ -69,7 +69,7 @@ func (f *retireFixture) newer(t *testing.T, vid, pid string, pkg map[string]any)
 }
 
 // An original in its version's folder is retired from there: moved to the
-// trash as .work/trash/<day>/<sourceId>/original.mkv, with the subtitle
+// trash, below .work/trash/<day>/<sourceId>/, with the subtitle
 // files that came with it from where it arrived (the one the package made a
 // rendition of, and the one the source's record keeps a copy of, found by
 // its content), its event recorded; the version's folder stays, with its
@@ -91,7 +91,7 @@ func TestTheRetireJobRetiresAnOriginalFromItsVersionsFolder(t *testing.T) {
 	}
 	trash := f.p.TrashDir(*s.RetireEventAt, rtSource)
 	want := []string{"Example Film.de.srt", "Example Film.en.srt", "original.mkv"}
-	if got := files(t, trash); strings.Join(got, "|") != strings.Join(want, "|") {
+	if got := namesIn(t, trash); strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Errorf("the trash holds %v, want %v", got, want)
 	}
 	if exists(moved) || !exists(filepath.Join(f.versionDir, VersionFile)) || !exists(filepath.Join(f.versionDir, CompleteFile)) {
@@ -225,7 +225,7 @@ func TestARetirementFromAVersionsFolderResumes(t *testing.T) {
 		t.Fatalf("prepare: %v", err)
 	}
 	rt.lookedAt(t)
-	if err := f.r.deleteFiles(ctx, f.p, set, rt); err != nil {
+	if err := f.r.deleteFiles(ctx, f.p, rt); err != nil {
 		t.Fatal(err)
 	}
 	if exists(moved) || exists(f.de) {
@@ -241,7 +241,7 @@ func TestARetirementFromAVersionsFolderResumes(t *testing.T) {
 	}
 	s := f.source(t, rtSource)
 	want := []string{"Example Film.de.srt", "Example Film.en.srt", "original.mkv"}
-	if got := files(t, deref(s.TrashPath)); strings.Join(got, "|") != strings.Join(want, "|") {
+	if got := namesIn(t, deref(s.TrashPath)); strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Errorf("the trash holds %v, want %v", got, want)
 	}
 }
