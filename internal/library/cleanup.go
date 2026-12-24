@@ -26,7 +26,8 @@ import (
 //     item whose v2 version is complete for the same grace: moved to
 //     .work/legacy/<day>/packages/, never in the record, so no event;
 //   - the trash's days (.work/trash/<YYYYMMDD>) once library.trash.grace is
-//     over after their day, and the legacy folder's days once
+//     over after their day, and after what is in them was moved, of originals
+//     noted as deleted alone, and the legacy folder's days once
 //     library.superseded.grace is.
 
 // RemovedBy is who removes a superseded version, as its event says.
@@ -250,15 +251,17 @@ func (r *Retirer) legacyPackages(ctx context.Context, p Paths, set Settings, now
 
 // purge deletes the days of the trash whose library.trash.grace is over
 // after their day, and of the legacy folder whose
-// library.superseded.grace is: everything in a day folder went there that
-// day. It answers how many it deleted.
-func (r *Retirer) purge(p Paths, set Settings, now time.Time) (int, error) {
+// library.superseded.grace is: everything in a day folder of the latter went
+// there that day; what is in the trash is asked each by itself (purgeTrash). It
+// answers how many days it deleted.
+func (r *Retirer) purge(ctx context.Context, p Paths, set Settings, now time.Time) (int, error) {
 	purged := 0
 	var errs []error
+	trash := filepath.Join(p.Work, WorkTrash)
 	for _, w := range []struct {
 		dir   string
 		grace time.Duration
-	}{{filepath.Join(p.Work, WorkTrash), set.TrashGrace}, {p.LegacyDir(), set.SupersededGrace}} {
+	}{{trash, set.TrashGrace}, {p.LegacyDir(), set.SupersededGrace}} {
 		entries, err := os.ReadDir(w.dir)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
@@ -275,6 +278,14 @@ func (r *Retirer) purge(p Paths, set Settings, now time.Time) (int, error) {
 			if day.Add(24 * time.Hour).Add(w.grace).After(now) {
 				continue
 			}
+			if w.dir == trash {
+				gone, err := r.purgeTrash(ctx, p, filepath.Join(trash, e.Name()), now.Add(-w.grace))
+				if gone {
+					purged++
+				}
+				errs = append(errs, err)
+				continue
+			}
 			if err := os.RemoveAll(filepath.Join(w.dir, e.Name())); err != nil {
 				errs = append(errs, fmt.Errorf("%s cannot be deleted: %w", filepath.Join(w.dir, e.Name()), err))
 				continue
@@ -283,4 +294,116 @@ func (r *Retirer) purge(p Paths, set Settings, now time.Time) (int, error) {
 		}
 	}
 	return purged, errors.Join(errs...)
+}
+
+// purgeTrash deletes, of the day folder dir of the trash, the folders of the
+// originals and the extras whose deletion the catalog has noted before before, and
+// that were last moved into before it: a retirement gone on with later than it was
+// claimed moves its original into the folder of the day of its claim. Every other
+// one stays, said in the log: its original is not deleted, or nothing says so. It
+// answers whether the day is gone, empty.
+func (r *Retirer) purgeTrash(ctx context.Context, p Paths, dir string, before time.Time) (bool, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false, err
+	}
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	noted, err := r.notedDeleted(ctx, names)
+	if err != nil {
+		return false, fmt.Errorf("the originals in the trash: %w", err)
+	}
+	var errs []error
+	for _, e := range entries {
+		folder := filepath.Join(dir, e.Name())
+		if IsArtefact(e.Name()) {
+			_ = os.RemoveAll(folder)
+			continue
+		}
+		at, deleted := noted[e.Name()]
+		if !e.IsDir() || !deleted {
+			if e.IsDir() { // what a move that did not come about left empty
+				aside{trash: folder}.clean()
+				if _, err := os.Lstat(folder); NotThere(err) {
+					continue
+				}
+			}
+			r.say("trash:"+folder, "the trash keeps "+folder+": the catalog has no deleted original of it")
+			continue
+		}
+		beside := markedBeside(folder)
+		if last, err := lastMoved(folder, beside); err != nil {
+			errs = append(errs, err)
+			continue
+		} else if last.After(before) || at.After(before) { // the share's clock, and the job's
+			continue
+		}
+		// what the folder names goes before it
+		for _, d := range named([]string{beside, folder}) {
+			if err := os.RemoveAll(d); err != nil {
+				errs = append(errs, fmt.Errorf("%s cannot be deleted: %w", d, err))
+				break
+			}
+			if d == beside { // the folder it lay in, once empty
+				if root, err := r.rootOf(p, beside); err == nil {
+					pruneEmpty(filepath.Dir(beside), root)
+				}
+			}
+		}
+	}
+	return os.Remove(dir) == nil, errors.Join(errs...)
+}
+
+// notedDeleted are those of names, folders of the trash, whose original the
+// catalog has noted as deleted, and when: a source's by its id, an extra's by its own.
+func (r *Retirer) notedDeleted(ctx context.Context, names []string) (map[string]time.Time, error) {
+	noted := map[string]time.Time{}
+	for _, sql := range []string{
+		`SELECT id, COALESCE(deletedat, 'epoch') FROM com_nalet_katalog_itemsources WHERE id = ANY($1) AND state = 'deleted'`,
+		`SELECT '` + extraPrefix + `' || id, sourcedeletedat FROM com_nalet_katalog_itemextras
+			WHERE '` + extraPrefix + `' || id = ANY($1) AND sourcepath IS NULL AND sourcedeletedat IS NOT NULL`} {
+		rows, err := r.pool.Query(ctx, sql, nonNil(names))
+		if err == nil {
+			var id string
+			var at time.Time
+			_, err = pgx.ForEachRow(rows, []any{&id, &at}, func() error {
+				noted[id] = at
+				return nil
+			})
+		}
+		if err != nil && !isUndefinedTable(err) {
+			return nil, err
+		}
+	}
+	return noted, nil
+}
+
+// lastMoved is when a file was moved into one of the folders dirs last, or into a
+// folder of a move in it ("" for none).
+func lastMoved(dirs ...string) (time.Time, error) {
+	var last time.Time
+	for _, dir := range named(dirs) {
+		fi, err := os.Stat(dir)
+		if NotThere(err) {
+			continue
+		}
+		if err != nil {
+			return last, err
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return last, err
+		}
+		for _, e := range entries {
+			if in, err := e.Info(); e.IsDir() && err == nil && in.ModTime().After(fi.ModTime()) {
+				fi = in
+			}
+		}
+		if fi.ModTime().After(last) {
+			last = fi.ModTime()
+		}
+	}
+	return last, nil
 }

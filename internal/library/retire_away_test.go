@@ -147,6 +147,38 @@ func TestAFileOfAnotherSizeInTheTrashIsNotTheOriginal(t *testing.T) {
 	if rep := f.passKeeping(t); rep.Originals != 0 || f.source(t, rtSource).State != SourceRetiring {
 		t.Errorf("the pass: %+v; the source %s", rep, f.source(t, rtSource).State)
 	}
+	if said := deref(f.source(t, rtSource).Error); !strings.HasPrefix(said, "disk of ") {
+		t.Errorf("the source says %q; want its disk away", said)
+	}
+}
+
+// A folder that can't be read any more once everything was asked is no answer about
+// the original in it: its event stays, and the next pass goes on.
+func TestAnOriginalWhoseFolderCannotBeReadRightBeforeItGoesWaits(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("this user reads every folder")
+	}
+	f := newRetireFixture(t)
+	f.r.limits.rest = 0
+	t.Cleanup(func() { _ = os.Chmod(f.folder, 0o775) })
+	inDeletion(t, whileRead, func() {
+		if err := os.Chmod(f.folder, 0); err != nil {
+			t.Error(err)
+		}
+	})
+	if rep := f.passKeeping(t); rep.Originals != 0 {
+		t.Errorf("the pass: %+v", rep)
+	}
+	s := f.source(t, rtSource)
+	if s.State != SourceRetiring || !strings.HasPrefix(deref(s.Error), "disk of ") || len(f.originalDeletedEvents(t)) != 1 {
+		t.Errorf("the source: %s, %q; events %d; want it waiting for its disk", s.State, deref(s.Error), len(f.originalDeletedEvents(t)))
+	}
+	if err := os.Chmod(f.folder, 0o775); err != nil {
+		t.Fatal(err)
+	}
+	if rep := f.pass(t); rep.Originals != 1 || exists(f.original) {
+		t.Errorf("the folder read again: %+v; the original there %v", rep, exists(f.original))
+	}
 }
 
 // While the library's own disk is away it is not told whether an event is

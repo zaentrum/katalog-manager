@@ -1204,7 +1204,7 @@ func TestAListRetiresAnOriginalOfTheInstallationsShape(t *testing.T) {
 		t.Errorf("the version after the run: %v", err)
 	}
 	set, _ := ReadSettings(ctx, f.st.Pool())
-	if n, err := f.r.purge(f.p, set, time.Now().Add(72*time.Hour)); err != nil || n != 1 {
+	if n, err := f.r.purge(ctx, f.p, set, time.Now().Add(72*time.Hour)); err != nil || n != 1 {
 		t.Fatalf("the purge: %d, %v", n, err)
 	}
 	if exists(filepath.Join(deref(s.TrashPath), "original.mkv")) || links(t, other) != 1 || !exists(oldSub) {

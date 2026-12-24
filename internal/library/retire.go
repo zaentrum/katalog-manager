@@ -13,7 +13,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -44,25 +43,29 @@ import (
 //     as for its surround, until another version is complete; one whose
 //     chapters or picture area the catalog lacks (Unshown) is not due.
 //  4. Move the original and its sidecars into the trash, .work/trash/<day>/
-//     <sourceId>/ (a trash grace of 0 unlinks them), and prune the arrival
-//     folders left empty. An original lies in its version's folder
+//     <sourceId>/, and ask everything again once they lie there: where it may
+//     not go any more they are put back (retire_move.go). An original lies in its version's folder
 //     (versions/<versionId>/original.<ext>) from its first version on, its
 //     sidecars where it arrived; one from before, where it arrived, with
 //     them. The folder of its version stays, its version.json naming it.
 //  5. tx B: the source is deleted; its playback row is an original's, which
 //     points at its record; its sidecars' subtitle rows point at the
 //     package's renditions made of them, or at their copies in the record,
-//     their ids kept; the retire step is done, saying what was lost.
+//     their ids kept; the retire step is done, saying what was lost. Then a
+//     trash grace of 0 unlinks the files in the trash, and the arrival folders
+//     left empty are pruned.
 //
 // A mismatch before the event fails the retire step with the file's name
 // and keeps the original: nothing is deleted, and the source is present
 // again. A source left retiring by a crash resumes where it stopped: an
 // event recorded is not written again, files in the trash are not moved
-// again. Until its original is moved, a retirement is called off when the
+// again, but asked again where they lie, and put back where they may not go.
+// Until its deletion is noted, a retirement is called off when the
 // policy is keep again, the title is held, its pipeline reads the original
 // again, or another version of the title is complete than the one it goes by;
 // one whose event is recorded has the event taken back first (off). It is asked
-// last in the transaction the file is moved in (retire_last.go).
+// in the transaction the file is moved in, before and after it (retire_last.go), and
+// last in the one that notes its deletion.
 //
 // The same job retires an original another file took the place of as its
 // title's (superseded) once the title's master is verified
@@ -458,6 +461,8 @@ func (r *Retirer) Pass(ctx context.Context) (Report, error) {
 	p := PathsOf(r.cfg)
 	now := r.now().UTC()
 	var errs []error
+	_, err = r.cleaned(ctx, "the originals in the trash", func(ctx context.Context) (int, error) { return r.strays(ctx, p) })
+	errs = append(errs, err)
 	n, held, failed, err := r.originals(ctx, p, set, now, set.RetireRate)
 	rep.Originals, rep.Held, rep.Failed = n, held, failed
 	errs = append(errs, err)
@@ -480,7 +485,7 @@ func (r *Retirer) Pass(ctx context.Context) (Report, error) {
 		return r.legacyPackages(ctx, p, set, now)
 	})
 	errs = append(errs, err)
-	rep.Purged, err = r.cleaned(ctx, "the trash", func(context.Context) (int, error) { return r.purge(p, set, now) })
+	rep.Purged, err = r.cleaned(ctx, "the trash", func(ctx context.Context) (int, error) { return r.purge(ctx, p, set, now) })
 	errs = append(errs, err)
 	rep.Kept = r.named()
 	return rep, errors.Join(errs...)
@@ -721,6 +726,12 @@ type retirement struct {
 	seen   os.FileInfo
 	stands *Version
 	stood  standing
+	// at is where its original lies (retire_move.go): at its place, or in the
+	// trash; "" where it is nowhere, or nobody looked. went is where the files
+	// beside it went, by their paths, and pruned the folders to be pruned once its
+	// deletion is noted, each with its root.
+	at           string
+	went, pruned map[string]string
 	// clock is how long its disk may take still (nil: no limit)
 	clock *patience
 }
@@ -810,9 +821,12 @@ func (r *Retirer) retireNow(ctx context.Context, p Paths, set Settings, now time
 	if err != nil {
 		return false, r.failed(ctx, rt, err)
 	}
+	if err := r.resumed(ctx, rt, recorded); err != nil {
+		return false, r.failed(ctx, rt, err)
+	}
 	if recorded != "" {
 		if err := r.fromEvent(ctx, rt, recorded); err != nil {
-			return false, r.fail(ctx, rt, err.Error())
+			return false, r.notGone(ctx, rt, err)
 		}
 	} else {
 		if s.State == SourceRetiring {
@@ -826,20 +840,44 @@ func (r *Retirer) retireNow(ctx context.Context, p Paths, set Settings, now time
 			return false, err // errHeld: kept for its surround
 		}
 	}
+	return r.goes(ctx, p, set, now, rt)
+}
+
+// resumed looks where the original of a retirement gone on with lies. One in the
+// trash whose event is not recorded any more, or never was, is put back: it is
+// looked at from the start. What went with it is put back too.
+func (r *Retirer) resumed(ctx context.Context, rt *retirement, recorded string) error {
+	if rt.src.State != SourceRetiring {
+		return nil
+	}
+	if err := r.locate(rt); err != nil || recorded != "" || !rt.movedAway() {
+		return err
+	}
+	return r.putBack(ctx, rt)
+}
+
+// goes is what is left of the retirement rt once its event is recorded: asked
+// whether it may go still, its files leave their places, its deletion is noted, and
+// what a trash grace of 0 or an emptied folder leaves is cleaned up. It answers
+// whether it is deleted; one called off is not, and is no failure.
+func (r *Retirer) goes(ctx context.Context, p Paths, set Settings, now time.Time, rt *retirement) (bool, error) {
 	if err := r.mayGo(ctx, set, rt); err != nil {
 		return false, r.notGone(ctx, rt, err)
 	}
 	if err := r.claimedStill(ctx, rt); err != nil {
-		return false, err
+		return false, r.backWith(ctx, rt, err)
 	}
 	if err := r.deleteFiles(ctx, p, set, rt); err != nil {
 		return false, r.notGone(ctx, rt, err)
 	}
+	moveStep(stepSettled, deref(rt.src.ArrivalPath))
 	if err := r.deleted(ctx, now, rt); err != nil {
-		return false, r.fail(ctx, rt, fmt.Sprintf("the catalog could not note the deleted original: %v", err))
+		return false, r.notGone(ctx, rt, err)
 	}
-	r.say("source:"+s.ID, "")
-	r.say("check:"+s.ID, "")
+	r.finish(p, set, rt)
+	r.say("source:"+rt.src.ID, "")
+	r.say("check:"+rt.src.ID, "")
+	r.say("aside:"+rt.src.ID, "")
 	return true, nil
 }
 
@@ -903,13 +941,9 @@ func (r *Retirer) eventOf(rt *retirement) (recorded, begun string, err error) {
 // fromEvent reads what a recorded event says: the version, and what the
 // deletion accepted.
 func (r *Retirer) fromEvent(ctx context.Context, rt *retirement, dir string) error {
-	b, err := os.ReadFile(filepath.Join(dir, EventFile))
+	ev, err := readEvent(dir)
 	if err != nil {
 		return err
-	}
-	ev, err := DecodeDoc(b)
-	if err != nil {
-		return fmt.Errorf("%s: %w", filepath.Join(dir, EventFile), err)
 	}
 	vid, _ := ev.Get("versionId")
 	id, _ := vid.(string)
@@ -925,10 +959,28 @@ func (r *Retirer) fromEvent(ctx context.Context, rt *retirement, dir string) err
 	rt.by, _ = by.(string)
 	rt.record, err = readSourceRecord(SourceDir(rt.itemDir, rt.src.ID))
 	if err != nil {
-		return err
+		return &kept{fmt.Sprintf("the source's record cannot be read: %v", err)}
 	}
 	rt.sidecars, err = r.sidecarsOf(ctx, rt, false)
+	if refused := new(sidecarRefused); errors.As(err, &refused) {
+		return &kept{refused.msg}
+	}
 	return err
+}
+
+// readEvent reads the recorded event in dir: an unanswered where its disk does not
+// give it, a kept where it is none, as nothing says what its deletion accepted.
+func readEvent(dir string) (Doc, error) {
+	path := filepath.Join(dir, EventFile)
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, notReady(path, err)
+	}
+	ev, err := DecodeDoc(b)
+	if err != nil {
+		return nil, &kept{fmt.Sprintf("its event cannot be read: %s: %v", path, err)}
+	}
+	return ev, nil
 }
 
 // calledOff says why the retirement rt is called off (calledOffNow), or what its
@@ -1818,12 +1870,13 @@ type kept struct{ msg string }
 func (e *kept) Error() string { return e.msg }
 
 // notGone fails the retirement rt, whose files could not go for err, or calls
-// it off (off), which is no failure. Of an original that stays (kept, off) the
-// record does not say that it was deleted: the event is taken back first, by its
-// checksums, so that a stop here leaves one begun and not recorded, and the
-// source is what it was before. One whose claim is another's now (notOurs) is
-// left as it is.
+// it off (off), which is no failure. What of it lies in the trash is put back
+// first (backWith). Of an original that stays (kept, off) the record does not say
+// that it was deleted: the event is taken back then, by its checksums, so that a
+// stop here leaves one begun and not recorded, and the source is what it was
+// before. One whose claim is another's now (notOurs) is left as it is.
 func (r *Retirer) notGone(ctx context.Context, rt *retirement, err error) error {
+	err = r.backWith(ctx, rt, err)
 	if theirs := new(retireFailed); errors.As(err, &theirs) {
 		return err
 	}
@@ -1844,21 +1897,23 @@ func (r *Retirer) notGone(ctx context.Context, rt *retirement, err error) error 
 	return r.failed(ctx, rt, err)
 }
 
-// deleteFiles moves the original of rt and its sidecars into its trash, or
-// unlinks them with a trash grace of 0, and prunes the folders it emptied
-// up to their root. A file not where it was is in the trash already, or was
-// unlinked: of the original that has to be certain (left). One something else of
-// the catalog reaches stays (Look): the original's retirement fails for it
-// (kept), a sidecar's does not. The original is the first to go: where it stays,
-// all of it does. Right before it goes the disk and the catalog are asked once
-// more (standing.changed, lastAsk).
+// deleteFiles moves the original of rt and its sidecars into its trash, whatever
+// the trash's grace is (retire_move.go), and notes the folders to prune once their
+// deletion is noted. An original in the trash already (locate) is not moved again;
+// one that is nowhere has to be certainly gone (left). One something else of the
+// catalog reaches stays (Look): the original's retirement fails for it (kept), a
+// sidecar's does not. The original is the first to go: where it stays, all of it
+// does. Right before it goes the disk and the catalog are asked once more
+// (standing.changed, lastAsk), and right after each file went again (goesStill):
+// its caller puts back what went where that says no (notGone).
 func (r *Retirer) deleteFiles(ctx context.Context, p Paths, set Settings, rt *retirement) error {
 	s := rt.src
 	original := deref(s.ArrivalPath)
-	trash := trashOf(p, rt)
 	if original == "" {
 		return r.left(ctx, p, rt)
 	}
+	a := rt.aside(p)
+	rt.went, rt.pruned = map[string]string{}, map[string]string{}
 	files := []string{original}
 	copies := map[string]string{} // where the content of each sidecar is after
 	for _, sc := range rt.sidecars {
@@ -1867,14 +1922,20 @@ func (r *Retirer) deleteFiles(ctx context.Context, p Paths, set Settings, rt *re
 			copies[sc.path] = sc.to
 		}
 	}
-	pruned := map[string]string{}
 	for _, f := range files {
 		root, err := r.originalRootOf(p, rt, f)
 		if err != nil {
 			if f == original {
-				return err
+				return &kept{err.Error()}
 			}
 			continue // a sidecar elsewhere stays where it is
+		}
+		rt.pruned[filepath.Dir(f)] = root
+		if f == original && rt.movedAway() {
+			if !sameLook(rt.at, rt.seen) {
+				return &unanswered{fmt.Sprintf("original in the trash: %s; changed since it was read", rt.at)}
+			}
+			continue
 		}
 		fi, err := os.Lstat(f)
 		if NotThere(err) {
@@ -1890,20 +1951,20 @@ func (r *Retirer) deleteFiles(ctx context.Context, p Paths, set Settings, rt *re
 		}
 		if !fi.Mode().IsRegular() {
 			if f == original {
-				return fmt.Errorf("the original %s is no file of its own (a link, a folder): it is not deleted", f)
+				return &kept{fmt.Sprintf("the original %s is no file of its own (a link, a folder): it is not deleted", f)}
 			}
 			continue
 		}
 		if f == original {
-			// its identity again, right before it is moved or unlinked, on
-			// every path that comes here (a retirement resumed from its
-			// event, a superseded original's): a file put in its place since
-			// it was checked is not the original
+			// its identity again, right before it is moved, on every path that
+			// comes here (a retirement resumed from its event, a superseded
+			// original's): a file put in its place since it was checked is not
+			// the original
 			if err := isRecordedOriginal(f, s.SizeBytes, s.QH1); err != nil {
-				return err
+				return &kept{err.Error()}
 			}
 		}
-		moved := false
+		moved := ""
 		own := rt.besides(f)
 		if f == original {
 			own = rt.owns(f)
@@ -1927,63 +1988,72 @@ func (r *Retirer) deleteFiles(ctx context.Context, p Paths, set Settings, rt *re
 			}
 			stays = filepath.Join(*ver.Dir, PackageFile)
 		}
-		// the original goes under its title's lock, which whoever has another
-		// version of the title complete takes
+		// each goes under its title's lock, which whoever has another version of
+		// the title complete takes
 		var in pgx.Tx
-		var first func(context.Context, pgx.Tx) error
-		if f == original {
-			first = func(ctx context.Context, tx pgx.Tx) error {
-				in = tx
-				return LockItem(ctx, tx, s.ItemID)
-			}
-			if beforeOriginalMove != nil {
-				beforeOriginalMove()
-			}
+		first := func(ctx context.Context, tx pgx.Tx) error {
+			in = tx
+			return LockItem(ctx, tx, s.ItemID)
 		}
+		if f == original && beforeOriginalMove != nil {
+			beforeOriginalMove()
+		}
+		another := false // than the file seen went
 		hold, err := r.takeAway(ctx, look, f, stays, own, first, func() error {
-			if set.TrashGrace > 0 {
-				if trash == "" {
-					return errors.New("the catalog does not say where its trash is")
-				}
-				if err := MkdirAll(trash); err != nil {
-					return fmt.Errorf("the trash %s cannot be made: %v", trash, err)
-				}
-			}
 			if f == original {
 				// one mayGo didn't read (it couldn't be told for the one recorded
 				// a moment ago) is none it asked anything of
 				if !sameLook(f, rt.seen) {
 					return &kept{fmt.Sprintf("the original %s stays: original on the disk: changed since it was read", f)}
 				}
-				if rt.stood.changed() {
+				if rt.stood.changed("") {
 					return &kept{fmt.Sprintf("the original %s stays: package on the disk: changed since it was read", f)}
 				}
 				if err := r.lastAsk(ctx, in, rt); err != nil {
 					return err
 				}
 			}
-			moved = true
-			if set.TrashGrace == 0 {
-				if err := os.Remove(f); errors.Is(err, os.ErrNotExist) {
-					moved = false
-				} else if err != nil {
-					return fmt.Errorf("%s cannot be deleted: %v", f, err)
-				}
-				return nil
+			to, err := a.take(f)
+			if errors.Is(err, os.ErrNotExist) {
+				return nil // moved meanwhile, by whoever finishes the same retirement
 			}
-			switch err := os.Rename(f, filepath.Join(trash, filepath.Base(f))); {
-			case errors.Is(err, os.ErrNotExist):
-				moved = false // moved meanwhile, by whoever finishes the same retirement
-			case errors.Is(err, syscall.EXDEV):
-				return fmt.Errorf("%s cannot be moved into the trash %s, which is on another filesystem: put the trash "+
-					"(WORK_ROOT) on the share the arrivals are on, or set library.trash.grace to 0 to delete originals at once", f, trash)
-			case err != nil:
+			if err != nil {
 				return fmt.Errorf("%s cannot be moved into the trash: %v", f, err)
 			}
-			return nil
+			moved = to
+			moveStep(stepMoved, f)
+			if f == original {
+				rt.at = to
+			} else {
+				rt.went[f] = to
+				another = !sameMoved(to, fi)
+			}
+			if rt.at == "" { // gone before: what is beside it goes with it
+				err = r.claimedIn(ctx, in, rt)
+			} else {
+				err = r.goesStill(ctx, in, rt)
+			}
+			if err == nil {
+				moveStep(stepAsked, f)
+			}
+			return err
 		})
-		if f == original && !moved && trash != "" {
-			_ = os.Remove(trash) // made for it, and left empty
+		if another { // whatever became of the original, it is not its own
+			delete(rt.went, f)
+			if back := putIn(moved, f, root); back != nil {
+				return &unanswered{fmt.Sprintf("%s, beside the original, changed meanwhile; it lies in the trash: %s: %v", f, moved, back)}
+			}
+			hold, moved = Hold{Why: "it changed meanwhile"}, ""
+		}
+		if moved == "" {
+			a.clean()
+		} else if err == nil && set.TrashGrace > 0 {
+			moved = settle(moved)
+			if f == original {
+				rt.at = moved
+			} else {
+				rt.went[f] = moved
+			}
 		}
 		switch {
 		case err != nil:
@@ -1995,18 +2065,12 @@ func (r *Retirer) deleteFiles(ctx context.Context, p Paths, set Settings, rt *re
 		case hold.Why != "":
 			r.say("beside:"+f, fmt.Sprintf("%s, beside the original %s of item %s, stays: %s", f, s.ID, s.ItemID, hold.Why))
 		}
-		if !moved {
-			if f == original {
-				if err := r.left(ctx, p, rt); err != nil {
-					return err
-				}
+		if moved == "" && f == original {
+			rt.at = ""
+			if err := r.left(ctx, p, rt); err != nil {
+				return err
 			}
-			continue
 		}
-		pruned[filepath.Dir(f)] = root
-	}
-	for dir, root := range pruned {
-		pruneEmpty(dir, root)
 	}
 	return nil
 }
@@ -2018,19 +2082,29 @@ var beforeOriginalMove func()
 // mayGo asks right before the files of rt move, on every path that comes to it
 // (a retirement resumed from its event among them), whether its original may
 // go still; what keeps it is a kept, or an off where it is called off: asked
-// first, and again once everything is read. One that is not where it was, or not
-// the one recorded, is deleteFiles' to tell.
+// first, and again once everything is read. One in the trash, moved by a pass that
+// stopped before its deletion was noted, is asked the same. One that is nowhere, or
+// not the one recorded, is deleteFiles' to tell.
 func (r *Retirer) mayGo(ctx context.Context, set Settings, rt *retirement) error {
 	original := deref(rt.src.ArrivalPath)
-	if _, err := os.Lstat(original); err != nil {
-		return nil
+	if err := r.locate(rt); err != nil {
+		return err
+	}
+	if rt.at == "" {
+		// a file that took its place right before it was moved, and went for it
+		in, err := rt.aside(PathsOf(r.cfg)).unasked(filepath.Base(original))
+		if err != nil || in == "" {
+			return err
+		}
+		rt.at = in
+		return &kept{fmt.Sprintf("the original %s stays: original on the disk: changed since it was read", original)}
 	}
 	if why, err := r.calledOff(ctx, rt); err != nil {
 		return err
 	} else if why != "" {
 		return &off{why}
 	}
-	if isRecordedOriginal(original, rt.src.SizeBytes, rt.src.QH1) != nil {
+	if isRecordedOriginal(rt.at, rt.src.SizeBytes, rt.src.QH1) != nil {
 		return nil
 	}
 	if why, err := r.judgedStill(ctx, set, rt); err != nil {
@@ -2059,7 +2133,7 @@ func (r *Retirer) mayGo(ctx context.Context, set Settings, rt *retirement) error
 		return &kept{fmt.Sprintf("the original %s stays: the package record of its version can't be read: %v", original, err)}
 	}
 	rt.clock.reads(rt.src.SizeBytes + stood.bytes)
-	found := askDisk(ctx, original, contractBytes(rt.itemDir, rt.src.ID, facts), dir, pkg)
+	found := askDisk(ctx, rt.at, contractBytes(rt.itemDir, rt.src.ID, facts), dir, pkg)
 	rt.clock.reads(0)
 	if err := ctx.Err(); err != nil {
 		return err
@@ -2142,8 +2216,18 @@ func pruneEmpty(dir, stop string) {
 
 // deleted is tx B: the source is deleted, its playback row an original's in
 // its record, its sidecars' rows repointed, and the retire step done,
-// saying what the deletion gave up.
+// saying what the deletion gave up. Of an original in the trash the title is asked
+// once more under its lock (goesStill): between its move and here nothing kept it.
 func (r *Retirer) deleted(ctx context.Context, now time.Time, rt *retirement) error {
+	err := r.noteDeleted(ctx, now, rt)
+	called, stays, later, theirs := new(off), new(kept), new(unanswered), new(retireFailed)
+	if err == nil || errors.As(err, &called) || errors.As(err, &stays) || errors.As(err, &later) || errors.As(err, &theirs) {
+		return err
+	}
+	return fmt.Errorf("the catalog could not note the deleted original: %w", err)
+}
+
+func (r *Retirer) noteDeleted(ctx context.Context, now time.Time, rt *retirement) error {
 	s := rt.src
 	gaveUp := rt.accepted
 	if rt.superseded != "" && rt.lost != nil {
@@ -2160,6 +2244,14 @@ func (r *Retirer) deleted(ctx context.Context, now time.Time, rt *retirement) er
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	if err := LockItem(ctx, tx, s.ItemID); err != nil {
 		return err
+	}
+	if rt.movedAway() {
+		if err := endIdle(ctx, tx, r.limits.idle); err != nil {
+			return err
+		}
+		if err := r.goesStill(ctx, tx, rt); err != nil {
+			return err
+		}
 	}
 	by := rt.by
 	if by == "" {
@@ -2180,7 +2272,7 @@ func (r *Retirer) deleted(ctx context.Context, now time.Time, rt *retirement) er
 		if state == SourceRetiring {
 			return errors.New("the catalog has its original in another place now")
 		}
-		return fmt.Errorf("its source is %s now, no longer retiring", state)
+		return r.notOurs(rt, state)
 	}
 	if _, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_playbackassets SET isprimary = false, kind = 'original', path = $3, sourceid = $1
 		WHERE item_id = $2 AND COALESCE(kind, 'primary') = 'primary'
@@ -2223,8 +2315,9 @@ func nonNil(s []string) []string {
 // item's retire step, which fails. A claimed source whose event is not
 // recorded is present again, its original kept (an event folder begun is
 // deleted); one whose event is recorded, and not taken back (notGone), stays
-// retiring, and the next pass goes on with it. A superseded original's is superseded again, or retiring
-// still, its row alone saying why: its title's retire step is left alone. Once ctx ended (a shutdown) it says nothing, and answers
+// retiring, and the next pass goes on with it. A superseded original's is
+// superseded again, or retiring still, its row alone saying why: its title's
+// retire step is left alone. Once ctx ended (a shutdown) it says nothing, and answers
 // ctx's error: what failed may be the ending itself, and the source stays as
 // a stop leaves it, for the next pass to go on with.
 func (r *Retirer) fail(ctx context.Context, rt *retirement, msg string) error {

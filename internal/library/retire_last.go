@@ -66,12 +66,16 @@ func standingOf(dir string) (standing, error) {
 
 // changed says whether the folder is not as it was seen: a file of it came,
 // went or took another's place, or one of its records changed. No file of the
-// package is read again.
-func (s standing) changed() bool {
+// package is read again. The folder but ("" for none) is not looked at: the one an
+// original was moved out of, which changed it.
+func (s standing) changed(but string) bool {
 	if len(s.seen) == 0 {
 		return true
 	}
 	for _, path := range slices.Sorted(maps.Keys(s.seen)) {
+		if path == but {
+			continue
+		}
 		// opened, that a share asks its server and not what it remembers
 		f, err := os.Open(path)
 		if err != nil {
@@ -134,6 +138,29 @@ func (r *Retirer) calledOffNow(ctx context.Context, q Querier, rt *retirement) (
 // transaction tx its file is moved in, which has the title's lock
 // (LockItem) and keeps the title's row as it reads it.
 func (r *Retirer) lastAsk(ctx context.Context, tx pgx.Tx, rt *retirement) error {
+	if err := r.claimedIn(ctx, tx, rt); err != nil {
+		return err
+	}
+	// a hold set now waits until the file moved, or is seen here
+	var id string
+	err := tx.QueryRow(ctx, `SELECT id FROM com_nalet_katalog_items WHERE id = $1 FOR SHARE NOWAIT`, rt.src.ItemID).Scan(&id)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return &off{"the title is not in the catalog any more"}
+	case err != nil:
+		return fmt.Errorf("the title can't be asked now: %w", err)
+	}
+	if why, err := r.calledOffNow(ctx, tx, rt); err != nil {
+		return err
+	} else if why != "" {
+		return &off{why}
+	}
+	return ctx.Err()
+}
+
+// claimedIn is claimedStill as tx reads the catalog, and that its original lies
+// where rt has it.
+func (r *Retirer) claimedIn(ctx context.Context, tx pgx.Tx, rt *retirement) error {
 	s := rt.src
 	var state string
 	var event, path *string
@@ -148,20 +175,6 @@ func (r *Retirer) lastAsk(ctx context.Context, tx pgx.Tx, rt *retirement) error 
 		return r.notOurs(rt, state)
 	case deref(path) != deref(s.ArrivalPath):
 		return &off{"the original lies elsewhere now: it is looked at again"}
-	}
-	// a hold set now waits until the file moved, or is seen here
-	var id string
-	err = tx.QueryRow(ctx, `SELECT id FROM com_nalet_katalog_items WHERE id = $1 FOR SHARE NOWAIT`, s.ItemID).Scan(&id)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		return &off{"the title is not in the catalog any more"}
-	case err != nil:
-		return fmt.Errorf("the title can't be asked now: %w", err)
-	}
-	if why, err := r.calledOffNow(ctx, tx, rt); err != nil {
-		return err
-	} else if why != "" {
-		return &off{why}
 	}
 	return ctx.Err()
 }

@@ -197,10 +197,14 @@ func TestWhatChangedSinceItWasReadKeepsTheOriginal(t *testing.T) {
 			t.Run(c.name+" "+moment, func(t *testing.T) {
 				f := newRetireFixture(t)
 				inDeletion(t, moment, func() { c.do(t, f) })
+				steps := stepsOf(t, f.original, func() {})
 				if rep := f.passKeeping(t); rep.Originals != 0 || rep.Failed != 1 {
 					t.Errorf("the pass: %+v", rep)
 				}
 				f.kept(t)
+				if came := steps(); len(came) != 0 {
+					t.Errorf("it left its place before that was asked: %v", came)
+				}
 				if said := deref(f.source(t, rtSource).Error); !strings.HasSuffix(said, " stays: "+c.says) {
 					t.Errorf("kept for %q; want %q", said, c.says)
 				}

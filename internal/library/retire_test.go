@@ -799,8 +799,9 @@ func TestTheTrashIsEmptiedAfterItsGrace(t *testing.T) {
 	f.set(t, SettingOriginals, "keep")
 	now := time.Now().UTC()
 	old, recent := now.Add(-50*time.Hour), now.Add(-time.Hour)
-	for _, dir := range []string{f.p.TrashDir(old, "a"), f.p.TrashDir(recent, "b"), filepath.Join(f.p.LegacyDay(old), "refused", "x"),
-		filepath.Join(f.p.LegacyDay(recent), "refused", "y")} {
+	f.inTrash(t, "a", old, old)
+	f.inTrash(t, "b", recent, recent)
+	for _, dir := range []string{filepath.Join(f.p.LegacyDay(old), "refused", "x"), filepath.Join(f.p.LegacyDay(recent), "refused", "y")} {
 		librarytest.Write(t, filepath.Join(dir, "file"), []byte("x"))
 	}
 	librarytest.Write(t, filepath.Join(f.p.Work, WorkTrash, "not-a-day", "file"), []byte("x"))

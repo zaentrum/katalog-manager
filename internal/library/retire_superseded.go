@@ -68,17 +68,18 @@ import (
 //     version was made of it, which an admin accepted — has no event: nothing
 //     in the title's folder names it, and its row records its deletion. Its
 //     row's lost is the gate against the master.
-//  6. Move it into the trash, .work/trash/<day>/<sourceId>/ (deleteFiles;
-//     unlinked with a trash grace of 0), alone: the subtitle files beside it
-//     stay the title's where they are. The retire job purges the day once
-//     library.trash.grace is over after it.
+//  6. Move it into the trash, .work/trash/<day>/<sourceId>/ (deleteFiles),
+//     alone: the subtitle files beside it stay the title's where they are. It is
+//     asked again there, and put back where it may not go (retire_move.go).
 //  7. tx B: the source is deleted, by the retire job; the title's retire step
-//     is left alone, the new original's to come.
+//     is left alone, the new original's to come. With a trash grace of 0 its
+//     file is unlinked now, else purged once library.trash.grace is over.
 //
-// Called off before its file is moved — the title holds its originals, its
+// Called off before its deletion is noted — the title holds its originals, its
 // pipeline reads an original again, its master changed — it is superseded
 // again, an event recorded taken back; one that fails before its event is too,
-// saying why. One whose file left its place is finished by the next pass.
+// saying why. One a stop left in the trash is asked again by the next pass, and
+// finished or put back; one of no event is put back.
 // Nothing in it is a replace's own: an original superseded however is retired so
 // once its title's master is verified.
 
@@ -264,10 +265,13 @@ func (r *Retirer) retireSuperseded(ctx context.Context, p Paths, set Settings, n
 	if err != nil {
 		return false, r.failed(ctx, rt, err)
 	}
+	if err := r.resumed(ctx, rt, recorded); err != nil {
+		return false, r.failed(ctx, rt, err)
+	}
 	switch {
 	case recorded != "":
 		if err := r.fromSupersededEvent(rt, recorded); err != nil {
-			return false, r.fail(ctx, rt, err.Error())
+			return false, r.notGone(ctx, rt, err)
 		}
 	case s.State == SourceRetiring && !Recorded(rt.itemDir, s) && gone(s.ArrivalPath):
 		// No record, so no event: where its file left its place in this
@@ -285,20 +289,9 @@ func (r *Retirer) retireSuperseded(ctx context.Context, p Paths, set Settings, n
 			return false, err // errHeld: kept for its surround
 		}
 	}
-	if err := r.mayGo(ctx, set, rt); err != nil {
-		return false, r.notGone(ctx, rt, err)
-	}
-	if err := r.claimedStill(ctx, rt); err != nil {
+	if deleted, err := r.goes(ctx, p, set, now, rt); err != nil || !deleted {
 		return false, err
 	}
-	if err := r.deleteFiles(ctx, p, set, rt); err != nil {
-		return false, r.notGone(ctx, rt, err)
-	}
-	if err := r.deleted(ctx, now, rt); err != nil {
-		return false, r.fail(ctx, rt, fmt.Sprintf("the catalog could not note the deleted original: %v", err))
-	}
-	r.say("source:"+s.ID, "")
-	r.say("check:"+s.ID, "")
 	where := "unlinked (library.trash.grace is 0)"
 	if set.TrashGrace > 0 {
 		where = "moved into the trash " + deref(rt.src.TrashPath)
@@ -325,13 +318,9 @@ func gone(path *string) bool {
 // original's retirement says: what the deletion accepted, and by whom. Its
 // sidecars stay where they are, and nothing else of it is needed.
 func (r *Retirer) fromSupersededEvent(rt *retirement, dir string) error {
-	b, err := os.ReadFile(filepath.Join(dir, EventFile))
+	ev, err := readEvent(dir)
 	if err != nil {
 		return err
-	}
-	ev, err := DecodeDoc(b)
-	if err != nil {
-		return fmt.Errorf("%s: %w", filepath.Join(dir, EventFile), err)
 	}
 	acc, _ := ev.Get("accepted")
 	rt.accepted = stringsOf(acc)

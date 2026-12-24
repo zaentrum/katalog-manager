@@ -181,7 +181,7 @@ func TestAnOriginalOfTheSizeRecordedAndOtherBytesIsKept(t *testing.T) {
 // An original outside every root the retire path deletes under is refused
 // before its event is recorded, and once it is (where the catalog says it
 // lies changed since) its retirement stops before it deletes anything: the
-// file stays, and the source is not noted deleted.
+// file stays, its event is taken back, and the source is present again.
 func TestAnOriginalOutsideTheRootsIsNotDeleted(t *testing.T) {
 	ctx := context.Background()
 	outside := func(t *testing.T, f *retireFixture) string {
@@ -213,8 +213,8 @@ func TestAnOriginalOutsideTheRootsIsNotDeleted(t *testing.T) {
 		if _, err := f.r.Pass(ctx); err == nil || !strings.Contains(err.Error(), to+" lies outside the arrivals") {
 			t.Errorf("the pass: %v", err)
 		}
-		if s := f.source(t, rtSource); s.State != SourceRetiring || !exists(to) {
-			t.Errorf("the source: %s, the file there %v", s.State, exists(to))
+		if s := f.source(t, rtSource); s.State != SourcePresent || f.events(t) != 0 || !exists(to) {
+			t.Errorf("the source: %s, events %d, the file there %v", s.State, f.events(t), exists(to))
 		}
 	})
 }
@@ -240,8 +240,8 @@ func TestAnOriginalThatBecameALinkIsNotDeleted(t *testing.T) {
 	if fi, err := os.Lstat(f.original); err != nil || fi.Mode()&os.ModeSymlink == 0 || !exists(target) {
 		t.Errorf("the link: %v, %v; the file it names there %v", fi, err, exists(target))
 	}
-	if s := f.source(t, rtSource); s.State != SourceRetiring {
-		t.Errorf("the source: %s", s.State)
+	if s := f.source(t, rtSource); s.State != SourcePresent || f.events(t) != 0 {
+		t.Errorf("the source: %s, events %d", s.State, f.events(t))
 	}
 }
 
@@ -259,6 +259,20 @@ func TestTheRetireJobClaimsNothingWhileOriginalsAreKept(t *testing.T) {
 	}
 }
 
+// inTrash gives the title an original noted as deleted, id, whose file was moved
+// into the trash at moved, its event of the moment event. It answers its folder.
+func (f *retireFixture) inTrash(t *testing.T, id string, event, moved time.Time) string {
+	t.Helper()
+	dir := f.p.TrashDir(event, id)
+	storetest.Exec(t, f.st, `INSERT INTO com_nalet_katalog_itemsources (id, item_id, filename, sizebytes, state, trashpath)
+		VALUES ($1, $2, 'file', 1, 'deleted', $3)`, id, rtFilm, dir)
+	librarytest.Write(t, filepath.Join(dir, "file"), []byte("x"))
+	if err := os.Chtimes(dir, moved, moved); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 // A day of the trash goes once library.trash.grace is over after the day's
 // end: an original moved into it at its last minute has its whole grace.
 func TestTheTrashKeepsADayForItsWholeGrace(t *testing.T) {
@@ -268,7 +282,7 @@ func TestTheTrashKeepsADayForItsWholeGrace(t *testing.T) {
 		t.Fatalf("library.trash.grace: %v, %v", set.TrashGrace, err)
 	}
 	day := time.Date(2026, 10, 26, 0, 0, 0, 0, time.UTC)
-	librarytest.Write(t, filepath.Join(f.p.TrashDir(day.Add(23*time.Hour+59*time.Minute), "a"), "file"), []byte("x"))
+	f.inTrash(t, "a", day.Add(23*time.Hour+59*time.Minute), day.Add(23*time.Hour+59*time.Minute))
 	for _, c := range []struct {
 		now  time.Time
 		kept bool
@@ -276,7 +290,7 @@ func TestTheTrashKeepsADayForItsWholeGrace(t *testing.T) {
 		{day.Add(47*time.Hour + 59*time.Minute), true},
 		{day.Add(48*time.Hour + time.Second), false},
 	} {
-		n, err := f.r.purge(f.p, set, c.now)
+		n, err := f.r.purge(t.Context(), f.p, set, c.now)
 		if err != nil || exists(f.p.TrashDay(day)) != c.kept || (n == 0) != c.kept {
 			t.Errorf("at %s: purged %d (%v), the day there %v, want %v", c.now.Format(time.RFC3339), n, err,
 				exists(f.p.TrashDay(day)), c.kept)

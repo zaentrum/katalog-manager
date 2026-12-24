@@ -54,10 +54,9 @@ func trashOf(p Paths, rt *retirement) string {
 	return p.TrashDir(*rt.src.RetireEventAt, rt.src.ID)
 }
 
-// left is nil where the original of rt, which is not where it was, left its place
-// in this retirement: it lies in the trash, or it is certainly gone, and nobody
-// may have moved it elsewhere. An unanswered where that can't be told: its disk
-// is away, or its title is at work.
+// left is nil where the original of rt, which is neither where it was nor in the
+// trash, is certainly gone, and nobody may have moved it elsewhere. An unanswered
+// where that can't be told: its disk is away, or its title is at work.
 func (r *Retirer) left(ctx context.Context, p Paths, rt *retirement) error {
 	s := rt.src
 	path := deref(s.ArrivalPath)
@@ -69,19 +68,14 @@ func (r *Retirer) left(ctx context.Context, p Paths, rt *retirement) error {
 	} else if !NotThere(err) {
 		return notReady(path, err)
 	}
-	if trash := trashOf(p, rt); trash != "" {
-		in := filepath.Join(trash, filepath.Base(path))
-		fi, err := os.Lstat(in)
-		if err == nil && fi.Mode().IsRegular() && fi.Size() == s.SizeBytes {
-			return nil
-		}
-		if err != nil && !NotThere(err) {
-			return notReady(in, err)
-		}
+	if in, err := rt.aside(p).find(filepath.Base(path), theOriginal(s.SizeBytes, s.QH1)); err != nil {
+		return err
+	} else if in != "" { // moved since it was looked for: nothing of it is asked yet
+		return &unanswered{fmt.Sprintf("original in the trash: %s", in)}
 	}
 	root, err := r.originalRootOf(p, rt, path)
 	if err != nil {
-		return err
+		return &kept{err.Error()}
 	}
 	if err := surelyNot(root, path, ""); err != nil {
 		return err
@@ -98,8 +92,12 @@ func (r *Retirer) left(ctx context.Context, p Paths, rt *retirement) error {
 	return nil
 }
 
-// failed is fail of err, or, where err says that a disk did not answer, wait.
+// failed is fail of err, or, where err says that a disk did not answer, wait. One
+// that said why already (retireFailed) is left as it is.
 func (r *Retirer) failed(ctx context.Context, rt *retirement, err error) error {
+	if said := new(retireFailed); errors.As(err, &said) {
+		return err
+	}
 	if later := new(unanswered); errors.As(err, &later) {
 		return r.wait(ctx, rt, err.Error())
 	}
@@ -116,12 +114,15 @@ func (r *Retirer) wait(ctx context.Context, rt *retirement, msg string) error {
 	s := rt.src
 	msg += "; asked again later"
 	rt.why = msg
-	if _, err := r.pool.Exec(ctx, `UPDATE com_nalet_katalog_itemsources SET error = $2, modifiedat = now()
-		WHERE id = $1 AND state IN ('present', 'superseded', 'retiring')`, s.ID, clip(msg, 500)); err != nil {
+	// one whose claim is another's by now, or that is over, is that one's to tell
+	tag, err := r.pool.Exec(ctx, `UPDATE com_nalet_katalog_itemsources SET error = $2, modifiedat = now()
+		WHERE id = $1 AND state IN ('present', 'superseded', 'retiring')
+		  AND ($3::text IS NULL OR retireeventid = $3::text)`, s.ID, clip(msg, 500), s.RetireEventID)
+	if err != nil {
 		log.Printf("library: that the retirement of original %s waits could not be noted: %v", s.ID, err)
 	}
 	// no failure of the step, which has so many attempts and no more
-	if rt.superseded == "" {
+	if rt.superseded == "" && (err != nil || tag.RowsAffected() > 0) {
 		if err := r.steps.Upsert(ctx, s.ItemID, processing.StepRetire, processing.StatusPending, nil, &msg); err != nil {
 			log.Printf("library: that the retire step of item %s waits could not be noted: %v", s.ItemID, err)
 		}
