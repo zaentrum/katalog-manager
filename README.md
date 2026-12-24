@@ -3784,17 +3784,21 @@ source present (or superseded) again, saying why, and its event taken back, so t
 record does not say that it was deleted.
 
 No original is unlinked at its place, whatever `library.trash.grace` is. It is
-renamed into its folder of the trash (`moving-<8 hex>/` in it, then the folder
-itself), or, where the trash is on another filesystem, into
-`.<sourceId>.trash/` beside it, which the folder in the trash names (`.beside`).
+renamed into its folder of the trash, each file into a folder of its own there,
+`moving-<8 hex>/`, a name used once, where it stays; or, where the trash is on
+another filesystem, into the same of `.<sourceId>.trash/` beside its place, which
+the folder in the trash names (`.beside`) as long as that disk is away. Where the
+original goes is noted in its source's row first, so that one found nowhere while
+the trash is away is known to have left its place.
 A call that moves a file may end long after it was made, the database having
 ended its transaction meanwhile: so the same transaction is asked again once the
 file lies there, and once more the one that notes the deletion. Where it ended, or
-the title may not go any more, the original and what went with it are put back,
-over nothing: by a hard link, or a rename where the share has none. Where another
-file lies at its place by then, the original stays in the trash, its source
-`retiring` or what it was, its row and the log saying where both lie, until a
-person takes one of them away. Only once `deleted` is committed is a file
+the title may not go any more, the original and what went with it are put back by
+a hard link, over nothing. Where another file lies at its place by then, or the
+share has no hard links, the original stays in the trash, its source `retiring` or
+what it was, its row and the log saying where it lies and why, until a person takes
+the other file away, or puts it back; for want of hard links the pass names it in
+its error too. Only once `deleted` is committed is a file
 unlinked, with a grace of `0`, or left to its grace. What a stop leaves, the next
 pass tells by where the file lies:
 
@@ -3802,6 +3806,7 @@ pass tells by where the file lies:
 |---|---|---|---|
 | before the move | at its place | `retiring`, its event recorded | asks everything again, and goes on or calls it off |
 | after the move, before its deletion is noted | in the trash | `retiring`, its event recorded | asks everything again, the file read where it lies: noted `deleted`, or put back |
+| the same, the trash away or mounted empty since | nowhere | `retiring`, its event recorded | waits (`disk of …: not ready`), until the trash is there |
 | once its deletion is noted | in the trash | `deleted` | the trash's grace, then purged |
 | while it is put back | at its place, and in the trash (one file, two names) | `retiring` | the name in the trash goes, and as in the first row |
 | its retirement called off by another instance, the move ending after | in the trash | `present`, `superseded` | put back |
@@ -3825,11 +3830,15 @@ as at any other time.
 An original that is neither where it was nor in the trash is noted as deleted
 only where it is certain that it is gone: its root and the last folder there is on
 its way can be read and hold something, and no step of the title is at work. The
-title's own folder may be empty, unless the catalog has another file in it. A
+title's own folder may be empty, unless the catalog has another file in it; one
+above it may not. A
 share that is away, an empty mount point or a folder that can't be read tells
 nothing: the retirement waits as it stands (`disk of …: not ready`) and is gone on
 with once the share is there. After 24 hours without word it is called off: the
-source is present again, saying why, and no title stays `retiring` for ever. Nor is a share that hangs waited
+source is present again, saying why, and no title stays `retiring` for ever; what
+of it lies in the trash is put back once that is there. One noted as deleted that
+was found nowhere has no folder of the trash in its row, and the purge takes no
+original for it. Nor is a share that hangs waited
 for: a title has the larger of ten minutes and three times as long as what it
 has to read takes at 50 MB/s, and then is left (`disk: no answer within …`),
 its original where it is, for the next one; it is asked again ten minutes later,
@@ -4415,11 +4424,17 @@ recorded and verifies, and nothing else of the catalog reaches the file). It
 removes a superseded version after its grace (`version-removed`, its folder
 deleted) once its
 folder holds no original (one there is retired first, against the newest
-package of its source), moves a package folder of the store before the
+package of its source) and no file its checksums do not list (such a one keeps the
+folder, said in the log), moves a package folder of the store before the
 library a version replaced to `.work/legacy/`, and empties the trash's and
-the legacy folder's days after their grace. Of the trash it deletes only a folder
-whose original the catalog has as `deleted`, its grace counted from the last move
-into it; every other one stays, said in the log. retryStep of `retire` has it
+the legacy folder's days after their grace. Of the trash it deletes only files of
+an original the catalog has as `deleted`, its grace counted from the last move
+into its folder, and each only as what was recorded: the original, where it lay in
+the trash as its deletion was noted, by its size and quick hash, and a file that
+came with it, by the copy its record has. Any other file stays, one a person put at
+the original's place that a late move took, one of which nothing is recorded, and
+all of a folder while the disk its files lie on beside their place is away; the log
+names each. retryStep of `retire` has it
 wait for the job's next pass. A removal that keeps the title's files puts an
 original in its version's folder back where it arrived before the folder
 goes, where the catalog still knows that place (a source recorded before it
@@ -4482,7 +4497,10 @@ version taken in), the database changed as packaging-complete leaves it,
 each action journaled in the run's `journal.jsonl`; a failure puts the
 unit's renames back, and adopting again skips what is adopted. A plan that
 puts an original anywhere else in the record is refused. `POST …/revert` replays the journal backwards while
-the originals are not purged from the trash. Both take
+the originals are not purged from the trash: it finds one there wherever the
+retire job put it, or beside its place where the trash is on another filesystem, and
+says of one it does not find whether it was deleted for good, was in no trash, or
+can't be told of, its disk away. Both take
 `{"items": ["<itemId>", …]}` to work on some units only. An item the
 adoption itself marks changed (an extra it records) is projected again
 within its unit; revert puts the staged projection back.
