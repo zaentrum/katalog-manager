@@ -1693,7 +1693,8 @@ type Mutation {
   # set: each field it names is stored and MANUAL from then on (see
   # ItemFieldSources); given null, "" or [], the field is empty by hand. The
   # title can't be emptied. A field that is left out stays as it is, and so does
-  # one given by a variable that was not sent.
+  # one given by a variable that was not sent; an operation that uses such a
+  # variable elsewhere too is refused whole, VARIABLE_NOT_SENT.
   # giveBack: each field it names is MANUAL no more, and takes the value of the
   # next source, found before the answer: a file beside the title, else
   # enrichment, which is asked then, by the title's match, else the file's

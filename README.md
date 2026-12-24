@@ -2707,8 +2707,9 @@ enrichment's, of the title's certification.
   and the minimum age.
 - **`originalTitle`** is the title as the work was first released, where that is not the title
   itself: a details file's, else TMDB's. OMDb and episodes have none. With migration 076 an
-  unlocked title gets the one its details file gives at once; any other gets its own at its next
-  refresh. The title's record says it as `titles.original`.
+  unlocked title gets the one its details file gives at once, a locked one once it is unlocked or
+  the field is given back; a title whose files give none gets TMDB's at its next refresh.
+  The title's record says it as `titles.original`.
 
 `updateItemFields(id, set, giveBack)` writes the fields one by one, for admins, in one step or
 not at all:
@@ -2717,7 +2718,8 @@ not at all:
   `""` or `[]` empties a field by hand; the title can't be emptied. No refresh, new match, scan,
   details file or hand-over changes a field that is by hand, and genres by hand are not added to.
   A minimum age emptied leaves the certification's in force. A field given by a variable that was
-  not sent is left out.
+  not sent is left out; an operation that uses such a variable elsewhere too is refused whole, with
+  `VARIABLE_NOT_SENT`.
 - **`giveBack`** gives fields to the next source, and the answer holds their new values: a details
   file's, unless `scan.sidecars` is off, else enrichment's, else, for the title, the sort title
   and the year, what the file's name says. Tags and a minimum age given back are none. A sort

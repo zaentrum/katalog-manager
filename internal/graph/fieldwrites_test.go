@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/graph-gophers/graphql-go/introspection"
+
 	"github.com/zaentrum/katalog-manager/internal/auth"
 	"github.com/zaentrum/katalog-manager/internal/store"
 	"github.com/zaentrum/katalog-manager/internal/store/storetest"
@@ -318,6 +320,92 @@ func TestKC6AVariableNotSentLeavesItsFieldOut(t *testing.T) {
 			t.Errorf("each field emptied: %s", got)
 		}
 	})
+}
+
+// K.C6: only an operation that calls updateItemFields is told of the variables
+// that were not sent, and one that uses such a variable elsewhere too is refused
+// whole, before it writes anything.
+func TestKC6AVariableNotSentChangesNothingElse(t *testing.T) {
+	const updateItem = `updateItem(id: "m1", input: {type: "movie", description: "D", `
+	const refused = "VARIABLE_NOT_SENT: The variable $l was not sent, and is used outside the set of updateItemFields too. Nothing was changed. Send it."
+	for what, c := range map[string]struct {
+		q, op string
+		want  string // the title, its tagline, description and year, or the refusal
+	}{
+		"updateItem beside it": {`mutation($l: String) { updateItemFields(id: "m1", set: {title: "T", tagline: $l}) { id }
+			` + updateItem + `tagline: $l}) { id } }`, "", refused},
+		"updateItem before it, in a fragment": {`mutation($l: String) { ` + updateItem + `tagline: $l}) { id } ...f }
+			fragment f on Mutation { updateItemFields(id: "m1", set: {title: "T", tagline: $l}) { id } }`, "", refused},
+		"a directive": {`mutation($l: Int, $on: Boolean = true) { updateItemFields(id: "m1", set: {title: "T", year: $l}) @include(if: $on) { id } }`,
+			"", "T|A line.|About it.|2001"},
+		"updateItem in the operation chosen": {`mutation A($tag: String) { updateItemFields(id: "m1", set: {title: "A", tagline: $tag}) { id } }
+			mutation B($tag: String) { ` + updateItem + `tagline: $tag}) { id } }`, "B", "A Film|A line.|D|2001"},
+		"its year in the operation chosen": {`mutation A($y: Int) { updateItemFields(id: "m1", set: {title: "A", year: $y}) { id } }
+			mutation B($y: Int) { ` + updateItem + `year: $y}) { id } }`, "B", "A Film|A line.|D|2001"},
+		"another operation that uses it twice": {`mutation A($l: String) { updateItemFields(id: "m1", set: {title: "T", tagline: $l}) { id } }
+			mutation B($l: String) { updateItemFields(id: "m1", set: {title: "B", tagline: $l}) { id } ` + updateItem + `tagline: $l}) { id } }`,
+			"A", "T|A line.|About it.|2001"},
+		"a fragment it does not spread": {`mutation A($l: String) { updateItemFields(id: "m1", set: {title: "T", tagline: $l}) { id } }
+			mutation B($l: String) { ...f } fragment f on Mutation { ` + updateItem + `tagline: $l}) { id } }`, "A", "T|A line.|About it.|2001"},
+		"an operation of the call's name": {`mutation updateItemFields($tag: String) { ` + updateItem + `tagline: $tag}) { id } }`, "", "A Film|A line.|D|2001"},
+		"letters outside ASCII": {`mutation($lé: String, $größe: String) { updateItemFields(id: "m1", set: {title: "T", tagline: $lé, description: $größe}) { id } }`,
+			"", "T|A line.|About it.|2001"},
+		"comments of every kind the library reads": {"mutation($ \"\"\"d ( \" {\"\"\" l: String, $ \"$x\" d: String) { // }\n updateItemFields /* ) */ ,#{\r( id: \"m1\", " +
+			"set: { title: \"T\" tagline: #$x\n $ /* $ */ l, description: $d }) { id } }", "", "T|A line.|About it.|2001"},
+	} {
+		t.Run(what, func(t *testing.T) {
+			st, _, svc := aFilm(t)
+			before := heldNow(t, st)
+			resp := MustSchema(NewResolver(st, testConfig, svc)).Exec(as(admin), c.q, c.op, nil)
+			if strings.Contains(fmt.Sprint(resp.Errors), "notSent") {
+				t.Errorf("the answer names what is within: %v", resp.Errors)
+			}
+			if c.want == refused {
+				if len(resp.Errors) != 1 || fmt.Sprint(resp.Errors[0].Extensions["code"], ": ", resp.Errors[0].Message) != refused || resp.Data != nil {
+					t.Errorf("%s %v, want it refused", resp.Data, resp.Errors)
+				}
+				if after := heldNow(t, st); after != before {
+					t.Errorf("refused, and yet it is\n%s, it was\n%s", after, before)
+				}
+				return
+			}
+			var got string
+			if err := st.Pool().QueryRow(context.Background(), `SELECT concat_ws('|', title, COALESCE(tagline, '-'), COALESCE(description, '-'),
+				COALESCE(year::text, '-')) FROM com_nalet_katalog_items`).Scan(&got); err != nil {
+				t.Fatal(err)
+			}
+			if got != c.want || len(resp.Errors) > 0 {
+				t.Errorf("the title holds %s, want %s (%v)", got, c.want, resp.Errors)
+			}
+		})
+	}
+
+	t.Run("a query of the same document", func(t *testing.T) {
+		st, _, svc := aFilm(t)
+		resp := MustSchema(NewResolver(st, testConfig, svc)).Exec(as(admin), `mutation A($s: String) { updateItemFields(id: "m1", set: {title: $s}) { id } }
+			query B($s: String) { items(search: $s) { id } }`, "B", nil)
+		if got := string(resp.Data); got != `{"items":[{"id":"m1"}]}` || len(resp.Errors) > 0 {
+			t.Errorf("it found %s %v", got, resp.Errors)
+		}
+	})
+}
+
+// K.C6: an operation that does not call updateItemFields runs with the variables
+// it came with.
+func TestKC6AnotherOperationsVariablesAreLeft(t *testing.T) {
+	const call = `mutation A($s: String) { updateItemFields(id: "m1", set: {title: $s}) { id } } `
+	for q, want := range map[string]int{
+		`query B($s: String) { items(search: $s) { id } }`:                                                   0,
+		call + `query B($s: String) { items(search: $s) { id } }`:                                            0,
+		call + `mutation B($s: String) { updateItem(id: "updateItemFields(", input: {title: $s}) { id } }`:   0,
+		call + `mutation B($s: String) { updateItemFields(id: "m1", set: {title: $s, tagline: $s}) { id } }`: 1,
+	} {
+		vars, ctx := map[string]any{}, context.Background()
+		got, _ := notSentVariables{}.TraceQuery(ctx, q, "B", vars, map[string]*introspection.Type{"s": {}})
+		if len(vars) != want || got != ctx {
+			t.Errorf("%s: %v, %v", q, vars, got)
+		}
+	}
 }
 
 // K.C6: what fails in the catalog is told as that, without the database's words.
