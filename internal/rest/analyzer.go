@@ -208,6 +208,9 @@ func (h *Handlers) getAnalyzeItem(w http.ResponseWriter, r *http.Request) {
 		}
 		if turn {
 			log.Printf("getAnalyzeItem: %s is not handed out: %s", it.ID, away.where())
+			if err := h.sayWaiting(reqCtx(r), it.ID, away); err != nil {
+				log.Printf("getAnalyzeItem: that %s waits could not be said on its step: %v", it.ID, err)
+			}
 			http.Error(w, away.Error(), away.status())
 			return
 		}
@@ -218,6 +221,8 @@ func (h *Handlers) getAnalyzeItem(w http.ResponseWriter, r *http.Request) {
 		log.Printf("getAnalyzeItem: the subtitle files of %s: %v", it.ID, err)
 		http.Error(w, "item lookup failed", http.StatusInternalServerError)
 		return
+	} else if err := h.saidNoMore(reqCtx(r), it.ID); err != nil {
+		log.Printf("getAnalyzeItem: that %s waits could not be taken from its steps: %v", it.ID, err)
 	}
 	it.SubtitleFiles = subtitles.files
 	if set.V2() {
