@@ -201,7 +201,7 @@ func TestAPendingVersionKeepsItsOriginalUntilItsChecksumsAreFilled(t *testing.T)
 		t.Fatalf("after the revert: the store's before there %v, the version's name %v, the item's folder %v",
 			statOK(old), exists(into), exists(f.itemDir(mgBeside)))
 	}
-	if trash, _ := filepath.Glob(filepath.Join(f.p.Work, WorkTrash, "*", "*", "original.mkv")); len(trash) != 0 {
+	if trash, _ := filepath.Glob(filepath.Join(f.p.Work, WorkTrash, "*")); len(trash) != 0 {
 		t.Errorf("the trash still holds a name of the original: %v", trash)
 	}
 }
