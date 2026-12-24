@@ -1312,7 +1312,7 @@ func (m *Migration) revertUnit(ctx context.Context, j *Journal, ij *itemJournal,
 			// what it reverted journaled: the next revert goes on with it.
 			return res
 		}
-		if err := j.Add(JournalEntry{ItemID: u.ItemID, Op: OpUnit, State: state}); err != nil {
+		if err := j.Add(JournalEntry{ItemID: u.ItemID, Op: OpUnit, State: state, Reason: reason}); err != nil {
 			res.State, res.Reason = StateFailed, "reverted; and the journal could not say so: "+err.Error()
 		}
 		return res
@@ -1334,82 +1334,117 @@ func (m *Migration) revertUnit(ctx context.Context, j *Journal, ij *itemJournal,
 	if err := LockItem(ctx, tx, u.ItemID); err != nil {
 		return end(StateRefused, err.Error())
 	}
-	restore, asides, events, why, err := m.canRevert(ctx, tx, u, a, ij.open)
+	g, err := m.canRevert(ctx, tx, u, a, &before, ij.open)
 	if err != nil {
 		return end(StateRefused, err.Error())
 	}
-	if why != "" {
-		return end(StateRefused, why)
+	if g.why != "" {
+		return end(StateRefused, g.why)
+	}
+	// what the answer names, of the tries before this one too
+	var notes []string
+	journaled := map[string]bool{} // the moves undone, by their To, the journal says so of
+	for _, e := range ij.open {
+		if e.Op == OpNote {
+			notes = append(notes, e.Reason)
+		}
+		if e.Op == OpMove && e.State == StateReverted {
+			journaled[e.From] = true
+		}
+	}
+	moves := a.moves(StateDone)
+	var back []Move
+	for _, e := range moves {
+		back = append(back, Move{Kind: e.Kind, From: e.From, To: e.To})
+	}
+	if g.over {
+		m.prune(back, true)
+		return end(StateReverted, strings.Join(notes, "; "))
+	}
+	for _, note := range g.notes {
+		if slices.Contains(notes, note) {
+			continue
+		}
+		if err := j.Add(JournalEntry{ItemID: u.ItemID, Op: OpNote, State: StateReverted, Reason: note}); err != nil {
+			return end(StateFailed, err.Error())
+		}
+		notes = append(notes, note)
 	}
 	// The events of what the revert undoes, which the records going back
 	// to staging must not say: the adoption's of the originals gone before,
 	// the retire job's of the originals it puts back.
-	for _, dir := range events {
+	for _, dir := range g.events {
 		if err := os.RemoveAll(dir); err != nil {
 			return end(StateFailed, fmt.Sprintf("the event %s cannot be deleted: %v", dir, err))
 		}
 		_ = os.Remove(filepath.Dir(dir)) // events/, when it was the last
 	}
+	revertStep(backEvents, g.folder)
 	if un := unprojectionOf(a.entries); un != nil {
-		dir := u.ItemDir
-		if _, err := os.Stat(dir); err != nil {
-			dir = u.StagedDir // its publish reverted by a revert a crash stopped
-		}
-		if err := unproject(dir, un); err != nil {
+		if err := unproject(g.folder, un); err != nil {
 			return end(StateFailed, "its staged metadata.json cannot be put back: "+err.Error())
 		}
 	}
-	for _, r := range restore {
+	for _, r := range g.restore {
 		if err := renameInto(r.From, r.To); err != nil {
 			return end(StateFailed, fmt.Sprintf("the original %s cannot be put back from the trash: %v", r.To, err))
 		}
+		revertStep(backRestored, r.To)
 		if err := j.Add(JournalEntry{ItemID: u.ItemID, Op: OpMove, Kind: r.Kind, From: r.From, To: r.To, State: StateRestored}); err != nil {
 			return end(StateFailed, err.Error())
 		}
 	}
-	for _, a := range asides { // the folders they lay in, once empty
+	for _, a := range g.asides { // the folders they lay in, once empty
 		a.clean()
 	}
-	moves := a.moves(StateDone)
+	revertStep(backCleaned, g.folder)
 	for i := len(moves) - 1; i >= 0; i-- {
 		mv := moves[i]
-		_, toErr := os.Lstat(mv.To)
-		_, fromErr := os.Lstat(mv.From)
-		if toErr != nil && fromErr == nil {
-			continue // reverted by a revert a crash stopped
+		if _, err := os.Lstat(mv.To); NotThere(err) {
+			// undone by a try that stopped, or nothing of it is left (goingBack.nowhere)
+			_, err := os.Lstat(mv.From)
+			if err == nil || g.nowhere[mv.To] {
+				if !journaled[mv.To] {
+					if err := j.Add(undoneMove(u, mv)); err != nil {
+						return end(StateFailed, err.Error())
+					}
+				}
+				continue
+			}
 		}
 		// a link's second name goes; its first, were it removed since, gets
-		// the file back by the rename below
-		if ok, err := unlinked(Move{Kind: mv.Kind, From: mv.From, To: mv.To}); err != nil {
-			return end(StateFailed, fmt.Sprintf("the %s move of %s back to %s: %v; revert again once it is put right",
-				mv.Kind, mv.To, mv.From, err))
-		} else if ok {
-			if err := j.Add(JournalEntry{ItemID: u.ItemID, Op: OpMove, Kind: mv.Kind, From: mv.To, To: mv.From, State: StateReverted}); err != nil {
-				return end(StateFailed, err.Error())
-			}
-			continue
+		// the file back by the rename
+		ok, err := unlinked(Move{Kind: mv.Kind, From: mv.From, To: mv.To})
+		if err == nil && !ok {
+			err = renameInto(mv.To, mv.From)
 		}
-		if err := renameInto(mv.To, mv.From); err != nil {
+		if err != nil {
 			return end(StateFailed, fmt.Sprintf("the %s move of %s back to %s: %v; revert again once it is put right",
 				mv.Kind, mv.To, mv.From, err))
 		}
-		if err := j.Add(JournalEntry{ItemID: u.ItemID, Op: OpMove, Kind: mv.Kind, From: mv.To, To: mv.From, State: StateReverted}); err != nil {
+		revertStep(backMoved, mv.From)
+		if err := j.Add(undoneMove(u, mv)); err != nil {
 			return end(StateFailed, err.Error())
 		}
+		revertStep(backJournaled, mv.From)
 	}
 	if err := m.restore(ctx, tx, u, &before); err != nil {
 		return end(StateFailed, "the database: "+err.Error()+"; revert again")
 	}
+	revertStep(backDatabase, g.folder)
 	if err := tx.Commit(ctx); err != nil {
 		return end(StateFailed, "the database: "+err.Error()+"; revert again")
 	}
+	revertStep(backCommitted, g.folder)
 	_ = j.Add(JournalEntry{ItemID: u.ItemID, Op: OpDB, State: StateReverted})
-	var back []Move
-	for _, e := range moves {
-		back = append(back, Move{Kind: e.Kind, From: e.From, To: e.To})
-	}
 	m.prune(back, true)
-	return end(StateReverted, "")
+	revertStep(backPruned, g.folder)
+	return end(StateReverted, strings.Join(notes, "; "))
+}
+
+// undoneMove is the journal's entry of the move mv of an adoption, reverted.
+func undoneMove(u *Unit, mv JournalEntry) JournalEntry {
+	return JournalEntry{ItemID: u.ItemID, Op: OpMove, Kind: mv.Kind, From: mv.To, To: mv.From, State: StateReverted}
 }
 
 // noTrash says why the original what, which a deletion noted and which is not found in
@@ -1436,14 +1471,20 @@ func (m *Migration) noTrash(what string, a aside, lay bool) string {
 	return fmt.Sprintf("%s was deleted for good: the trash's grace is over", what)
 }
 
-// canRevert says why the adoption a of u cannot be reverted, "" when it
-// can, and the originals the retire job deleted since that come back from
-// the trash first, with the folders they lie in there. open are the journal's
-// entries of a revert a crash stopped, which it goes on with.
-func (m *Migration) canRevert(ctx context.Context, tx pgx.Tx, u *Unit, a *attempt, open []JournalEntry) ([]Move, []aside, []string, string, error) {
-	fails := func(err error) ([]Move, []aside, []string, string, error) { return nil, nil, nil, "", err }
-	refused := func(why string) ([]Move, []aside, []string, string, error) { return nil, nil, nil, why, nil }
-	reverting := len(open) > 0
+// canRevert says why the adoption a of u cannot be reverted, or what a revert of it does
+// beside undoing its moves: the originals the retire job deleted since come back from
+// the trash first (goingBack). open are the journal's entries of a revert that stopped,
+// which it goes on with, and before is the database as it was before the adoption.
+func (m *Migration) canRevert(ctx context.Context, tx pgx.Tx, u *Unit, a *attempt, before *unitBefore, open []JournalEntry) (*goingBack, error) {
+	g := &goingBack{}
+	fails := func(err error) (*goingBack, error) { return nil, err }
+	refused := func(why string) (*goingBack, error) { return &goingBack{why: why}, nil }
+	var recorded *time.Time
+	if err := tx.QueryRow(ctx, `SELECT recordedat FROM com_nalet_katalog_items WHERE id = $1`, u.ItemID).Scan(&recorded); errors.Is(err, pgx.ErrNoRows) {
+		return refused("the catalog does not hold the item any more")
+	} else if err != nil {
+		return fails(err)
+	}
 	var versions []string
 	rows, err := tx.Query(ctx, `SELECT id || ':' || state FROM com_nalet_katalog_itemversions WHERE item_id = $1 ORDER BY id`,
 		u.ItemID)
@@ -1471,9 +1512,30 @@ func (m *Migration) canRevert(ctx context.Context, tx pgx.Tx, u *Unit, a *attemp
 		want = append(want, v.VersionID+":"+state)
 	}
 	sort.Strings(want)
-	if !slices.Equal(versions, want) && !(reverting && len(versions) == 0) {
+	moves := a.moves(StateDone)
+	if len(open) > 0 && recorded == nil && len(versions) == 0 && allBack(moves) {
+		g.over = true // the database is as it was, which is the last a revert does
+		return g, nil
+	}
+	if !slices.Equal(versions, want) {
 		return refused(fmt.Sprintf("the item changed since it was adopted: its versions are %v, and the adoption made %v",
 			versions, want))
+	}
+	folder, err := folderNow(u)
+	if err != nil {
+		return fails(err)
+	}
+	if folder == "" {
+		return refused(fmt.Sprintf("its folder %s is not there", u.ItemDir))
+	}
+	g.folder = folder
+	// what the adoption moved to to lies under the item's folder, wherever that is by now
+	staged := filepath.Join(m.Dir, "staged", u.ItemID, "item")
+	now := func(to string) string {
+		if to = filepath.Clean(to); folder == filepath.Clean(u.ItemDir) {
+			return published(u, staged, to)
+		}
+		return to
 	}
 	sources, err := querySources(ctx, tx, `SELECT `+sourceCols+` FROM com_nalet_katalog_itemsources WHERE item_id = $1 ORDER BY id`,
 		u.ItemID)
@@ -1484,14 +1546,26 @@ func (m *Migration) canRevert(ctx context.Context, tx pgx.Tx, u *Unit, a *attemp
 	for _, s := range u.DB.Sources {
 		planned[s.SourceID] = s
 	}
-	var restore []Move
-	var asides []aside
-	var events []string
-	event := func(id string) {
-		if dir, err := FindEvent(u.ItemDir, id, EventOriginalDeleted); err == nil && dir != "" {
-			events = append(events, dir)
+	// The event of a deletion, one a stop left half deleted by its name.
+	event := func(id string, at *time.Time) error {
+		dir, err := FindEvent(folder, id, EventOriginalDeleted)
+		if err == nil && dir == "" && at != nil {
+			dir = EventDir(folder, *at, id, EventOriginalDeleted)
+			var there bool
+			if there, err = lies(dir); !there {
+				dir = ""
+			}
 		}
+		if err == nil && dir != "" {
+			g.events = append(g.events, dir)
+		}
+		return err
 	}
+	// The originals, by where the adoption put them: the title's (its version's folder,
+	// or the arrivals), and its extras'.
+	originals := map[string]wasOriginal{}
+	var titles []wasOriginal
+	var places []string
 	for _, s := range sources {
 		p, ok := planned[s.ID]
 		switch {
@@ -1499,54 +1573,32 @@ func (m *Migration) canRevert(ctx context.Context, tx pgx.Tx, u *Unit, a *attemp
 			return refused("the item was given another file since it was adopted")
 		case s.State == SourceRetiring:
 			return refused("its original is being retired: revert once the retire job is done with it")
-		case s.State == SourceDeleted && p.ArrivalPath == nil:
-			// gone before the library: the adoption's own event goes
-			event(IDOf("original-deleted:" + s.ID))
-		case s.State == SourceDeleted && p.ArrivalPath != nil:
-			// retired since: its files come back from the trash, where
-			// the adoption put them (its original into its version's
-			// folder, or to the arrivals; the files that came with it
-			// from beside it), and the event of a deletion undone goes
-			if s.RetireEventID != nil {
-				event(*s.RetireEventID)
-			}
-			staged := filepath.Join(m.Dir, "staged", u.ItemID, "item")
-			arrival := filepath.Clean(*p.ArrivalPath)
-			lay := asideOf(m.p, s.ID, deref(s.TrashPath), arrival)
-			asides = append(asides, lay)
-			beside := ""
-			// a link is the original's move or a sidecar's, by where it goes
-			for _, mv := range a.moves(StateDone) {
-				if (mv.Kind == MoveOriginal || mv.Kind == MoveLink) && published(u, staged, mv.To) == arrival {
-					beside = filepath.Dir(mv.From)
+		case p.ArrivalPath == nil:
+			if s.State == SourceDeleted { // gone before the library: the adoption's own event goes
+				var at *time.Time
+				if when, err := time.Parse(time.RFC3339, u.DB.RecordedAt); err == nil {
+					at = &when
+				}
+				if err := event(IDOf("original-deleted:"+s.ID), at); err != nil {
+					return fails(err)
 				}
 			}
-			for _, mv := range a.moves(StateDone) {
-				to := published(u, staged, mv.To)
-				original := (mv.Kind == MoveOriginal || mv.Kind == MoveLink) && to == arrival
-				if !original && ((mv.Kind != MoveSidecar && mv.Kind != MoveLink) || filepath.Dir(mv.From) != beside) {
-					continue
-				}
-				if _, err := os.Lstat(to); err == nil {
-					continue
-				}
-				var its func(string) (bool, error)
-				if original && s.QH1 != nil {
-					its = theOriginal(s.SizeBytes, s.QH1)
-				}
-				in, err := lay.find(filepath.Base(to), its)
-				if err != nil {
-					return refused(fmt.Sprintf("whether its original %s is in the trash cannot be told: %v", arrival, err))
-				}
-				if in == "" {
-					if original {
-						return refused(m.noTrash("its original "+to, lay, s.TrashPath != nil))
-					}
-					continue // a sidecar gone with it: its copy is in the record that goes back to staging
-				}
-				restore = append(restore, Move{Kind: mv.Kind, From: in, To: to})
+			continue
+		case s.State == SourceDeleted && s.RetireEventID != nil: // of a deletion undone
+			if err := event(*s.RetireEventID, s.RetireEventAt); err != nil {
+				return fails(err)
 			}
 		}
+		arrival := filepath.Clean(*p.ArrivalPath)
+		o := wasOriginal{what: "its original " + arrival, size: s.SizeBytes, qh1: s.QH1, deleted: s.State == SourceDeleted,
+			lay: s.TrashPath != nil, aside: asideOf(m.p, s.ID, trashNamed(s.TrashPath), arrival)}
+		if o.qh1 == nil && p.SizeBytes == s.SizeBytes {
+			o.qh1 = p.QH1
+		}
+		if p.RecordDir != nil {
+			o.record = SourceDir(folder, s.ID)
+		}
+		originals[arrival], titles, places = o, append(titles, o), append(places, arrival)
 	}
 	var newer bool
 	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM com_nalet_katalog_itemextras WHERE item_id = $1
@@ -1564,38 +1616,90 @@ func (m *Migration) canRevert(ctx context.Context, tx pgx.Tx, u *Unit, a *attemp
 			WHERE id = $1`, x.ID).Scan(&path, &deleted, &size, &qh1); err != nil {
 			return fails(err)
 		}
-		if deleted == nil || x.SourcePath == nil {
+		if x.SourcePath == nil {
 			continue
 		}
-		what, lay := "the original of extra "+x.ID, asideOf(m.p, extraPrefix+x.ID, "", *x.SourcePath)
-		var its func(string) (bool, error)
-		if size != nil && qh1 != nil {
-			its = theOriginal(*size, qh1)
+		// a deletion of one that was nowhere took the hash from its row (noteExtra)
+		wasSize, wasQH1 := before.extraBefore(x.ID)
+		place := filepath.Clean(*x.SourcePath)
+		o := wasOriginal{what: "the original of extra " + x.ID, size: -1, qh1: qh1, deleted: deleted != nil, lay: qh1 != nil,
+			aside: asideOf(m.p, extraPrefix+x.ID, "", place)}
+		if size == nil {
+			size = wasSize
 		}
-		in, err := lay.find(filepath.Base(*x.SourcePath), its)
-		if err != nil {
-			return refused(fmt.Sprintf("whether %s is in the trash cannot be told: %v", what, err))
+		if size != nil {
+			o.size = *size
 		}
-		if in == "" {
-			if _, err := os.Lstat(*x.SourcePath); err == nil && reverting {
-				continue // put back by the revert a crash stopped
-			}
-			return refused(m.noTrash(what, lay, qh1 != nil))
+		if qh1 == nil && wasSize != nil && o.size == *wasSize {
+			o.qh1 = wasQH1
 		}
-		restore = append(restore, Move{Kind: MoveOriginal, From: in, To: *x.SourcePath})
-		asides = append(asides, lay)
-	}
-	if !reverting {
-		if _, err := os.Stat(u.ItemDir); err != nil {
-			return refused(fmt.Sprintf("its folder %s is not there", u.ItemDir))
-		}
+		originals[place], places = o, append(places, place)
 	}
 	if u.Type == "series" {
-		if eps, _ := os.ReadDir(filepath.Join(u.ItemDir, "episodes")); len(eps) > 0 {
+		if eps, _ := os.ReadDir(filepath.Join(folder, "episodes")); len(eps) > 0 {
 			return refused("its episodes are in the library: revert them first")
 		}
 	}
-	return restore, asides, events, "", nil
+	// Every file and folder the adoption moved, asked for before the first moves back.
+	moved := map[string]bool{}
+	for _, mv := range moves {
+		place := now(mv.To)
+		o, its := originals[published(u, staged, mv.To)]
+		n := len(g.restore)
+		var err error
+		switch {
+		case its && (mv.Kind == MoveOriginal || mv.Kind == MoveLink):
+			moved[published(u, staged, mv.To)] = true
+			err = m.original(g, o, place, mv.From, mv.Kind == MoveLink)
+		case mv.Kind == MoveOriginal || mv.Kind == MoveSidecar || mv.Kind == MoveLink:
+			err = m.beside(g, titles, mv, place)
+		default:
+			err = folderBack(g, mv, place)
+		}
+		if err != nil || g.why != "" {
+			return g, err
+		}
+		for i := n; i < len(g.restore); i++ {
+			g.restore[i].Kind = mv.Kind
+			if folder != filepath.Clean(u.ItemDir) && Within(u.ItemDir, place) {
+				g.restore[i].To = mv.From // the library has no folder of it any more
+			}
+		}
+	}
+	for _, place := range places {
+		o := originals[place]
+		if moved[place] {
+			continue
+		}
+		if !o.deleted {
+			// never moved, and no business of a revert, unless it lies in the trash, where
+			// nothing would tell whose it is once its row is gone
+			if there, err := lies(place); err != nil {
+				return fails(err)
+			} else if there {
+				continue
+			}
+			is, _ := o.is()
+			if in, err := o.aside.find(filepath.Base(place), is); err != nil {
+				return fails(err)
+			} else if in == "" {
+				continue
+			}
+		}
+		if err := m.original(g, o, place, "", false); err != nil || g.why != "" {
+			return g, err
+		}
+	}
+	return g, nil
+}
+
+// trashNamed is the folder of the trash a source's trashpath names, "" for none: that
+// of the original, whichever move of it the row has noted (noteMove).
+func trashNamed(trash *string) string {
+	if to := deref(trash); isMove(to) {
+		return filepath.Dir(to)
+	}
+	return deref(trash)
 }
 
 func unitExtras(u *Unit) []string {
@@ -1659,7 +1763,7 @@ func (m *Migration) restore(ctx context.Context, tx pgx.Tx, u *Unit, before *uni
 	for _, x := range before.Extras {
 		if _, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_itemextras x SET packagepath = s.packagepath, recordpath = s.recordpath,
 				packageid = s.packageid, recordedat = s.recordedat, sourcepath = s.sourcepath, sourcedeletedat = s.sourcedeletedat,
-				modifiedat = s.modifiedat
+				sourceqh1 = COALESCE(s.sourceqh1, x.sourceqh1), error = s.error, modifiedat = s.modifiedat
 			FROM jsonb_populate_record(NULL::com_nalet_katalog_itemextras, $1::jsonb) s WHERE x.id = s.id`, string(x)); err != nil {
 			return err
 		}

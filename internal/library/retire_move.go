@@ -206,12 +206,31 @@ func (a aside) files() ([]string, error) {
 	return out, nil
 }
 
-// find is where the file of the name base lies in a that is takes for the one (nil:
-// any), "" where there is none.
-func (a aside) find(base string, is func(string) (bool, error)) (string, error) {
+// all are the files of the name base that lie in a and is takes for the one (nil: any).
+func (a aside) all(base string, is func(string) (bool, error)) (out []string, err error) {
 	files, err := a.files()
 	for _, path := range files {
 		if filepath.Base(path) != base {
+			continue
+		}
+		if is != nil {
+			if it, err := is(path); err != nil {
+				return nil, err
+			} else if !it {
+				continue
+			}
+		}
+		out = append(out, path)
+	}
+	return out, err
+}
+
+// find is where the file of the name base ("": of any) lies in a that is takes for the
+// one (nil: any), "" where there is none.
+func (a aside) find(base string, is func(string) (bool, error)) (string, error) {
+	files, err := a.files()
+	for _, path := range files {
+		if base != "" && filepath.Base(path) != base {
 			continue
 		}
 		if is == nil {

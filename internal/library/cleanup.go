@@ -245,14 +245,15 @@ func LegacyPackageDir(packagesRoot, typ, id string) string {
 
 // legacyPackages moves aside the legacy package folders of the items whose
 // v2 version has been complete for library.superseded.grace: each version is
-// looked at once in a process, a batch a pass. It answers how many folders
-// it moved.
+// looked at once in a process, a batch a pass. One whose own folder is not there has its
+// legacy one left: a revert that stopped (or runs) put that back, and has the catalog
+// still to tell. It answers how many folders it moved.
 func (r *Retirer) legacyPackages(ctx context.Context, p Paths, set Settings, now time.Time) (int, error) {
 	root := filepath.Clean(r.cfg.PackagesRoot)
 	if r.cfg.PackagesRoot == "" || !filepath.IsAbs(root) {
 		return 0, nil
 	}
-	rows, err := r.pool.Query(ctx, `SELECT v.id, v.item_id, i.type, v.completedat
+	rows, err := r.pool.Query(ctx, `SELECT v.id, v.item_id, i.type, v.completedat, COALESCE(v.dir, '')
 		FROM com_nalet_katalog_itemversions v JOIN com_nalet_katalog_items i ON i.id = v.item_id
 		WHERE v.state = 'complete' AND v.completedat + make_interval(secs => $1::float8) <= $2::timestamptz
 		  AND (v.completedat, v.id) > ($3::timestamptz, $4::text)
@@ -262,13 +263,13 @@ func (r *Retirer) legacyPackages(ctx context.Context, p Paths, set Settings, now
 		return 0, fmt.Errorf("the versions to look for a legacy package folder of: %w", err)
 	}
 	type seen struct {
-		id, item, typ string
-		at            time.Time
+		id, item, typ, dir string
+		at                 time.Time
 	}
 	var batch []seen
 	for rows.Next() {
 		var s seen
-		if err := rows.Scan(&s.id, &s.item, &s.typ, &s.at); err != nil {
+		if err := rows.Scan(&s.id, &s.item, &s.typ, &s.at, &s.dir); err != nil {
 			rows.Close()
 			return 0, err
 		}
@@ -282,7 +283,7 @@ func (r *Retirer) legacyPackages(ctx context.Context, p Paths, set Settings, now
 	var errs []error
 	for _, s := range batch {
 		dir := LegacyPackageDir(root, s.typ, s.item)
-		if fi, err := os.Stat(dir); err == nil && fi.IsDir() {
+		if fi, err := os.Stat(dir); err == nil && fi.IsDir() && (s.dir == "" || statOK(s.dir)) {
 			rel, _ := filepath.Rel(root, dir)
 			to := filepath.Join(p.LegacyDay(now), "packages", rel)
 			if _, err := os.Stat(to); err == nil {

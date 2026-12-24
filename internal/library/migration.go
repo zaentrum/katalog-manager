@@ -284,6 +284,7 @@ const (
 	OpMove       = "move"
 	OpDB         = "db"
 	OpProjection = "projection" // an item's projection written again: what it replaced
+	OpNote       = "note"       // what a revert has to say of a file, for its answer
 	OpUnit       = "unit"
 
 	StateDone     = "done"     // a move made, the database changed

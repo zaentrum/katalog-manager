@@ -4667,6 +4667,38 @@ can't be told of, its disk away. Both take
 adoption itself marks changed (an extra it records) is projected again
 within its unit; revert puts the staged projection back.
 
+A revert looks for every file and folder of its unit before the first moves: at its
+place in the library, in the trash, and where it was before the adoption. So it goes on
+wherever one before it stopped, asked again as often as it takes, and one that can't
+come to its end is refused with nothing moved. An original is told by its size and
+quick hash, a file that came with it by the copy its record has.
+
+| A revert stopped | On the disk | In the catalog | Asked again |
+|---|---|---|---|
+| after the events it undoes are deleted | all else in the library, or the trash | as adopted | goes on from there |
+| with originals out of the trash | at their places in the library | as adopted, retired ones `deleted` still | found at their places |
+| with moves undone, journaled or not | some at their places before the adoption | the same | found there; the rest is undone |
+| with the database not committed | all at their places before the adoption | the same | the database alone |
+| once it is committed | the same | as before the adoption | the folders left empty, and the journal's last line |
+
+Until the database is committed the retire job takes no old package folder that a
+revert put back.
+
+| Refused, nothing moved | Named |
+|---|---|
+| another file at the place of an original that lies in the trash, or of a file that came with it | both paths |
+| another file, or a folder, where something goes back to | its path |
+| an original that is not retired, or a file that came with it, in the trash | its path; the retire job's next pass puts it back |
+| of a retired original only other files of its name in the trash | their paths |
+| no quick hash recorded, and several files of its name and size in the trash | their paths |
+| an original that is nowhere, or whose disk is away | which of it can be told |
+
+| Reverted, and named in the answer (`reason`) and the journal | |
+|---|---|
+| an original with no quick hash recorded | told by its name and size alone |
+| a file that came with an original, its record having no copy of it | told by its name alone; not put back where several are of that name |
+| a file that came with an original and is nowhere | not put back |
+
 A tree written before 2026-10-08 is given the names the library gives its
 files by the schemas' `library-v2-neutral-names.py` (an original in its
 version's folder becomes `original.<ext>`, a subtitle file's copy in its
