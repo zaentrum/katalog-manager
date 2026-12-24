@@ -57,7 +57,8 @@ The surface is split deliberately:
   [Track languages](#track-languages); an item's `tracks` are its source's
   audio and subtitle tracks with the language each plays as), `addExtra`,
   `removeExtra`, `packageExtra` and `packageExtras` (see [Extras](#extras);
-  an item's `extras` are its trailers and other bonus material), item +
+  an item's `extras` are its trailers and other bonus material),
+  `updateItemFields` (see [A title's fields](#a-titles-fields)), item +
   settings CRUD; `identify` re-matches a title (see
   [Identify](#identify)); a delete removes files from
   disk only when asked; a secret setting, such as an API key, is write-only:
@@ -2702,11 +2703,29 @@ enrichment's, of the title's certification.
   mark: it reads as the match's, and a refresh replaces it, as before.
 - **`metadataLocked`** makes the title, the sort title, the year, the tagline and the description
   `MANUAL`, and keeps the rating, the runtime and the credits as they are. `updateItem` marks the
-  fields it changes, locked or not; unlocking gives back all but the tags.
+  fields it changes, locked or not; unlocking gives back all but the tags
+  and the minimum age.
 - **`originalTitle`** is the title as the work was first released, where that is not the title
   itself: a details file's, else TMDB's. OMDb and episodes have none. Titles matched before
   migration 076 get theirs at their next refresh. The title's record says it as
   `titles.original`.
+
+`updateItemFields(id, set, giveBack)` writes the fields one by one, for admins, in one step or
+not at all:
+
+- **`set`** stores the fields it names, `MANUAL` from then on, and changes nothing else. `null`,
+  `""` or `[]` empties a field by hand; the title can't be emptied. No refresh, new match, scan,
+  details file or hand-over changes a field that is by hand, and genres by hand are not added to.
+  A minimum age emptied leaves the certification's in force.
+- **`giveBack`** gives fields to the next source, and the answer holds their new values: a details
+  file's, unless `scan.sidecars` is off, else enrichment's, else, for the title, the sort title
+  and the year, what the file's name says. Tags and a minimum age given back are none. A sort
+  title that is not by hand goes with a title given back, and stays while the title is by hand.
+- **Enrichment** is asked before the answer, by the title's match, never by a search: a title
+  without a match has nothing of it. A title matched to another meanwhile is asked for again.
+- **Refused**, with nothing changed: `ENRICHMENT_UNAVAILABLE` (no key, or no answer),
+  `ITEM_FIELD` (a value the field does not take, or a field both set and given back;
+  `extensions.field` names it), `CATALOG_BUSY`, `NOT_FOUND`.
 
 ### Scans by themselves
 
@@ -2960,7 +2979,8 @@ locks a scan and an ingest take on the path:
   not know keeps the texts it was handed over with. What a
   [details file](#details-beside-the-files) gives of a title stays, unless the
   body locks the title, and the body's name is what the title is called apart
-  from its files.
+  from its files. A field an admin set [by hand](#a-titles-fields) stays in any
+  case, and the answer names it.
 - **An episode's series** is the identity's. The series it is in takes the ids
   when it has none, or when the file's name alone made and matched it, for no
   other file; it gets them beside its own when these are of other sources. Else

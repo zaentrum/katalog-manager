@@ -1689,6 +1689,21 @@ type Mutation {
   # updateItem and deleteItem are refused with CATALOG_BUSY, nothing changed,
   # when other writers held the same titles three times in a row.
   updateItem(id: ID!, input: ItemInput!): Item!
+  # Writes fields of a title one by one, and nothing else of it, in one step.
+  # set: each field it names is stored and MANUAL from then on (see
+  # ItemFieldSources); given null, "" or [], the field is empty by hand. The
+  # title can't be emptied. A field that is left out stays as it is.
+  # giveBack: each field it names is MANUAL no more, and takes the value of the
+  # next source, found before the answer: a file beside the title, else
+  # enrichment, which is asked then, by the title's match, else the file's
+  # name. Tags and a minimum age given back are none; the certification's age
+  # counts again then, as it does with a minimum age emptied. A sort title that
+  # is not MANUAL goes with a title given back.
+  # Refused, nothing changed: ENRICHMENT_UNAVAILABLE, a field given back is
+  # enrichment's, which gave no answer; ITEM_FIELD, a value is none the field
+  # takes, or the field is in set and in giveBack (extensions.field names it);
+  # CATALOG_BUSY, others held the title; NOT_FOUND, there is no such item.
+  updateItemFields(id: ID!, set: ItemFieldsInput, giveBack: [ItemField!]): Item!
   # Remove an item from the catalog (a series cascades to its seasons and to
   # every episode, under it or under a season; a season to its episodes). File
   # cleanup is explicit, and nothing leaves the disk unless asked:
@@ -2771,6 +2786,23 @@ type ItemFieldSources {
   genres: FieldSource
   tags: FieldSource
   minAge: FieldSource
+}
+
+# A field of a title, to give back with updateItemFields.
+enum ItemField { TITLE SORT_TITLE ORIGINAL_TITLE YEAR TAGLINE DESCRIPTION GENRES TAGS MIN_AGE }
+
+# The fields updateItemFields sets by hand. Blanks around a text are dropped,
+# and so are a list's blank and repeated entries.
+input ItemFieldsInput {
+  title: String          # 1 to 255 characters
+  sortTitle: String      # 255 characters at most, as originalTitle
+  originalTitle: String
+  year: Int              # 1888 to 2100
+  tagline: String        # 500 characters at most
+  description: String
+  genres: [String!]      # 20 at most, each of 80 characters at most
+  tags: [String!]        # each of 120 characters at most
+  minAge: Int            # 0 to 21
 }
 
 # A file beside a title, as a scan read it. reason says why it can't be read,

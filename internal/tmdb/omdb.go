@@ -3,6 +3,7 @@ package tmdb
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -23,13 +24,18 @@ import (
 
 const omdbBase = "https://www.omdbapi.com/"
 
+// errOMDbAnswer is an OMDb that did not answer; the error of its request would
+// carry the key in the address.
+var errOMDbAnswer = errors.New("omdb: no answer")
+
 type omdbClient struct {
 	key  func() string
 	http *http.Client
+	base string // a test points it at a fake
 }
 
 func newOMDbClient(key func() string) *omdbClient {
-	return &omdbClient{key: key, http: &http.Client{Timeout: 20 * time.Second}}
+	return &omdbClient{key: key, http: &http.Client{Timeout: 20 * time.Second}, base: omdbBase}
 }
 
 func (o *omdbClient) enabled() bool { return strings.TrimSpace(o.key()) != "" }
@@ -75,26 +81,38 @@ func (o *omdbClient) fetch(ctx context.Context, q url.Values) (*omdbResult, bool
 		return nil, false
 	}
 	q.Set("apikey", strings.TrimSpace(o.key()))
-	return o.fetchURL(ctx, omdbBase+"?"+q.Encode())
+	return o.fetchURL(ctx, o.base+"?"+q.Encode())
 }
 
 // fetchURL performs the OMDb GET + decode against a fully-formed URL (split out so
 // the decode/mapping path is unit-testable against a stub server).
 func (o *omdbClient) fetchURL(ctx context.Context, rawURL string) (*omdbResult, bool) {
+	res, _ := o.answerOf(ctx, rawURL)
+	return res, res != nil
+}
+
+// askIMDb is byIMDb telling an OMDb that knows no title of the id (nil, nil) from
+// one that gave no answer (err).
+func (o *omdbClient) askIMDb(ctx context.Context, imdbID string) (*omdbResult, error) {
+	q := url.Values{"i": {strings.TrimSpace(imdbID)}, "plot": {"full"}, "apikey": {strings.TrimSpace(o.key())}}
+	return o.answerOf(ctx, o.base+"?"+q.Encode())
+}
+
+func (o *omdbClient) answerOf(ctx context.Context, rawURL string) (*omdbResult, error) {
 	reqCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return nil, false
+		return nil, errOMDbAnswer
 	}
 	req.Header.Set("Accept", "application/json")
 	resp, err := o.http.Do(req)
 	if err != nil {
-		return nil, false
+		return nil, errOMDbAnswer
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, false
+		return nil, errOMDbAnswer // also no key it takes, and too many requests
 	}
 	var n struct {
 		Title      string `json:"Title"`
@@ -108,10 +126,10 @@ func (o *omdbClient) fetchURL(ctx context.Context, rawURL string) (*omdbResult, 
 		Response   string `json:"Response"`
 	}
 	if json.NewDecoder(resp.Body).Decode(&n) != nil {
-		return nil, false
+		return nil, errOMDbAnswer
 	}
 	if !strings.EqualFold(strings.TrimSpace(n.Response), "true") {
-		return nil, false // "Response":"False" (not found / invalid key / quota)
+		return nil, nil // "Response":"False": not found
 	}
 	res := &omdbResult{
 		Title:  strings.TrimSpace(n.Title),
@@ -131,7 +149,7 @@ func (o *omdbClient) fetchURL(ctx context.Context, rawURL string) (*omdbResult, 
 	if !strings.HasPrefix(res.Poster, "http") {
 		res.Poster = ""
 	}
-	return res, true
+	return res, nil
 }
 
 var omdbYearRE = regexp.MustCompile(`(19|20)\d{2}`)

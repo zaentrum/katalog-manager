@@ -464,6 +464,8 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store) (*service, er
 	resolver := graph.NewResolver(st, cfg, graph.Services{
 		Scanner:   scan,
 		Enricher:  enricher,
+		Fields:    enricher,
+		Names:     scan,
 		People:    enricher,
 		Ratings:   enricher,
 		Packager:  actions,

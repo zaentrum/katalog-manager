@@ -565,6 +565,16 @@ func handFieldsOf(ctx context.Context, q querier, itemID string) (map[string]boo
 	return out, nil
 }
 
+// AnyHandFields reports whether an admin set a field of one of the items by
+// hand; on a catalog without migration 071 nothing says so.
+func AnyHandFields(ctx context.Context, q Querier, itemIDs ...string) (is bool, err error) {
+	if ready, err := sidecarFilesReady(ctx, q); err != nil || !ready || len(itemIDs) == 0 {
+		return false, err
+	}
+	err = q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM `+handFieldsTable+` WHERE item_id = ANY($1))`, itemIDs).Scan(&is)
+	return is, err
+}
+
 // setHandFields records, in tx, that an admin set the fields of the item.
 func setHandFields(ctx context.Context, tx pgx.Tx, itemID string, fields []string) error {
 	for _, f := range fields {

@@ -24,8 +24,12 @@ var errNotConfigured = errors.New("feature not configured")
 // Services bundles the integration services a resolver may call. Fields are
 // optional (nil-safe); main wires the ones that are configured.
 type Services struct {
-	Scanner   ScanRunner
-	Enricher  Enricher
+	Scanner  ScanRunner
+	Enricher Enricher
+	// Fields and Names say what a title's field given back is: what enrichment
+	// gives of it, and its file's name.
+	Fields    FieldEnricher
+	Names     FileNames
 	People    PeopleRefresher
 	Ratings   RatingsBackfiller
 	Packager  Packager

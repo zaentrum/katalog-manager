@@ -97,6 +97,7 @@ var fieldAccess = map[string]auth.Access{
 	"Mutation.validateItem":             auth.Admin,
 	"Mutation.createItem":               auth.Admin,
 	"Mutation.updateItem":               auth.Admin,
+	"Mutation.updateItemFields":         auth.Admin,
 	"Mutation.deleteItem":               auth.Admin,
 	"Mutation.removeLeftovers":          auth.Admin,
 	"Mutation.setItemGenres":            auth.Admin,

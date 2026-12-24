@@ -329,12 +329,18 @@ func absInt(x int) int {
 // --- detail fetches ---
 
 func (c *client) getMovie(ctx context.Context, id int64) (*tmdbMovie, bool) {
+	m, err := c.movie(ctx, id)
+	return m, err == nil
+}
+
+// movie is getMovie saying why it has none: isNotFound of one TMDB does not know.
+func (c *client) movie(ctx context.Context, id int64) (*tmdbMovie, error) {
 	if !c.enabled() {
-		return nil, false
+		return nil, errNoKey
 	}
-	body, ok := c.getJSON(ctx, c.apiBase+"/movie/"+strconv.FormatInt(id, 10)+"?language="+url.QueryEscape(c.language))
-	if !ok {
-		return nil, false
+	body, err := c.get(ctx, c.apiBase+"/movie/"+strconv.FormatInt(id, 10)+"?language="+url.QueryEscape(c.language))
+	if err != nil {
+		return nil, err
 	}
 	var n struct {
 		ID               int64   `json:"id"`
@@ -355,7 +361,7 @@ func (c *client) getMovie(ctx context.Context, id int64) (*tmdbMovie, bool) {
 		BelongsTo json.RawMessage `json:"belongs_to_collection"`
 	}
 	if err := json.Unmarshal(body, &n); err != nil {
-		return nil, false
+		return nil, err
 	}
 	return &tmdbMovie{
 		InSeries:         inFilmSeriesOf(n.BelongsTo),
@@ -372,7 +378,7 @@ func (c *client) getMovie(ctx context.Context, id int64) (*tmdbMovie, bool) {
 		BackdropPath:     deref(n.BackdropPath),
 		ImdbID:           deref(n.ImdbID),
 		Genres:           genreNames(n.Genres),
-	}, true
+	}, nil
 }
 
 // getTv reads a series' details and, in the same request, its credits: over
@@ -382,13 +388,19 @@ func (c *client) getMovie(ctx context.Context, id int64) (*tmdbMovie, bool) {
 // series are its latest season's only; replacing a series' credits with them
 // would drop everyone of the seasons before.
 func (c *client) getTv(ctx context.Context, id int64) (*tmdbTv, *tmdbCredits, bool) {
+	t, credits, err := c.tv(ctx, id)
+	return t, credits, err == nil
+}
+
+// tv is getTv saying why it has none, as movie does.
+func (c *client) tv(ctx context.Context, id int64) (*tmdbTv, *tmdbCredits, error) {
 	if !c.enabled() {
-		return nil, nil, false
+		return nil, nil, errNoKey
 	}
-	body, ok := c.getJSON(ctx, c.apiBase+"/tv/"+strconv.FormatInt(id, 10)+"?language="+url.QueryEscape(c.language)+
+	body, err := c.get(ctx, c.apiBase+"/tv/"+strconv.FormatInt(id, 10)+"?language="+url.QueryEscape(c.language)+
 		"&append_to_response=aggregate_credits")
-	if !ok {
-		return nil, nil, false
+	if err != nil {
+		return nil, nil, err
 	}
 	var n struct {
 		ID             int64   `json:"id"`
@@ -412,7 +424,7 @@ func (c *client) getTv(ctx context.Context, id int64) (*tmdbTv, *tmdbCredits, bo
 		AggregateCredits *tvAggregateJSON `json:"aggregate_credits"`
 	}
 	if err := json.Unmarshal(body, &n); err != nil {
-		return nil, nil, false
+		return nil, nil, err
 	}
 	runtime := 0
 	if len(n.EpisodeRunTime) > 0 {
@@ -440,42 +452,54 @@ func (c *client) getTv(ctx context.Context, id int64) (*tmdbTv, *tmdbCredits, bo
 		PosterPath:       deref(n.PosterPath),
 		BackdropPath:     deref(n.BackdropPath),
 		Genres:           genreNames(n.Genres),
-	}, credits, true
+	}, credits, nil
 }
 
 // getTvExternalIDs returns a series' imdb + TheTVDB ids (the latter keys fanart.tv
 // TV artwork). Empty strings when absent/unavailable.
 func (c *client) getTvExternalIDs(ctx context.Context, tvID int64) (imdbID, tvdbID string) {
+	imdbID, tvdbID, _ = c.tvExternalIDs(ctx, tvID)
+	return imdbID, tvdbID
+}
+
+// tvExternalIDs is getTvExternalIDs saying why it has none, as movie does.
+func (c *client) tvExternalIDs(ctx context.Context, tvID int64) (imdbID, tvdbID string, err error) {
 	if !c.enabled() {
-		return "", ""
+		return "", "", errNoKey
 	}
-	body, ok := c.getJSON(ctx, c.apiBase+"/tv/"+strconv.FormatInt(tvID, 10)+"/external_ids?language="+url.QueryEscape(c.language))
-	if !ok {
-		return "", ""
+	body, err := c.get(ctx, c.apiBase+"/tv/"+strconv.FormatInt(tvID, 10)+"/external_ids?language="+url.QueryEscape(c.language))
+	if err != nil {
+		return "", "", err
 	}
 	var n struct {
 		ImdbID *string `json:"imdb_id"`
 		TvdbID *int64  `json:"tvdb_id"`
 	}
 	if err := json.Unmarshal(body, &n); err != nil {
-		return "", ""
+		return "", "", err
 	}
 	if n.TvdbID != nil && *n.TvdbID > 0 {
 		tvdbID = strconv.FormatInt(*n.TvdbID, 10)
 	}
-	return deref(n.ImdbID), tvdbID
+	return deref(n.ImdbID), tvdbID, nil
 }
 
 func (c *client) getTvEpisode(ctx context.Context, tvID int64, season, episode int) (*tmdbEpisode, bool) {
+	e, err := c.tvEpisode(ctx, tvID, season, episode)
+	return e, err == nil
+}
+
+// tvEpisode is getTvEpisode saying why it has none, as movie does.
+func (c *client) tvEpisode(ctx context.Context, tvID int64, season, episode int) (*tmdbEpisode, error) {
 	if !c.enabled() {
-		return nil, false
+		return nil, errNoKey
 	}
 	u := c.apiBase + "/tv/" + strconv.FormatInt(tvID, 10) +
 		"/season/" + strconv.Itoa(season) + "/episode/" + strconv.Itoa(episode) +
 		"?language=" + url.QueryEscape(c.language)
-	body, ok := c.getJSON(ctx, u)
-	if !ok {
-		return nil, false
+	body, err := c.get(ctx, u)
+	if err != nil {
+		return nil, err
 	}
 	var n struct {
 		ID          int64   `json:"id"`
@@ -487,7 +511,7 @@ func (c *client) getTvEpisode(ctx context.Context, tvID int64, season, episode i
 		StillPath   *string `json:"still_path"`
 	}
 	if err := json.Unmarshal(body, &n); err != nil {
-		return nil, false
+		return nil, err
 	}
 	return &tmdbEpisode{
 		ID:          n.ID,
@@ -497,7 +521,7 @@ func (c *client) getTvEpisode(ctx context.Context, tvID int64, season, episode i
 		Runtime:     n.Runtime,
 		VoteAverage: n.VoteAverage,
 		StillPath:   deref(n.StillPath),
-	}, true
+	}, nil
 }
 
 // --- credits ---

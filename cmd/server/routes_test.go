@@ -578,6 +578,7 @@ var operations = []struct{ doc, calls string }{
 	{`mutation { validateItem(id: "m1") { code } }`, "validate m1"},
 	{`mutation { createItem(input: {type: "movie", title: "Made Here"}) { id } }`, ""},
 	{`mutation { updateItem(id: "m1", input: {tagline: "Edited"}) { id tagline } }`, ""},
+	{`mutation { updateItemFields(id: "m1", set: {tagline: "Edited"}) { id tagline } }`, ""},
 	{`mutation { deleteItem(id: "m1", deleteFiles: true, deletePackages: true) { deleted } }`, "remove m1, files true, packages true"},
 	{`mutation { setItemGenres(id: "m1", genres: ["Drama"]) { id } }`, ""},
 	{`mutation { setItemTags(id: "m1", tags: ["cc"]) { id } }`, ""},

@@ -272,7 +272,7 @@ type heldTitle struct {
 	season, episode          *int32
 	namedBy, createdBy       string
 	handed, locked, recorded bool
-	kept                     bool // a person rated it, or locked some of its fields
+	kept                     bool // a person rated it, or set or locked some of its fields
 	step                     string
 	ids                      map[string]store.SetBy
 }
@@ -300,6 +300,11 @@ func readTitle(ctx context.Context, q store.Querier, id string) (*heldTitle, err
 	if err != nil {
 		return nil, err
 	}
+	hand, err := store.AnyHandFields(ctx, q, id)
+	if err != nil {
+		return nil, err
+	}
+	it.kept = it.kept || hand
 	it.ids, err = store.ExternalIDsSetBy(ctx, q, id)
 	return &it, err
 }
@@ -460,9 +465,10 @@ func keys(m map[string]store.SetBy) []string {
 // that it is the title the body is of, whose sort title, description and lock
 // are its alone, and not its series nor an episode its file covers. What a
 // details file beside it gives stays, unless the body locks the title: it comes
-// before a name and a match. The age rating of an old match goes at once,
-// whoever set the texts: until the title is rated again no one held to an age
-// is served it, and what a person rated it (min_age_override) stays.
+// before a name and a match. A field an admin set by hand stays in any case.
+// The age rating of an old match goes at once, whoever set the texts: until the
+// title is rated again no one held to an age is served it, and what a person
+// rated it (min_age_override) stays.
 func (h *Handlers) handed(ctx context.Context, tx pgx.Tx, it *heldTitle, req *ingestRequest, got idsTaken, again, own bool, t *takenOver) error {
 	if got.dropped {
 		if err := h.d.Store.DropRating(ctx, tx, it.id); err != nil {
@@ -492,29 +498,46 @@ func (h *Handlers) handed(ctx context.Context, tx pgx.Tx, it *heldTitle, req *in
 		if lock {
 			file = nil
 		}
+		hand := map[string]bool{}
+		if ready, err := h.d.Store.SidecarFilesReady(ctx, tx); err != nil {
+			return err
+		} else if ready {
+			if hand, err = h.d.Store.HandFieldsOf(ctx, tx, it.id); err != nil {
+				return err
+			}
+		}
+		keeps := maps.Clone(hand) // the fields the title keeps, an admin's and its file's
+		maps.Copy(keeps, file)
+		if keeps[details.Title] { // its sort title goes with it, as at a refresh
+			keeps[store.HandSortTitle] = true
+		}
 		if err := h.d.Store.NameApart(ctx, tx, it.id, req.Title, sortTitle, req.Year, wrong); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_items SET
-				title = CASE WHEN $8 THEN title ELSE $2 END, sorttitle = CASE WHEN $8 THEN sorttitle ELSE $3 END,
+				title = CASE WHEN $8 THEN title ELSE $2 END, sorttitle = CASE WHEN $12 THEN sorttitle ELSE $3 END,
 				year = CASE WHEN $9 THEN year WHEN $6 THEN $4 ELSE COALESCE($4, year) END,
 				description = CASE WHEN $10 THEN description WHEN $6 THEN $5 ELSE COALESCE($5, description) END,
-				rating = CASE WHEN $6 AND NOT $11 THEN NULL ELSE rating END, tagline = CASE WHEN $6 THEN NULL ELSE tagline END,
+				rating = CASE WHEN $6 AND NOT $11 THEN NULL ELSE rating END,
+				tagline = CASE WHEN $6 AND NOT $13 THEN NULL ELSE tagline END,
 				metadatalocked = metadatalocked OR $7, modifiedat = now()
 			WHERE id = $1`, it.id, req.Title, sortTitle, req.Year, description, wrong, lock,
-			file[details.Title], file[details.Year], file[details.Description], file[details.Rating]); err != nil {
+			keeps[details.Title], keeps[details.Year], keeps[details.Description], keeps[details.Rating],
+			keeps[store.HandSortTitle], keeps[store.FieldTagline]); err != nil {
 			return err
 		}
 		// They are no match's: an enrichment that finds the title replaces them.
 		given := map[string]bool{details.Title: true, store.HandSortTitle: true, details.Year: req.Year != nil,
 			details.Description: description != nil}
-		if file[details.Title] {
-			given[store.HandSortTitle] = false
-		}
-		if err := h.d.Store.NoteHandedOver(ctx, tx, it.id, given, file); err != nil {
+		if err := h.d.Store.NoteHandedOver(ctx, tx, it.id, given, keeps); err != nil {
 			return err
 		}
 		t.took("texts")
+		if by := slices.DeleteFunc(slices.Sorted(maps.Keys(hand)), func(f string) bool {
+			return !given[f] && f != store.FieldTagline
+		}); len(by) > 0 {
+			t.why = append(t.why, fmt.Sprintf("of %s %s these were set by hand, and stay: %s", it.typ, it.id, strings.Join(by, ", ")))
+		}
 		if len(file) > 0 {
 			t.why = append(t.why, fmt.Sprintf("the details file of %s %s gives its %s, which stays", it.typ, it.id,
 				strings.Join(slices.Sorted(maps.Keys(file)), ", ")))
@@ -952,6 +975,9 @@ func removeEmptied(ctx context.Context, tx pgx.Tx, from *heldTitle, left []strin
 			AND to_jsonb(i)->>'recordedat' IS NULL AND to_jsonb(i)->>'coveredby' IS NULL
 			AND NOT EXISTS (SELECT 1 FROM com_nalet_katalog_playbackassets a WHERE a.item_id = i.id))`,
 		from.id, left).Scan(&others); err != nil || others > 0 {
+		return err
+	}
+	if hand, err := store.AnyHandFields(ctx, tx, left...); err != nil || hand {
 		return err
 	}
 	keep := ""
