@@ -89,6 +89,7 @@ var fieldAccess = map[string]auth.Access{
 	"Mutation.retryNotFound":            auth.Admin,
 	"Mutation.retryStep":                auth.Admin,
 	"Mutation.retryFailed":              auth.Admin,
+	"Mutation.retryCaptionScans":        auth.Admin,
 	"Mutation.reencodeItem":             auth.Admin,
 	"Mutation.replaceSource":            auth.Ingest, // a seed Job's, an addon's; deleteOldFile an admin's or an addon's (ReplaceSource)
 	"Mutation.packageItem":              auth.Admin,

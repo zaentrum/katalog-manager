@@ -553,7 +553,10 @@ var operations = []struct{ doc, calls string }{
 	{`{ chapterReads { missing missingPackaged read fromRecord none unconfirmed unreadable accepted failed held replaced
 		backfill window maxRecordsPerHour idle } }`, ""},
 	{`{ captionReads { originals read withCaptions toRead packaged packagesRead packagesWithCaptions failed inFlight
-		handedOutLastHour lastReadAt backfill window maxInFlight maxPerHour lease idle problems extrasGated } }`, ""},
+		handedOutLastHour lastReadAt backfill window maxInFlight maxPerHour lease idle problems extrasGated
+		awaitingRecord awaitingScan scanned scansInconclusive scansFailed scanProblems { state reason originals }
+		scanning scansLastDay scan maxScansPerDay scannerSeenAt scanIdle } }`, ""},
+	{`mutation { retryCaptionScans }`, ""},
 	{`mutation { acceptChapterReads(items: ["m1"]) { accepted refused } }`, ""},
 	{`mutation { acceptChapterReads(items: ["m1"], take: RECORD) { accepted refused } }`, ""},
 	{`mutation { revertChapterReplacement(items: ["m1"]) { accepted refused } }`, ""},

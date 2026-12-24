@@ -2,6 +2,7 @@ package graph
 
 import (
 	"context"
+	"strings"
 
 	"github.com/graph-gophers/graphql-go"
 
@@ -57,6 +58,45 @@ func (r *captionsProgressResolver) Idle() *string {
 		return nil
 	}
 	return &r.m.Idle
+}
+
+func (r *captionsProgressResolver) AwaitingScan() int32          { return int32(r.m.AwaitingScan) }
+func (r *captionsProgressResolver) Scanned() int32               { return int32(r.m.Scanned) }
+func (r *captionsProgressResolver) ScansInconclusive() int32     { return int32(r.m.ScansInconclusive) }
+func (r *captionsProgressResolver) ScansFailed() int32           { return int32(r.m.ScansFailed) }
+func (r *captionsProgressResolver) Scanning() int32              { return int32(r.m.Scanning) }
+func (r *captionsProgressResolver) ScansLastDay() int32          { return int32(r.m.ScansLastDay) }
+func (r *captionsProgressResolver) Scan() bool                   { return r.m.Settings.Scan }
+func (r *captionsProgressResolver) MaxScansPerDay() int32        { return int32(r.m.Settings.ScansPerDay) }
+func (r *captionsProgressResolver) ScannerSeenAt() *graphql.Time { return gtimeUTC(r.m.ScannerSeenAt) }
+func (r *captionsProgressResolver) ScanIdle() *string {
+	if r.m.ScanIdle == "" {
+		return nil
+	}
+	return &r.m.ScanIdle
+}
+func (r *captionsProgressResolver) ScanProblems() []captionScanProblemResolver {
+	out := make([]captionScanProblemResolver, len(r.m.ScanProblems))
+	for i, p := range r.m.ScanProblems {
+		out[i] = captionScanProblemResolver{p}
+	}
+	return out
+}
+
+type captionScanProblemResolver struct{ m captions.ScanProblem }
+
+func (r captionScanProblemResolver) State() string    { return strings.ToUpper(r.m.State) }
+func (r captionScanProblemResolver) Reason() string   { return r.m.Reason }
+func (r captionScanProblemResolver) Originals() int32 { return int32(r.m.Originals) }
+
+// RetryCaptionScans has the originals whose scans were given up wait for one
+// again, and answers how many (captions.Service.RetryScans).
+func (r *Resolver) RetryCaptionScans(ctx context.Context) (int32, error) {
+	if err := r.allow(ctx, "Mutation.retryCaptionScans"); err != nil {
+		return 0, err
+	}
+	n, err := captions.New(r.store).RetryScans(ctx)
+	return int32(n), err
 }
 
 // ExtrasGated is whether the retire job's extras step goes through the

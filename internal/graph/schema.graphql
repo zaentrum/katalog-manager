@@ -2350,12 +2350,35 @@ type CaptionReadProgress {
   # Their source ids.
   lengthMismatches: [String!]!
   # Originals a read found their record leaves not known (it says no length,
-  # its records give no plan of its picture, or the picture's captions need
-  # its packets' signature): kept until the
-  # record is written again, which has them read again; none of read, nor of
-  # toRead.
+  # or its records give no plan of its picture): kept until the record is
+  # written again, which has them read again; none of read, nor of toRead.
   awaitingRecord: Int!
   toRead: Int!
+  # Originals of titles with a complete version that wait for a scan of every
+  # packet, which their deletion needs: their windows show no captions, or
+  # can't tell them (HEVC). Part of read.
+  awaitingScan: Int!
+  # Originals with a complete scan that tells whether there are captions.
+  scanned: Int!
+  # Originals with a complete scan that tells nothing (scanProblems says why):
+  # kept until the file or its record is another.
+  scansInconclusive: Int!
+  # Originals no scan is asked for any more, after three that failed; none of
+  # awaitingScan. retryCaptionScans has them wait again.
+  scansFailed: Int!
+  # Why scans are missing, the commonest reasons first, 20 at most.
+  scanProblems: [CaptionScanProblem!]!
+  # Scans that run now, and those handed out in the last 24 hours.
+  scanning: Int!
+  scansLastDay: Int!
+  # The settings captions.scan (off by default) and captions.scan.perday.
+  scan: Boolean!
+  maxScansPerDay: Int!
+  # When an analyzer that can make a scan last asked for work; null: none did
+  # in the last 24 hours.
+  scannerSeenAt: Time
+  # Why no scan is handed out now; null when one may be.
+  scanIdle: String
   packaged: Int!
   packagesRead: Int!
   packagesWithCaptions: Int!
@@ -2377,6 +2400,27 @@ extend type Query {
   # How far the closed captions are, and the backfill; an error on a catalog
   # older than migration 058.
   captionReads: CaptionReadProgress!
+}
+
+enum CaptionScanProblemState {
+  # A scan is asked for (again) later.
+  WAITING
+  # No scan is asked for any more.
+  FAILED
+  # The scan is complete and tells nothing.
+  INCONCLUSIVE
+}
+
+type CaptionScanProblem {
+  state: CaptionScanProblemState!
+  reason: String!
+  originals: Int!
+}
+
+extend type Mutation {
+  # Has the originals whose scans were given up (captionReads' scansFailed)
+  # wait for a scan again, for an admin; how many they are.
+  retryCaptionScans: Int!
 }
 
 # ---------------------------------------------------------------------------
