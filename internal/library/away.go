@@ -28,6 +28,12 @@ const (
 	fixUnread = "make the path readable or, if the file is gone, remove the title"
 )
 
+// missingOrEmpty says that the folder dir, which may be a disk's, is not
+// there or holds nothing.
+func missingOrEmpty(dir string) *Away {
+	return &Away{fmt.Sprintf("%s is missing or empty, its disk not mounted, it seems", dir), fixMount}
+}
+
 // Remedy is how the place that err names is put right.
 func Remedy(err error) string {
 	var away *Away

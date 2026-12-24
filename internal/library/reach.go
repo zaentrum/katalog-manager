@@ -385,7 +385,7 @@ func (l *Look) lies(path string, added []Folder) bool {
 func (a outOfReach) of(path, gone string) (err error) {
 	for _, dir := range a.dirs {
 		if Within(dir, path) || Within(resolved(dir), gone) {
-			err = &Away{fmt.Sprintf("%s is missing or empty, its disk not mounted, it seems", dir), fixMount}
+			err = missingOrEmpty(dir)
 		}
 	}
 	for _, at := range []string{path, gone} {

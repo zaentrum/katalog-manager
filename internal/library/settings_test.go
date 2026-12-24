@@ -243,7 +243,7 @@ func TestEnsureWorkTree(t *testing.T) {
 	dir := t.TempDir()
 	cfg := config.Config{WorkRoot: dir + "/.work", ArrivalsRoot: dir + "/drop", ExtrasRoot: dir + "/.work/extras"}
 	for i := 0; i < 2; i++ {
-		if err := EnsureWorkTree(cfg); err != nil {
+		if err := EnsureWorkTree(cfg, false); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -253,7 +253,7 @@ func TestEnsureWorkTree(t *testing.T) {
 			t.Errorf("%s: %v", d, err)
 		}
 	}
-	if err := EnsureWorkTree(config.Config{WorkRoot: "relative", ArrivalsRoot: dir, ExtrasRoot: dir}); err == nil {
+	if err := EnsureWorkTree(config.Config{WorkRoot: "relative", ArrivalsRoot: dir, ExtrasRoot: dir}, false); err == nil {
 		t.Error("a relative work folder")
 	}
 }

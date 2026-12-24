@@ -315,11 +315,6 @@ func run() error {
 		for _, p := range set.Problems {
 			log.Printf("catalog: %s", p)
 		}
-		if set.V2() {
-			if err := library.EnsureWorkTree(cfg); err != nil {
-				log.Printf("catalog: the library's work folder %s could not be made: %v", cfg.Roots(true).Work, err)
-			}
-		}
 		log.Printf("catalog: the library layout is %s, originals: %s", set.Layout, set.Originals)
 	}
 	dropRetiredJobTables(bgCtx, st)
@@ -537,6 +532,12 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store) (*service, er
 		} else if n > 0 {
 			log.Printf("catalog: %d scans a previous process left running are failed (%s)", n, scanner.InterruptedReason)
 		}
+		// The v2 layout's work folder is made where it is missing, before
+		// anything is scanned. Where a volume of a catalog in use is away,
+		// nothing is made on it, and it is made once the volume is back.
+		tree := library.NewWorkTree(st.Pool(), cfg)
+		tree.Looked = scan.ReachDefault
+		tree.Start(ctx)
 		// The indexes the list of titles reads its pages from (migration 067),
 		// built with the service up: the list answers without them.
 		go ensureTitleIndexes(ctx, st)
