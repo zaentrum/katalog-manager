@@ -100,6 +100,32 @@ func TestPackagingCompleteRecordsTheOriginalWithItsVersion(t *testing.T) {
 	}
 }
 
+// The packager moved the original into a version it built while the deletion of
+// the original was claimed: the version is taken as any other, its source where
+// its original lies now. The deletion, which asked about the version before, is
+// called off by what it asks last, and the title is judged again.
+func TestPackagingCompleteTakesAVersionWhoseOriginalIsBeingRetired(t *testing.T) {
+	f := newV2Film(t)
+	moved := f.renameIn(t, f.arrived(t), filmVersion)
+	storetest.Exec(t, f.st, `UPDATE com_nalet_katalog_itemsources SET state = 'retiring', retireeventid = 'e1', retireeventat = now()
+		WHERE id = $1`, filmSource)
+	complete := f.versionOf(t, filmVersion, filmPackage, originalNamed)
+	code, answer := f.complete(t, withOriginal(f.payload(filmVersion, filmPackage, complete), moved))
+	if code != http.StatusOK || answer["current"] != true {
+		t.Fatalf("packaging-complete: %d %v", code, answer)
+	}
+	if got, want := f.sourceRow(t), moved+" original.mkv true "+moved; got != want {
+		t.Errorf("the source and the title's file: %q, want %q", got, want)
+	}
+	if n := storetest.Count(t, f.st, `SELECT count(*) FROM com_nalet_katalog_itemversions WHERE id = $1 AND state = 'complete'`,
+		filmVersion); n != 1 {
+		t.Error("the version is not complete")
+	}
+	if _, err := os.Stat(moved); err != nil {
+		t.Errorf("the original: %v", err)
+	}
+}
+
 // An original the payload names outside the version's folder, under a name
 // the library does not give one, that version.json does not name, or that
 // is not the source's file is refused (422): the version's folder goes out

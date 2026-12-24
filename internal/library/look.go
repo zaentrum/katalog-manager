@@ -140,6 +140,10 @@ type Going struct {
 	// Own tells the rows that keep nothing: those whose file it is, which go or
 	// change with it. nil for none.
 	Own func(Holder) bool
+	// First is given the transaction the file goes in as soon as it is begun,
+	// for a lock that comes before those of the catalog's files, or to ask in
+	// it later: its error keeps the file. nil for none.
+	First func(ctx context.Context, tx pgx.Tx) error
 	// Still is asked right before the file goes whether what it goes for is
 	// there still, the title's new file or its package: its error keeps the
 	// file. nil for none.

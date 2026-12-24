@@ -58,9 +58,11 @@ import (
 // and keeps the original: nothing is deleted, and the source is present
 // again. A source left retiring by a crash resumes where it stopped: an
 // event recorded is not written again, files in the trash are not moved
-// again. Before its event is recorded, a retirement is called off when the
-// policy is keep again, the title is held, or its pipeline reads the
-// original again.
+// again. Until its original is moved, a retirement is called off when the
+// policy is keep again, the title is held, its pipeline reads the original
+// again, or another version of the title is complete than the one it goes by;
+// one whose event is recorded has the event taken back first (off). It is asked
+// last in the transaction the file is moved in (retire_last.go).
 //
 // The same job retires an original another file took the place of as its
 // title's (superseded) once the title's master is verified
@@ -84,17 +86,18 @@ const RetireReason = "originals are not kept: the package is the record"
 // row say: the policy's (library.originals=delete-after-package: the retire
 // job), or an admin's list (retireOriginals: RetireList). A retirement on the
 // policy's word is called off once the policy keeps originals again; one on
-// an admin's is not, as the admin asked for it whatever the policy. Either is
-// called off when the title is held, or its pipeline reads the original
-// again, before its event is recorded.
+// an admin's is not, as the admin asked for it whatever the policy, nor once
+// the job finishes it. Either is called off when the title is held, its pipeline
+// reads the original again, or another version of it is complete, until the
+// original is moved.
 type Authority struct {
 	By, Reason string
 	Policy     bool
 	// Recheck, when it is set, says why the retirement of s no longer
 	// holds on this word, "" when it does: calledOff asks it again before a
-	// retirement whose event is not recorded is resumed, and right before
-	// its event is recorded, once every wait of its own is over (an admin's
-	// list holds the title to every condition again).
+	// retirement is resumed, right before its event is recorded, once every
+	// wait of its own is over, and before and after the original and its package
+	// are read whole (an admin's list holds the title to every condition again).
 	Recheck func(ctx context.Context, s *Source) (string, error)
 }
 
@@ -666,8 +669,12 @@ type retirement struct {
 	// look is what it saw of the catalog's files (lookFor)
 	look *Look
 	// seen is its original as mayGo read it, whole: nil where it wasn't asked,
-	// and then it doesn't go (deleteFiles)
-	seen os.FileInfo
+	// and then it doesn't go (deleteFiles). stands is the version whose package
+	// stands for it, and stood that version's folder as it was before it was
+	// read.
+	seen   os.FileInfo
+	stands *Version
+	stood  standing
 }
 
 // back is the state the source of rt is in again when its retirement is
@@ -738,7 +745,7 @@ func (r *Retirer) retireOf(ctx context.Context, p Paths, set Settings, now time.
 		}
 	} else {
 		if s.State == SourceRetiring {
-			if why, err := r.calledOff(ctx, set, rt); err != nil {
+			if why, err := r.calledOff(ctx, rt); err != nil {
 				return false, err
 			} else if why != "" {
 				return false, r.callOff(ctx, rt, why)
@@ -784,6 +791,13 @@ func (r *Retirer) claimedStill(ctx context.Context, rt *retirement) error {
 	case state == SourceRetiring && event != nil && s.RetireEventID != nil && *event == *s.RetireEventID:
 		return nil
 	}
+	return r.notOurs(rt, state)
+}
+
+// notOurs says that the source of rt, which is state now, is no longer retiring
+// by the claim rt holds.
+func (r *Retirer) notOurs(rt *retirement, state string) error {
+	s := rt.src
 	rt.why = fmt.Sprintf("its source is %s now, no longer retiring by the claim this retirement holds (event %s): "+
 		"its retirement is not this one's to go on with; nothing is recorded or moved", state, deref(s.RetireEventID))
 	r.say("source:"+s.ID, fmt.Sprintf("original %s of item %s is not deleted: %s", s.ID, s.ItemID, rt.why))
@@ -841,35 +855,20 @@ func (r *Retirer) fromEvent(ctx context.Context, rt *retirement, dir string) err
 	return err
 }
 
-// calledOff says why the retirement rt, whose event is not recorded, is
-// called off: the policy keeps originals again (of a retirement on its word),
-// the title is held, its pipeline reads the original again, or what its word
-// holds it to does not hold any more (its authority's Recheck); "" when it
+// calledOff says why the retirement rt is called off (calledOffNow), or what its
+// word holds it to does not hold any more (its authority's Recheck); "" when it
 // goes on.
-func (r *Retirer) calledOff(ctx context.Context, set Settings, rt *retirement) (string, error) {
-	auth, itemID := rt.auth, rt.src.ItemID
-	if auth.Policy && !set.DeleteOriginals() {
-		return "library.originals is keep: the original is kept", nil
+func (r *Retirer) calledOff(ctx context.Context, rt *retirement) (string, error) {
+	why, err := r.calledOffNow(ctx, r.pool, rt)
+	if err != nil || why != "" || rt.auth.Recheck == nil {
+		return why, err
 	}
-	var held, busy bool
-	err := r.pool.QueryRow(ctx, `SELECT COALESCE((SELECT retirehold FROM com_nalet_katalog_items WHERE id = $1), false),
-		NOT `+originalStepsOver("$1", "$2"), itemID, processing.OriginalSteps).Scan(&held, &busy)
-	switch {
-	case err != nil:
-		return "", err
-	case held:
-		return "the title holds its originals (retirehold): the original is kept", nil
-	case busy:
-		return "the title's pipeline reads its original again: the retirement waits for it", nil
-	case auth.Recheck != nil:
-		return auth.Recheck(ctx, rt.src)
-	}
-	return "", nil
+	return rt.auth.Recheck(ctx, rt.src)
 }
 
-// callOff calls a retirement off before its event is recorded: the source is
-// present again, and the retire step waits; a superseded original's is
-// superseded again, its title's retire step left alone.
+// callOff calls a retirement off whose event is not recorded, or taken back
+// (notGone): the source is present again, and the retire step waits; a
+// superseded original's is superseded again, its title's retire step left alone.
 func (r *Retirer) callOff(ctx context.Context, rt *retirement, why string) error {
 	s := rt.src
 	rt.why = why
@@ -1034,7 +1033,7 @@ func (r *Retirer) prepare(ctx context.Context, p Paths, set Settings, now time.T
 	if err != nil {
 		return r.fail(ctx, rt, fmt.Sprintf("version %s does not verify (%s): %v; the original is kept", rt.ver.ID, level, err))
 	}
-	if why, err := r.calledOff(ctx, set, rt); err != nil {
+	if why, err := r.calledOff(ctx, rt); err != nil {
 		return err
 	} else if why != "" {
 		err := r.callOff(ctx, rt, why)
@@ -1693,12 +1692,15 @@ func (r *Retirer) heldElsewhere(ctx context.Context, rt *retirement, path string
 // takeAway has remove take the file at path from its place unless something of
 // the catalog but the rows own tells reaches it, as look sees it: why says what,
 // or what cannot be told. The file at stays, which has its content after, has to
-// be there right before it goes.
-func (r *Retirer) takeAway(ctx context.Context, look *Look, path, stays string, own func(Holder) bool, remove func() error) (Hold, error) {
+// be there right before it goes. first is given the transaction it goes in
+// (Going.First), nil for none.
+func (r *Retirer) takeAway(ctx context.Context, look *Look, path, stays string, own func(Holder) bool,
+	first func(context.Context, pgx.Tx) error, remove func() error) (Hold, error) {
 	g, err := GoingAt(path, own)
 	if err != nil {
 		return Hold{}, err
 	}
+	g.First = first
 	g.Still = func() error {
 		if !statOK(stays) {
 			return fmt.Errorf("what stays in its place is not there: %s", stays)
@@ -1718,19 +1720,28 @@ type kept struct{ msg string }
 
 func (e *kept) Error() string { return e.msg }
 
-// notGone fails the retirement rt, whose files could not go for err. Of an
-// original that stays (kept) the record does not say that it was deleted: the
-// event is taken back first, by its checksums, so that a stop here leaves one
-// begun and not recorded, and the source is what it was before.
+// notGone fails the retirement rt, whose files could not go for err, or calls
+// it off (off), which is no failure. Of an original that stays (kept, off) the
+// record does not say that it was deleted: the event is taken back first, by its
+// checksums, so that a stop here leaves one begun and not recorded, and the
+// source is what it was before. One whose claim is another's now (notOurs) is
+// left as it is.
 func (r *Retirer) notGone(ctx context.Context, rt *retirement, err error) error {
+	if theirs := new(retireFailed); errors.As(err, &theirs) {
+		return err
+	}
 	var stays *kept
-	if errors.As(err, &stays) && ctx.Err() == nil {
+	var called *off
+	if (errors.As(err, &stays) || errors.As(err, &called)) && ctx.Err() == nil {
 		recorded, _, found := r.eventOf(rt)
 		if found == nil && recorded != "" {
 			found = os.Remove(filepath.Join(recorded, SumsFile))
 		}
 		if found != nil {
 			return r.fail(ctx, rt, fmt.Sprintf("%v; and its event could not be taken back: %v", err, found))
+		}
+		if called != nil {
+			return r.callOff(ctx, rt, called.why)
 		}
 	}
 	return r.fail(ctx, rt, err.Error())
@@ -1741,7 +1752,8 @@ func (r *Retirer) notGone(ctx context.Context, rt *retirement, err error) error 
 // up to their root. A file not where it was is in the trash already, or was
 // unlinked. One something else of the catalog reaches stays (Look): the
 // original's retirement fails for it (kept), a sidecar's does not. The original
-// is the first to go: where it stays, all of it does.
+// is the first to go: where it stays, all of it does. Right before it goes the
+// disk and the catalog are asked once more (standing.changed, lastAsk).
 func (r *Retirer) deleteFiles(ctx context.Context, p Paths, set Settings, rt *retirement) error {
 	s := rt.src
 	original := deref(s.ArrivalPath)
@@ -1815,11 +1827,40 @@ func (r *Retirer) deleteFiles(ctx context.Context, p Paths, set Settings, rt *re
 			}
 			stays = filepath.Join(*ver.Dir, PackageFile)
 		}
-		hold, err := r.takeAway(ctx, look, f, stays, own, func() error {
-			// one mayGo didn't read (it couldn't be told for the one recorded a
-			// moment ago) is none it asked anything of
-			if f == original && !sameLook(f, rt.seen) {
-				return &kept{fmt.Sprintf("the original %s stays: original on the disk: changed since it was read", f)}
+		// the original goes under its title's lock, which whoever has another
+		// version of the title complete takes
+		var in pgx.Tx
+		var first func(context.Context, pgx.Tx) error
+		if f == original {
+			first = func(ctx context.Context, tx pgx.Tx) error {
+				in = tx
+				return LockItem(ctx, tx, s.ItemID)
+			}
+			if beforeOriginalMove != nil {
+				beforeOriginalMove()
+			}
+		}
+		hold, err := r.takeAway(ctx, look, f, stays, own, first, func() error {
+			if set.TrashGrace > 0 {
+				if trash == "" {
+					return errors.New("the catalog does not say where its trash is")
+				}
+				if err := MkdirAll(trash); err != nil {
+					return fmt.Errorf("the trash %s cannot be made: %v", trash, err)
+				}
+			}
+			if f == original {
+				// one mayGo didn't read (it couldn't be told for the one recorded
+				// a moment ago) is none it asked anything of
+				if !sameLook(f, rt.seen) {
+					return &kept{fmt.Sprintf("the original %s stays: original on the disk: changed since it was read", f)}
+				}
+				if rt.stood.changed() {
+					return &kept{fmt.Sprintf("the original %s stays: package on the disk: changed since it was read", f)}
+				}
+				if err := r.lastAsk(ctx, in, rt); err != nil {
+					return err
+				}
 			}
 			moved = true
 			if set.TrashGrace == 0 {
@@ -1827,12 +1868,6 @@ func (r *Retirer) deleteFiles(ctx context.Context, p Paths, set Settings, rt *re
 					return fmt.Errorf("%s cannot be deleted: %v", f, err)
 				}
 				return nil
-			}
-			if trash == "" {
-				return errors.New("the catalog does not say where its trash is")
-			}
-			if err := MkdirAll(trash); err != nil {
-				return fmt.Errorf("the trash %s cannot be made: %v", trash, err)
 			}
 			switch err := os.Rename(f, filepath.Join(trash, filepath.Base(f))); {
 			case errors.Is(err, os.ErrNotExist):
@@ -1845,6 +1880,9 @@ func (r *Retirer) deleteFiles(ctx context.Context, p Paths, set Settings, rt *re
 			}
 			return nil
 		})
+		if f == original && !moved && trash != "" {
+			_ = os.Remove(trash) // made for it, and left empty
+		}
 		switch {
 		case err != nil:
 			return err
@@ -1866,13 +1904,26 @@ func (r *Retirer) deleteFiles(ctx context.Context, p Paths, set Settings, rt *re
 	return nil
 }
 
+// beforeOriginalMove is a test's seam: called once every question of an original
+// is answered, before the transaction it is moved in begins; nil in the service.
+var beforeOriginalMove func()
+
 // mayGo asks right before the files of rt move, on every path that comes to it
 // (a retirement resumed from its event among them), whether its original may
-// go still; what keeps it is a kept. One that is not where it was, or not the
-// one recorded, is deleteFiles' to tell.
+// go still; what keeps it is a kept, or an off where it is called off: asked
+// first, and again once everything is read. One that is not where it was, or not
+// the one recorded, is deleteFiles' to tell.
 func (r *Retirer) mayGo(ctx context.Context, set Settings, rt *retirement) error {
 	original := deref(rt.src.ArrivalPath)
-	if original == "" || isRecordedOriginal(original, rt.src.SizeBytes, rt.src.QH1) != nil {
+	if _, err := os.Lstat(original); err != nil {
+		return nil
+	}
+	if why, err := r.calledOff(ctx, rt); err != nil {
+		return err
+	} else if why != "" {
+		return &off{why}
+	}
+	if isRecordedOriginal(original, rt.src.SizeBytes, rt.src.QH1) != nil {
 		return nil
 	}
 	if why, err := r.judgedStill(ctx, set, rt); err != nil {
@@ -1888,11 +1939,14 @@ func (r *Retirer) mayGo(ctx context.Context, set Settings, rt *retirement) error
 			return err
 		}
 	}
+	rt.stands = stands
 	facts, err := FactsOf(ctx, r.pool, rt.src)
 	if err != nil {
 		return err
 	}
 	dir := VersionDir(rt.itemDir, versionIDOf(stands))
+	// looked at before it is read: what goes after it was read is seen by it
+	stood, unseen := standingOf(dir)
 	pkg, err := readWritten(filepath.Join(dir, PackageFile), true)
 	if err != nil {
 		return &kept{fmt.Sprintf("the original %s stays: the package record of its version can't be read: %v", original, err)}
@@ -1901,11 +1955,21 @@ func (r *Retirer) mayGo(ctx context.Context, set Settings, rt *retirement) error
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if unseen != nil {
+		found.pkg = append(found.pkg, fmt.Sprintf("the package can't be read: %v", unseen))
+	}
 	if !found.none() {
-		log.Printf("library: original %s of item %s stays: %s", rt.src.ID, rt.src.ItemID, found.all())
+		r.say("disk:"+rt.src.ID, fmt.Sprintf("original %s of item %s stays: %s", rt.src.ID, rt.src.ItemID, found.all()))
 		return &kept{fmt.Sprintf("the original %s stays: %s", original, found.words())}
 	}
-	rt.seen = found.seen
+	r.say("disk:"+rt.src.ID, "")
+	// what was said of the title in the hours that took
+	if why, err := r.calledOff(ctx, rt); err != nil {
+		return err
+	} else if why != "" {
+		return &off{why}
+	}
+	rt.seen, rt.stood = found.seen, stood
 	return nil
 }
 
@@ -1994,15 +2058,19 @@ func (r *Retirer) deleted(ctx context.Context, now time.Time, rt *retirement) er
 	}
 	tag, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_itemsources SET state = 'deleted', deletedat = $2, deletedby = $3,
 			arrivalpath = NULL, error = NULL, lost = $4, modifiedat = now()
-		WHERE id = $1 AND state = 'retiring'`, s.ID, now, clip(by, 255), lost)
+		WHERE id = $1 AND state = 'retiring' AND arrivalpath IS NOT DISTINCT FROM $5`, s.ID, now, clip(by, 255), lost, s.ArrivalPath)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() == 0 {
-		// Not retiring any more: whoever changed it meanwhile has it, and
+		// Not retiring any more, or its original elsewhere, as a newer
+		// version's packager put it: whoever changed it meanwhile has it, and
 		// this retirement is not done.
 		state := "gone"
 		_ = tx.QueryRow(ctx, `SELECT state FROM com_nalet_katalog_itemsources WHERE id = $1`, s.ID).Scan(&state)
+		if state == SourceRetiring {
+			return errors.New("the catalog has its original in another place now")
+		}
 		return fmt.Errorf("its source is %s now, no longer retiring", state)
 	}
 	if _, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_playbackassets SET isprimary = false, kind = 'original', path = $3, sourceid = $1

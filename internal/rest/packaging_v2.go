@@ -484,8 +484,8 @@ type movedOriginal struct {
 // renamed into the version's folder want: it lies directly in the folder,
 // under the name the library gives an original, version.json's
 // originalFiles (ver's) name it, and it is the file of the payload's source,
-// a source of the item still there (its size, and its quick hash when it was
-// recorded with one).
+// a source of the item still there, being retired or not (its size, and its
+// quick hash when it was recorded with one).
 func (h *Handlers) movedOriginalOf(ctx context.Context, itemID, want string, ver map[string]any, in v2Payload) (*movedOriginal, error) {
 	o := in.Original
 	path := filepath.Clean(o.Path)
@@ -513,6 +513,9 @@ func (h *Handlers) movedOriginalOf(ctx context.Context, itemID, want string, ver
 		return nil, err
 	case src == nil || src.ItemID != itemID:
 		return nil, stale("source %s is no source of the item", in.SourceID)
+	case src.State == library.SourceRetiring:
+		// not moved yet, as it lies here: its retirement goes by an older version,
+		// and is called off once this one is recorded (library.Retirer)
 	case src.State != library.SourcePresent:
 		return nil, stale("source %s is %s: its original is no longer the title's", in.SourceID, src.State)
 	}

@@ -75,12 +75,12 @@ import (
 //  7. tx B: the source is deleted, by the retire job; the title's retire step
 //     is left alone, the new original's to come.
 //
-// Called off before its event — the title holds its originals, its pipeline
-// reads an original again, its master changed — it is superseded again; one
-// that fails before its event is too, saying why. One whose event is
-// recorded, or, with no record, whose file left its place, is finished by
-// the next pass. Nothing in it is a replace's own: an original superseded
-// however is retired so once its title's master is verified.
+// Called off before its file is moved — the title holds its originals, its
+// pipeline reads an original again, its master changed — it is superseded
+// again, an event recorded taken back; one that fails before its event is too,
+// saying why. One whose file left its place is finished by the next pass.
+// Nothing in it is a replace's own: an original superseded however is retired so
+// once its title's master is verified.
 
 // SupersededRetiredBy is who deletes a superseded original, as its event and
 // its row say.
@@ -227,11 +227,16 @@ func LatestOf(ctx context.Context, q Querier, id string) (string, error) {
 // the files that took the place of s (LatestOf) and not of s; nil when there
 // is none, as while the latest file has no complete version.
 func (r *Retirer) masterOf(ctx context.Context, s *Source) (*Version, error) {
-	latest, err := LatestOf(ctx, r.pool, s.ID)
+	return masterNow(ctx, r.pool, s)
+}
+
+// masterNow is masterOf as q reads the catalog.
+func masterNow(ctx context.Context, q Querier, s *Source) (*Version, error) {
+	latest, err := LatestOf(ctx, q, s.ID)
 	if err != nil {
 		return nil, err
 	}
-	v, err := Current(ctx, r.pool, s.ItemID)
+	v, err := Current(ctx, q, s.ItemID)
 	if err != nil || v == nil || latest == s.ID || slices.Contains(v.SourceIDs, s.ID) || !slices.Contains(v.SourceIDs, latest) {
 		return nil, err
 	}
@@ -269,7 +274,7 @@ func (r *Retirer) retireSuperseded(ctx context.Context, p Paths, set Settings, n
 		rt.by = rt.auth.By
 	default:
 		if s.State == SourceRetiring {
-			if why, err := r.supersededCalledOff(ctx, rt); err != nil {
+			if why, err := r.supersededCalledOff(ctx, r.pool, rt); err != nil {
 				return false, err
 			} else if why != "" {
 				return false, r.callOff(ctx, rt, why)
@@ -335,12 +340,13 @@ func (r *Retirer) fromSupersededEvent(rt *retirement, dir string) error {
 }
 
 // supersededCalledOff says why the retirement of the superseded original of
-// rt, whose event is not recorded, is called off: the title holds its
-// originals, its pipeline reads an original again, or its master needs it or
-// changed; "" when it goes on.
-func (r *Retirer) supersededCalledOff(ctx context.Context, rt *retirement) (string, error) {
+// rt is called off, as q reads the catalog now, whether its event is recorded or
+// not: the title holds its originals, its pipeline reads an original again, or
+// its master needs it or is another than the one asked about; "" when it goes
+// on.
+func (r *Retirer) supersededCalledOff(ctx context.Context, q Querier, rt *retirement) (string, error) {
 	var held, busy bool
-	err := r.pool.QueryRow(ctx, `SELECT COALESCE((SELECT retirehold FROM com_nalet_katalog_items WHERE id = $1), false),
+	err := q.QueryRow(ctx, `SELECT COALESCE((SELECT retirehold FROM com_nalet_katalog_items WHERE id = $1), false),
 		NOT `+originalStepsOver("$1", "$2"), rt.src.ItemID, processing.OriginalSteps).Scan(&held, &busy)
 	switch {
 	case err != nil:
@@ -350,13 +356,17 @@ func (r *Retirer) supersededCalledOff(ctx context.Context, rt *retirement) (stri
 	case busy:
 		return "the title's pipeline reads an original again: the retirement waits for it", nil
 	}
-	master, err := r.masterOf(ctx, rt.src)
+	master, err := masterNow(ctx, q, rt.src)
+	asked := rt.stands // whose package was read for it, else the one checked
+	if asked == nil {
+		asked = rt.ver
+	}
 	switch {
 	case err != nil:
 		return "", err
 	case master == nil:
 		return "no complete version of the title made of the file that took its place holds: the superseded original is kept", nil
-	case rt.ver != nil && master.ID != rt.ver.ID:
+	case asked != nil && master.ID != asked.ID:
 		return "the title's master changed meanwhile, to version " + master.ID + ": it is looked at again", nil
 	}
 	return "", nil
@@ -450,7 +460,7 @@ func (r *Retirer) prepareSuperseded(ctx context.Context, p Paths, set Settings, 
 		return r.fail(ctx, rt, fmt.Sprintf("the title's master, version %s, does not verify (%s): %v; the original is kept",
 			master.ID, level, err))
 	}
-	if why, err := r.supersededCalledOff(ctx, rt); err != nil {
+	if why, err := r.supersededCalledOff(ctx, r.pool, rt); err != nil {
 		return err
 	} else if why != "" {
 		err := r.callOff(ctx, rt, why)

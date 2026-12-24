@@ -1047,7 +1047,7 @@ func TestASupersededRetirementIsCalledOffWhenItsMasterChanged(t *testing.T) {
 		t.Fatalf("the master: %+v, %v", before, err)
 	}
 	rt := &retirement{src: f.source(t, rtSource), superseded: rtNewSource, itemDir: f.itemDir, ver: before}
-	if why, err := f.r.supersededCalledOff(ctx, rt); err != nil || why != "" {
+	if why, err := f.r.supersededCalledOff(ctx, f.st.Pool(), rt); err != nil || why != "" {
 		t.Fatalf("with its master as it was: %q, %v", why, err)
 	}
 	f.complete2(t, withFiveOne)
@@ -1055,7 +1055,7 @@ func TestASupersededRetirementIsCalledOffWhenItsMasterChanged(t *testing.T) {
 	if err != nil || now == nil || now.ID == before.ID {
 		t.Fatalf("the new master: %+v, %v", now, err)
 	}
-	why, err := f.r.supersededCalledOff(ctx, rt)
+	why, err := f.r.supersededCalledOff(ctx, f.st.Pool(), rt)
 	if err != nil || !strings.Contains(why, "the title's master changed meanwhile, to version "+now.ID) {
 		t.Errorf("with its master changed: %q, %v", why, err)
 	}

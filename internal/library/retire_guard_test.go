@@ -46,11 +46,15 @@ func (f *retireFixture) recorded(t *testing.T) *retirement {
 	return rt
 }
 
-// lookedAt has rt go on as if mayGo had read its original as it lies there now.
+// lookedAt has rt go on as if mayGo had read its original, and the package of its
+// version, as they lie there now.
 func (rt *retirement) lookedAt(t *testing.T) {
 	t.Helper()
 	var err error
 	if rt.seen, err = os.Lstat(deref(rt.src.ArrivalPath)); err != nil {
+		t.Fatal(err)
+	}
+	if rt.stood, err = standingOf(deref(rt.ver.Dir)); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -666,10 +666,10 @@ func TestAnOriginalNotAsRecordedIsKept(t *testing.T) {
 // A retirement a crash stopped resumes where it stopped: after the claim (it
 // is verified and its event recorded then), after the event (which is not
 // written again, nor the version verified again), and after the files moved
-// to the trash (only the catalog is left to note). Before its event is
-// recorded, a retirement is called off when the policy keeps originals
-// again: the source is present, the retire step waits, and an event folder
-// begun and not recorded goes.
+// to the trash (only the catalog is left to note). Before its original is
+// moved, a retirement is called off when the policy keeps originals again: the
+// source is present, the retire step waits, and its event folder, recorded or
+// begun, goes.
 func TestARetirementResumesWhereACrashStoppedIt(t *testing.T) {
 	ctx := context.Background()
 	prepare := func(t *testing.T, f *retireFixture, upTo string) *retirement {
@@ -764,17 +764,26 @@ func TestARetirementResumesWhereACrashStoppedIt(t *testing.T) {
 		}
 	})
 
-	t.Run("recorded, not called off", func(t *testing.T) {
+	t.Run("recorded, called off", func(t *testing.T) {
 		f := newRetireFixture(t)
 		prepare(t, f, "event")
 		f.set(t, SettingOriginals, "keep")
+		if rep := f.pass(t); rep.Originals != 0 || rep.Failed != 0 {
+			t.Errorf("the pass: %+v", rep)
+		}
+		f.kept(t)
+	})
+
+	t.Run("recorded", func(t *testing.T) {
+		f := newRetireFixture(t)
+		prepare(t, f, "event")
 		// A subtitle paired since, which the record does not hold, stays.
 		fr := filepath.Join(f.folder, "Example Film.fr.srt")
 		librarytest.Write(t, fr, []byte("1\n00:00:01,000 --> 00:00:02,000\nBonjour\n"))
 		storetest.Exec(t, f.st, `INSERT INTO com_nalet_katalog_subtitleassets (id, item_id, path, format, lang) VALUES ('late', $1, $2, 'srt', 'fr')`,
 			rtFilm, fr)
 		if rep := f.pass(t); rep.Originals != 1 {
-			t.Errorf("a recorded deletion goes on whatever the policy: %+v", rep)
+			t.Errorf("a recorded deletion goes on: %+v", rep)
 		}
 		if !exists(fr) || exists(f.original) {
 			t.Errorf("the late subtitle there: %v, the original: %v", exists(fr), exists(f.original))

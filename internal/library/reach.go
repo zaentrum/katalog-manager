@@ -488,6 +488,14 @@ func (l *Look) deleteNow(ctx context.Context, q Beginner, g Going, n name, fi os
 		return unread(err), nil
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if g.First != nil {
+		if err := l.waitAtMost(ctx, tx); err != nil {
+			return unread(err), nil
+		}
+		if err := g.First(ctx, tx); err != nil {
+			return unread(err), nil
+		}
+	}
 	var free bool
 	if err := tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock(hashtext('com_nalet_katalog_playbackassets:' || $1))`, g.Path).
 		Scan(&free); err != nil {
@@ -529,7 +537,7 @@ func (l *Look) deleteNow(ctx context.Context, q Beginner, g Going, n name, fi os
 // originals' folders are written, so it comes first.
 func (l *Look) lock(ctx context.Context, tx pgx.Tx) error {
 	first, end := 0, time.Now().Add(l.Wait)
-	if _, err := tx.Exec(ctx, fmt.Sprintf(`SET LOCAL lock_timeout = %d`, max(1, l.Wait.Milliseconds()))); err != nil {
+	if err := l.waitAtMost(ctx, tx); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock_shared(hashtext('katalog-libraries/' || current_schema()))`); err != nil {
@@ -542,6 +550,12 @@ func (l *Look) lock(ctx context.Context, tx pgx.Tx) error {
 		}
 		first = at
 	}
+}
+
+// waitAtMost has tx wait for a lock no longer than l.Wait.
+func (l *Look) waitAtMost(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, fmt.Sprintf(`SET LOCAL lock_timeout = %d`, max(1, l.Wait.Milliseconds())))
+	return err
 }
 
 // lockAll takes all the tables in tx, or none: it waits for the one at first
