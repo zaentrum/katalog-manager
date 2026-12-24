@@ -235,7 +235,9 @@ func TestAReportThatIsNoScanOfTheOriginal(t *testing.T) {
 		{"another quick hash beside it", []any{"qh1", "sha256:" + strings.Repeat("1", 64)}, library.ScanFailed,
 			"file read: not the one its record names"},
 		{"another size", []any{"sizeBytes", 7}, library.ScanFailed, "file read: not the one"},
-		{"another size in the scan", []any{"scan.sizeBytes", 7, "scan.endsAt", 7}, library.ScanFailed,
+		{"captions in another file", []any{"sizeBytes", 7, "scan.captions", true}, library.ScanFailed,
+			"file read: not the one handed out"},
+		{"another size in the scan",[]any{"scan.sizeBytes", 7, "scan.endsAt", 7}, library.ScanFailed,
 			"file read: not the one its record names"},
 		{"a window that failed", []any{"captionWindows", nil, "error", "a window can't be read"}, library.ScanFailed,
 			"windows of the read: a window can't be read"},
@@ -280,6 +282,24 @@ func TestAReportThatIsNoScanOfTheOriginal(t *testing.T) {
 			c.noScan(t, why)
 		})
 	}
+}
+
+// A complete scan beside a window that decoded no frame is no word of "none":
+// the read in full before it stays, and the scan is asked for again.
+func TestAScanBesideAWindowOfNoFrame(t *testing.T) {
+	c, f := scanned(t, "h264")
+	before := f.row(t).Report
+	body := changed(t, f.with)
+	body["captionWindows"].([]any)[2] = map[string]any{"at": 0.3, "start": nil, "end": nil, "frames": 0, "captions": nil}
+	if _, err := f.put(t, c.svc, c.scanJob(t, f).Token, body); err != nil {
+		t.Fatal(err)
+	}
+	if r := f.row(t); r.State != library.ScanFailed || r.Failures != 1 || r.Report != before ||
+		r.Reason != "windows of the read: its windows at 30% decoded no frame" {
+		t.Errorf("the scan: %+v", r)
+	}
+	c.now = c.now.Add(61 * time.Minute)
+	c.scanJob(t, f)
 }
 
 // A scan in another form stops the scans for a day, and is no failure.
