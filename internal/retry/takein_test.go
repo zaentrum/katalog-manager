@@ -180,6 +180,31 @@ func TestAnAdminTakesATitleIn(t *testing.T) {
 	}
 }
 
+// A package step made only to say that its title waits for a subtitle file
+// reads no original: an admin's take-in of the title goes ahead, and one that
+// cannot says its own reason.
+func TestAStepThatOnlySaysAWaitKeepsNoTakeInAway(t *testing.T) {
+	st := catalog(t)
+	arrivals := withOriginal(t, st, "m1", "m2")
+	for _, item := range []string{"m1", "m2"} {
+		put(t, st, item, "transcode", "skipped", "")
+		storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_itemprocessingsteps (id, item_id, step, status, modifiedat, details)
+			VALUES (gen_random_uuid()::varchar, $1, 'package', 'pending', NULL, 'waits_for=storage record=item.json')`, item)
+	}
+	if err := os.Remove(filepath.Join(arrivals, "m2.mkv")); err != nil {
+		t.Fatal(err)
+	}
+	b := &bus{}
+	s := newService(t, st, b)
+	if res, err := s.TakeInItem(context.Background(), "m1"); err != nil || !res.Sent {
+		t.Errorf("TakeInItem of a title that only waits for a file: %+v, %v", res, err)
+	}
+	if res, err := s.TakeInItem(context.Background(), "m2"); err != nil || res.Sent ||
+		!strings.Contains(res.Message, "not where the catalog has it") {
+		t.Errorf("TakeInItem of one whose original is gone: %+v, %v", res, err)
+	}
+}
+
 // A take-in the packager reported failed while the catalog took its version
 // in (its handover was answered, and the answer lost) is done, saying so:
 // the sweep does not send it again, nor does a take-in of the title.

@@ -9,6 +9,7 @@ import (
 
 	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/processing"
+	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
 // The take-in (the library's v2 layout): a title that gets no package now,
@@ -77,7 +78,7 @@ var takeInRows = `SELECT i.id, i.type, src.arrivalpath,
 		  AND NOT EXISTS (SELECT 1 FROM com_nalet_katalog_itemversions v WHERE v.item_id = i.id AND src.id = ANY(v.sourceids)
 			AND v.state IN ('taken', 'complete', 'superseded'))
 		  AND NOT EXISTS (SELECT 1 FROM ` + tbl + ` o WHERE o.item_id = i.id AND o.step = ANY($4::text[])
-			AND o.status IN ('pending', 'in_progress'))
+			AND o.status IN ('pending', 'in_progress') AND NOT ` + store.OnlySaysAWaitSQL("o") + `)
 		  AND NOT ` + discImageOfI + `
 		ORDER BY i.id
 		LIMIT $5`
@@ -346,7 +347,8 @@ func (s *Service) whyNoTakeIn(ctx context.Context, id string) (string, error) {
 			EXISTS (SELECT 1 FROM com_nalet_katalog_playbackassets a JOIN com_nalet_katalog_itemversions v
 				ON v.item_id = a.item_id AND a.sourceid = ANY(v.sourceids)
 				WHERE a.item_id = $1 AND a.isprimary = true AND v.state IN ('taken', 'complete', 'superseded')),
-			EXISTS (SELECT 1 FROM `+tbl+` o WHERE o.item_id = $1 AND o.step = ANY($2::text[]) AND o.status IN ('pending', 'in_progress')),
+			EXISTS (SELECT 1 FROM `+tbl+` o WHERE o.item_id = $1 AND o.step = ANY($2::text[]) AND o.status IN ('pending', 'in_progress')
+				AND NOT `+store.OnlySaysAWaitSQL("o")+`),
 			(SELECT status FROM `+tbl+` WHERE item_id = $1 AND step = 'takein'),
 			`+processing.DiscImageOf("$1::varchar"),
 		id, processing.OriginalSteps).Scan(&typ, &file, &versioned, &busy, &takein, &disc)

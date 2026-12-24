@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/zaentrum/katalog-manager/internal/config"
+	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
 // The adopt (platform-library/1, 7.2 phase 3): unit by unit, a series before
@@ -740,7 +741,8 @@ func busyItem(ctx context.Context, q Querier, itemID string) (string, error) {
 		EXISTS (SELECT 1 FROM com_nalet_katalog_itemprocessingsteps t WHERE t.item_id = $1 AND t.step = 'transcode'
 			AND (t.status = 'in_progress' OR (t.status IN ('done', 'not_applicable', 'skipped')
 			  AND EXISTS (SELECT 1 FROM com_nalet_katalog_itemprocessingsteps p WHERE p.item_id = t.item_id AND p.step = 'package'
-			              AND (p.status IN ('pending', 'in_progress') OR (p.status = 'failed' AND p.nextretryat IS NOT NULL))))))
+			              AND (p.status IN ('pending', 'in_progress') OR (p.status = 'failed' AND p.nextretryat IS NOT NULL))
+			              AND NOT `+store.OnlySaysAWaitSQL("p")+`))))
 		OR EXISTS (SELECT 1 FROM com_nalet_katalog_itemprocessingsteps k WHERE k.item_id = $1 AND k.step = 'takein'
 			AND (k.status IN ('pending', 'in_progress') OR (k.status = 'failed' AND k.nextretryat IS NOT NULL))),
 		EXISTS (SELECT 1 FROM com_nalet_katalog_itemextras x WHERE x.item_id = $1 AND x.removedat IS NULL

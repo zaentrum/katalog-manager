@@ -178,7 +178,8 @@ func (s *Service) packageItem(ctx context.Context, id string) (graph.PackageResu
 			  AND NOT EXISTS (SELECT 1 FROM com_nalet_katalog_itemprocessingsteps ps
 			                  WHERE ps.item_id = e.id
 			                    AND ps.step IN ('transcode','package')
-			                    AND ps.status IN ('done','in_progress','pending'))`, id)
+			                    AND ps.status IN ('done','in_progress','pending')
+			                    AND NOT `+store.OnlySaysAWaitSQL("ps")+`)`, id)
 		if err != nil {
 			return graph.PackageResult{}, err
 		}
@@ -339,13 +340,14 @@ func (s *Service) startTranscodes(ctx context.Context, itemIDs []string, typ str
 
 // activeChainStep returns "<step> <status>" when either chain step
 // (transcode|package) is live (done|in_progress|pending) for the item, ordered
-// by step so transcode wins ties; empty string otherwise.
+// by step so transcode wins ties; empty string otherwise. A step made only to
+// say that the title waits for a subtitle file is not live.
 func (s *Service) activeChainStep(ctx context.Context, itemID string) (string, error) {
 	var step, status string
 	err := s.st.Pool().QueryRow(ctx, `
-		SELECT step, status FROM com_nalet_katalog_itemprocessingsteps
+		SELECT step, status FROM com_nalet_katalog_itemprocessingsteps p
 		WHERE item_id = $1 AND step IN ('transcode','package')
-		  AND status IN ('done','in_progress','pending')
+		  AND status IN ('done','in_progress','pending') AND NOT `+store.OnlySaysAWaitSQL("p")+`
 		ORDER BY step
 		LIMIT 1`, itemID).Scan(&step, &status)
 	if err != nil {
