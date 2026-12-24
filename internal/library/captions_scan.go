@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -19,7 +20,38 @@ const (
 	ScanUntold   = "untold"   // complete, and it tells nothing: another scan of the file tells no more
 	ScanFailed   = "failed"   // none that counts
 	ScanFormed   = "form"     // of another form than the check reads (ScanForm)
+	ScanHeld     = "held"     // none is made: the check keeps the original whatever one finds (ScanHeldBy)
 )
+
+// ScanTellsUnscanned says whether the deletion check takes a scan of every
+// packet for what a read of windows can't tell of a picture (unscanned: HEVC).
+// It doesn't: it asks the source record for the picture's captionSignature,
+// and keeps the original though a complete scan lies in its read. This is the
+// one place to switch: once unscanned takes the scan, true has the captions
+// backfill ask for the scans of those originals, the ones it set aside too.
+var ScanTellsUnscanned = false
+
+// ScanHeldWhy is why no scan is made of an original the deletion check keeps
+// whatever a scan finds.
+const ScanHeldWhy = "codec of the picture: the deletion check takes no scan of it"
+
+// ScanHeldBy reports whether the deletion check keeps the original of the
+// source folder dir whatever a scan of it finds, by the check's own rule
+// (unscanned). An error is of records that can't be read now.
+func ScanHeldBy(dir string) (bool, error) {
+	if ScanTellsUnscanned {
+		return false, nil
+	}
+	rec, err := readWritten(filepath.Join(dir, "source.json"), false)
+	if err != nil {
+		return false, err
+	}
+	probe, err := readWritten(filepath.Join(dir, ProbeFile), false)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+	return unscanned([]Doc{rec}, []Doc{probe}) != "", nil
+}
 
 // ScanVerdict is what a report says by its scan: its state ("": it has none,
 // nor why), why it tells nothing or failed, its form, and the record logic
@@ -78,7 +110,10 @@ func JudgeScan(dir, sid string, report []byte) (v ScanVerdict) {
 	scan := contractScanOf(given)
 	switch {
 	case v.Form >= 1 && v.Form != ScanForm:
-		v.State, v.Why = ScanFormed, "form of the scan: not the deletion check's"
+		v.State, v.Why = ScanFormed, scanOtherForm
+	case scan == nil && scanSaysMore(given) != nil:
+		// a newer reader's, which says more than this check knows
+		v.State, v.Why = ScanFormed, scanOtherForm+" ("+strings.Join(scanSaysMore(given), ", ")+")"
 	case scan == nil:
 		v.State, v.Why = ScanFailed, "scan: not as the plan describes one"
 	case pyGet(scan, "complete") != true:
@@ -96,7 +131,38 @@ func JudgeScan(dir, sid string, report []byte) (v ScanVerdict) {
 	return v
 }
 
+// scanSaysMore are the keys of a scan, as given, that the check doesn't know
+// (contractScanKeys, and those of its first frame), where it reads as a scan
+// without them; nil where it has none, or is no scan without them either.
+func scanSaysMore(given any) (more []string) {
+	var known Doc
+	for _, f := range pyDict(given) {
+		if !slices.Contains(contractScanKeys, f.Key) {
+			more = append(more, f.Key)
+			continue
+		}
+		if frame, ok := f.Value.(Doc); ok && f.Key == "firstFrame" {
+			var told Doc
+			for _, w := range frame {
+				if w.Key == "sideData" || slices.Contains(contractFrameWords, w.Key) {
+					told = append(told, w)
+				} else {
+					more = append(more, "firstFrame."+w.Key)
+				}
+			}
+			f.Value = told
+		}
+		known = append(known, f)
+	}
+	if contractScanOf(known) == nil {
+		return nil
+	}
+	return more
+}
+
 const (
+	scanOtherForm = "form of the scan: not the deletion check's"
+
 	scanNoPlan   = "plan of the picture: none by its records"
 	scanNoCodec  = "codec of the picture: none a scan reads"
 	scanUncount  = "pictures the container counts: not readable"
