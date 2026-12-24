@@ -283,6 +283,10 @@ type Retirer struct {
 	// saying, until when an original whose disk did not answer is left alone.
 	limits  limits
 	resting map[string]time.Time
+	// stay are the superseded versions kept, or that could not be removed, when they were
+	// looked at last, by the turn that was, under saying; turns counts those (inTurn).
+	stay  map[string]int
+	turns int
 	// running is the pass Sweep started that has not ended yet, nil for none.
 	running chan passed
 	// extraGate is the deletion gate of an extra's original (ExtraGate; a

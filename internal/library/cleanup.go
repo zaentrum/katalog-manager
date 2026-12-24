@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -47,12 +48,39 @@ var errHoldsOriginal = errors.New("its folder holds an original, which is retire
 // package's.
 var errHoldsOthers = errors.New("its folder holds a file its checksums do not list")
 
-// holds is nil where all in the version folder dir is the version's: no file that may
+// errHoldsTrash says a superseded version is kept: an original in the trash lies in the
+// hidden folder in its own (besideName), its trash on another filesystem.
+var errHoldsTrash = errors.New("its folder holds the trash of an original, which is purged first")
+
+// hiddenTrash is the first folder in the version folder dir an original's files went
+// to that holds one still, "" for none.
+func hiddenTrash(dir string) (string, error) {
+	entries, err := os.ReadDir(dir)
+	if NotThere(err) {
+		return "", nil
+	}
+	for _, e := range entries {
+		if e.IsDir() && IsBeside(e.Name()) {
+			if in, err := (aside{beside: filepath.Join(dir, e.Name())}).files(); err != nil || len(in) > 0 {
+				return e.Name(), err
+			}
+		}
+	}
+	return "", err
+}
+
+// holds is nil where all in the version folder dir is the version's: no original in
+// its trash's grace (errHoldsTrash), no file that may
 // be an original (errHoldsOriginal), and none its checksums don't list
 // (errHoldsOthers), its record, its chain, the files of its attached subtitles and
 // what operating systems drop there aside. The names are asked, not the bytes, and
-// of a version with no checksums the first alone.
+// of a version with no checksums the first two alone.
 func holds(dir string) error {
+	if in, err := hiddenTrash(dir); err != nil {
+		return fmt.Errorf("its folder %s cannot be read: %v", dir, err)
+	} else if in != "" {
+		return fmt.Errorf("%w (%s)", errHoldsTrash, in)
+	}
 	names, err := MayBeOriginals(dir)
 	if err != nil {
 		return fmt.Errorf("its folder %s cannot be read: %v", dir, err)
@@ -107,6 +135,10 @@ func holds(dir string) error {
 // original that is still there (present, retiring or superseded) waits as
 // well: its package's scan is what the deletion gate reads of that
 // original's fields, which goes with its folder.
+//
+// A pass looks at no more than 4*n versions this process has not looked at yet, or not
+// kept, and then at as many of those it kept, or could not remove, the longest not
+// looked at first: so however many those are, the others are come to.
 func (r *Retirer) removeVersions(ctx context.Context, p Paths, set Settings, now time.Time, n int) (done, failed int, err error) {
 	rows, err := r.pool.Query(ctx, `SELECT `+versionCols+` FROM com_nalet_katalog_itemversions v
 		WHERE state = 'superseded'
@@ -116,8 +148,7 @@ func (r *Retirer) removeVersions(ctx context.Context, p Paths, set Settings, now
 			  AND left(s.arrivalpath, length(v.dir) + 1) = v.dir || '/')
 		  AND NOT EXISTS (SELECT 1 FROM com_nalet_katalog_itemsources s
 			WHERE s.item_id = v.item_id AND s.id = ANY(v.sourceids) AND s.state IN ('present', 'retiring', 'superseded'))
-		ORDER BY removedat NULLS LAST, supersededat, id
-		LIMIT $3`, set.SupersededGrace.Seconds(), now, 4*n)
+		ORDER BY removedat NULLS LAST, supersededat, id`, set.SupersededGrace.Seconds(), now)
 	if err != nil {
 		return 0, 0, fmt.Errorf("the superseded versions due: %w", err)
 	}
@@ -135,16 +166,18 @@ func (r *Retirer) removeVersions(ctx context.Context, p Paths, set Settings, now
 		return 0, 0, err
 	}
 	var errs []error
-	for _, v := range due {
+	for _, v := range r.inTurn(due, 4*n) {
 		if ctx.Err() != nil || done+failed >= n {
 			break
 		}
 		if r.hangs("version:" + v.ID) {
 			continue // its folder goes still, or its disk hangs
 		}
-		if _, err := within(ctx, r, "version:"+v.ID, r.patience(), func(ctx context.Context) (any, error) {
+		_, err := within(ctx, r, "version:"+v.ID, r.patience(), func(ctx context.Context) (any, error) {
 			return nil, r.removeVersion(ctx, p, now, v)
-		}); errors.Is(err, errHoldsOriginal) || errors.Is(err, errHoldsOthers) {
+		})
+		r.stayed(v.ID, err != nil)
+		if errors.Is(err, errHoldsOriginal) || errors.Is(err, errHoldsOthers) || errors.Is(err, errHoldsTrash) {
 			r.say("version:"+v.ID, fmt.Sprintf("superseded version %s of item %s is kept: %v", v.ID, v.ItemID, err))
 			continue
 		} else if err != nil {
@@ -157,6 +190,39 @@ func (r *Retirer) removeVersions(ctx context.Context, p Paths, set Settings, now
 		done++
 	}
 	return done, failed, errors.Join(errs...)
+}
+
+// inTurn are the versions of due a pass looks at, in their order: at most n of those
+// that did not stay when they were looked at last, then at most n of those that did
+// (stayed), the longest not looked at first. What is not due any more is forgotten.
+func (r *Retirer) inTurn(due []*Version, n int) []*Version {
+	r.saying.Lock()
+	defer r.saying.Unlock()
+	var fresh, known []*Version
+	stay := map[string]int{}
+	for _, v := range due {
+		if turn, is := r.stay[v.ID]; is {
+			stay[v.ID] = turn
+			known = append(known, v)
+		} else {
+			fresh = append(fresh, v)
+		}
+	}
+	r.stay = stay
+	slices.SortStableFunc(known, func(a, b *Version) int { return stay[a.ID] - stay[b.ID] })
+	return append(fresh[:min(n, len(fresh))], known[:min(n, len(known))]...)
+}
+
+// stayed notes whether the version id stayed as it was looked at.
+func (r *Retirer) stayed(id string, is bool) {
+	r.saying.Lock()
+	defer r.saying.Unlock()
+	if !is {
+		delete(r.stay, id)
+		return
+	}
+	r.turns++
+	r.stay[id] = r.turns
 }
 
 // removeVersion removes the superseded version v: its removal noted (under
@@ -245,15 +311,14 @@ func LegacyPackageDir(packagesRoot, typ, id string) string {
 
 // legacyPackages moves aside the legacy package folders of the items whose
 // v2 version has been complete for library.superseded.grace: each version is
-// looked at once in a process, a batch a pass. One whose own folder is not there has its
-// legacy one left: a revert that stopped (or runs) put that back, and has the catalog
-// still to tell. It answers how many folders it moved.
+// looked at once in a process, a batch a pass. One a revert put back is left
+// (putBackByARevert). It answers how many folders it moved.
 func (r *Retirer) legacyPackages(ctx context.Context, p Paths, set Settings, now time.Time) (int, error) {
 	root := filepath.Clean(r.cfg.PackagesRoot)
 	if r.cfg.PackagesRoot == "" || !filepath.IsAbs(root) {
 		return 0, nil
 	}
-	rows, err := r.pool.Query(ctx, `SELECT v.id, v.item_id, i.type, v.completedat, COALESCE(v.dir, '')
+	rows, err := r.pool.Query(ctx, `SELECT v.id, v.item_id, i.type, v.completedat
 		FROM com_nalet_katalog_itemversions v JOIN com_nalet_katalog_items i ON i.id = v.item_id
 		WHERE v.state = 'complete' AND v.completedat + make_interval(secs => $1::float8) <= $2::timestamptz
 		  AND (v.completedat, v.id) > ($3::timestamptz, $4::text)
@@ -263,13 +328,13 @@ func (r *Retirer) legacyPackages(ctx context.Context, p Paths, set Settings, now
 		return 0, fmt.Errorf("the versions to look for a legacy package folder of: %w", err)
 	}
 	type seen struct {
-		id, item, typ, dir string
-		at                 time.Time
+		id, item, typ string
+		at            time.Time
 	}
 	var batch []seen
 	for rows.Next() {
 		var s seen
-		if err := rows.Scan(&s.id, &s.item, &s.typ, &s.at, &s.dir); err != nil {
+		if err := rows.Scan(&s.id, &s.item, &s.typ, &s.at); err != nil {
 			rows.Close()
 			return 0, err
 		}
@@ -283,7 +348,7 @@ func (r *Retirer) legacyPackages(ctx context.Context, p Paths, set Settings, now
 	var errs []error
 	for _, s := range batch {
 		dir := LegacyPackageDir(root, s.typ, s.item)
-		if fi, err := os.Stat(dir); err == nil && fi.IsDir() && (s.dir == "" || statOK(s.dir)) {
+		if fi, err := os.Stat(dir); err == nil && fi.IsDir() && !r.putBackByARevert(p, s.item) {
 			rel, _ := filepath.Rel(root, dir)
 			to := filepath.Join(p.LegacyDay(now), "packages", rel)
 			if _, err := os.Stat(to); err == nil {
@@ -308,6 +373,29 @@ func (r *Retirer) legacyPackages(ctx context.Context, p Paths, set Settings, now
 		r.legacyAt, r.legacyID = s.at, s.id
 	}
 	return moved, errors.Join(errs...)
+}
+
+// putBackByARevert reports whether the package folder of the item in the store before
+// the library is one a revert put back that did not come to its end, or runs: a run of
+// the library's migration adopted the item, which took that folder away, and its journal
+// has it adopted still. So where the journal can't be read.
+func (r *Retirer) putBackByARevert(p Paths, item string) bool {
+	units, _ := filepath.Glob(filepath.Join(p.Work, WorkMigration, "*", "units", item+".json"))
+	for _, unit := range units {
+		journal := filepath.Join(filepath.Dir(filepath.Dir(unit)), "journal.jsonl")
+		if there, err := lies(journal); err == nil && !there {
+			continue // nothing of the run is adopted
+		}
+		j, err := OpenJournal(journal, r.now)
+		if err != nil {
+			return true
+		}
+		_ = j.Close()
+		if j.items()[item].state() == StateAdopted {
+			return true
+		}
+	}
+	return false
 }
 
 // purge deletes the days of the trash whose library.trash.grace is over

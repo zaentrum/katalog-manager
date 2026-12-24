@@ -4586,8 +4586,11 @@ recorded and verifies, and nothing else of the catalog reaches the file). It
 removes a superseded version after its grace (`version-removed`, its folder
 deleted) once its
 folder holds no original (one there is retired first, against the newest
-package of its source) and no file its checksums do not list (such a one keeps the
-folder, said in the log), moves a package folder of the store before the
+package of its source), no original in its trash's grace (`.<sourceId>.trash/`, purged
+first) and no file its checksums do not list (such a one keeps the
+folder, said in the log; a version without checksums is asked for the first two alone).
+Versions that are kept, or could not be removed, come last in the next passes and hold
+no other up. It moves a package folder of the store before the
 library a version replaced to `.work/legacy/`, and empties the trash's and
 the legacy folder's days after their grace. Of the trash it deletes only files of
 an original the catalog has as `deleted`, its grace counted from the last move
