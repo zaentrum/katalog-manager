@@ -2,7 +2,6 @@ package tmdb
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log"
 	"strings"
@@ -47,8 +46,12 @@ func writeTexts(ctx context.Context, q writer, itemID string, keep keeps, t matc
 		sets, was, now = append(sets, column+" = "+value), append(was, column), append(now, value)
 	}
 	note := func(field, when string) {
-		js, _ := json.Marshal(map[string]store.FieldSource{field: store.SourceEnrichment})
-		source += ` || CASE WHEN ` + when + ` THEN '` + string(js) + `'::jsonb ELSE '{}'::jsonb END`
+		if !keep.fields {
+			return
+		}
+		args = append(args, field, string(store.SourceEnrichment))
+		source += fmt.Sprintf(` || CASE WHEN %s THEN jsonb_build_object($%d::text, $%d::text) ELSE '{}'::jsonb END`,
+			when, len(args)-1, len(args))
 	}
 	keepsLocked := keep.fields && keep.locked
 	if t.title != nil && !keep.title {
