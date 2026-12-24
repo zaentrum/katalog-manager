@@ -95,6 +95,9 @@ type removal struct {
 	// keeps are the items' own files a removal without the files keeps, by where
 	// each is, with the path the catalog has (keepOwn).
 	keeps map[string]string
+	// judged, where set, says of a folder about to go whether it still may
+	// (clearJudged): a removal of leftovers sets it.
+	judged func(now spot) (why string, err error)
 }
 
 // leftBehind is what the service's removals left that a later one has to know,
@@ -295,7 +298,7 @@ func (s *Service) remove(ctx context.Context, id string, deleteFiles, deletePack
 			s.removed.folder(m)
 		}
 	}()
-	r.deletion = store.Deletion{By: auth.Actor(ctx, "katalog-manager"), Reason: reason}
+	r.deletion = store.Deletion{By: auth.Actor(ctx, "katalog-manager"), Reason: reason, Packages: deletePackages}
 	plan, refused, err := r.check(ctx)
 	if err != nil {
 		return graph.RemoveResult{}, err

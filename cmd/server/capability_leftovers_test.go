@@ -41,7 +41,8 @@ func TestTheLeftoversFromATerminal(t *testing.T) {
 
 	const gone = "b1b1b1b1-0000-4000-8000-000000000001"
 	storetest.AddItem(t, in.st, gone, "movie", "A Lost Film", "")
-	if _, err := in.st.DeleteItems(context.Background(), []string{gone}, store.Deletion{By: "test"}); err != nil {
+	// removed with its packages asked: an older handoff of it is a leftover
+	if _, err := in.st.DeleteItems(context.Background(), []string{gone}, store.Deletion{By: "test", Packages: true}); err != nil {
 		t.Fatal(err)
 	}
 	handoff := filepath.Join(packages, "_inbox", gone)

@@ -123,8 +123,9 @@ func TestOnlyAFolderWrittenWhollyAfterItsRemovalIsRemovable(t *testing.T) {
 	}
 }
 
-// A folder that holds a record written after the removal, or an attached
-// subtitle, can be taken in again, and is never removed.
+// A folder that holds a record written after the removal, an attached subtitle,
+// or a source's copy of a subtitle file, can be taken in again or holds what no
+// worker makes again, and is never removed.
 func TestAFolderThatCanBeTakenInAgainStays(t *testing.T) {
 	vid := "9" + lfGone[1:]
 	attached := filepath.Join("versions", vid, "subs", "attached-"+strings.Repeat("ab", 32)+".en.vtt")
@@ -134,6 +135,8 @@ func TestAFolderThatCanBeTakenInAgainStays(t *testing.T) {
 		{"v2", "item.json"},
 		{"v2", "metadata.json"},
 		{"v2", attached},
+		{"v2", filepath.Join("sources", "s1", "subtitle-1.en.srt")},
+		{"v2", filepath.Join("sources", "s1", "subtitle-2.pt-br.forced.sdh.ass")},
 		{"legacy", filepath.Join("subs", "attached-"+strings.Repeat("cd", 32)+".de.forced.vtt")},
 	} {
 		l := newLeftLibrary(t, c.layout)
@@ -229,8 +232,7 @@ func TestEveryFileAWorkerWritesGoesWithItsFolder(t *testing.T) {
 		"Thumbs.db", "hls/v0/._seg-00001.m4s"}
 	record := []string{".item.json.tmp-0a1b2c3d", "metadata/" + strings.Repeat("ab", 32) + ".jpg",
 		"events/20261005T120000Z-abcdef01-added/event.json", "events/20261005T120000Z-abcdef01-added/checksums.sha256",
-		"sources/s1/source.json", "sources/s1/ffprobe.json", "sources/s1/checksums.sha256", "sources/s1/subtitle-1.en.srt",
-		"sources/s1/subtitle-2.pt-br.forced.sdh.ass", "sources/s1/.copy", "sources/s1/.copy-1", "extras/x1/extra.json",
+		"sources/s1/source.json", "sources/s1/ffprobe.json", "sources/s1/checksums.sha256", "sources/s1/.copy", "sources/s1/.copy-1", "extras/x1/extra.json",
 		"extras/x1/checksums.sha256", "extras/x1/package.json", "extras/x1/.complete", "extras/x1/hls/master.m3u8"}
 	// a version's folder holds its record beside the folders of its package
 	for _, name := range []string{"version.json", "checksums.sha256", "package.json", ".complete"} {

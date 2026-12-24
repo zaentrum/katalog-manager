@@ -256,9 +256,10 @@ type inFolder struct {
 	// which was first
 	oldest, newest time.Time
 	first          string
-	// link, unreadable and original are the first such path, "" for none, and
-	// attached the first attached subtitle's.
-	link, unreadable, original, attached string
+	// link, unreadable and original are the first such path, "" for none,
+	// attached the first attached subtitle's and copied the first subtitle
+	// file's a source's record holds a copy of.
+	link, unreadable, original, attached, copied string
 	// record is the item.json or metadata.json written last, and when.
 	record   string
 	recorded time.Time
@@ -309,6 +310,9 @@ func lookInto(f leftFolder) inFolder {
 			}
 			if isAttached(rel) {
 				note(&out.attached, path)
+			}
+			if f.place.record && sourceSubtitle.MatchString(filepath.ToSlash(rel)) {
+				note(&out.copied, path)
 			}
 			if name := d.Name(); (name == library.ItemFile || name == metadataFile) && at.After(out.recorded) {
 				out.record, out.recorded = path, at
@@ -431,9 +435,13 @@ func (r *removal) judge(ctx context.Context, q library.Querier, folders []leftFo
 			l.State, l.Detail = leftOriginal, ptrStr("file: "+in.original)
 		case pack && in.attached != "":
 			l.State, l.Detail = leftRestorable, ptrStr("attached subtitle: "+in.attached)
+		case pack && in.copied != "":
+			l.State, l.Detail = leftRestorable, ptrStr("source subtitle: "+in.copied)
 		case pack && after(in.recorded):
 			l.State, l.Detail = leftRestorable, ptrStr("record: "+in.record)
-		case pack && !after(in.oldest):
+		// written before the removal: a package's folder is one it kept, and so
+		// is a handoff, unless it was asked to delete packages
+		case !after(in.oldest) && (pack || !removed.Packages):
 			l.State, l.Detail = leftKept, ptrStr(fmt.Sprintf("oldest: %s, written at %s", in.first, in.oldest.UTC().Format(time.RFC3339)))
 		case written != "":
 			l.State, l.Detail = leftWritten, ptrStr(written)
@@ -526,11 +534,51 @@ func removalOf(removed map[string]store.Removed, id string) *store.Removed {
 	return nil
 }
 
+// anew judges the folder i of folders, the id's, as it is now at path, its
+// place or beside it: the catalog asked again, and every folder of the id, one
+// made in its place meanwhile among them. was is the folder first judged:
+// another where it lay is one made again, and WRITTEN. there is false when
+// nothing is at path.
+func (r *removal) anew(ctx context.Context, q library.Querier, id string, folders []leftFolder, i int, path string,
+	was fs.FileInfo) (l graph.Leftover, there bool, err error) {
+	present, err := store.PresentIDs(ctx, q, []string{id})
+	if err != nil {
+		return l, false, err
+	}
+	removed, err := store.RemovedIDs(ctx, q, []string{id})
+	if err != nil {
+		return l, false, err
+	}
+	now := slices.Clone(folders)
+	now[i].path = path
+	if path != folders[i].path && exists(folders[i].path) {
+		now = append(now, folders[i])
+	}
+	rows, err := r.judge(ctx, q, now, removalOf(removed, id))
+	if err != nil {
+		return l, false, err
+	}
+	l = rows[i]
+	l.Path = folders[i].path
+	at, err := os.Lstat(path)
+	if notThere(err) {
+		return l, false, nil
+	}
+	switch {
+	case present[id]:
+		l.State, l.Detail = leftInUse, ptrStr("item: "+id)
+	case l.State == leftRemovable && !os.SameFile(was, at):
+		l.State, l.Detail = leftWritten, ptrStr("made again: "+folders[i].path)
+	}
+	return l, true, nil
+}
+
 // RemoveLeftovers implements graph.LeftoverKeeper: it deletes the REMOVABLE
 // folders of the id titleID, a title or an extra the catalog removed, and
 // answers those it kept. Each goes as a removal's package folder goes: asked
 // once more whether something of the catalog reaches it, and never a file that
-// may be an original with it. An id the catalog has is refused.
+// may be an original with it. And each is judged anew as it goes (anew,
+// clearJudged): what came since keeps it. An id the catalog has is refused.
 func (s *Service) RemoveLeftovers(ctx context.Context, titleID string) (graph.LeftoverRemoval, error) {
 	out := graph.LeftoverRemoval{Kept: []graph.Leftover{}}
 	// packages, and never files: what may be an original stays with its folder
@@ -565,6 +613,10 @@ func (s *Service) RemoveLeftovers(ctx context.Context, titleID string) (graph.Le
 		return out, err
 	}
 	out.Unread = unread
+	was := make([]fs.FileInfo, len(folders))
+	for i, f := range folders {
+		was[i], _ = os.Lstat(f.path)
+	}
 	rows, err := r.judge(ctx, tx, folders, removalOf(removed, titleID))
 	if err != nil {
 		return out, err
@@ -576,26 +628,62 @@ func (s *Service) RemoveLeftovers(ctx context.Context, titleID string) (graph.Le
 			out.Kept = append(out.Kept, l)
 			continue
 		}
+		var size int64
+		var held *graph.Leftover // what says why it stays, judged anew
+		asks := context.WithoutCancel(ctx)
+		r.judged = func(now spot) (string, error) {
+			l, there, err := r.anew(asks, tx, titleID, folders, i, now.path, was[i])
+			switch {
+			case err != nil || !there:
+				return "", err
+			case l.State != leftRemovable:
+				held = &l
+				return l.State, nil
+			}
+			size = *l.SizeBytes
+			return "", nil
+		}
 		went, notes := r.res.PackagesRemoved, len(r.notes)
-		err := r.removePackage(ctx, tx, f, spotOf(folders[i]))
+		at, path := spotOf(folders[i]), folders[i].path
+		err := r.removePackage(ctx, tx, f, at)
 		if f.begun {
 			ctx = context.WithoutCancel(ctx) // what began to go goes to its end
 		}
+		if r.res.PackagesRemoved > went {
+			out.Removed++
+			out.Bytes += size
+			if exists(path) {
+				l.State, l.Detail = leftWritten, ptrStr("made again: "+path)
+				out.Kept = append(out.Kept, l)
+			}
+			continue
+		}
 		switch {
+		case held != nil:
+			l = *held
 		case err != nil:
 			l.Detail = ptrStr(err.Error())
-			out.Kept = append(out.Kept, l)
-		case r.res.PackagesRemoved > went:
-			out.Removed++
-			out.Bytes += *l.SizeBytes
 		case len(r.notes) > notes:
-			// what the deletion itself found, after the list was made
+			// what the deletion itself found: a file that may be an original,
+			// or one a title has
 			l.State, l.Detail = leftInUse, ptrStr(r.notes[len(r.notes)-1].text)
-			if r.handoffKeeps(spotOf(folders[i])) != "" {
+			if r.handoffKeeps(at) != "" || strays(at.real, at.path) != "" {
 				l.State = leftOriginal
 			}
-			out.Kept = append(out.Kept, l)
+		default:
+			continue // gone by itself
 		}
+		if err != nil {
+			log.Printf("remove: the leftovers of %s: %s: %v", titleID, path, err)
+		}
+		// named where it lies: one that could not go back stays beside its place
+		aside := asideOf(path)
+		if info, e := os.Lstat(aside); e == nil && os.SameFile(was[i], info) {
+			l.Path = aside
+		} else if l.Detail != nil {
+			l.Detail = ptrStr(strings.ReplaceAll(*l.Detail, aside, path))
+		}
+		out.Kept = append(out.Kept, l)
 	}
 	if len(rows) > 0 {
 		log.Printf("remove: the leftovers of %s, by %s: removed=%d bytes=%d kept=%d", titleID, auth.Actor(ctx, "katalog-manager"),

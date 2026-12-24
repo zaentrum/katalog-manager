@@ -1237,11 +1237,13 @@ enum LeftoverState {
   # it holds a file with no name a worker or the catalog gives: it may be an
   # original
   ORIGINAL
-  # it holds a record written after the removal, or an attached subtitle: it
-  # can be taken in again
+  # it holds a record written after the removal, an attached subtitle, or a
+  # source's copy of a subtitle file: it can be taken in again, or holds what
+  # no worker makes again
   RESTORABLE
-  # a package's folder with something in it, or itself, not written after the
-  # removal: kept when its title was removed
+  # it, or something in it, was not written after the removal: kept when its
+  # title was removed. A handoff only where the removal wasn't asked to delete
+  # packages, or what it was asked isn't known
   KEPT
   # it, or another folder of its id, was written within the step's timeout
   WRITTEN

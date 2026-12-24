@@ -980,32 +980,79 @@ func asideName(name string) (string, bool) {
 	return name, false
 }
 
-// clear deletes the folder at. One in which a worker may put an original
-// (the v2 layout's, of a removal that keeps the files) is taken out of its
-// place first, where no worker finds it any more, and looked at once more: with
-// a file in it that may be an original it goes back, and why says so. What is
-// left of one that could not be deleted whole goes back too, for the removal
-// asked again; one whose place was taken meanwhile stays beside it, said.
+// clear deletes the folder at. One the removal judges (judged), and one in
+// which a worker may put an original (the v2 layout's, of a removal that keeps
+// the files), goes by clearJudged; why says why it stays.
 func (r *removal) clear(at spot) (why string, err error) {
-	if r.deleteFiles || !r.v2 {
+	switch {
+	case r.judged != nil:
+		return clearJudged(at, r.judged)
+	case r.deleteFiles || !r.v2:
+		if why = linkedAbove(at); why != "" {
+			return why, nil
+		}
 		return "", os.RemoveAll(at.real)
 	}
-	aside := asideOf(at.real)
-	if exists(aside) {
-		return fmt.Sprintf("%s, which a removal left, is in the way: %s stays", aside, at.path), nil
+	return clearJudged(at, func(now spot) (string, error) { return strays(now.real, at.path), nil })
+}
+
+// movedAside is called once a folder is taken out of its place to be judged
+// there. A test stands in for it.
+var movedAside = func(aside string) {}
+
+// clearJudged deletes the folder at only as judge says, which is given the
+// folder where it lies and answers "" to delete it, or why it stays. It is
+// asked twice: of the folder in its place, right before it goes, and once more
+// when it was taken out of its place, beside it (asideOf), where no worker
+// finds it any more; one already there is not moved again. One kept then goes
+// back, never over what was made in its place meanwhile, and stays beside it
+// else; so does what is left of one that could not be deleted whole. Nothing is
+// deleted through a folder above that became a link (linkedAbove).
+func clearJudged(at spot, judge func(now spot) (why string, err error)) (why string, err error) {
+	if why, err = judge(at); err != nil || why != "" {
+		return why, err
 	}
-	if err := os.Rename(at.real, aside); err != nil {
-		return "", err
+	if why = linkedAbove(at); why != "" {
+		return why, nil
 	}
-	if why = strays(aside, at.path); why == "" {
-		if err = os.RemoveAll(aside); err == nil {
+	aside := at
+	if _, already := asideName(filepath.Base(at.real)); !already {
+		aside = spot{path: asideOf(at.path), real: asideOf(at.real), stop: at.stop}
+		if exists(aside.real) {
+			return fmt.Sprintf("%s, which a removal left, is in the way: %s stays", aside.real, at.path), nil
+		}
+		if err := os.Rename(at.real, aside.real); err != nil {
+			return "", err
+		}
+		movedAside(aside.path)
+	}
+	if why, err = judge(aside); err == nil && why == "" {
+		why = linkedAbove(aside)
+	}
+	if err == nil && why == "" {
+		if err = os.RemoveAll(aside.real); err == nil {
 			return "", nil
 		}
 	}
-	if back := os.Rename(aside, at.real); back != nil {
-		return "", errors.Join(err, fmt.Errorf("%s is in %s now, and could not go back: %w", at.path, aside, back))
+	if aside.real == at.real {
+		return why, err
+	}
+	// os.Rename takes the place of no folder, not even of an empty one
+	if back := os.Rename(aside.real, at.real); back != nil {
+		return why, errors.Join(err, fmt.Errorf("%s is in %s now, and could not go back: %w", at.path, aside.real, back))
 	}
 	return why, err
+}
+
+// linkedAbove says that a folder above dir is not the one it was when dir was
+// looked up, a link in its place, "" when none is: what is deleted by dir.real
+// would be another's.
+func linkedAbove(dir spot) string {
+	in := filepath.Dir(dir.real)
+	if real, err := filepath.EvalSymlinks(in); notThere(err) || err == nil && real == in {
+		return ""
+	}
+	return fmt.Sprintf("%s lies behind a link now: it stays", dir.path)
 }
 
 // staysWith says why the folder dir stays: one of files, which stay, lies in it,

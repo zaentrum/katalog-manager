@@ -3437,8 +3437,8 @@ in this order, is the folder's:
 | `UNKNOWN` | is named by an id the catalog has no removal of (it may be another catalog's, or one the catalog forgot), or is a series' folder with an episode's in it that the catalog neither has nor removed |
 | `IN_USE` | holds a file a title of the catalog has, or one is named in it |
 | `ORIGINAL` | holds a file with no name a worker or the catalog gives (below), which may be an original; `detail` names it |
-| `RESTORABLE` | holds an `item.json` or a `metadata.json` written after the removal, or an attached subtitle: it can be taken in again |
-| `KEPT` | is a package's, and it or something in it was not written after the removal: kept when its title was removed, by the removal's choice or because it could not delete it. Times within ten minutes of the removal count as before it: the storage's clock is not the database's |
+| `RESTORABLE` | is a package's, and holds an `item.json` or a `metadata.json` written after the removal, an attached subtitle, or a source's copy of a subtitle file: it can be taken in again, or holds what no worker makes again |
+| `KEPT` | holds, or is, something not written after the removal: kept when its title was removed, by the removal's choice or because it could not delete it. Of a handoff this holds only where the removal was not asked to delete packages, or what it was asked is not known; a handoff older than a removal that was asked is a leftover. Times within ten minutes of the removal count as before it: the storage's clock is not the database's |
 | `WRITTEN` | was written within the step's timeout, or another folder of the same id was: a worker may still be at it. A handoff waits the transcode's timeout, a package the package's (`KATALOG_STEP_TIMEOUTS`) |
 | `REMOVABLE` | is of a title or an extra the catalog removed, and nothing above holds |
 
@@ -3464,13 +3464,26 @@ A package's folder that a removal left aside, cut off, holds what was written
 before the removal and is `KEPT`, as are the package folders a removal could not
 delete: those are removed by hand.
 
-The title's removal is told by the deletion log. An extra's is told by a list
-written in the same transaction as its title's removal (migration 077), so the
-folders of an extra whose title was removed before that migration are
-`UNKNOWN`. What `removeLeftovers` deletes, it deletes as a removal deletes a
-package folder: asked once more whether something of the catalog reaches it,
-and only a folder whose every file has a name above. It looks only where the id
-can lie, and says in `unread` what it could not read there.
+The title's removal is told by the deletion log. Migration 077 keeps two things
+beside it, written in the removal's transaction: the extras that left with the
+title, and whether the removal was asked to delete packages. So the folders of
+an extra whose title was removed before that migration are `UNKNOWN`, and a
+handoff older than such a removal is `KEPT`.
+
+What `removeLeftovers` deletes, it deletes as a removal deletes a package
+folder, and judges each folder anew as it goes, by everything above: right
+before it goes, and once more after it is taken out of its place (renamed to
+`.<id>.removing` beside it), where no worker finds it. What may no longer go
+stays, and is in `kept` with its state now: a file put in since, an id the
+catalog has taken in again, a folder made again in its place (`WRITTEN`), a
+folder above that became a link (`LINK`). It goes back to its place, never over
+what was made there meanwhile; where it cannot, it stays aside, `kept` names it
+there, and the list finds it again, as it does one a removal that was cut off
+left aside. It looks only where the id can lie, and says in `unread` what it
+could not read there.
+
+No removal deletes a folder, of leftovers or of its own, through a folder above
+it that became a link after the folder was looked up.
 
 The list's cost grows with the store: every page, also one of a single id's,
 lists the folders in the places above and walks each folder of the ids on the

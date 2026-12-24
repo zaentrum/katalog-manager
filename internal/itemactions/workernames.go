@@ -43,6 +43,10 @@ var (
 	titleFile = regexp.MustCompile(`^(item\.json|metadata\.json|metadata/[0-9a-f]{64}\.(jpg|png|webp)` +
 		`|events/[^/]+/(event\.json|checksums\.sha256)` +
 		`|sources/[^/]+/(source\.json|ffprobe\.json|checksums\.sha256|subtitle-[0-9]+(\.[a-z0-9-]+)*\.(srt|vtt|ass|ssa)|\.copy(-[0-9]+)?))$`)
+	// A subtitle file a source's record holds a copy of, which no worker makes
+	// again once the source is gone.
+	sourceSubtitle = regexp.MustCompile(`^(episodes/[^/]+/)?sources/[^/]+/subtitle-[^/]+$`)
+
 	versionFile = regexp.MustCompile(`^versions/[^/]+/(.+)$`)
 	extraFile   = regexp.MustCompile(`^extras/[^/]+/(.+)$`)
 	episodeFile = regexp.MustCompile(`^episodes/[^/]+/(.+)$`)
