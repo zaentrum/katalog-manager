@@ -19,7 +19,7 @@ import (
 const (
 	differentialDir      = "testdata/differential"
 	recordLogicFile      = "../library/testdata/contract/tools/libv2_records.py"
-	recordLogicSHA256    = "42ed8650f9f856e5671574de0543e81ff0b9d5e6c981c2c96407f223e67cf5a3"
+	recordLogicSHA256    = "4843db29780e797633cc429f373a360cf904011bada142a325edfe7869262cbd"
 	differentialMaxShown = 40
 	// differentialSource is the source the inputs are of (differential.py's
 	// SOURCE), its records in the folder its id names
