@@ -356,33 +356,95 @@ func TestLC11AMatchByHandStays(t *testing.T) {
 	}
 }
 
-// A match by hand is the person's, also of a title whose file gives an id.
+// A match by hand is the person's, also of a title whose file gives an id, by
+// an id as by words.
 func TestLC11AMatchByHandWinsOverTheFilesID(t *testing.T) {
+	for name, words := range map[string]string{"by id": "", "by words": "Dark Cellar"} {
+		t.Run(name, func(t *testing.T) {
+			h := newHousehold(t, config.Config{})
+			h.put(t, cellarMKV, "video")
+			h.put(t, cellarNFO, nfo(tmdbID("11")))
+			h.scanAll(t)
+			id := h.item(t, cellarMKV)
+			h.enrich(t, id)
+			if words == "" {
+				identify(t, h.s, id, 10)
+			} else if _, _, err := h.s.IdentifyOne(context.Background(), id, words, nil); err != nil {
+				t.Fatal(err)
+			}
+			h.put(t, cellarNFO, nfo(tmdbID("11"), "<plot>changed</plot>"))
+			h.scanAll(t)
+			h.enrich(t, id)
+			if got, want := idsBy(t, h.st, id), "tmdb 10 person"; got != want {
+				t.Errorf("its ids %q, want %q", got, want)
+			}
+		})
+	}
+	// Words that find nothing are not answered by the file's id.
 	h := newHousehold(t, config.Config{})
 	h.put(t, cellarMKV, "video")
 	h.put(t, cellarNFO, nfo(tmdbID("11")))
 	h.scanAll(t)
 	id := h.item(t, cellarMKV)
 	h.enrich(t, id)
-	identify(t, h.s, id, 10)
-	h.put(t, cellarNFO, nfo(tmdbID("11"), "<plot>changed</plot>"))
+	status, _, err := h.s.IdentifyOne(context.Background(), id, "No Such Film", nil)
+	if err != nil || status != statusNotFound || idsBy(t, h.st, id) != "" {
+		t.Errorf("words that find nothing: %q %v, ids %q", status, err, idsBy(t, h.st, id))
+	}
+}
+
+// The ids a file gives stay where the match names others.
+func TestLC11TheFilesIDsStayBesideTheMatchs(t *testing.T) {
+	h := newHousehold(t, config.Config{})
+	h.db.details("movie/11", map[string]any{"imdb_id": "tt0000011"})
+	h.put(t, cellarMKV, "video")
+	h.put(t, cellarNFO, nfo(tmdbID("11"), imdbID11("tt0000099")))
 	h.scanAll(t)
+	id := h.item(t, cellarMKV)
 	h.enrich(t, id)
-	if got, want := idsBy(t, h.st, id), "tmdb 10 person"; got != want {
+	if got, want := idsBy(t, h.st, id), "imdb tt0000099 details | tmdb 11 details"; got != want {
 		t.Errorf("its ids %q, want %q", got, want)
 	}
 }
 
-func TestLC11ALockedTitleTakesNoID(t *testing.T) {
+// A series' IMDb id beside a film leaves the film's match.
+func TestLC11ASeriesIDBesideAFilmLeavesItsMatch(t *testing.T) {
 	h, id := filmFound(t)
-	yes := true
-	h.update(t, id, store.ItemWrite{MetadataLocked: &yes})
-	h.put(t, cellarNFO, nfo(tmdbID("11")))
+	h.db.found["tv imdb_id tt0000020"] = 20
+	h.put(t, cellarNFO, nfo(imdbID11("tt0000020")))
 	h.scanAll(t)
-	h.noAsk(t)
-	h.enrich(t, id)
+	h.enrichAsked(t, 1)
 	if got, want := idsBy(t, h.st, id), "imdb tt0000010 file | tmdb 10 file"; got != want {
 		t.Errorf("its ids %q, want %q", got, want)
+	}
+}
+
+// A locked title takes no id of a file, also with a field given back, which a
+// scan reads the file for.
+func TestLC11ALockedTitleTakesNoID(t *testing.T) {
+	for _, name := range []string{"locked", "a field given back"} {
+		t.Run(name, func(t *testing.T) {
+			h, id := filmFound(t)
+			yes := true
+			h.update(t, id, store.ItemWrite{MetadataLocked: &yes})
+			if name != "locked" {
+				of, err := store.MatchOf(context.Background(), h.st.Pool(), id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := h.st.WriteFields(context.Background(), id, store.FieldsWrite{Back: []string{details.Genres}}, true,
+					store.NameFields{}, &store.MatchFields{Of: of, Genres: []string{"Cellars"}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			h.put(t, cellarNFO, nfo(tmdbID("11")))
+			h.scanAll(t)
+			h.noAsk(t)
+			h.enrich(t, id)
+			if got, want := idsBy(t, h.st, id), "imdb tt0000010 file | tmdb 10 file"; got != want {
+				t.Errorf("its ids %q, want %q", got, want)
+			}
+		})
 	}
 }
 
@@ -484,14 +546,20 @@ func TestLC11WithoutAKeyTheStepWaits(t *testing.T) {
 
 // A file read while its title is searched by name has the last word.
 func TestLC11AnIDReadWhileTheTitleIsSearchedSettlesIt(t *testing.T) {
-	for name, at := range map[string]string{"searched": "/3/search/movie", "its match read": "/3/movie/10"} {
+	const meadow = "Happy Meadow|happy meadow|2020|11|0 / Matched"
+	for name, c := range map[string]struct{ at, imdb, ids string }{
+		"searched":       {"/3/search/movie", "tt0000011", "imdb tt0000011 details | tmdb 11 details"},
+		"its match read": {"/3/movie/10", "tt0000011", "imdb tt0000011 details | tmdb 11 details"},
+		// The name's answer is not taken beside an id nobody knows.
+		"searched, an id nobody knows": {"/3/search/movie", "tt0000404", "imdb tt0000404 details"},
+	} {
 		t.Run(name, func(t *testing.T) {
 			h := newHousehold(t, config.Config{})
 			h.db.found["movie imdb_id tt0000011"] = 11
 			h.put(t, cellarMKV, "video")
 			h.scanAll(t)
 			id := h.item(t, cellarMKV)
-			arrived, release := h.db.hold(at)
+			arrived, release := h.db.hold(c.at)
 			defer release()
 			done := make(chan struct{})
 			go func() {
@@ -501,12 +569,19 @@ func TestLC11AnIDReadWhileTheTitleIsSearchedSettlesIt(t *testing.T) {
 				}
 			}()
 			<-arrived
-			h.put(t, cellarNFO, nfo(imdbID11("tt0000011")))
+			h.put(t, cellarNFO, nfo(imdbID11(c.imdb)))
 			h.scanAll(t)
 			release()
 			<-done
-			if got, want := h.is(t, id), "Happy Meadow|happy meadow|2020|11|0 / Matched"; got != want {
-				t.Errorf("is %q, want %q; ids %s", got, want, idsBy(t, h.st, id))
+			if got := idsBy(t, h.st, id); got != c.ids {
+				t.Errorf("its ids %q, want %q", got, c.ids)
+			}
+			if c.imdb == "tt0000404" {
+				if got := h.match(t, id); got != store.MatchNotMatched {
+					t.Errorf("its match %q", got)
+				}
+			} else if got := h.is(t, id); got != meadow {
+				t.Errorf("is %q, want %q", got, meadow)
 			}
 		})
 	}
