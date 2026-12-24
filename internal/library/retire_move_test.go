@@ -818,6 +818,31 @@ func TestNoTitleIsRetiringForEver(t *testing.T) {
 	}
 }
 
+// A part of the package that could not be looked at before it was read keeps the
+// original: nothing would see it change since.
+func TestAPackageThatCouldNotBeLookedAtKeepsItsOriginal(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("nothing is kept from root")
+	}
+	f := newRetireFixture(t)
+	f.recordedBefore(t, "maxAudioChannels")
+	part := filepath.Join(f.versionDir, "hls/v0")
+	well(t, os.Chmod(part, 0))
+	open := func() { _ = os.Chmod(part, 0o775) }
+	t.Cleanup(open)
+	disk := askDisk
+	askDisk = func(ctx context.Context, original, record, dir string, pkg Doc) diskProblems {
+		open() // there again by the time it is read
+		return disk(ctx, original, record, dir, pkg)
+	}
+	t.Cleanup(func() { askDisk = disk })
+	f.passKeeping(t)
+	f.kept(t)
+	if said := deref(f.source(t, rtSource).Error); !strings.HasSuffix(said, " stays: package on the disk: not whole") {
+		t.Errorf("kept for %q", said)
+	}
+}
+
 // goingExtra is a fixture whose one extra's original the gate lets go, and the file.
 func goingExtra(t *testing.T) (*retireFixture, string) {
 	t.Helper()
