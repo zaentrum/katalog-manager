@@ -221,6 +221,10 @@ func TestWhatANasKeepsInATitlesFolderHoldsItNot(t *testing.T) {
 			"#recycle/deep/holiday.flac":     true,
 			"hls/.@__thumb/holiday.en.srt":   true,
 			"#recycle/" + rmOther + "/a.mkv": true,
+			"#recycle/holiday.rmvb":          true,
+			"#recycle/holiday.3gp":           true,
+			"#recycle/holiday.mkv.part":      true,
+			"#recycle/" + unknownEpisodeID + "/hls/v0/seg-00001.m4s": true,
 		} {
 			r := newRemoving(t, layout)
 			at := filepath.Join(r.pkg[rmRetired], filepath.FromSlash(in))

@@ -33,6 +33,27 @@ func TestAFolderIsAskedForTheNamesOfItsPlace(t *testing.T) {
 	}
 }
 
+// In a folder a NAS or an operating system keeps for itself a film, a sound or a
+// subtitle, a part of one too, is told by its extension; anything else is theirs.
+func TestAFilmInANasFolderIsToldByItsName(t *testing.T) {
+	for media, names := range map[bool][]string{
+		true: {"a.3g2", "a.3gp", "a.asf", "a.avi", "a.f4v", "a.img", "a.iso", "a.m2ts", "a.m2v", "a.m4s", "a.m4v", "a.MKV", "a.mov", "a.mp4",
+			"a.mpeg", "a.mpg", "a.mxf", "a.ogv", "a.rm", "a.rmvb", "a.ts", "a.webm", "a.wmv", "a.flac", "a.m4a", "a.m4b", "a.mp3", "a.ogg", "a.opus",
+			"a.wav", "a.ass", "a.en.srt", "a.ssa", "a.sub", "a.vtt", "a.mkv.part", "a.mkv.partial", "a.RMVB.PART"},
+		false: {"a.jpg", "a.mkv.jpg", "a.part", "SYNOINDEX_MEDIA_INFO", "Thumbs.db", "._a.mkv", "a.json", "a.partial", "mkv", "a.mkvx"},
+	} {
+		for _, name := range names {
+			for _, in := range []string{"@eaDir/", ".@__thumb/x/", "#recycle/", "hls/.AppleDouble/"} {
+				for _, l := range []folderLayout{handoffLayout, storeLayout, recordLayout, extraLayout, stagingLayout} {
+					if notAWorkers(l, in+name) != media {
+						t.Errorf("%s, layout %d: taken for a film, a sound or a subtitle: %v", in+name, l, !media)
+					}
+				}
+			}
+		}
+	}
+}
+
 // Every file of the titles the library's contract shows as examples has a name a
 // worker or the catalog gives, but for the originals: one that has none would keep
 // the folder of every title removed.

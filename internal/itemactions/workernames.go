@@ -64,9 +64,9 @@ var (
 
 	// A film, a sound or a subtitle, by the extension: what the scanner and the
 	// extras take in, and what else such files are called.
-	mediaName = regexp.MustCompile(`(?i)\.(avi|divx|flv|img|iso|m2ts|m4v|mk3d|mkv|mov|mp4|mpe?g|mts|ogm|ogv|ts|vob|webm|wmv` +
-		`|aac|ac3|aiff?|alac|ape|dts|dtshd|eac3|flac|m4a|mka|mp2|mp3|oga|ogg|opus|thd|truehd|wav|wma|wv` +
-		`|ass|dvb|idx|mks|smi|srt|ssa|sub|sup|ttml|vtt)$`)
+	mediaName = regexp.MustCompile(`(?i)\.(3g2|3gp|asf|avi|divx|f4v|flv|img|iso|m2ts|m2v|m4s|m4v|mk3d|mkv|mov|mp4|mpe?g|mts|mxf|ogm|ogv|rm|rmvb|ts|vob|webm|wmv` +
+		`|aac|ac3|aiff?|alac|ape|dts|dtshd|eac3|flac|m4a|m4b|mka|mp2|mp3|oga|ogg|opus|thd|truehd|wav|wma|wv` +
+		`|ass|dvb|idx|mks|smi|srt|ssa|sub|sup|ttml|vtt)(\.part(ial)?)?$`)
 )
 
 // isAttached reports whether rel, in a package's folder, is a subtitle
