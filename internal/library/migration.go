@@ -316,11 +316,17 @@ type JournalEntry struct {
 // Journal is a run's journal.jsonl, which only grows: a line per action,
 // synced to storage before the next.
 type Journal struct {
-	f       *os.File
+	f       journalFile
 	seq     int64
 	now     func() time.Time
 	entries []JournalEntry
 	cut     bool // its last line has no end: the next is written after one
+}
+
+// journalFile is what a journal is written to: its file, or a test's own whose write fails.
+type journalFile interface {
+	io.WriteCloser
+	Sync() error
 }
 
 // OpenJournal opens the journal at path, made when missing, and reads what
