@@ -171,6 +171,20 @@ func (r *Retirer) failed(ctx context.Context, rt *retirement, err error) error {
 	return r.fail(ctx, rt, err.Error())
 }
 
+// unrecorded ends the retirement of rt whose event could not be written, as err
+// says: it waits where the library is away, and else it fails.
+func (r *Retirer) unrecorded(ctx context.Context, rt *retirement, err error) error {
+	const msg = "the event cannot be recorded: %v; the original is kept"
+	if away := new(Away); errors.As(err, &away) {
+		return r.wait(ctx, rt, fmt.Sprintf(msg, away)) // short: what follows is kept
+	}
+	return r.fail(ctx, rt, fmt.Sprintf(msg, err))
+}
+
+// recording is a test's seam: called right before the event of a retirement is
+// written into the title's folder.
+var recording = func() {}
+
 // wait leaves the retirement of rt as it stands, to be gone on with later: its
 // original stays where it is, and nothing says that it went. It asks no disk, and
 // the job leaves it alone for a while (rests). Once ctx ended it says nothing, as fail.

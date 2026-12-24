@@ -1191,10 +1191,11 @@ func (r *Retirer) prepare(ctx context.Context, p Paths, set Settings, now time.T
 		return err
 	}
 	reason := rt.auth.Reason
+	recording()
 	if _, err := WriteEvent(rt.itemDir, Event{ID: *s.RetireEventID, At: *s.RetireEventAt, By: rt.auth.By,
 		Kind: EventOriginalDeleted, VersionID: rt.ver.ID, SourceID: s.ID, Reason: &reason, Accepted: rt.accepted,
 		CaptionsRead: CaptionsReadOf(g.read)}); err != nil {
-		return r.fail(ctx, rt, fmt.Sprintf("the event cannot be recorded: %v; the original is kept", err))
+		return r.unrecorded(ctx, rt, err)
 	}
 	rt.by = rt.auth.By
 	return nil

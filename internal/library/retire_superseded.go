@@ -480,10 +480,11 @@ func (r *Retirer) prepareSuperseded(ctx context.Context, p Paths, set Settings, 
 				return err
 			}
 			reason := supersededReason(rt.superseded, master.ID) + "; " + rt.word
+			recording()
 			if _, err := WriteEvent(rt.itemDir, Event{ID: *s.RetireEventID, At: *s.RetireEventAt, By: rt.auth.By,
 				Kind: EventOriginalDeleted, VersionID: vid, SourceID: s.ID, Reason: &reason, Accepted: rt.accepted,
 				CaptionsRead: CaptionsReadOf(rt.read)}); err != nil {
-				return r.fail(ctx, rt, fmt.Sprintf("the event cannot be recorded: %v; the original is kept", err))
+				return r.unrecorded(ctx, rt, err)
 			}
 		}
 	}
