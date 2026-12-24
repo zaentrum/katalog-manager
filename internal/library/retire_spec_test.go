@@ -259,8 +259,8 @@ func TestWhatARetirementGivesUpIsWhatTheSpecDrops(t *testing.T) {
 	const unlabelled = "its package has an audio track that doesn't say which of its original's streams it was made from, " +
 		"and its original's stream 2 (und) has no track of its that does: whether it is that one can't be told"
 	spec := func(beyond ...string) string {
-		return "its package lacks what the master spec keeps: " + strings.Join(beyond, ", ") +
-			"; it is kept until the title is packaged again"
+		return "not in the package: " + LossesWords(beyond) +
+			"; kept until: the title is packaged again"
 	}
 	// kept for now, an original in fields, for why
 	fieldsKept := func(why string) string { return FieldsKept + ": " + why }
@@ -668,12 +668,14 @@ func TestASupersededOriginalIsHeldByItsTracksCounted(t *testing.T) {
 		master map[string]any
 		held   string
 	}{
-		{"a master with one German track of two", master("de", "en"), "audioTrack:de is more than the master spec drops by design"},
+		{"a master with one German track of two", master("de", "en"), "audio track de is more than the master spec drops by design"},
 		{"a master with every track", master("de", "de", "en"), ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newRetireFixtureOf(t, full, full)
 			f.rewriteSource(t, full, streams)
+			// the version made of it carries every track
+			f.madeOfIt(t, master("de", "de", "en"))
 			f.supersede(t, false, nil)
 			// the new file's record: its subtitles the master's are made of
 			librarytest.WriteSource(t, SourceDir(f.itemDir, rtNewSource), map[string]any{"sourceId": rtNewSource,

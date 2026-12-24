@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"math"
 	"math/big"
 	"os"
@@ -37,20 +38,6 @@ var (
 
 // gateLanguage is a language of a language list as the gate names it.
 var gateLanguage = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
-
-// IsGateName reports whether n is a name the deletion gate gives: a flag or a
-// count it compares (the validator's, or GateFlags), or a language list's
-// name and one of its languages after a colon ("subtitleLanguages:de").
-func IsGateName(n string) bool {
-	if list, lang, ok := strings.Cut(n, ":"); ok {
-		if list == trackNames["audio"] || list == trackNames["subtitle"] {
-			// a stream's index, or a language a track of which is lost
-			return gateLanguage.MatchString(lang)
-		}
-		return slices.Contains(lossLanguages, list) && gateLanguage.MatchString(lang)
-	}
-	return slices.Contains(lossFlags, n) || slices.Contains(lossCounts, n) || slices.Contains(GateFlags, n) || n == "hdr"
-}
 
 // DeletionGate is what deleting a version's originals costs: the essence of
 // its sources minus the essence of its package, each property the package is
@@ -132,8 +119,9 @@ func truthy(v any) bool {
 	case Doc:
 		return len(x) > 0
 	}
+	// a number too large for a float is no zero
 	n, ok := toFloat(v)
-	return ok && n != 0
+	return n != 0 && (ok || math.IsInf(n, 0))
 }
 
 // toFloat is v as a number: a JSON number, an integer or a float; a boolean
@@ -242,14 +230,62 @@ type Gate struct {
 	// captionsUnknown is why the captions rule can't tell yet, "" when it
 	// can (OnlyCaptionsUnknown).
 	captionsUnknown string
-	sources         []Doc         // the sources' records
-	pkg             Doc           // the package's record
-	read            *CaptionsRead // the catalog's read the gate was asked with
+	// contract is the answer of the contract's deletion check, {key: why}
+	// (contractAsked): what it keeps, Lost, Unknown and Scan keep too, and
+	// Accepts is of it.
+	contract map[string]string
+	sources  []Doc         // the sources' records
+	pkg      Doc           // the package's record
+	read     *CaptionsRead // the catalog's read the gate was asked with
 }
+
+// Accepts are the losses the event of a deletion the gate lets go accepts:
+// every one the contract's deletion check names, and no other, as the
+// contract asks of one. Of a gate that didn't ask the check (askContract, in
+// tests of the gate's own rules alone) they are what it names itself.
+func (g Gate) Accepts() []string {
+	if g.contract == nil {
+		return g.Lost
+	}
+	return contractLosses(g.contract)
+}
+
+// Keeps says why the gate keeps the original for good or until something of
+// its title changes, "" where it lets it go: what isn't known, or what the
+// master spec doesn't drop.
+func (g Gate) Keeps() string {
+	switch {
+	case g.Unknown != "":
+		return g.Unknown
+	case len(g.Beyond()) > 0:
+		return SpecHeldOf(g)
+	}
+	return ""
+}
+
+// Contract is the answer of the contract's deletion check the gate asked,
+// {key: why}, empty where it lets the original go for nothing; nil where the
+// gate kept it before it asked: a record of it can't be read.
+func (g Gate) Contract() map[string]string { return maps.Clone(g.contract) }
+
+// Reasons are why the contract's deletion check keeps the original, in its
+// own words, for the service's log.
+func (g Gate) Reasons() string { return contractReasons(g.contract) }
 
 // Dropped are the names of g.Lost the master spec drops by design
 // (SpecDropped), as the package keeps what it must for them (SpecDrops).
-func (g Gate) Dropped() map[string]bool { return specDrops(SpecDropped, g.Lost, g.sources, g.pkg) }
+func (g Gate) Dropped() map[string]bool { return g.droppedOf(SpecDropped) }
+
+// droppedOf are the names of g.Lost the list of what is dropped by design
+// drops. Lossless audio is not among them where the contract's check says why
+// it names it: a sound of which nothing tells what it is.
+func (g Gate) droppedOf(list []string) map[string]bool {
+	out := specDrops(list, g.Lost, g.sources, g.pkg)
+	if g.contract["losslessAudio"] != "" {
+		delete(out, "losslessAudio")
+	}
+	return out
+}
 
 // Beyond is what of g.Lost the master spec doesn't drop by design, in its
 // order: anything it names keeps the original until the title is packaged
@@ -258,7 +294,7 @@ func (g Gate) Beyond() []string { return g.beyondOf(SpecDropped) }
 
 // beyondOf is what of g.Lost the list of what is dropped by design drops not.
 func (g Gate) beyondOf(list []string) []string {
-	dropped := specDrops(list, g.Lost, g.sources, g.pkg)
+	dropped := g.droppedOf(list)
 	var out []string
 	for _, n := range g.Lost {
 		if !dropped[n] {
@@ -538,71 +574,27 @@ func readGateWith(itemDir, versionID string, f GateFacts, sourceIDs ...string) (
 	// the contract's deletion gate, beside the gate's own rules: what it
 	// keeps, the gate keeps (of closed captions only where the gate is asked
 	// of them)
-	held := recordLogicOf(itemDir, versionID, records, sourceIDs, pkg, f)
-	if why, ok := held["interlaced"]; ok && !slices.Contains(lost, "interlaced") {
-		lost = append(lost, "interlaced")
-		sort.Strings(lost)
-		if scan == "" {
-			scan = FieldsKept + ": " + RecordLogicKeeps + ": " + why
+	held := askContract(itemDir, versionID, sourceIDs, f)
+	if _, ok := held["interlaced"]; ok && scan == "" {
+		scan = FieldsUntold
+	}
+	for k := range held {
+		if (k == "interlaced" || !NeverAccepted(k)) && !slices.Contains(lost, k) {
+			lost = append(lost, k)
 		}
 	}
-	if why, ok := held["closedCaptions"]; ok && !f.CaptionsNotAsked && unknown == "" && captions == "" {
-		unknown = RecordLogicKeeps + " for its closed captions: " + why
+	sort.Strings(lost)
+	if why := contractKept(held, !f.CaptionsNotAsked); why != "" && unknown == "" && captions == "" {
+		unknown = why
 	}
 	return Gate{Lost: lost, Unknown: unknown, Labels: labels, Scan: scan, Captions: captions,
-		captionsUnknown: captionsUnknown, sources: records, pkg: pkg, read: f.Captions}, nil
+		captionsUnknown: captionsUnknown, contract: held, sources: records, pkg: pkg, read: f.Captions}, nil
 }
 
-// recordLogicOf is what the contract's deletion gate (RecordLogicHolds)
-// keeps the originals of the sources sourceIDs of the version versionID of
-// the item folder itemDir for, each read as the schemas' tools read it: its
-// source record (records), its stored probe as it lies (none, or one that
-// can't be read: nil), the package records of every version of the title,
-// of other sources too (pkg the asked version's; nil of one that can't be
-// read), and, of a version made of one original, the catalog's read of it
-// (the report its read kept: none kept, or one that can't be read, is a read
-// that can't be read).
-func recordLogicOf(itemDir, versionID string, records []Doc, sourceIDs []string, pkg Doc, f GateFacts) map[string]string {
-	packages := []any{pkg}
-	entries, _ := os.ReadDir(filepath.Join(itemDir, "versions"))
-	for _, e := range entries {
-		p := filepath.Join(itemDir, "versions", e.Name(), PackageFile)
-		if e.Name() == versionID {
-			continue
-		}
-		if _, err := os.Stat(p); err != nil {
-			continue
-		}
-		if d, err := readWritten(p, true); err == nil {
-			packages = append(packages, d)
-		} else {
-			packages = append(packages, nil)
-		}
-	}
-	var reads []any
-	if f.Captions != nil && len(sourceIDs) == 1 {
-		report := f.Captions.Report
-		if report == nil && reportOfRead != nil {
-			report = reportOfRead(f.Captions)
-		}
-		reads = []any{contractRead(report)}
-	}
-	held := map[string]string{}
-	for i, rec := range records {
-		var probe any
-		if i < len(sourceIDs) {
-			if d, err := readWritten(filepath.Join(SourceDir(itemDir, sourceIDs[i]), ProbeFile), false); err == nil {
-				probe = d
-			}
-		}
-		for k, why := range RecordLogicHolds(rec, probe, packages, pyGet(pkg, "essence"), reads) {
-			if _, has := held[k]; !has {
-				held[k] = why
-			}
-		}
-	}
-	return held
-}
+// askContract is contractAsked, which tests of the gate's own rules, whose
+// records say no more than the rule reads, leave out: the service asks it of
+// every original (TestTheServiceAsksTheContractsCheck).
+var askContract = contractAsked
 
 // reportOfRead writes a report of a read that has none (Report nil), for
 // tests that build a read by hand alone: nil in the service, where a read
@@ -999,9 +991,16 @@ var ScanDone = []string{NothingFound, "none"}
 // (scanCountsHold). A scan that
 // found NothingFound lets nothing go.
 func scanHolds(pkg Doc) string {
-	for _, d := range []Doc{pkg, essenceOf(pkg)} {
+	for i, d := range []Doc{pkg, essenceOf(pkg)} {
 		v, has := d.Get("scan")
 		if !has {
+			continue
+		}
+		if w, ok := v.(string); ok && i == 1 {
+			// a package's essence says of its scan what was done, in a word
+			if !slices.Contains(ScanDone, w) {
+				return "did " + strconv.Quote(w)
+			}
 			continue
 		}
 		x, ok := v.(Doc)
@@ -1047,10 +1046,10 @@ func scanHolds(pkg Doc) string {
 // readThroughHolds says why the read-through verified (a scan's verified,
 // ok and complete) did not read the whole title, as the record logic's
 // read_through takes it: its frames, packets and leading pictures are each
-// a count (gateCount), and it decoded every packet of the stream but its
-// leading pictures, frames = packets - leading, no other slack. One that
-// gives no leading (a scan from before that rule), or no packets, is never
-// complete. "" when it read it all.
+// a count (gateCount), and it decoded every packet of the stream, or all but
+// its leading pictures, WholeLeadingMax at most (contractFramesComplete). One
+// that gives no leading (a scan from before that rule), or no packets, is
+// never complete. "" when it read it all.
 func readThroughHolds(verified Doc) string {
 	counts := map[string]*big.Int{}
 	for _, k := range []string{"frames", "packets", "leading"} {
@@ -1062,7 +1061,7 @@ func readThroughHolds(verified Doc) string {
 		}
 		counts[k] = n
 	}
-	if counts["frames"].Cmp(new(big.Int).Sub(counts["packets"], counts["leading"])) != 0 {
+	if !contractFramesComplete(verified) {
 		return fmt.Sprintf("found %s, but its read-through decoded %s frames of %s packets, %s of them leading: "+
 			"not every packet but its leading pictures", NothingFound, counts["frames"], counts["packets"],
 			counts["leading"])
@@ -1248,28 +1247,73 @@ var SpecDropped = []string{"surround", "maxAudioChannels", "losslessAudio", "obj
 // spec drops by design (SpecDropped), as the package keeps what it must for
 // them: the channels above the package's while it keeps a stereo track (the
 // spec folds surround down to stereo), Dolby Vision while it keeps the HDR
-// (KeepsHDR). Every other name keeps the original.
+// (KeepsHDR); and only of what the originals' records say that they have
+// (statedLoss). Every other name keeps the original.
 func SpecDrops(lost []string, sources []Doc, pkg Doc) map[string]bool {
 	return specDrops(SpecDropped, lost, sources, pkg)
 }
 
-// specDrops is SpecDrops of the names list drops by design.
+// specDrops is SpecDrops of the names list drops by design. The channels of
+// one audio track ("audioChannels:2") go by the word for them all.
 func specDrops(list, lost []string, sources []Doc, pkg Doc) map[string]bool {
 	out := map[string]bool{}
 	for _, n := range lost {
+		if of, track, ok := strings.Cut(n, ":"); ok && of == "audioChannels" && slices.Contains(list, "maxAudioChannels") {
+			out[n] = keepsStereo(essenceOf(pkg)) && len(sources) == 1 && foldedDown(sources[0], pkg, track)
+			continue
+		}
 		if !slices.Contains(list, n) {
 			continue
 		}
 		switch n {
 		case "maxAudioChannels":
-			out[n] = keepsStereo(essenceOf(pkg))
+			out[n] = keepsStereo(essenceOf(pkg)) && statedLoss(n, sources)
 		case "dolbyVision":
-			out[n] = KeepsHDR(sources, pkg)
+			out[n] = KeepsHDR(sources, pkg) && statedLoss(n, sources)
 		default:
-			out[n] = true
+			out[n] = statedLoss(n, sources)
 		}
 	}
 	return out
+}
+
+// statedLoss reports whether the originals' records say of the name n of the
+// gate what each of them has: a flag true of one of them at least, and true or
+// false of every one; a count a number of every one. A loss of what nothing
+// tells is none the spec drops.
+func statedLoss(n string, sources []Doc) bool {
+	had := slices.Contains(lossCounts, n)
+	for _, s := range sources {
+		v := pyGet(essenceOf(s), n)
+		if slices.Contains(lossCounts, n) {
+			if _, ok := contractNumber(v); !ok {
+				return false
+			}
+			continue
+		}
+		b, ok := v.(bool)
+		if !ok {
+			return false
+		}
+		had = had || b
+	}
+	return had
+}
+
+// foldedDown reports whether the package pkg keeps the audio track of the
+// original's record rec at the index track, of which it has fewer channels,
+// as stereo at least: a rendition of that very stream says two or more, and
+// the record says that the track has more than two. (Of a track whose probe
+// tells no channels a record says one.)
+func foldedDown(rec, pkg Doc, track string) bool {
+	told := slices.ContainsFunc(pyDictsOf(pyGet(rec, "streams")), func(x Doc) bool {
+		n, ok := contractCount(pyGet(x, "channels"))
+		return pyGet(x, "type") == "audio" && indexText(indexOf(x, "index")) == track && ok && n > 2
+	})
+	return told && slices.ContainsFunc(soundRenditions(pkg), func(x Doc) bool {
+		n, ok := contractCount(pyGet(x, "channels"))
+		return indexOf(x, "sourceStreamIndex") != noIndex && indexText(indexOf(x, "sourceStreamIndex")) == track && ok && n >= 2
+	})
 }
 
 // The tracks a package carries one by one of its original's streams: audio

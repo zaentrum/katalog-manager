@@ -3,8 +3,11 @@ package itemactions
 import (
 	"context"
 	"errors"
+	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -315,6 +318,73 @@ func newInVersion(t *testing.T) *inVersion {
 	return iv
 }
 
+// whole gives the title the records of a whole title of its original, whose
+// sounds are of the languages langs, and the catalog the read of it: nothing of
+// its original but what its package doesn't carry keeps it.
+func (iv *inVersion) whole(t *testing.T, langs ...string) {
+	t.Helper()
+	content, err := os.ReadFile(iv.old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := iv.wholeOf(t, ivSource, iv.old, langs...)
+	w.VersionID = ivVersion
+	w.Write(t, iv.itemDir, ivPackage, nil)
+	librarytest.Write(t, iv.old, content) // it lies in its version's folder
+	windows, report := librarytest.JSON(t, w.Read["captionWindows"]), librarytest.JSON(t, w.Read)
+	storetest.Exec(t, iv.f.st, `UPDATE com_nalet_katalog_sourcecaptions SET captionwindows = $2::jsonb, duration = 1000, readspanend = 1000,
+		readgop = 1, readreport = $3 WHERE source_id = $1`, ivSource, string(windows), string(report))
+}
+
+// wholeOf are the records of a whole title of the file at path, whose sounds
+// are of the languages langs (eng, ger).
+func (iv *inVersion) wholeOf(t *testing.T, source, path string, langs ...string) *librarytest.Whole {
+	t.Helper()
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	size, qh1, err := library.QH1(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := librarytest.WholeOf(t, source, size, qh1, "sha256:"+library.SHA256(content))
+	clone := func(v any, set map[string]any) any {
+		out := maps.Clone(v.(map[string]any))
+		maps.Copy(out, set)
+		return out
+	}
+	two := map[string]string{"eng": "en", "ger": "de"}
+	renditions := w.Package["renditions"].(map[string]any)
+	record, probe, audio := w.Source["streams"].([]any), w.Probe["streams"].([]any), renditions["audio"].([]any)
+	said := map[string]bool{}
+	for i, l := range langs {
+		n := i + 2 // after the picture, the first sound and the subtitle
+		if i == 0 {
+			n = 1
+		}
+		s := clone(record[1], map[string]any{"index": n, "language": two[l], "languageRaw": l})
+		p := clone(probe[1], map[string]any{"index": n, "tags": map[string]any{"language": l}})
+		a := clone(audio[0], map[string]any{"id": fmt.Sprintf("a%d", i), "dir": fmt.Sprintf("hls/a%d", i), "language": l,
+			"sourceStreamIndex": n})
+		if i == 0 {
+			record[1], probe[1], audio[0] = s, p, a
+		} else {
+			record, probe, audio = append(record, s), append(probe, p), append(audio, a)
+		}
+		said[two[l]] = true
+	}
+	w.Source["streams"], w.Probe["streams"], renditions["audio"] = record, probe, audio
+	w.Probe["format"].(map[string]any)["nb_streams"] = len(probe)
+	w.Read["scanOf"].(map[string]any)["streams"] = len(probe)
+	if len(said) > 0 {
+		names := slices.Sorted(maps.Keys(said))
+		w.Source["essence"].(map[string]any)["audioLanguages"] = names
+		w.Package["essence"].(map[string]any)["audioLanguages"] = names
+	}
+	return w
+}
+
 // planProbe is the stored probe of a source folder that gives the plan of its
 // picture (its start and frame rate), which its read is held to.
 var planProbe = map[string]string{library.ProbeFile: `{"format": {"format_name": "matroska,webm"}, "streams": [{"index": 0, "codec_type": "video", ` +
@@ -392,6 +462,7 @@ func TestAReplacedTitlesOldOriginalIsRetiredOnceItsNewVersionIsVerified(t *testi
 	iv := newInVersion(t)
 	ctx := context.Background()
 	st := iv.f.st
+	iv.whole(t)
 	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_settings (id, key, valuetext) VALUES ('g', 'library.superseded.grace', '0'),
 		('d', 'library.superseded.delay', '1h')`)
 	res, err := iv.svc.ReplaceSource(asAddon, graph.ReplaceSourceRequest{ItemID: bunny, Path: iv.handed, DeleteOldFile: true})
@@ -412,11 +483,9 @@ func TestAReplacedTitlesOldOriginalIsRetiredOnceItsNewVersionIsVerified(t *testi
 	analyzerHasRead(t, st)
 	const newVersion = "9d0b0b0b-0000-4000-8000-00000000000d"
 	vdir := library.VersionDir(iv.itemDir, newVersion)
-	librarytest.WriteVersion(t, vdir, librarytest.Version{VersionID: newVersion, PackageID: "4d0b0b0b-0000-4000-8000-00000000000d",
-		SourceIDs: []string{newSource}, CreatedAt: "2026-11-04T10:00:00Z",
-		Package: map[string]any{"essence": statedEssence(map[string]any{"maxAudioChannels": 2}), "subtitles": []any{},
-			"renditions": map[string]any{"audio": []any{map[string]any{"id": "a0", "channels": 2, "language": "en",
-				"sourceStreamIndex": 1}}}}})
+	w := iv.wholeOf(t, newSource, iv.arrive)
+	w.VersionID = newVersion
+	w.Write(t, iv.itemDir, "4d0b0b0b-0000-4000-8000-00000000000d", nil)
 	storetest.Exec(t, st, `UPDATE com_nalet_katalog_itemversions SET state = 'superseded', supersededby = $2, supersededat = now()
 		WHERE id = $1`, ivVersion, newVersion)
 	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_itemversions (id, item_id, sourceids, state, packageid, dir, completedat)
@@ -424,7 +493,7 @@ func TestAReplacedTitlesOldOriginalIsRetiredOnceItsNewVersionIsVerified(t *testi
 		newVersion, bunny, newSource, vdir)
 	rep, err := retirer.Pass(ctx)
 	if err != nil || rep.Superseded != 1 || rep.Versions != 1 {
-		t.Fatalf("the pass once the new version is complete: %+v %v", rep, err)
+		t.Fatalf("the pass once the new version is complete: %+v %+v %v", rep, rep.Kept, err)
 	}
 	src, err := library.SourceByID(ctx, st.Pool(), ivSource)
 	if err != nil || src == nil || src.State != library.SourceDeleted || src.RetireEventAt == nil {
@@ -459,14 +528,7 @@ func TestAReplaceIsToldWhyItsOldFileIsKept(t *testing.T) {
 	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_settings (id, key, valuetext) VALUES ('g', 'library.superseded.grace', '0'),
 		('d', 'library.superseded.delay', '1h')`)
 	// the old file: two German tracks and an English one
-	streams := []any{map[string]any{"index": 0, "type": "video", "codec": "h264", "fieldOrder": "progressive"},
-		map[string]any{"index": 1, "type": "audio", "channels": 2, "language": "de"},
-		map[string]any{"index": 2, "type": "audio", "channels": 2, "language": "de"},
-		map[string]any{"index": 3, "type": "audio", "channels": 2, "language": "en"}}
-	ess := map[string]any{"maxAudioChannels": 2, "audioLanguages": []string{"de", "en"}}
-	librarytest.WriteSource(t, library.SourceDir(iv.itemDir, ivSource), librarytest.Recorded(map[string]any{"sourceId": ivSource,
-		"file": map[string]any{"name": "original.mkv", "sizeBytes": 100}, "essence": statedEssence(ess), "container": tenMinutes,
-		"streams": streams}), planProbe)
+	iv.whole(t, "ger", "ger", "eng")
 	res, err := iv.svc.ReplaceSource(asAddon, graph.ReplaceSourceRequest{ItemID: bunny, Path: iv.handed, DeleteOldFile: true,
 		Key: "handed-1"})
 	if err != nil || res.OldFileDeleted || !res.OldFileSuperseded ||
@@ -481,21 +543,19 @@ func TestAReplaceIsToldWhyItsOldFileIsKept(t *testing.T) {
 	// the new file's version: one German track and the English one
 	const newVersion = "9d0b0b0b-0000-4000-8000-00000000000d"
 	vdir := library.VersionDir(iv.itemDir, newVersion)
-	librarytest.WriteVersion(t, vdir, librarytest.Version{VersionID: newVersion, PackageID: "4d0b0b0b-0000-4000-8000-00000000000d",
-		SourceIDs: []string{newSource}, CreatedAt: "2026-11-04T10:00:00Z",
-		Package: map[string]any{"essence": statedEssence(ess), "subtitles": []any{}, "renditions": map[string]any{"audio": []any{
-			map[string]any{"id": "a0", "channels": 2, "language": "de", "sourceStreamIndex": 1},
-			map[string]any{"id": "a1", "channels": 2, "language": "en", "sourceStreamIndex": 2}}}}})
+	w := iv.wholeOf(t, newSource, iv.arrive, "ger", "eng")
+	w.VersionID = newVersion
+	w.Write(t, iv.itemDir, "4d0b0b0b-0000-4000-8000-00000000000d", nil)
 	storetest.Exec(t, st, `UPDATE com_nalet_katalog_itemversions SET state = 'superseded', supersededby = $2, supersededat = now()
 		WHERE id = $1`, ivVersion, newVersion)
 	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_itemversions (id, item_id, sourceids, state, packageid, dir, completedat)
 		VALUES ($1, $2, ARRAY[$3::varchar], 'complete', '4d0b0b0b-0000-4000-8000-00000000000d', $4, now() - interval '61 minutes')`,
 		newVersion, bunny, newSource, vdir)
-	const why = "audioTrack:de (its original has 2 audio tracks in de, and its package 1)"
+	const why = "audio track de (its original has 2 audio tracks in de, and its package 1)"
 	rep, err := library.NewRetirer(st.Pool(), iv.f.cfg, processing.New(st.Pool())).Pass(ctx)
 	if err != nil || rep.Superseded != 0 || len(rep.Kept) != 1 || rep.Kept[0].SourceID != ivSource ||
 		rep.Kept[0].For != library.KeptSuperseded || !strings.Contains(rep.Kept[0].Why, why) {
-		t.Fatalf("the pass once the new version is complete: %+v %v", rep, err)
+		t.Fatalf("the pass once the new version is complete: %+v %+v %v", rep, rep.Kept, err)
 	}
 	if _, err := os.Stat(iv.old); err != nil {
 		t.Fatalf("the old original is gone: %v", err)

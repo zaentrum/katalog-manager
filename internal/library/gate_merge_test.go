@@ -11,8 +11,8 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/library/librarytest"
 )
 
-// What the schemas' record logic 11 rules at its merge (71999959), held
-// here as the record logic and the validator's gate hold it.
+// What the schemas' record logic rules since its number 11, held here as the
+// record logic and the validator's gate hold it.
 
 // rateProbe is a stored probe of one picture at 0 whose avg_frame_rate is
 // avg (a JSON value), and r_frame_rate r where r is not "".
@@ -374,6 +374,18 @@ func TestAScansOwnCountsThatSayFieldsHold(t *testing.T) {
 	// rule too: it doesn't let the title's originals go
 	if why := scanHolds(doc(t, `{"scan": {"found": "progressive"}}`)); why == "" {
 		t.Error("a scan of progressive without its read-through: nothing; want it held")
+	}
+	// a package's essence says its scan in a word, what was done: one of
+	// ScanDone's says no more than the scan beside it, any other holds
+	for essence, held := range map[string]bool{`"none"`: false, `"progressive"`: false, `"deinterlaced-frame"`: true, `""`: true,
+		`"None"`: true, `null`: true, `[]`: true, `{}`: true, `0`: true} {
+		d := scan("", "").With("essence", doc(t, `{"scan": `+essence+`}`))
+		if why := scanHolds(d); (why != "") != held {
+			t.Errorf("an essence whose scan is %s: held for %q; want held %v", essence, why, held)
+		}
+	}
+	if why := scanHolds(doc(t, `{"scan": "none"}`)); why == "" {
+		t.Error("a scan that is a word itself: nothing; want it held")
 	}
 	// at the gate: the version's own scan, and an older version's
 	for _, c := range []struct {

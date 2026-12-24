@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -18,14 +17,13 @@ import (
 // two disagree the gate holds.
 
 // A scan that found progressive and verified it ok and complete holds
-// unless its read-through decoded every packet but its leading pictures,
-// as the record logic's read_through counts it: frames = packets - leading,
-// each a whole number from 0, no other slack - one that gives no leading
-// (a scan from before that rule), no packets or no frames, or one of them
-// as text, a float, below 0 or null, is never complete, and nor is one
-// whose decoder output its leading pictures too (a whole read of captions
-// takes that, a scan's read-through doesn't). An older version's scan is
-// held to the same rule: every package of the title is.
+// unless its read-through decoded every packet, or all but its leading
+// pictures, as the record logic's frames_complete counts it: packets -
+// leading <= frames <= packets, each a whole number from 0, leading 16 at
+// most - one that gives no leading (a scan from before that rule), no
+// packets or no frames, or one of them as text, a float, below 0 or null,
+// is never complete. An older version's scan is held to the same rule:
+// every package of the title is.
 func TestAScansReadThroughIsHeldToItsCounts(t *testing.T) {
 	scan := func(counts string) Doc {
 		return doc(t, `{"scan": {"found": "progressive", "done": "none", "verified": {"ok": true, "complete": true`+
@@ -39,7 +37,9 @@ func TestAScansReadThroughIsHeldToItsCounts(t *testing.T) {
 		{"every packet but 3 leading", `, "frames": 997, "packets": 1000, "leading": 3`, false},
 		{"a packet more short", `, "frames": 996, "packets": 1000, "leading": 3`, true},
 		{"a packet short, none leading", `, "frames": 999, "packets": 1000, "leading": 0`, true},
-		{"the leading pictures output too", `, "frames": 1000, "packets": 1000, "leading": 3`, true},
+		{"the leading pictures output too", `, "frames": 1000, "packets": 1000, "leading": 3`, false},
+		{"16 leading", `, "frames": 984, "packets": 1000, "leading": 16`, false},
+		{"17 leading", `, "frames": 1000, "packets": 1000, "leading": 17`, true},
 		{"more frames than packets", `, "frames": 1001, "packets": 1000, "leading": 0`, true},
 		{"no leading", `, "frames": 1000, "packets": 1000`, true},
 		{"no packets", `, "frames": 1000, "leading": 0`, true},
@@ -289,81 +289,6 @@ func TestTheEventSaysTheReadAsTheRecordLogicKeepsIt(t *testing.T) {
 	}
 }
 
-// What the contract's deletion gate keeps, the gate keeps, beside its own
-// rules: where they let an original go and the record logic's reading of the
-// same records and of the report its read kept holds it, the gate holds - of
-// the closed captions as its unknown, of the fields as interlaced lost, each
-// saying the contract's gate keeps it. A kept report that says what the read
-// as the gate took it doesn't is such. And the contract's gate reads the
-// package of every version of the title, of another source too.
-func TestTheGateKeepsWhatTheContractsGateKeeps(t *testing.T) {
-	d := t.TempDir()
-	librarytest.WriteSource(t, SourceDir(d, "a"), map[string]any{"sourceId": "a",
-		"file": map[string]any{"name": "a.file", "sizeBytes": 1}, "essence": fullEssence(), "streams": filmStreams(),
-		"container": map[string]any{"format": "matroska,webm", "durationMs": 600000}},
-		map[string]string{ProbeFile: progressiveProbe})
-	packageOf(t, d, "v-a", verifiedProgressive(), "a")
-	withReport := func(report string) GateFacts {
-		f := read(600, every()...)
-		f.Captions.Report = []byte(report)
-		return f
-	}
-	goes := func(g Gate) bool { return g.Unknown == "" && len(g.Beyond()) == 0 }
-	if g, err := ReadGateWith(d, "v-a", withReport(noCaptionsReport), "a"); err != nil || !goes(g) {
-		t.Fatalf("a clean read and its report: %+v, %v; want it let go", g, err)
-	}
-	captioned := strings.Replace(noCaptionsReport, `"at": 0.5, "start": 300, "end": 301.88, "frames": 48, "captions": false`,
-		`"at": 0.5, "start": 300, "end": 301.88, "frames": 48, "captions": true`, 1)
-	g, err := ReadGateWith(d, "v-a", withReport(captioned), "a")
-	if err != nil || !strings.HasPrefix(g.Unknown, RecordLogicKeeps+" for its closed captions: ") ||
-		slices.Contains(g.Lost, "interlaced") {
-		t.Errorf("a report that shows captions the read doesn't: %+v, %v; want the contract's gate keeping its captions",
-			g, err)
-	}
-	if g, err := ReadGateWith(d, "v-a", GateFacts{Captions: withReport(captioned).Captions, CaptionsNotAsked: true}, "a"); err != nil ||
-		strings.HasPrefix(g.Unknown, RecordLogicKeeps) {
-		t.Errorf("the same, its captions not asked of: %+v, %v; want them not held by the contract's gate", g, err)
-	}
-	fields := strings.Replace(noCaptionsReport, `"at": 0.3, "start": 180, "end": 181.88, "frames": 48, "captions": false, `+
-		`"interlacedFrames": 0`, `"at": 0.3, "start": 180, "end": 181.88, "frames": 48, "captions": false, "interlacedFrames": 5`, 1)
-	g, err = ReadGateWith(d, "v-a", withReport(fields), "a")
-	if err != nil || !slices.Contains(g.Lost, "interlaced") || !strings.HasPrefix(g.Scan, FieldsKept+": "+RecordLogicKeeps+": ") {
-		t.Errorf("a report that counts interlaced frames the read doesn't: %+v, %v; want the contract's gate keeping its "+
-			"fields", g, err)
-	}
-	// the contract's gate of every version's package
-	rec, err := readRecordDoc(filepath.Join(SourceDir(d, "a"), "source.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	pkg, err := readRecordDoc(filepath.Join(VersionDir(d, "v-a"), PackageFile))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if held := recordLogicOf(d, "v-a", []Doc{rec}, []string{"a"}, pkg, withReport(noCaptionsReport)); len(held) != 0 {
-		t.Fatalf("the contract's gate of one version: %v; want nothing held", held)
-	}
-	packageOf(t, d, "v-b", map[string]any{"found": "fields"}, "b")
-	if held := recordLogicOf(d, "v-a", []Doc{rec}, []string{"a"}, pkg, withReport(noCaptionsReport)); !strings.Contains(
-		held["interlaced"], "found fields") {
-		t.Errorf("the contract's gate with another source's version that found fields: %v; want its fields held", held)
-	}
-	// and of one whose package record can't be read
-	if err := os.RemoveAll(VersionDir(d, "v-b")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(VersionDir(d, "v-c"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(VersionDir(d, "v-c"), PackageFile), []byte(`{`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if held := recordLogicOf(d, "v-a", []Doc{rec}, []string{"a"}, pkg, withReport(noCaptionsReport)); !strings.Contains(
-		held["interlaced"], "a package record of the title can't be read") {
-		t.Errorf("the contract's gate with a version whose package can't be read: %v; want its fields held", held)
-	}
-}
-
 // The gate's own rules read what the record logic reads of a record and a
 // probe: a caption window the record keeps of its picture that shows
 // captions carries them, and one that counted interlaced frames, or gives a
@@ -423,27 +348,6 @@ func TestTheGatesOwnRulesReadWhatTheRecordLogicReads(t *testing.T) {
 	}
 }
 
-// The contract's gate keeps both of an original whose stored probe gives no
-// one film (none: a cover alone; or two), whatever its record's picture says,
-// one that gives no index too (none to match the probe's by).
-func TestTheContractsGateKeepsAProbeOfNoOneFilm(t *testing.T) {
-	rec := doc(t, `{"essence": {"interlaced": false, "closedCaptions": false}, "container": {"format": "matroska,webm",
-		"durationMs": 600000}, "offList": [], "streams": [{"type": "video", "codec": "h264", "fieldOrder": "progressive"}]}`)
-	for name, streams := range map[string]string{
-		"a cover alone": `{"index": 1, "codec_type": "video", "codec_name": "mjpeg", "disposition": {"attached_pic": 1}}`,
-		"two films": `{"index": 0, "codec_type": "video", "codec_name": "h264", "field_order": "progressive"},
-			{"index": 1, "codec_type": "video", "codec_name": "h264", "field_order": "progressive"}`,
-	} {
-		probe := doc(t, `{"format": {"format_name": "matroska,webm"}, "streams": [`+streams+`]}`)
-		held := RecordLogicHolds(rec, probe, nil, nil, nil)
-		for _, k := range []string{"closedCaptions", "interlaced"} {
-			if !strings.Contains(held[k], "its probe gives no one film") {
-				t.Errorf("%s: %s held %q; want it held for the probe's film", name, k, held[k])
-			}
-		}
-	}
-}
-
 // A key given twice in one object makes a record, a probe or a read's report
 // one no loader reads, the empty key "" too: the gate's loader (LoadRecord)
 // refuses it, the contract's gate takes such a report for a read that can't
@@ -462,7 +366,7 @@ func TestTheEmptyKeyGivenTwiceIsAKeyGivenTwice(t *testing.T) {
 		}
 	}
 	report := `{"captionWindows": [{"at": 0, "start": 0, "end": 1.88, "frames": 48, "captions": false}], "": 1, "": 2}`
-	if r := RecordLogicRead([]byte(report)); r != nil {
+	if r := contractRead([]byte(report), nil); r != nil {
 		t.Errorf("a report giving the empty key twice: %v; want one that can't be read", r)
 	}
 	for _, file := range []string{"source.json", ProbeFile} {

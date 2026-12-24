@@ -274,6 +274,10 @@ func run() error {
 	if err := st.EnsureHandedOver(bgCtx); err != nil {
 		log.Printf("catalog: migration db/migrations/073_handed_over_identity.sql is missing and could not be applied: %v; a file a scan took first keeps the identity its name gave it until it is", err)
 	}
+	// Which deletion check held a superseded original (migration 074).
+	if err := st.EnsureSupersededHoldCheck(bgCtx); err != nil {
+		log.Printf("catalog: migration db/migrations/074_superseded_hold_check.sql is missing and could not be applied: %v; the retire job retires no superseded original until it is", err)
+	}
 	go func() {
 		if n, err := library.PathsOf(cfg).KnownFolders(bgCtx, st.Pool()); err != nil {
 			log.Printf("catalog: the folders the originals came from could not all be kept, the next start goes on: %v", err)

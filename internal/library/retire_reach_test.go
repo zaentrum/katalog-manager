@@ -126,6 +126,7 @@ func TestAnOriginalIsAskedForOnceMoreAsItGoes(t *testing.T) {
 					t.Error("the original or a subtitle file beside it is gone")
 				}
 				storetest.Exec(t, f.st, `DELETE FROM com_nalet_katalog_playbackassets WHERE id = 'a-other'`)
+				rt.lookedAt(t) // another name of the file is a change of it
 				if err := f.r.deleteFiles(ctx, f.p, f.settings(t), rt); err != nil || exists(f.original) {
 					t.Errorf("without the other title: %v; the original is there: %v", err, exists(f.original))
 				}

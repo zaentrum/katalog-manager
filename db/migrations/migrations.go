@@ -21,7 +21,8 @@
 // store.EnsureLibraries, which applies 061, then 062, then 063,
 // store.EnsureSourceFolders, store.EnsureLibraryScans,
 // store.EnsureLibraryWatches, store.EnsureCollections,
-// store.EnsureSidecarFiles and store.EnsureHandedOver).
+// store.EnsureSidecarFiles, store.EnsureHandedOver and
+// store.EnsureSupersededHoldCheck).
 // It applies 035, which drops what is left of a retired integration, at every
 // start when any of that is there (store.DropRetiredJobTables), and 049, the
 // catalog search, in the background after startup, one statement at a time:
@@ -215,6 +216,12 @@ var SupersededSources string
 //
 //go:embed 057_superseded_decisions.sql
 var SupersededDecisions string
+
+// SupersededHoldCheck is 074_superseded_hold_check.sql: which deletion check
+// held a superseded original.
+//
+//go:embed 074_superseded_hold_check.sql
+var SupersededHoldCheck string
 
 // SourceCaptions is 058_source_captions.sql: what a probe that decoded an
 // original's first frames found of its closed captions.

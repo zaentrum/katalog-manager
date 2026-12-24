@@ -103,7 +103,7 @@ func TestTheFilesAndTheHoldFromATerminal_K_C31(t *testing.T) {
 
 	out := c.does(t, "files", given{"id": "m1"}).out
 	has(t, "files", out, "file gone.mkv", "size 100", "state deleted",
-		" 12 Nov 2026 · not in the package: surround, lossless audio, subtitleLanguages:de",
+		" 12 Nov 2026 · not in the package: surround, lossless audio, subtitles (de)",
 		"state replaced", " Another file took its place on 12 Nov 2026.", "state waits for an admin", " it has more",
 		"state couldn't be deleted", " permission denied", "state kept", "state being deleted", "state removed",
 		"id v3", "state verified", " 12 Nov 2026 · the records only", "state being made", "state original only",

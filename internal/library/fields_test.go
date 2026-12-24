@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -295,12 +294,12 @@ func TestTheClosingRuleKeepsWhatIsOffItsLists(t *testing.T) {
 		{"the probe's codec", "matroska,webm", onList, `{"format": {"format_name": "matroska,webm"}, "streams": [{"index": 0,
 			"codec_type": "video", "codec_name": "vp9", "field_order": "progressive"}]}`, nil, "codec:vp9"},
 		// a timecode track the record lists with no codec: on the gate's
-		// list by the probe's tag, and off the record logic's, which reads the
-		// record's stream as it is written (stream:data:none) and holds
+		// list by the probe's tag (the contract's check reads the record's
+		// stream as it is written, stream:data:none, and keeps it)
 		{"a timecode track", mp4, onList + `, {"index": 1, "type": "data", "codec": null}`,
 			`{"format": {"format_name": "` + mp4 + `"}, "streams": [{"index": 0, "codec_type": "video",
 			"codec_name": "h264", "field_order": "progressive"}, {"index": 1, "codec_type": "data",
-			"codec_tag_string": "tmcd"}]}`, nil, "contract:stream:data:none"},
+			"codec_tag_string": "tmcd"}]}`, nil, ""},
 		{"a data stream of no probe", mp4, onList + `, {"index": 1, "type": "data", "codec": null}`,
 			"", nil, "stream:data:none"},
 		{"the probe's data stream", mp4, onList, `{"format": {"format_name": "` + mp4 + `"},
@@ -319,8 +318,7 @@ func TestTheClosingRuleKeepsWhatIsOffItsLists(t *testing.T) {
 			// one that goes on captions has a plan of its picture: its
 			// stored probe gives its start and frame rate
 			probe := c.probe
-			contract, held := strings.CutPrefix(c.off, "contract:")
-			if c.off == "" || held {
+			if c.off == "" {
 				probe = withPlan(t, probe)
 			}
 			if probe != "" {
@@ -339,13 +337,6 @@ func TestTheClosingRuleKeepsWhatIsOffItsLists(t *testing.T) {
 					t.Fatal(err)
 				}
 				switch {
-				case held && facts.CaptionsNotAsked && (!slices.Contains(g.Lost, "interlaced") ||
-					!strings.HasSuffix(g.Scan, RecordLogicKeeps+": off the closed lists: "+contract)):
-					t.Errorf("captions not asked: %+v; want it in fields by the contract's gate", g)
-				case held && !facts.CaptionsNotAsked && g.Unknown != RecordLogicKeeps+" for its closed captions: off the "+
-					"closed lists: "+contract:
-					t.Errorf("captions asked: unknown %q; want it held by the contract's gate", g.Unknown)
-				case held:
 				case c.off == "" && (g.Unknown != "" || g.Captions != ""):
 					t.Errorf("captions asked %v: %+v; want it to go on captions", !facts.CaptionsNotAsked, g)
 				case c.off != "" && g.Unknown != want:

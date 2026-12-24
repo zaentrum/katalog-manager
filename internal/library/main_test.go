@@ -18,11 +18,30 @@ import (
 // logic writes beside it before the contract's schema reads it
 // (fixtureRecordCheck). The tests of the schema's own rule use
 // sourceRecordRefused.
+//
+// The records most tests write say no more than the rule of the gate they
+// test reads, which the contract's own check keeps an original for: they ask
+// the gate without it. The tests of the check, and of a deletion it lets go,
+// write whole records and ask it (withTheContract).
 func TestMain(m *testing.M) {
+	servicesCheck = askContract
+	askContract = func(string, string, []string, GateFacts) map[string]string { return nil }
 	librarytest.VideoEncoder = "libx264"
 	reportOfRead = testReport
 	sourceRecordCheck = fixtureRecordCheck
 	os.Exit(m.Run())
+}
+
+// servicesCheck is askContract as the service has it.
+var servicesCheck func(string, string, []string, GateFacts) map[string]string
+
+// withTheContract has the gate ask the contract's check, as the service does,
+// for the test t.
+func withTheContract(t *testing.T) {
+	t.Helper()
+	check := askContract
+	askContract = servicesCheck
+	t.Cleanup(func() { askContract = check })
 }
 
 // fixtureID is the source id a record a test writes is given where its own

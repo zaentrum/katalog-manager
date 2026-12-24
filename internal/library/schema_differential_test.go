@@ -18,7 +18,7 @@ import (
 // (the part of an id before its first /).
 const (
 	sdiffDir    = "testdata/sdiff"
-	sdiffSHA256 = "cad352d414c3caf4355cd20a02c3b62c4bbcdbc96459eedd8e73a818c5319442"
+	sdiffSHA256 = "851861e2c7dd89fd0469243c8407cc9ebe4a6ca6fb19f25a5af8e7c4a15a7f93"
 )
 
 var sdiffFloor = map[string]int{"": 33273, "B": 97, "S": 32337, "T": 839}

@@ -3,6 +3,7 @@ package library
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -14,14 +15,10 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/library/librarytest"
 )
 
-// planFile is the plan's file, the schemas' library/v2/caption-windows.json
-// (zaentrum/schemas at 71999959), vendored as testdata and pinned by its
-// sha256 (planFileSHA256): data this test alone reads, never the gate at
-// run time. A copy that differs fails the test.
-const (
-	planFile       = "testdata/caption-windows.json"
-	planFileSHA256 = "02087f1b50f7c6854f8e42ce2526063606657c58aef9942d151005279aa03b87"
-)
+// planFile is the plan's file, the schemas' library/v2/caption-windows.json,
+// vendored with the contract's other files and pinned as they are
+// (contractFiles): data the tests alone read, never the gate at run time.
+const planFile = contractDir + "/library/v2/caption-windows.json"
 
 // The window plan is one, for every place that reads or checks a read's
 // windows, and the gate's constants are held to the plan's file (planFile),
@@ -44,12 +41,10 @@ const (
 // late, or ends before its file does, is read where it is (the span its
 // records give: PictureSpan).
 func TestTheWindowPlanIsOne(t *testing.T) {
+	contractFiles(t)
 	b, err := os.ReadFile(planFile)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if got := SHA256(b); got != planFileSHA256 {
-		t.Fatalf("%s: sha256 %s; want %s, the schemas' plan file as vendored", planFile, got, planFileSHA256)
 	}
 	var plan struct {
 		Schema       string    `json:"schema"`
@@ -86,6 +81,23 @@ func TestTheWindowPlanIsOne(t *testing.T) {
 			CPUS            int `json:"cpuS"`
 			TimeoutS        int `json:"timeoutS"`
 		} `json:"bounds"`
+		// what a reader does again, and what it searches a packet for, are the
+		// readers' alone
+		Again     json.RawMessage `json:"again"`
+		SoundTail struct {
+			MaxS       float64 `json:"maxS"`
+			FrameSteps float64 `json:"frameSteps"`
+			Words      string  `json:"words"`
+		} `json:"soundTail"`
+		Scan struct {
+			Form       int               `json:"form"`
+			Codecs     map[string]string `json:"codecs"`
+			Signatures json.RawMessage   `json:"signatures"`
+			HDR10Plus  json.RawMessage   `json:"hdr10plus"`
+			FirstFrame json.RawMessage   `json:"firstFrame"`
+			Bounds     json.RawMessage   `json:"bounds"`
+			Words      json.RawMessage   `json:"words"`
+		} `json:"scan"`
 		Words struct {
 			Picture       string `json:"picture"`
 			End           string `json:"end"`
@@ -99,7 +111,7 @@ func TestTheWindowPlanIsOne(t *testing.T) {
 	if err := dec.Decode(&plan); err != nil {
 		t.Fatalf("%s: %v; want every key of it one this test knows", planFile, err)
 	}
-	if plan.Schema != "zaentrum.library.caption-windows/1" || plan.Start == nil || plan.ShortReach.Gop == nil {
+	if plan.Schema != "zaentrum.library.caption-windows/2" || plan.Start == nil || plan.ShortReach.Gop == nil {
 		t.Fatalf("%s: schema %q, start %v, shortReach.gop %v", planFile, plan.Schema, plan.Start, plan.ShortReach.Gop)
 	}
 	// the gate's constants are the plan's
@@ -122,6 +134,10 @@ func TestTheWindowPlanIsOne(t *testing.T) {
 		{"wholeLeadingMax", WholeLeadingMax, plan.WholeLeadingMax},
 		{"gopPackets", GopPackets, plan.GopPackets},
 		{"minRate", float64(MinFrameRate), plan.MinRate},
+		{"soundTail.maxS", soundTailMax, plan.SoundTail.MaxS},
+		{"soundTail.frameSteps", float64(soundTailSteps), plan.SoundTail.FrameSteps},
+		{"scan.form", ScanForm, plan.Scan.Form},
+		{"scan.codecs", slices.Sorted(slices.Values(ScanCodecs)), slices.Sorted(maps.Keys(plan.Scan.Codecs))},
 	} {
 		if !reflect.DeepEqual(c.gate, c.got) {
 			t.Errorf("the plan's %s: the gate's %v; the plan's %v", c.name, c.gate, c.got)

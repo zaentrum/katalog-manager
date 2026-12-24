@@ -116,3 +116,43 @@ func TestTheSupersededDecisionsMigrationIsIdempotent(t *testing.T) {
 		t.Error("a decision that is neither accept nor keep")
 	}
 }
+
+// Migration 074 keeps which deletion check held a superseded original: none of
+// a hold from before it. A catalog without 040 keeps no sources, and it leaves
+// it so.
+func TestTheSupersededHoldCheckMigrationIsIdempotent(t *testing.T) {
+	st := storetest.OpenBase(t)
+	ctx := context.Background()
+	ready := func() bool {
+		t.Helper()
+		ok, err := st.SupersededHoldCheckReady(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	if err := st.EnsureSupersededHoldCheck(ctx); err != nil || ready() {
+		t.Fatalf("EnsureSupersededHoldCheck without 040: ready %v, %v", ready(), err)
+	}
+	for _, ensure := range []func(context.Context) error{st.EnsureDeletionLog, st.EnsurePeople, st.EnsureItemExtras, st.EnsureLibrary,
+		st.EnsureSupersededSources, st.EnsureSupersededDecisions} {
+		if err := ensure(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_itemsources (id, item_id, filename, sizebytes, state, supersededby,
+		supersededhold) VALUES ('s', 'i', 'f.mkv', 1, 'superseded', 'n', 'why')`)
+	for i := 0; i < 2; i++ {
+		if err := st.EnsureSupersededHoldCheck(ctx); err != nil {
+			t.Fatalf("EnsureSupersededHoldCheck, %d. time: %v", i+1, err)
+		}
+		storetest.Exec(t, st, migrations.SupersededHoldCheck)
+		if !ready() {
+			t.Fatalf("after EnsureSupersededHoldCheck and the file %d times: not ready", i+1)
+		}
+	}
+	var check *int
+	if err := st.Pool().QueryRow(ctx, `SELECT supersededholdcheck FROM com_nalet_katalog_itemsources WHERE id = 's'`).Scan(&check); err != nil || check != nil {
+		t.Errorf("a hold from before it names check %v, %v", check, err)
+	}
+}

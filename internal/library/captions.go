@@ -397,8 +397,8 @@ type CaptionsRead struct {
 	ReadAt  *time.Time
 	FFprobe string
 	// Report is the read's report as the analyzer sent it (its "original"),
-	// which the contract's deletion gate reads as the record logic reads a
-	// deletion's read (RecordLogicHolds); nil: none kept.
+	// which the contract's deletion check reads as the record logic reads a
+	// deletion's read (contractRead); nil: none kept.
 	Report []byte
 }
 
@@ -1048,7 +1048,7 @@ func pyDigits(s string) (*big.Int, bool) {
 // 0, of no more digits than Python reads (PyIntDigits). An avg_frame_rate
 // that is missing or no such ratio gives none, r_frame_rate whatever it
 // says; so does a rate it states below MinFrameRate, as Python divides:
-// den/num, the nearest float, at most 1/MinFrameRate.
+// den/num, the nearest float, above 0 and at most 1/MinFrameRate.
 func frameStepOf(pic Doc) (float64, bool) {
 	v, _ := valueOf(pic.Get("avg_frame_rate")).(string)
 	if v == "0/0" {
@@ -1065,9 +1065,9 @@ func frameStepOf(pic Doc) (float64, bool) {
 	}
 	// den/num as Python's int division gives it: the float nearest the
 	// ratio (one too large for a float, an infinity here, is past the floor
-	// too)
+	// too, and one too small for a float, 0, is no step)
 	step, _ := new(big.Rat).SetFrac(den, num).Float64()
-	if step > 1.0/MinFrameRate {
+	if step <= 0 || step > 1.0/MinFrameRate {
 		return 0, false
 	}
 	return step, true
@@ -1587,7 +1587,7 @@ func sameAt(at, planned float64) bool { return math.Abs(at-planned) < atSlack }
 // HEVC original, which its record's captionSignature, once a rewritten
 // record carries it, lets go: the record rewritten has its original read
 // again).
-var readReleases = []string{CaptionsUnknown, FramesUnknown, CaptionsUnscanned}
+var readReleases = []string{CaptionsUnknown, FramesUnknown, CaptionsUnscanned, ClosedCaptionsUntold}
 
 // FramesUnknown begins why the gate keeps an original a read of whose frames
 // says nothing of interlaced or repeated frames.

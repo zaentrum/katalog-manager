@@ -61,6 +61,32 @@ func (s *Store) EnsureSupersededDecisions(ctx context.Context) error {
 	return s.applyLocked(ctx, decisionsReady, migrations.SupersededDecisions)
 }
 
+// SupersededHoldCheckReady reports whether migration 074 is in place.
+func (s *Store) SupersededHoldCheckReady(ctx context.Context) (bool, error) {
+	return holdCheckReady(ctx, s.pool)
+}
+
+func holdCheckReady(ctx context.Context, q querier) (bool, error) {
+	var ok bool
+	err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass($1::text)
+		AND attname = 'supersededholdcheck' AND attnum > 0 AND NOT attisdropped)`, SourcesTable).Scan(&ok)
+	return ok, err
+}
+
+// EnsureSupersededHoldCheck applies db/migrations/074_superseded_hold_check.sql
+// when it is missing, on a catalog that keeps sources (040), under the
+// migrations' lock. Without it the retire job retires no superseded original:
+// what an older deletion check said of one couldn't be told from what this
+// one says.
+func (s *Store) EnsureSupersededHoldCheck(ctx context.Context) error {
+	var sources bool
+	if err := s.pool.QueryRow(ctx, `SELECT to_regclass($1::text) IS NOT NULL`, SourcesTable).Scan(&sources); err != nil ||
+		!sources {
+		return err
+	}
+	return s.applyLocked(ctx, holdCheckReady, migrations.SupersededHoldCheck)
+}
+
 // EnsureSupersededSources applies db/migrations/056_superseded_sources.sql
 // when any of it is missing, on a catalog that keeps sources (040), under the
 // migrations' lock (applyLocked). Without it a replace keeps no old original

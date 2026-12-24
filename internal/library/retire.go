@@ -168,11 +168,10 @@ const SurroundHeld = "its package has no 5.1 of the source's surround; re-encode
 
 // SpecHeld is why an original is kept whose package lacks more of it than
 // the master spec drops by design (ADR-0015, decision 2: SpecDropped), the
-// names of the deletion gate beyond that: it is kept until the title is
-// packaged again.
+// names of the deletion gate beyond that, in words (LossWords): it is kept
+// until the title is packaged again.
 func SpecHeld(beyond []string) string {
-	return "its package lacks what the master spec keeps: " + strings.Join(beyond, ", ") +
-		"; it is kept until the title is packaged again"
+	return "not in the package: " + LossesWords(beyond) + "; kept until: the title is packaged again"
 }
 
 // SpecHeldOf is SpecHeld of what the gate g names beyond the spec, but an
@@ -211,9 +210,14 @@ func (r *Retirer) gateOf(ctx context.Context, itemDir, versionID string, s *Sour
 	return ReadGateWith(itemDir, versionID, facts, s.ID)
 }
 
+// heldBy ends those details: the number of the deletion check that said so.
+// What an older one said is no verdict of this one: the job looks at such an
+// original again.
+var heldBy = fmt.Sprintf(", check %d", RecordLogic)
+
 // HeldDetails are the details of a retire step held for what the package of
 // the version versionID lacks.
-func HeldDetails(versionID string) string { return heldFor + versionID }
+func HeldDetails(versionID string) string { return heldFor + versionID + heldBy }
 
 // HeldForSurround is the SQL condition that the title item's retire is held
 // for its surround (its current package has no 5.1 of it): its retire step
@@ -223,7 +227,7 @@ func HeldForSurround(item string) string {
 	return `EXISTS (SELECT 1 FROM com_nalet_katalog_itemprocessingsteps hr
 		JOIN com_nalet_katalog_itemversions hv ON hv.item_id = hr.item_id AND hv.state = 'complete'
 		WHERE hr.item_id = ` + item + ` AND hr.step = 'retire' AND hr.status = 'failed'
-		  AND hr.details = '` + heldFor + `' || hv.id AND hr.error = '` + strings.ReplaceAll(SurroundHeld, "'", "''") + `')`
+		  AND hr.details LIKE '` + heldFor + `' || hv.id || '%' AND hr.error = '` + strings.ReplaceAll(SurroundHeld, "'", "''") + `')`
 }
 
 // errHeld says an original is kept for what its package lacks, its
@@ -516,7 +520,8 @@ func originalStepsOver(item, steps string) string {
 // the versions completed first first: of a complete version for the delay,
 // the title not held, its steps that read the original over, and its retire
 // step not failed (unless its retry is due, or it was kept for what its
-// package lacked in another version than the one complete now), and what its
+// package lacked in another version than the one complete now, or by an older
+// deletion check), and what its
 // package can't show known (Unshown): its chapters in the catalog, its
 // picture area measured. A catalog that can't tell the last has none due.
 func (r *Retirer) dueSources(ctx context.Context, set Settings, now time.Time, n int) ([]string, error) {
@@ -551,7 +556,7 @@ func (r *Retirer) dueSources(ctx context.Context, set Settings, now time.Time, n
 // dueFrom is what makes a present original due but what its package can't
 // show (dueSources): $1 the delay in seconds, $2 now, $3 the steps that read
 // an original.
-const dueFrom = `JOIN com_nalet_katalog_items i ON i.id = s.item_id
+var dueFrom = `JOIN com_nalet_katalog_items i ON i.id = s.item_id
 		JOIN com_nalet_katalog_itemversions v ON v.item_id = s.item_id AND v.state = 'complete' AND s.id = ANY(v.sourceids)
 		WHERE s.state = 'present' AND NOT i.retirehold
 		  AND v.completedat + make_interval(secs => $1::float8) <= $2::timestamptz
@@ -561,7 +566,7 @@ const dueFrom = `JOIN com_nalet_katalog_items i ON i.id = s.item_id
 		  AND NOT EXISTS (SELECT 1 FROM com_nalet_katalog_itemprocessingsteps r
 			WHERE r.item_id = s.item_id AND r.step = 'retire' AND r.status = 'failed'
 			  AND (r.nextretryat IS NULL OR r.nextretryat > $2::timestamptz)
-			  AND NOT (COALESCE(r.details, '') LIKE '` + heldFor + `%' AND r.details <> '` + heldFor + `' || v.id))`
+			  AND NOT (COALESCE(r.details, '') LIKE '` + heldFor + `%' AND r.details <> '` + heldFor + `' || v.id || '` + heldBy + `'))`
 
 // maxWaiting is the most originals a pass names as waiting for what their
 // package can't show.
@@ -631,6 +636,9 @@ type retirement struct {
 	noRecord, unknown bool
 	// look is what it saw of the catalog's files (lookFor)
 	look *Look
+	// seen is its original as mayGo read it: nil where it wasn't asked, and
+	// then it doesn't go (deleteFiles)
+	seen os.FileInfo
 }
 
 // back is the state the source of rt is in again when its retirement is
@@ -710,6 +718,9 @@ func (r *Retirer) retireOf(ctx context.Context, p Paths, set Settings, now time.
 		if err := r.prepare(ctx, p, set, now, rt); err != nil || rt.src == nil {
 			return false, err // errHeld: kept for its surround
 		}
+	}
+	if err := r.mayGo(ctx, set, rt); err != nil {
+		return false, r.notGone(ctx, rt, err)
 	}
 	if err := r.claimedStill(ctx, rt); err != nil {
 		return false, err
@@ -1008,7 +1019,7 @@ func (r *Retirer) prepare(ctx context.Context, p Paths, set Settings, now time.T
 	case len(g.Beyond()) > 0:
 		return r.fail(ctx, rt, SpecHeldOf(g)+"; the original is kept")
 	}
-	rt.accepted = g.Lost
+	rt.accepted = g.Accepts()
 	if err := r.claimedStill(ctx, rt); err != nil {
 		return err
 	}
@@ -1774,6 +1785,11 @@ func (r *Retirer) deleteFiles(ctx context.Context, p Paths, set Settings, rt *re
 			stays = filepath.Join(*ver.Dir, PackageFile)
 		}
 		hold, err := r.takeAway(ctx, look, f, stays, own, func() error {
+			// one mayGo didn't read (it couldn't be told for the one recorded a
+			// moment ago) is none it asked anything of
+			if f == original && !sameLook(f, rt.seen) {
+				return &kept{fmt.Sprintf("the original %s stays: original on the disk: changed since it was read", f)}
+			}
 			moved = true
 			if set.TrashGrace == 0 {
 				if err := os.Remove(f); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -1817,6 +1833,72 @@ func (r *Retirer) deleteFiles(ctx context.Context, p Paths, set Settings, rt *re
 		pruneEmpty(dir, root)
 	}
 	return nil
+}
+
+// mayGo asks right before the files of rt move, on every path that comes to it
+// (a retirement resumed from its event among them), whether its original may
+// go still; what keeps it is a kept. One that is not where it was, or not the
+// one recorded, is deleteFiles' to tell.
+func (r *Retirer) mayGo(ctx context.Context, set Settings, rt *retirement) error {
+	original := deref(rt.src.ArrivalPath)
+	seen, err := os.Lstat(original)
+	if original == "" || err != nil || isRecordedOriginal(original, rt.src.SizeBytes, rt.src.QH1) != nil {
+		return nil
+	}
+	if why, err := r.judgedStill(ctx, set, rt); err != nil {
+		return err
+	} else if why != "" {
+		return &kept{fmt.Sprintf("the original %s stays: %s", original, why)}
+	}
+	rt.seen = seen
+	return nil
+}
+
+// judgedStill asks the deletion gate again of the original of rt, whose event
+// is recorded, "" where it lets it go for what the event accepts and nothing
+// else: an event may be of an older check, or recorded before something of its
+// title changed.
+func (r *Retirer) judgedStill(ctx context.Context, set Settings, rt *retirement) (string, error) {
+	accepted := []string{}
+	if rt.superseded != "" {
+		master, err := r.masterOf(ctx, rt.src)
+		if err != nil {
+			return "", err
+		}
+		if master == nil {
+			return "no complete version of the title made of the file that took its place holds", nil
+		}
+		said := slices.Clone(rt.accepted)
+		j, err := r.judgeSuperseded(ctx, set, rt, master, Recorded(rt.itemDir, rt.src))
+		if err != nil || j.why != "" {
+			return j.why, err
+		}
+		accepted, rt.accepted = j.accepts, said
+	} else {
+		if rt.ver == nil {
+			return "its event names no version", nil
+		}
+		if g, err := r.gateOf(ctx, rt.itemDir, rt.ver.ID, rt.src); err != nil {
+			return fmt.Sprintf("the deletion gate cannot be read: %v", err), nil
+		} else if why := g.Keeps(); why != "" {
+			return why, nil
+		} else {
+			accepted = g.Accepts()
+		}
+	}
+	if !sameNames(accepted, rt.accepted) {
+		return fmt.Sprintf("accepted by its event: %s; not in the package: %s", orNothing(rt.accepted),
+			orNothing(accepted)), nil
+	}
+	return "", nil
+}
+
+// sameNames reports whether a and b are the same names, whatever their order.
+func sameNames(a, b []string) bool {
+	x, y := slices.Clone(a), slices.Clone(b)
+	slices.Sort(x)
+	slices.Sort(y)
+	return slices.Equal(slices.Compact(x), slices.Compact(y))
 }
 
 // pruneEmpty removes dir and its parents up to (not) stop while they are
@@ -1886,7 +1968,7 @@ func (r *Retirer) deleted(ctx context.Context, now time.Time, rt *retirement) er
 	}
 	details := "lost: nothing"
 	if len(rt.accepted) > 0 {
-		details = "lost: " + strings.Join(rt.accepted, ", ")
+		details = "lost: " + LossesWords(rt.accepted)
 	}
 	// A superseded original is no retirement of the title's original: its
 	// retire step is the new original's to come.

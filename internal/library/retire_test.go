@@ -491,7 +491,7 @@ func TestTheRetireJobDeletesAnOriginalAfterPackaging(t *testing.T) {
 			t.Errorf("subtitle row %s: %q, %v; want %q", id, got, err, want)
 		}
 	}
-	if got := f.step(t, rtFilm); got != "done 0 error=- details=lost: maxAudioChannels" {
+	if got := f.step(t, rtFilm); got != "done 0 error=- details=lost: more audio channels" {
 		t.Errorf("the retire step: %s", got)
 	}
 	v, _ := VersionByID(ctx, f.st.Pool(), rtVersion)
@@ -690,6 +690,7 @@ func TestARetirementResumesWhereACrashStoppedIt(t *testing.T) {
 			t.Fatalf("prepare: %v", err)
 		}
 		if upTo == "move" {
+			rt.lookedAt(t)
 			if err := f.r.deleteFiles(ctx, f.p, set, rt); err != nil {
 				t.Fatal(err)
 			}
@@ -737,7 +738,7 @@ func TestARetirementResumesWhereACrashStoppedIt(t *testing.T) {
 			if got := files(t, deref(s.TrashPath)); len(got) != 4 {
 				t.Errorf("the trash: %v", got)
 			}
-			if got := f.step(t, rtFilm); got != "done 0 error=- details=lost: maxAudioChannels" {
+			if got := f.step(t, rtFilm); got != "done 0 error=- details=lost: more audio channels" {
 				t.Errorf("the retire step: %s", got)
 			}
 		})
@@ -1048,7 +1049,7 @@ func TestAnOriginalIsKeptUntilItsPackageCarriesItsSurround(t *testing.T) {
 	if s := f.source(t, rtSource); deref(s.Error) != SurroundHeld {
 		t.Errorf("the source's error: %q", deref(s.Error))
 	}
-	want := "failed 1 error=" + SurroundHeld + " details=held for version " + rtVersion
+	want := "failed 1 error=" + SurroundHeld + " details=" + HeldDetails(rtVersion)
 	if got := f.step(t, rtFilm); got != want {
 		t.Errorf("the retire step: %s\nwant: %s", got, want)
 	}

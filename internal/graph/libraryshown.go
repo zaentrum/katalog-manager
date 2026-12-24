@@ -25,17 +25,6 @@ const (
 // seasonNotHeld refuses a season's hold. The unhold command's plan says it too.
 const seasonNotHeld = "A season cannot be held: it has no original of its own. Hold its series, or its episodes one by one."
 
-// lossNames are the names of what a package doesn't carry; a loss not named
-// here, such as a language's, is written as it is.
-var lossNames = map[string]string{
-	"maxAudioChannels": "more audio channels", "surround": "surround", "losslessAudio": "lossless audio",
-	"objectAudio": "object audio", "hdr10Metadata": "HDR10 metadata", "dolbyVision": "Dolby Vision", "stereo3d": "3D",
-	"imageSubtitles": "picture subtitles", "styledSubtitles": "styled subtitles", "fonts": "fonts",
-	"closedCaptions": "closed captions", "maxVideoHeight": "picture height", "videoBitDepth": "bit depth",
-	"subtitleTracks": "subtitle tracks", "commentaryTracks": "commentary tracks",
-	"commentarySubtitles": "commentary subtitles", "audioDescriptionTracks": "audio description tracks",
-}
-
 // shownDay is a moment's day as the console writes it, in UTC.
 func shownDay(t *time.Time) string {
 	if t == nil {
@@ -76,15 +65,8 @@ func (r *librarySourceResolver) shown() (state, line string) {
 		return "replaced", ""
 	case library.SourceDeleted:
 		line = shownDay(r.m.DeletedAt)
-		var lost []string
-		for _, l := range r.Lost() {
-			if name, ok := lossNames[l]; ok {
-				l = name
-			}
-			lost = append(lost, l)
-		}
-		if len(lost) > 0 {
-			line = strings.TrimPrefix(line+" · not in the package: "+strings.Join(lost, ", "), " · ")
+		if lost := r.Lost(); len(lost) > 0 {
+			line = strings.TrimPrefix(line+" · not in the package: "+library.LossesWords(lost), " · ")
 		}
 		return "deleted", line
 	case library.SourcePresent:

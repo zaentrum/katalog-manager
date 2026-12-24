@@ -80,10 +80,10 @@ func TestARecordIsTakenInTheFormsItsWritersWrite(t *testing.T) {
 	}
 	// a read's report in bytes that are no UTF-8 is none the record logic
 	// reads (its loaders refuse them)
-	if r := RecordLogicRead([]byte("{\"captionWindows\": [], \"note\": \"caf\xe9\"}")); r != nil {
+	if r := contractRead([]byte("{\"captionWindows\": [], \"note\": \"caf\xe9\"}"), nil); r != nil {
 		t.Errorf("a report that is no UTF-8: %v; want none read", r)
 	}
-	if r := RecordLogicRead([]byte(`{"captionWindows": [], "note": "café"}`)); r == nil {
+	if r := contractRead([]byte(`{"captionWindows": [], "note": "café"}`), nil); r == nil {
 		t.Error("a report in UTF-8: none read; want it read")
 	}
 }

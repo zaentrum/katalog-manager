@@ -208,7 +208,7 @@ func TestAListRetiresTheOriginalsOfTheTitlesItNames(t *testing.T) {
 		dry.FinishedAt == nil {
 		t.Fatalf("the dry run: %+v", dry)
 	}
-	want := "would-retire: what its package doesn’t carry of it: maxAudioChannels; the files that go with it: " +
+	want := "would-retire: what its package doesn’t carry of it: more audio channels; the files that go with it: " +
 		f.de + ", " + f.en + ", " + f.nfo
 	if len(items) != 2 || said(items[0]) != want || deref(items[0].SourceID) != rtSource || items[0].Bytes == nil ||
 		*items[0].Bytes != size || deref(items[0].Title) != "Example Film" || items[0].At == nil ||
@@ -242,7 +242,7 @@ func TestAListRetiresTheOriginalsOfTheTitlesItNames(t *testing.T) {
 		!strings.HasPrefix(deref(s.TrashPath), filepath.Join(f.p.Work, WorkTrash)) {
 		t.Errorf("the trash %s holds %v, want %v", deref(s.TrashPath), got, trashed)
 	}
-	if got := f.step(t, rtFilm); got != "done 0 error=- details=lost: maxAudioChannels" {
+	if got := f.step(t, rtFilm); got != "done 0 error=- details=lost: more audio channels" {
 		t.Errorf("the retire step: %s", got)
 	}
 	set, err := ReadSettings(ctx, f.st.Pool())
@@ -1240,7 +1240,7 @@ func TestASidecarAnotherNamesStays(t *testing.T) {
 			f.addOther(t)
 			share(t, f)
 			dry, items := f.dry(t, rtFilm)
-			if want := "would-retire: what its package doesn’t carry of it: maxAudioChannels; the files that go with it: " +
+			if want := "would-retire: what its package doesn’t carry of it: more audio channels; the files that go with it: " +
 				f.de + ", " + f.nfo; said(items[0]) != want {
 				t.Errorf("the dry run: %s\nwant %s", said(items[0]), want)
 			}
@@ -1747,12 +1747,12 @@ func TestARunRetiresOnlyWhatItsDryRunReviewed(t *testing.T) {
 		{"a newer version of the original", 0, newerVersion, version},
 		// what the spec keeps, a subtitle language: no run gives it up
 		{"its package carrying less", 0, lessCarried, "skipped: " + SpecHeld([]string{"subtitleLanguages:de"})},
-		{"other files going with it", 0, otherFiles, loss + "what its package doesn’t carry of it: maxAudioChannels; " +
+		{"other files going with it", 0, otherFiles, loss + "what its package doesn’t carry of it: more audio channels; " +
 			"the files that go with it: {en}, {nfo}"},
 		{"a newer version of the original at the last", 2, newerVersion, version},
 		{"its package carrying less at the last", 2, lessCarried, "skipped: " + SpecHeld([]string{"subtitleLanguages:de"})},
 		{"other files going with it at the last", 2, otherFiles, loss + "what its package doesn’t carry of it: " +
-			"maxAudioChannels; the files that go with it: {en}, {nfo}"},
+			"more audio channels; the files that go with it: {en}, {nfo}"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newListFixture(t)
@@ -1898,7 +1898,7 @@ func TestADryRunKeepsAnOriginalWhoseSubtitlesItsPackagesRecordLeavesUnknown(t *t
 				"tracks): what its package carries of them can't be told"},
 		{"a package that lists the original's subtitles",
 			map[string]any{"essence": stereoCarrying(src), "subtitles": pgsListed(12)},
-			"would-retire: what its package doesn’t carry of it: maxAudioChannels, surround; the files that go with it: " +
+			"would-retire: what its package doesn’t carry of it: more audio channels, surround; the files that go with it: " +
 				"{de}, {en}, {nfo}"},
 		{"a package whose record says it carries none",
 			map[string]any{"essence": stereoCarrying(none), "subtitles": []any{}},

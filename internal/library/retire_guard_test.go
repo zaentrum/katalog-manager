@@ -3,6 +3,7 @@ package library
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -41,7 +42,34 @@ func (f *retireFixture) recorded(t *testing.T) *retirement {
 	if err := f.r.prepare(ctx, f.p, set, time.Now().UTC(), rt); err != nil || rt.src == nil {
 		t.Fatalf("prepare: %v", err)
 	}
+	rt.lookedAt(t)
 	return rt
+}
+
+// lookedAt has rt go on as if mayGo had read its original as it lies there now.
+func (rt *retirement) lookedAt(t *testing.T) {
+	t.Helper()
+	var err error
+	if rt.seen, err = os.Lstat(deref(rt.src.ArrivalPath)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// An original that couldn't be told for the one recorded when the last
+// questions were due, and can be a moment later (a share that was away), was
+// asked none of them: it stays, and its event is taken back.
+func TestAnOriginalNobodyReadRightBeforeItGoesStays(t *testing.T) {
+	ctx := context.Background()
+	f := newRetireFixture(t)
+	rt := f.recorded(t)
+	rt.seen = nil
+	err := f.r.deleteFiles(ctx, f.p, f.settings(t), rt)
+	if stays := new(kept); !errors.As(err, &stays) || !strings.Contains(err.Error(), "original on the disk: changed since it was read") {
+		t.Errorf("%v; want it kept", err)
+	}
+	if !exists(f.original) || !exists(f.en) || !exists(f.de) {
+		t.Error("the original or a subtitle file beside it is gone")
+	}
 }
 
 // events are the events recorded of the fixture's movie.

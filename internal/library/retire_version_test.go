@@ -224,6 +224,7 @@ func TestARetirementFromAVersionsFolderResumes(t *testing.T) {
 	if err := f.r.prepare(ctx, f.p, set, time.Now().UTC(), rt); err != nil || rt.src == nil {
 		t.Fatalf("prepare: %v", err)
 	}
+	rt.lookedAt(t)
 	if err := f.r.deleteFiles(ctx, f.p, set, rt); err != nil {
 		t.Fatal(err)
 	}

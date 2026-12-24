@@ -342,11 +342,14 @@ func gateDigits(v any) (*big.Int, bool) {
 
 // pyStr is v as Python's str() writes a value JSON gives: text as it is,
 // null None, a boolean True or False, a number as Python writes an int or a
-// float; anything else as no text a rule reads.
+// float, a list or an object as Python's repr() does; anything else as no
+// text a rule reads.
 func pyStr(v any) string {
 	switch x := v.(type) {
 	case string:
 		return x
+	case []any, Doc:
+		return pyRepr(v)
 	case nil:
 		return "None"
 	case bool:
@@ -354,6 +357,9 @@ func pyStr(v any) string {
 			return "True"
 		}
 		return "False"
+	}
+	if n, ok := contractInt(v); ok {
+		return n.String()
 	}
 	if n, ok := pyNumber(v); ok {
 		switch y := n.(type) {

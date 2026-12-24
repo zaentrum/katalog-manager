@@ -19,8 +19,8 @@ import (
 )
 
 // The contract's schema of a source record: source.schema.json and the
-// definitions it refers to, as the contract's tests vendor them at 71999959
-// (testdata/contract, pinned by SHA256SUMS). The schemas' validator takes a
+// definitions it refers to, as the contract's tests vendor them, of record
+// logic RecordLogic (testdata/contract, pinned by SHA256SUMS). The schemas' validator takes a
 // source record only where it validates against it and names its folder
 // (its sourceId), and its gate keeps the original of any other; so does this
 // gate (sourceRecordRefused).

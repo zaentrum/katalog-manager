@@ -75,6 +75,14 @@ func (f *retireFixture) completeRecord(t *testing.T, record map[string]any) {
 		rtNewPackage, dir)
 }
 
+// madeOfIt gives the version made of the fixture's old original, whose folder
+// is there still, a package whose record holds record.
+func (f *retireFixture) madeOfIt(t *testing.T, record map[string]any) {
+	t.Helper()
+	librarytest.WriteVersion(t, f.versionDir, librarytest.Version{VersionID: rtVersion, PackageID: rtPackage,
+		SourceIDs: []string{rtSource}, CreatedAt: "2026-10-06T10:00:00Z", Package: record})
+}
+
 // superseded checks that the fixture's old original is kept, superseded:
 // where it lies, its sidecars too, no event recorded, the trash empty, and
 // its row superseded by the new file's source.
@@ -175,7 +183,7 @@ func TestASupersededOriginalIsRetiredOnceItsTitlesMasterIsVerified(t *testing.T)
 		t.Errorf("the event's read: %v; want its six windows", read)
 	}
 	if vid != rtVersion || sid != rtSource || by != SupersededRetiredBy ||
-		reason != supersededReason(rtNewSource, rtNewVersion)+"; what it gives up, maxAudioChannels, within library.superseded.accept" ||
+		reason != supersededReason(rtNewSource, rtNewVersion)+"; what it gives up, more audio channels, within library.superseded.accept" ||
 		strings.Join(stringsOf(acc), ",") != "maxAudioChannels" {
 		t.Errorf("the event: %v", ev)
 	}
@@ -372,7 +380,8 @@ func TestASupersededOriginalsRetirementResumes(t *testing.T) {
 		s := rt.src
 		reason := supersededReason(rtNewSource, rtNewVersion)
 		if _, err := WriteEvent(f.itemDir, Event{ID: *s.RetireEventID, At: *s.RetireEventAt, By: SupersededRetiredBy,
-			Kind: EventOriginalDeleted, VersionID: rtVersion, SourceID: rtSource, Reason: &reason, Accepted: []string{}}); err != nil {
+			Kind: EventOriginalDeleted, VersionID: rtVersion, SourceID: rtSource, Reason: &reason,
+			Accepted: []string{"maxAudioChannels"}}); err != nil {
 			t.Fatal(err)
 		}
 		// the master would not verify now: past its event, that is not asked again
@@ -787,22 +796,25 @@ func TestTheOwnersRulesForASupersededOriginal(t *testing.T) {
 		name        string
 		src, master map[string]any
 		record      map[string]any // the master's package record; packageRecord(master) when nil
+		old         map[string]any // the package record of the version made of it; one of withFiveOne when nil
 		accept      string         // library.superseded.accept; "" its default
 		held        string         // what the hold says is not accepted; "" retired
 		final       bool           // no admin's word lets it go
+		kept        string         // what the version made of it, there still, lacks, which keeps it
 		change      func(t *testing.T, f *retireFixture)
 	}{
 		{name: "surround, channels, lossless and object audio, 3D", src: with(sevenOne, "losslessAudio", true, "objectAudio", true,
 			"stereo3d", true), master: stereo},
-		{name: "Dolby Vision, the master keeping HDR10", src: dolby, record: hdr10},
+		{name: "Dolby Vision, the master keeping HDR10", src: dolby, record: hdr10, old: hdr10},
+		{name: "Dolby Vision, the version made of it keeping no HDR", src: dolby, record: hdr10, kept: "Dolby Vision"},
 		{name: "Dolby Vision, the master keeping no HDR", src: dolby, master: stereo, final: true,
-			held: "dolbyVision is more than the master spec drops by design; dolbyVision is given up only while the master keeps the HDR"},
+			held: "Dolby Vision is more than the master spec drops by design; Dolby Vision is given up only while the master keeps the HDR"},
 		{name: "a subtitle language", src: sevenOne, master: with(withFiveOne, "subtitleLanguages", []string{"en"}), final: true,
-			held: "subtitleLanguages:de is more than the master spec drops by design"},
+			held: "subtitles (de) is more than the master spec drops by design"},
 		{name: "the channels, the master keeping no stereo", src: sevenOne, master: with(stereo, "maxAudioChannels", 1), final: true,
-			held: "maxAudioChannels is given up only while the master keeps a stereo track"},
+			held: "the audio channels are given up only while the master keeps a stereo track"},
 		{name: "interlacing, the master progressive", src: with(sevenOne, "interlaced", true), master: with(stereo, "interlaced", false),
-			final: true, held: "(" + FieldsKept + ": its record says interlaced); interlaced is more than the master spec " +
+			final: true, held: "(" + FieldsKept + ": its record says interlaced); fields is more than the master spec " +
 				"drops by design"},
 		{name: "interlacing, the master's scan deinterlaced-frame", src: with(sevenOne, "interlaced", true),
 			record: scannedAs(packageRecord(stereo), "deinterlaced-frame"), final: true,
@@ -813,17 +825,20 @@ func TestTheOwnersRulesForASupersededOriginal(t *testing.T) {
 		{name: "closed captions in no window of the original", src: sevenOne, master: stereo, change: captionsAt10(false)},
 		{name: "closed captions in a window of the original", src: sevenOne, master: stereo, change: captionsAt10(true),
 			final: true, held: "(its original carries closed captions at 10%; an original that carries closed captions is " +
-				"not retired); closedCaptions is more than the master spec drops by design"},
+				"not retired); closed captions is more than the master spec drops by design"},
 		{name: "what the setting leaves out", src: sevenOne, master: stereo, accept: "maxAudioChannels",
 			held: "surround is not within library.superseded.accept (maxAudioChannels)"},
-		{name: "Dolby Vision the setting leaves out", src: dolby, record: hdr10,
+		{name: "Dolby Vision the setting leaves out", src: dolby, record: hdr10, old: hdr10,
 			accept: "maxAudioChannels surround losslessAudio objectAudio stereo3d",
-			held:   "dolbyVision is not within library.superseded.accept"},
+			held:   "Dolby Vision is not within library.superseded.accept"},
 		{name: "nothing accepted", src: sevenOne, master: withFiveOne, accept: "none",
-			held: "maxAudioChannels is not within library.superseded.accept (none)"},
+			held: "more audio channels is not within library.superseded.accept (none)"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newRetireFixtureOf(t, c.src, withFiveOne)
+			if c.old != nil {
+				f.madeOfIt(t, c.old)
+			}
 			f.supersede(t, false, nil)
 			if c.record == nil {
 				c.record = packageRecord(c.master)
@@ -834,6 +849,16 @@ func TestTheOwnersRulesForASupersededOriginal(t *testing.T) {
 			}
 			if c.accept != "" {
 				f.set(t, SettingSupersededAccept, c.accept)
+			}
+			if c.kept != "" {
+				if rep := f.passKeeping(t); rep.Superseded != 0 {
+					t.Errorf("the pass: %+v; want it kept", rep)
+				}
+				want := "against version " + rtVersion + ", made of it and there still: not in the package: " + c.kept
+				if s := f.superseded(t, c.name); !strings.Contains(deref(s.Error), want) {
+					t.Errorf("its row says %q, want %q", deref(s.Error), want)
+				}
+				return
 			}
 			rep := f.pass(t)
 			if c.held == "" {
@@ -931,12 +956,13 @@ func TestTheOwnersRulesForASupersededOriginal(t *testing.T) {
 		if rep := f.pass(t); rep.Superseded != 0 || rep.ForAnAdmin != 1 {
 			t.Fatalf("the pass: %+v; want it kept for an admin again, the admin having accepted less", rep)
 		}
-		if x := f.supersededInfo(t); x.Hold == nil || !strings.Contains(*x.Hold, "subtitleLanguages:de") || x.Decision != nil {
+		if x := f.supersededInfo(t); x.Hold == nil || !strings.Contains(*x.Hold, "subtitles (de)") || x.Decision != nil {
 			t.Errorf("the hold: %v, decision %v", deref(x.Hold), deref(x.Decision))
 		}
 	})
 	t.Run("a new master", func(t *testing.T) {
 		f := newRetireFixtureOf(t, dolby, withFiveOne)
+		f.madeOfIt(t, packageRecord(with(dolby, "maxAudioChannels", 6)))
 		f.supersede(t, true, stereo)
 		if rep := f.pass(t); rep.ForAnAdmin != 1 {
 			t.Fatalf("the pass: %+v", rep)

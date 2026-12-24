@@ -420,9 +420,11 @@ func changedLoss(preview string) string {
 
 // reviewDigest is the sha256 (hex) of what retiring an original gives up:
 // what its package doesn't carry of it (accepted) and the files that go with
-// it into the trash (moving), whatever their order.
+// it into the trash (moving), whatever their order, by the deletion check that
+// said so: what a dry run showed by an older one is no review.
 func reviewDigest(accepted, moving []string) string {
 	h := sha256.New()
+	_, _ = fmt.Fprintf(h, "check %d\n", RecordLogic)
 	for _, part := range [][]string{accepted, moving} {
 		sorted := slices.Clone(part)
 		slices.Sort(sorted)
@@ -1383,11 +1385,8 @@ func (l *RetireList) preflight(ctx context.Context, itemDir, dir string, v *Vers
 	case len(g.Beyond()) > 0:
 		return "", "", SpecHeldOf(g), nil
 	}
-	accepted := g.Lost
-	lacks := "nothing"
-	if len(accepted) > 0 {
-		lacks = strings.Join(accepted, ", ")
-	}
+	accepted := g.Accepts()
+	lacks := orNothing(accepted)
 	var moving []string
 	for _, sc := range sidecars {
 		if !sc.kept {

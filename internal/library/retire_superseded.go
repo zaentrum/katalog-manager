@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -57,9 +58,11 @@ import (
 //     hash); its record verifies, when it has one; the master verifies.
 //  5. Its original-deleted event, when the source has its record in the
 //     title's folder: naming the version made of it (the one whose folder
-//     keeps it, else the latest), accepting what deleting it gives up against
-//     the master as far as that version's gate names it (accepted may name no
-//     more), its reason the master that took its place, what deleting it
+//     keeps it, else the latest), accepting what that version's gate names
+//     where its folder is there still (the contract asks for all of it and no
+//     more, so that gate has to let the original go too, by the same rules),
+//     else what deleting it gives up against the master, its reason the
+//     master that took its place, what deleting it
 //     gives up against it — the gate against the master, all of it — and on
 //     whose word. A source with no record — an original replaced before any
 //     version was made of it, which an admin accepted — has no event: nothing
@@ -148,7 +151,8 @@ func (r *Retirer) supersededOriginals(ctx context.Context, p Paths, set Settings
 // title that does not hold its originals, its steps that read an original
 // over, whose master is not made of it and complete for
 // library.superseded.delay.
-// None on a catalog without migration 056.
+// One held by an older deletion check is due again: what that one said is no
+// verdict of this one. None on a catalog without migration 056 or 074.
 func (r *Retirer) supersededDue(ctx context.Context, set Settings, now time.Time, n int) ([]string, error) {
 	rows, err := r.pool.Query(ctx, `WITH RECURSIVE chain(start, id, depth) AS (
 			SELECT s.id, s.supersededby, 1 FROM com_nalet_katalog_itemsources s
@@ -165,7 +169,8 @@ func (r *Retirer) supersededDue(ctx context.Context, set Settings, now time.Time
 		  AND l.id = ANY(v.sourceids)
 		WHERE s.state = 'superseded' AND s.supersededby IS NOT NULL AND NOT i.retirehold
 		  AND s.supersededdecision IS DISTINCT FROM 'keep'
-		  AND (s.supersededhold IS NULL OR s.supersededdecision = 'accept' OR s.supersededholdfor IS DISTINCT FROM v.id)
+		  AND (s.supersededhold IS NULL OR s.supersededdecision = 'accept' OR s.supersededholdfor IS DISTINCT FROM v.id
+			OR s.supersededholdcheck IS DISTINCT FROM `+strconv.Itoa(RecordLogic)+`)
 		  AND v.completedat + make_interval(secs => $1::float8) <= $2::timestamptz
 		  AND (s.error IS NULL OR s.modifiedat + make_interval(secs => $5::float8) <= $2::timestamptz)
 		  AND `+originalStepsOver("s.item_id", "$3")+`
@@ -273,6 +278,9 @@ func (r *Retirer) retireSuperseded(ctx context.Context, p Paths, set Settings, n
 		if err := r.prepareSuperseded(ctx, p, set, now, rt); err != nil || rt.src == nil {
 			return false, err // errHeld: kept for its surround
 		}
+	}
+	if err := r.mayGo(ctx, set, rt); err != nil {
+		return false, r.notGone(ctx, rt, err)
 	}
 	if err := r.claimedStill(ctx, rt); err != nil {
 		return false, err
@@ -467,17 +475,6 @@ func (r *Retirer) prepareSuperseded(ctx context.Context, p Paths, set Settings, 
 			return err
 		}
 		if vid != "" {
-			// accepted names no more than the gate of the version it names
-			rt.accepted = slices.Clone(rt.lost)
-			if _, err := os.Stat(VersionDir(rt.itemDir, vid)); err == nil {
-				// what the event may name, no more than that version's gate:
-				// the master's records told what it gives up
-				old, err := ReadGate(rt.itemDir, vid, s.ID)
-				if err != nil {
-					return r.fail(ctx, rt, fmt.Sprintf("the deletion gate cannot be read: %v; the original is kept", err))
-				}
-				rt.accepted = intersect(rt.lost, old.Lost)
-			}
 			if err := r.claimedStill(ctx, rt); err != nil {
 				return err
 			}
@@ -576,52 +573,80 @@ func (r *Retirer) claimSuperseded(ctx context.Context, p Paths, now time.Time, r
 	return true, nil
 }
 
+// supersededVerdict is what the gate and the owner's rules say of a superseded
+// original (judgeSuperseded).
+type supersededVerdict struct {
+	why     string   // why it is kept, "" where it may go
+	final   bool     // no admin's word lets it go
+	unknown bool     // what it gives up isn't known: looked at again, no hold for an admin
+	accepts []string // what its event accepts
+}
+
 // heldForAnAdmin says why the superseded original of rt is kept against its
-// master, "" when the owner's rules let it go (step 2): what deleting it
-// gives up against the master is nothing but what the master spec drops by
-// design (ADR-0015: SpecDrops), and of that, lies within
-// library.superseded.accept and what an admin accepted of it. final says no
-// admin's word lets it go: it gives up more than the spec drops, or no record
-// tells what it carries; a master that carries it does. It notes, on rt, what
-// it gives up (lost) and on whose word (word).
+// master, "" when the owner's rules let it go (step 2, judgeSuperseded); final
+// says no admin's word lets it go. Where what it gives up isn't known its
+// retirement fails, saying why.
 func (r *Retirer) heldForAnAdmin(ctx context.Context, set Settings, rt *retirement, master *Version, recorded bool) (why string,
 	final bool, err error) {
+	j, err := r.judgeSuperseded(ctx, set, rt, master, recorded)
+	if err != nil {
+		return "", false, err
+	}
+	if j.unknown {
+		rt.unknown = true
+		return "", false, r.fail(ctx, rt, j.why+"; nothing is deleted")
+	}
+	rt.accepted = j.accepts
+	return j.why, j.final, nil
+}
+
+// judgeSuperseded judges the superseded original of rt: what deleting it gives
+// up against the master is nothing but what the master spec drops by design
+// (ADR-0015: SpecDrops), and of that, lies within library.superseded.accept
+// and what an admin accepted of it; else it is kept, final where it gives up
+// more than the spec drops, or no record tells what it carries (a master that
+// carries it lets it go). Where the folder of the version its event names is
+// there still, that version's gate has to let it go by the same rules: the
+// contract holds the event to it. It notes, on rt, what it gives up (lost) and
+// on whose word (word).
+func (r *Retirer) judgeSuperseded(ctx context.Context, set Settings, rt *retirement, master *Version, recorded bool) (
+	supersededVerdict, error) {
 	s := rt.src
 	var decision, decidedBy *string
 	var accepted []byte
-	err = r.pool.QueryRow(ctx, `SELECT supersededdecision, supersededaccepted, supersededdecidedby
+	err := r.pool.QueryRow(ctx, `SELECT supersededdecision, supersededaccepted, supersededdecidedby
 		FROM com_nalet_katalog_itemsources WHERE id = $1`, s.ID).Scan(&decision, &accepted, &decidedBy)
 	if err != nil {
-		return "", false, err
+		return supersededVerdict{}, err
 	}
 	admin := deref(decision) == DecisionAccept
 	if !recorded {
-		return "no record of it tells what it carries, so what deleting it gives up against version " + master.ID +
-			" can't be told", true, nil
+		return supersededVerdict{final: true, why: "no record of it tells what it carries, so what deleting it gives up against version " +
+			master.ID + " can't be told"}, nil
 	}
 	facts, err := FactsOf(ctx, r.pool, s)
 	if err != nil {
-		return "", false, err
+		return supersededVerdict{}, err
 	}
 	// the master is made of the file that took its place: its package's
 	// picture, scan and record are that file's
-	facts.Master = true
-	g, err := ReadGateWith(rt.itemDir, master.ID, facts, s.ID)
+	of := facts
+	of.Master = true
+	g, err := ReadGateWith(rt.itemDir, master.ID, of, s.ID)
 	// whether its retirement waits on its captions alone, that the captions
 	// backfill reads them first
 	if err := MarkCaptionsWaiting(ctx, r.pool, s, err == nil && g.OnlyCaptionsUnknown()); err != nil {
-		return "", false, err
+		return supersededVerdict{}, err
 	}
 	switch {
 	case err != nil:
-		return "", false, r.fail(ctx, rt, fmt.Sprintf("the essences of the source and of version %s cannot be read: %v; nothing is "+
-			"deleted", master.ID, err))
+		return supersededVerdict{unknown: true, why: fmt.Sprintf("the essences of the source and of version %s cannot be read: %v",
+			master.ID, err)}, nil
 	case g.Unknown != "":
 		// no loss an admin or the setting accepts: kept until a master whose
 		// records tell
-		rt.unknown = true
-		return "", false, r.fail(ctx, rt, fmt.Sprintf("what deleting it gives up against version %s is not known: %s; nothing is "+
-			"deleted", master.ID, g.Unknown))
+		return supersededVerdict{unknown: true, why: fmt.Sprintf("what deleting it gives up against version %s is not known: %s",
+			master.ID, g.Unknown)}, nil
 	}
 	losses := g.Lost
 	rt.lost = losses
@@ -634,37 +659,54 @@ func (r *Retirer) heldForAnAdmin(ctx context.Context, set Settings, rt *retireme
 		if notes := append(slices.Clone(g.Labels), g.Scan, g.Captions); len(notes) > 2 || g.Scan != "" || g.Captions != "" {
 			detail = " (" + strings.Join(slices.DeleteFunc(notes, func(n string) bool { return n == "" }), "; ") + ")"
 		}
-		return fmt.Sprintf("deleting it gives up, against version %s: %s%s; %s is more than the master spec drops by design%s",
-			master.ID, gives, detail, strings.Join(beyond, ", "), specNote(beyond)), true, nil
+		return supersededVerdict{final: true, why: fmt.Sprintf("deleting it gives up, against version %s: %s%s; %s is more than the "+
+			"master spec drops by design%s", master.ID, gives, detail, LossesWords(beyond), specNote(beyond))}, nil
 	}
 	// the setting narrows what the spec drops, and an admin's word what the
 	// setting leaves out of it; neither widens it
-	dropped := g.Dropped()
-	ok := map[string]bool{}
-	for _, n := range set.SupersededAccept {
-		ok[n] = dropped[n]
-	}
-	byAdmin := map[string]bool{}
+	var byAdmin []string
 	if admin {
-		for _, n := range namesOf(accepted) {
-			byAdmin[n] = dropped[n]
-		}
+		byAdmin = namesOf(accepted)
 	}
-	var over []string
-	for _, l := range losses {
-		if !ok[l] && !byAdmin[l] {
-			over = append(over, l)
+	over := func(names []string, dropped map[string]bool) (out []string) {
+		for _, l := range names {
+			word := l
+			if strings.HasPrefix(l, "audioChannels:") {
+				word = "maxAudioChannels" // the channels of one track go by the word for them all
+			}
+			if !dropped[l] || !slices.Contains(set.SupersededAccept, word) && !slices.Contains(byAdmin, word) {
+				out = append(out, l)
+			}
 		}
+		return out
 	}
-	if len(over) > 0 {
-		return fmt.Sprintf("deleting it gives up, against version %s: %s; %s is not within library.superseded.accept (%s)",
-			master.ID, gives, strings.Join(over, ", "), orNone(set.SupersededAccept)), false, nil
+	if not := over(losses, g.Dropped()); len(not) > 0 {
+		return supersededVerdict{why: fmt.Sprintf("deleting it gives up, against version %s: %s; %s is not within "+
+			"library.superseded.accept (%s)", master.ID, gives, LossesWords(not), orNone(set.SupersededAccept))}, nil
+	}
+	accepts := slices.Clone(losses)
+	vid, err := r.versionMadeOf(ctx, rt)
+	if err != nil {
+		return supersededVerdict{}, err
+	}
+	if _, err := os.Stat(VersionDir(rt.itemDir, vid)); vid != "" && err == nil {
+		old, err := ReadGateWith(rt.itemDir, vid, facts, s.ID)
+		why := old.Keeps()
+		if err != nil {
+			why = fmt.Sprintf("the deletion gate cannot be read: %v", err)
+		} else if not := over(old.Accepts(), old.Dropped()); why == "" && len(not) > 0 {
+			why = "deleting it gives up " + LossesWords(not) + ", not within library.superseded.accept"
+		}
+		if why != "" {
+			return supersededVerdict{unknown: true, why: fmt.Sprintf("against version %s, made of it and there still: %s", vid, why)}, nil
+		}
+		accepts = old.Accepts()
 	}
 	rt.word = "what it gives up, " + gives + ", within library.superseded.accept"
-	if admin && len(byAdmin) > 0 {
+	if admin && slices.ContainsFunc(byAdmin, func(n string) bool { return g.Dropped()[n] }) {
 		rt.word = "what it gives up, " + gives + ", accepted by library.superseded.accept and by " + deref(decidedBy)
 	}
-	return "", false, nil
+	return supersededVerdict{accepts: accepts}, nil
 }
 
 // keepsStereo reports whether a package whose essence is pkg keeps a stereo
@@ -681,10 +723,10 @@ func keepsStereo(pkg Doc) bool {
 func specNote(beyond []string) string {
 	var out string
 	if slices.Contains(beyond, "maxAudioChannels") {
-		out += "; maxAudioChannels is given up only while the master keeps a stereo track, and it keeps none"
+		out += "; the audio channels are given up only while the master keeps a stereo track, and it keeps none"
 	}
 	if slices.Contains(beyond, "dolbyVision") {
-		out += "; dolbyVision is given up only while the master keeps the HDR (HDR10, or HLG of an HLG base), and it keeps none"
+		out += "; Dolby Vision is given up only while the master keeps the HDR (HDR10, or HLG of an HLG base), and it keeps none"
 	}
 	return out
 }
@@ -696,22 +738,12 @@ func orNone(names []string) string {
 	return strings.Join(names, ", ")
 }
 
+// orNothing are the names of the gate as a person reads them.
 func orNothing(names []string) string {
 	if len(names) == 0 {
 		return "nothing"
 	}
-	return strings.Join(names, ", ")
-}
-
-// intersect is what of a is in b too, in a's order.
-func intersect(a, b []string) []string {
-	out := []string{}
-	for _, x := range a {
-		if slices.Contains(b, x) {
-			out = append(out, x)
-		}
-	}
-	return out
+	return LossesWords(names)
 }
 
 // holdSuperseded holds the superseded original of rt for an admin, against
@@ -733,10 +765,10 @@ func (r *Retirer) holdSuperseded(ctx context.Context, rt *retirement, why string
 	}
 	rt.why = why
 	if _, err := r.pool.Exec(ctx, `UPDATE com_nalet_katalog_itemsources SET supersededhold = left($2, 1000), supersededholdfor = $3,
-			supersededlosses = $4, supersededdecision = CASE WHEN supersededdecision = 'accept' THEN NULL ELSE supersededdecision END,
+			supersededholdcheck = $5, supersededlosses = $4, supersededdecision = CASE WHEN supersededdecision = 'accept' THEN NULL ELSE supersededdecision END,
 			supersededaccepted = CASE WHEN supersededdecision = 'accept' THEN NULL ELSE supersededaccepted END,
 			error = NULL, modifiedat = now()
-		WHERE id = $1 AND state = 'superseded'`, s.ID, why, rt.ver.ID, losses); err != nil {
+		WHERE id = $1 AND state = 'superseded'`, s.ID, why, rt.ver.ID, losses, RecordLogic); err != nil {
 		return err
 	}
 	r.say("source:"+s.ID, fmt.Sprintf("superseded original %s of item %s is %s", s.ID, s.ItemID, why))
