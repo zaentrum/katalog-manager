@@ -3945,19 +3945,26 @@ as what is made in its empty mount point would pass for the volume:
 
 - A folder is made below the library's root only where that is there and
   holds something, one level at a time, and the root itself is never made.
-- A folder the configuration puts outside the library's root (`WORK_ROOT`,
-  `ARRIVALS_ROOT`, `EXTRAS_ROOT`) may be a volume of its own, and is judged
+  `people/` alone does not count: a write into the empty mount point makes
+  it.
+- A folder that `WORK_ROOT`, `ARRIVALS_ROOT` or `EXTRAS_ROOT` sets, outside
+  the library's root or below it, may be a volume of its own, and is judged
   by itself: it is made only where the folder above it holds something, and
   nothing is made in it while it holds nothing. The other volumes' folders
-  are made all the same.
+  are made all the same, also while one does not answer.
+- A volume mounted below the library's root that none of the three names is
+  not told apart from a folder of the library's: set its variable, such as
+  `WORK_ROOT` for one at `.work`.
 
-What could not be made is said in the log, and the default folder is shown as
-one that can't be reached ([Scanning](#scanning)); the service starts and
-answers, looks again every 15 seconds, and makes the folders once the volume
-is back. So it does where the database did not answer: nothing is made on a
-guess. Making them holds the start up for 10 seconds at most, also where the
-disk or the database does not answer. A new volume for a catalog in use that
-holds nothing at all needs `.work/` made on it once.
+What could not be made is said in the log, for each of these volumes by
+itself, and the service starts and answers. Where the arrivals' volume is
+away or does not answer, the default folder is shown as one that can't be
+reached ([Scanning](#scanning)). The service looks again every 15 seconds and
+makes the folders once the volume is back. So it does where the database did
+not answer: nothing is made on a guess. Making them holds the start up for 10
+seconds at most, also where the disk or the database does not answer. A new
+volume for a catalog in use that holds nothing at all needs one folder made
+on it once, which the log names: `.work/` in the library's root.
 
 The library's settings are read on every use, as `extras.scan` is:
 
