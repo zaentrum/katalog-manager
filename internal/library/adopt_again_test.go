@@ -136,6 +136,10 @@ func TestAnOldPackageStaysWhileItsAdoptionIsBegun(t *testing.T) {
 	if stays, _ := putBackByARevert(f.p, mgGone); !stays {
 		t.Error("one begun does not keep it")
 	}
+	well(t, j.Add(JournalEntry{ItemID: mgGone, Op: OpUnit, State: StateAdopted}))
+	if stays, _ := putBackByARevert(f.p, mgGone); !stays {
+		t.Error("one adopted does not keep it")
+	}
 }
 
 // The retire job takes no old package folder on what it read before: a revert that ran to
@@ -324,6 +328,42 @@ func TestATrashThatIsAwayHoldsUpNoFileThatIsBack(t *testing.T) {
 	}
 }
 
+// A trash that is not there, or is mounted empty, once the film is out of it says nothing
+// of the subtitle file that lies in it still: the first refuses, the second is named.
+func TestATrashThatIsAwayHasTheSubtitleFileStill(t *testing.T) {
+	for _, empty := range []bool{false, true} {
+		f := newMigrationFixture(t)
+		before := f.state(t)
+		f.retired(t)
+		f.revertDies(t, mgFilm, 1)
+		f.inTrash(t, "Film.en.srt")
+		// the extra's original out of it too: the subtitle file alone is in question
+		trailer := filepath.Join(f.p.Extras, "film", "trailer.mov")
+		move(t, f.inTrash(t, "trailer.mov"), trailer)
+		back := away(t, filepath.Join(f.p.Work, WorkTrash), empty)
+		state, why := f.reverts(t, mgFilm)
+		if empty {
+			if state != StateReverted || !strings.Contains(why, "which is empty: it was deleted for good, or the disk of ") {
+				t.Errorf("mounted empty: %s, %q", state, why)
+			}
+			continue
+		}
+		if state != StateRefused || !strings.Contains(why, "is in the trash cannot be told: ") {
+			t.Fatalf("away: %s, %q", state, why)
+		}
+		back()
+		if state, why := f.reverts(t, mgFilm); state != StateReverted || why != "" || f.state(t) != before {
+			t.Errorf("there again: %s, %q; the database as before %v", state, why, f.state(t) == before)
+		}
+	}
+	// all back where they were: the answer says that nobody looked
+	f := stopsAt(t, mgFilm, retiredFilm, backDatabase)
+	defer away(t, filepath.Join(f.p.Work, WorkTrash), false)()
+	if state, why := f.reverts(t, mgFilm); state != StateReverted || !strings.Contains(why, "in the trash cannot be told: ") {
+		t.Errorf("all back: %s, %q", state, why)
+	}
+}
+
 // A film changed where it was, once a stopped revert put it back, is taken as it is: it
 // was not retired, and nothing else is the film.
 func TestAFilmChangedWhereItWasStaysThere(t *testing.T) {
@@ -483,6 +523,21 @@ func TestAnExtraThatIsGoneStopsNoFilm(t *testing.T) {
 		state, why := f.reverts(t, mgFilm)
 		if _, deleted, _ := extra(t, f); state != StateReverted || deleted || !strings.Contains(why, "the original of extra "+mgExtra) || content(t, film(f)) != was {
 			t.Errorf("Revert: %s, %q; said deleted %v", state, why, deleted)
+		}
+	})
+	t.Run("its trash away after a stop", func(t *testing.T) {
+		f := newMigrationFixture(t)
+		before := f.state(t)
+		f.retired(t)
+		f.revertDies(t, mgFilm, 1)
+		f.inTrash(t, "trailer.mov")
+		back := away(t, filepath.Join(f.p.Work, WorkTrash), false)
+		if state, why := f.reverts(t, mgFilm); state != StateRefused || !strings.Contains(why, "is in the trash cannot be told: ") {
+			t.Errorf("Revert: %s, %q", state, why)
+		}
+		back()
+		if state, why := f.reverts(t, mgFilm); state != StateReverted || why != "" || f.state(t) != before {
+			t.Errorf("there again: %s, %q; the database as before %v", state, why, f.state(t) == before)
 		}
 	})
 	t.Run("purged, another of its name in the trash", func(t *testing.T) {

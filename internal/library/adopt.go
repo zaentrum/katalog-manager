@@ -1501,6 +1501,9 @@ func undoneMove(u *Unit, mv JournalEntry) JournalEntry {
 	return JournalEntry{ItemID: u.ItemID, Op: OpMove, Kind: mv.Kind, From: mv.To, To: mv.From, State: StateReverted}
 }
 
+// trashEmpty is what noTrash says of a trash that holds nothing, as one not mounted.
+const trashEmpty = ", which is empty:"
+
 // noTrash says why the original what, which a deletion noted and which is not found in
 // a, wherever its files may lie, does not come back: lay says that it lay there when
 // its deletion was noted. It was deleted for good only where all of that was looked at;
@@ -1521,7 +1524,7 @@ func (m *Migration) noTrash(what string, a aside, lay bool) (why string, looked 
 	case !lay:
 		return fmt.Sprintf("%s is in no trash: it was not there any more when its deletion was noted", what), true
 	case !some:
-		return fmt.Sprintf("%s is not in the trash, which is empty: it was deleted for good, or the disk of %s is away", what, trash), true
+		return fmt.Sprintf("%s is not in the trash%s it was deleted for good, or the disk of %s is away", what, trashEmpty, trash), true
 	}
 	return fmt.Sprintf("%s was deleted for good: the trash's grace is over", what), true
 }
@@ -1769,7 +1772,7 @@ func (m *Migration) canRevert(ctx context.Context, tx pgx.Tx, u *Unit, a *attemp
 		return g, err
 	}
 	for _, place := range places {
-		g.leaves(originals[place])
+		m.leaves(g, originals[place])
 	}
 	return g, nil
 }

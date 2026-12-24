@@ -4720,6 +4720,7 @@ before the next is written.
 | of a retired original only other files of its name in the trash | their paths |
 | no quick hash recorded, and several files of its name and size in the trash | their paths |
 | an original that is nowhere, or whose disk is away | which of it can be told |
+| a file that came with an original not found, the trash away | why it can't be told |
 
 | Reverted, and named in the answer (`reason`) and the journal | |
 |---|---|

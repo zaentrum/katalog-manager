@@ -84,13 +84,18 @@ func (g *goingBack) names(paths ...string) {
 	}
 }
 
-// leaves names each file of o in the trash that the revert does not put back: once it is
-// over nothing tells whose they are.
-func (g *goingBack) leaves(o wasOriginal) {
+// leaves has g name each file of o in the trash that the revert does not put back: once
+// it is over nothing tells whose they are. So that nobody looked, the trash being away.
+func (m *Migration) leaves(g *goingBack, o wasOriginal) {
 	files, err := o.aside.files()
 	if err != nil {
 		g.note("whether a file of %s lies in the trash cannot be told: %v", o.what, err)
 		return
+	}
+	if len(files) == 0 && o.deleted {
+		if why, looked := m.noTrash("a file of "+o.what, o.aside, o.lay); !looked {
+			g.note("%s", why)
+		}
 	}
 	goes := map[string]bool{}
 	for _, mv := range g.restore {
@@ -373,13 +378,27 @@ func (m *Migration) beside(g *goingBack, of []wasOriginal, mv JournalEntry, plac
 		in, retired = others[0], whose[others[0]]
 		g.note("%s: told by its name alone, its record has no copy of it: %s", what, in)
 	case in == "":
+		empty := ""
+		for _, o := range of {
+			if len(others) > 0 || !o.deleted {
+				continue
+			}
+			why, looked := m.noTrash(what+", "+mv.From+",", o.aside, true)
+			if !looked {
+				g.refuse("%s", why)
+				return nil
+			}
+			if strings.Contains(why, trashEmpty) {
+				empty = "; " + why
+			}
+		}
 		g.lost(mv)
 		g.names(others...)
 		if len(others) > 1 {
 			g.note("%s is not put back: %s: several of its name in the trash, its record has a copy of none: %s", what, mv.From,
 				strings.Join(others, ", "))
 		} else {
-			g.note("%s is not put back: %s: neither at its place nor in the trash", what, mv.From)
+			g.note("%s is not put back: %s: neither at its place nor in the trash%s", what, mv.From, empty)
 		}
 		return nil
 	}
