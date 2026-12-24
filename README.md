@@ -3400,6 +3400,56 @@ package it is, an original in it as a file; the next removal deletes it, and one
 without `deletePackages` puts it back in its place and says so. A title whose
 package is the only copy is logged, by id and name, before the package goes.
 
+With `deletePackages` the title's own handoffs go too: the one in the package
+store (`_inbox/<id>/`) and, with the `v2` layout, the one in the work folder
+(`.work/inbox/<id>/`), also of a title that has no folder in the library.
+
+### What a removal leaves behind
+
+A transcoder or a packager that was at work on a title when it was removed can
+write its handoff or its package after the removal. `leftovers` lists what
+lies on disk of titles and extras the catalog has no more, and
+`removeLeftovers(titleId)` deletes those of one title. Nothing is deleted by
+itself, and the list changes nothing.
+
+Looked at are the folders named by an id, or `extra-<id>` in an inbox, in:
+
+- the package store: `_inbox/`, and `movies/`, `shows/`, `music/`, `items/`,
+  `other/` and `extras/` with their folders of two characters, the packages a
+  package replaced (`<id>.old-<stamp>`) among them;
+- with the `v2` layout: `.work/inbox/`, and in the library `movies/` and
+  `series/`, with the episodes of a series that stands.
+
+A folder a removal that was cut off left aside (`.<id>.removing`) counts as
+its id's. A folder of a title or an extra the catalog has is never listed.
+Each row names the title, when it was removed, the kind (`HANDOFF`,
+`PACKAGE`), the path, the size and a state; `detail` says more where there is
+more to say. Only a `REMOVABLE` folder is deleted:
+
+| `state` | the folder |
+|---|---|
+| `REMOVABLE` | is of a title or an extra the catalog removed, and nothing below holds |
+| `UNKNOWN` | is named by an id the catalog has no removal of: it may be another catalog's, or one the catalog forgot |
+| `LINK` | is a link, lies behind one, or has one in it |
+| `UNREADABLE` | could not be read whole |
+| `IN_USE` | holds a file a title of the catalog has, or one is named in it |
+| `ORIGINAL` | holds a file that may be an original |
+| `WRITTEN` | was written within the step's timeout, or another folder of the same id was: a worker may still be at it. A handoff waits the transcode's timeout, a package the package's (`KATALOG_STEP_TIMEOUTS`) |
+
+The title's removal is told by the deletion log. An extra's is told by a list
+written in the same transaction as its title's removal (migration 077), so the
+folders of an extra whose title was removed before that migration are
+`UNKNOWN`. What `removeLeftovers` deletes, it deletes as a removal deletes a
+package folder: asked once more, file by file, whether something of the catalog
+reaches it, and without ever deleting what may be an original.
+
+```graphql
+{ leftovers(first: 50) { total unread rows { titleId title removedAt kind path sizeBytes state detail } } }
+mutation { removeLeftovers(titleId: "…") { removed bytes kept { path state detail } } }
+```
+
+From a terminal: `zae catalog leftovers` and `zae catalog leftovers remove <id>`.
+
 ### The scanner's convention
 
 Behind the setting `extras.scan` (`true`, `on`, `yes` or `1`; off by
