@@ -261,7 +261,7 @@ func (r *Retirer) retireSuperseded(ctx context.Context, p Paths, set Settings, n
 	rt.itemDir = p.ItemDir(pl)
 	recorded, _, err := r.eventOf(rt)
 	if err != nil {
-		return false, r.fail(ctx, rt, err.Error())
+		return false, r.failed(ctx, rt, err)
 	}
 	switch {
 	case recorded != "":
@@ -269,8 +269,8 @@ func (r *Retirer) retireSuperseded(ctx context.Context, p Paths, set Settings, n
 			return false, r.fail(ctx, rt, err.Error())
 		}
 	case s.State == SourceRetiring && !Recorded(rt.itemDir, s) && gone(s.ArrivalPath):
-		// No record, so no event: its file left its place in this
-		// retirement, which goes on with tx B.
+		// No record, so no event: where its file left its place in this
+		// retirement (left, which deleteFiles asks), it goes on with tx B.
 		rt.by = rt.auth.By
 	default:
 		if s.State == SourceRetiring {

@@ -1,0 +1,134 @@
+package library
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+
+	"github.com/zaentrum/katalog-manager/internal/processing"
+)
+
+// Whether an original that is not where it was left it in its retirement, or its
+// disk is away: what the scan of a folder takes for not ready says nothing of an
+// original, and no deletion is noted of one by it.
+
+// unanswered is what a disk did not answer, or what can't be told while it is
+// away: nothing is known of the original, which is asked again later.
+type unanswered struct{ msg string }
+
+func (e *unanswered) Error() string { return e.msg }
+
+// notReady is the unanswered of the disk of path, which said err.
+func notReady(path string, err error) error {
+	return &unanswered{fmt.Sprintf("disk of %s: not ready (%v)", path, err)}
+}
+
+// surelyNot is nil where what is not at path is certainly not there: root,
+// which it lies under, is there and holds something, and the last folder there
+// is on the way can be read and holds something, unless it is the folder
+// mayBeEmpty ("" for none). Else its disk may be away, as that of a mount point
+// left empty, and nothing is told by it.
+func surelyNot(root, path, mayBeEmpty string) error {
+	some, err := HoldsSome(root)
+	if err == nil && !some {
+		err = &Away{Why: "missing or empty"}
+	}
+	if err == nil {
+		_, err = EndOf(path, func(fi os.FileInfo) bool {
+			empty, err := os.Stat(mayBeEmpty)
+			return err == nil && os.SameFile(fi, empty)
+		})
+	}
+	if err != nil {
+		return notReady(root, err)
+	}
+	return nil
+}
+
+// trashOf is the folder in the trash the files of rt go to, "" when the catalog
+// does not say.
+func trashOf(p Paths, rt *retirement) string {
+	if trash := deref(rt.src.TrashPath); trash != "" || rt.src.RetireEventAt == nil {
+		return trash
+	}
+	return p.TrashDir(*rt.src.RetireEventAt, rt.src.ID)
+}
+
+// left is nil where the original of rt, which is not where it was, left its place
+// in this retirement: it lies in the trash, or it is certainly gone, and nobody
+// may have moved it elsewhere. An unanswered where that can't be told: its disk
+// is away, or its title is at work.
+func (r *Retirer) left(ctx context.Context, p Paths, rt *retirement) error {
+	s := rt.src
+	path := deref(s.ArrivalPath)
+	if path == "" {
+		return &unanswered{"place of the original: not known"}
+	}
+	if _, err := os.Lstat(path); err == nil {
+		return &unanswered{fmt.Sprintf("original %s: there again", path)}
+	} else if !NotThere(err) {
+		return notReady(path, err)
+	}
+	if trash := trashOf(p, rt); trash != "" {
+		in := filepath.Join(trash, filepath.Base(path))
+		fi, err := os.Lstat(in)
+		if err == nil && fi.Mode().IsRegular() && fi.Size() == s.SizeBytes {
+			return nil
+		}
+		if err != nil && !NotThere(err) {
+			return notReady(in, err)
+		}
+	}
+	root, err := r.originalRootOf(p, rt, path)
+	if err != nil {
+		return err
+	}
+	if err := surelyNot(root, path, ""); err != nil {
+		return err
+	}
+	// a packager moves an original into the folder of the version it makes, and
+	// the catalog hears of it after
+	var busy bool
+	if err := r.pool.QueryRow(ctx, `SELECT NOT `+originalStepsOver("$1", "$2"), s.ItemID, processing.OriginalSteps).Scan(&busy); err != nil {
+		return err
+	}
+	if busy {
+		return &unanswered{fmt.Sprintf("original %s: not there, its title at work", path)}
+	}
+	return nil
+}
+
+// failed is fail of err, or, where err says that a disk did not answer, wait.
+func (r *Retirer) failed(ctx context.Context, rt *retirement, err error) error {
+	if later := new(unanswered); errors.As(err, &later) {
+		return r.wait(ctx, rt, err.Error())
+	}
+	return r.fail(ctx, rt, err.Error())
+}
+
+// wait leaves the retirement of rt as it stands, to be gone on with later: its
+// original stays where it is, and nothing says that it went. It asks no disk.
+// Once ctx ended it says nothing, as fail.
+func (r *Retirer) wait(ctx context.Context, rt *retirement, msg string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s := rt.src
+	msg += "; asked again later"
+	rt.why = msg
+	if _, err := r.pool.Exec(ctx, `UPDATE com_nalet_katalog_itemsources SET error = $2, modifiedat = now()
+		WHERE id = $1 AND state IN ('present', 'superseded', 'retiring')`, s.ID, clip(msg, 500)); err != nil {
+		log.Printf("library: that the retirement of original %s waits could not be noted: %v", s.ID, err)
+	}
+	// no failure of the step, which has so many attempts and no more
+	if rt.superseded == "" {
+		if err := r.steps.Upsert(ctx, s.ItemID, processing.StepRetire, processing.StatusPending, nil, &msg); err != nil {
+			log.Printf("library: that the retire step of item %s waits could not be noted: %v", s.ItemID, err)
+		}
+	}
+	r.say("source:"+s.ID, fmt.Sprintf("original %s of item %s is not deleted: %s", s.ID, s.ItemID, msg))
+	return &retireFailed{msg: fmt.Sprintf("original %s of item %s: %s", s.ID, s.ItemID, msg), waits: true}
+}

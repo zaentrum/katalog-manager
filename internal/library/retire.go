@@ -737,7 +737,7 @@ func (r *Retirer) retireOf(ctx context.Context, p Paths, set Settings, now time.
 	rt.itemDir = p.ItemDir(pl)
 	recorded, _, err := r.eventOf(rt)
 	if err != nil {
-		return false, r.fail(ctx, rt, err.Error())
+		return false, r.failed(ctx, rt, err)
 	}
 	if recorded != "" {
 		if err := r.fromEvent(ctx, rt, recorded); err != nil {
@@ -801,25 +801,30 @@ func (r *Retirer) notOurs(rt *retirement, state string) error {
 	rt.why = fmt.Sprintf("its source is %s now, no longer retiring by the claim this retirement holds (event %s): "+
 		"its retirement is not this one's to go on with; nothing is recorded or moved", state, deref(s.RetireEventID))
 	r.say("source:"+s.ID, fmt.Sprintf("original %s of item %s is not deleted: %s", s.ID, s.ItemID, rt.why))
-	return &retireFailed{fmt.Sprintf("original %s of item %s: %s", s.ID, s.ItemID, rt.why)}
+	return &retireFailed{msg: fmt.Sprintf("original %s of item %s: %s", s.ID, s.ItemID, rt.why)}
 }
 
 // eventOf finds the event of a retiring source, in the folder its id and
 // moment name: recorded (its checksums written), or begun and not recorded;
-// both "" when there is none.
+// both "" when there is none. An unanswered while the library's disk is away,
+// which an event is not there on either.
 func (r *Retirer) eventOf(rt *retirement) (recorded, begun string, err error) {
 	s := rt.src
 	if s.State != SourceRetiring || s.RetireEventID == nil || s.RetireEventAt == nil || rt.itemDir == "" {
 		return "", "", nil
 	}
 	dir := EventDir(rt.itemDir, *s.RetireEventAt, *s.RetireEventID, EventOriginalDeleted)
-	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
-		return "", "", nil
+	if _, err := os.Stat(dir); NotThere(err) {
+		// the folder of events is empty once the one event of it was taken back
+		return "", "", surelyNot(PathsOf(r.cfg).Root, dir, filepath.Dir(dir))
 	} else if err != nil {
-		return "", "", fmt.Errorf("the event folder %s cannot be read: %v", dir, err)
+		return "", "", notReady(dir, err)
 	}
-	if statOK(filepath.Join(dir, SumsFile)) {
+	sums := filepath.Join(dir, SumsFile)
+	if _, err := os.Stat(sums); err == nil {
 		return dir, "", nil
+	} else if !NotThere(err) {
+		return "", "", notReady(sums, err)
 	}
 	return "", dir, nil
 }
@@ -872,6 +877,10 @@ func (r *Retirer) calledOff(ctx context.Context, rt *retirement) (string, error)
 func (r *Retirer) callOff(ctx context.Context, rt *retirement, why string) error {
 	s := rt.src
 	rt.why = why
+	_, begun, err := r.eventOf(rt)
+	if err != nil {
+		return r.failed(ctx, rt, err) // whether an event is recorded can't be told
+	}
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -893,7 +902,7 @@ func (r *Retirer) callOff(ctx context.Context, rt *retirement, why string) error
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
-	if _, begun, _ := r.eventOf(rt); begun != "" {
+	if begun != "" {
 		_ = os.RemoveAll(begun)
 	}
 	r.say("source:"+s.ID, fmt.Sprintf("the retirement of original %s of item %s is called off: %s", s.ID, s.ItemID, why))
@@ -1165,7 +1174,10 @@ func SurroundLost(src, pkg Doc) bool {
 func (r *Retirer) hold(ctx context.Context, rt *retirement, why string) error {
 	s := rt.src
 	rt.why = why
-	_, begun, _ := r.eventOf(rt)
+	_, begun, err := r.eventOf(rt)
+	if err != nil {
+		return r.failed(ctx, rt, err) // whether an event is recorded can't be told
+	}
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -1744,27 +1756,25 @@ func (r *Retirer) notGone(ctx context.Context, rt *retirement, err error) error 
 			return r.callOff(ctx, rt, called.why)
 		}
 	}
-	return r.fail(ctx, rt, err.Error())
+	return r.failed(ctx, rt, err)
 }
 
 // deleteFiles moves the original of rt and its sidecars into its trash, or
 // unlinks them with a trash grace of 0, and prunes the folders it emptied
 // up to their root. A file not where it was is in the trash already, or was
-// unlinked. One something else of the catalog reaches stays (Look): the
-// original's retirement fails for it (kept), a sidecar's does not. The original
-// is the first to go: where it stays, all of it does. Right before it goes the
-// disk and the catalog are asked once more (standing.changed, lastAsk).
+// unlinked: of the original that has to be certain (left). One something else of
+// the catalog reaches stays (Look): the original's retirement fails for it
+// (kept), a sidecar's does not. The original is the first to go: where it stays,
+// all of it does. Right before it goes the disk and the catalog are asked once
+// more (standing.changed, lastAsk).
 func (r *Retirer) deleteFiles(ctx context.Context, p Paths, set Settings, rt *retirement) error {
 	s := rt.src
 	original := deref(s.ArrivalPath)
-	trash := deref(s.TrashPath)
-	if trash == "" && s.RetireEventAt != nil {
-		trash = p.TrashDir(*s.RetireEventAt, s.ID)
+	trash := trashOf(p, rt)
+	if original == "" {
+		return r.left(ctx, p, rt)
 	}
-	files := []string{}
-	if original != "" {
-		files = append(files, original)
-	}
+	files := []string{original}
 	copies := map[string]string{} // where the content of each sidecar is after
 	for _, sc := range rt.sidecars {
 		if !sc.kept {
@@ -1782,11 +1792,16 @@ func (r *Retirer) deleteFiles(ctx context.Context, p Paths, set Settings, rt *re
 			continue // a sidecar elsewhere stays where it is
 		}
 		fi, err := os.Lstat(f)
-		if errors.Is(err, os.ErrNotExist) {
+		if NotThere(err) {
+			if f == original {
+				if err := r.left(ctx, p, rt); err != nil {
+					return err
+				}
+			}
 			continue
 		}
 		if err != nil {
-			return fmt.Errorf("%s cannot be read: %v", f, err)
+			return notReady(f, err)
 		}
 		if !fi.Mode().IsRegular() {
 			if f == original {
@@ -1864,7 +1879,9 @@ func (r *Retirer) deleteFiles(ctx context.Context, p Paths, set Settings, rt *re
 			}
 			moved = true
 			if set.TrashGrace == 0 {
-				if err := os.Remove(f); err != nil && !errors.Is(err, os.ErrNotExist) {
+				if err := os.Remove(f); errors.Is(err, os.ErrNotExist) {
+					moved = false
+				} else if err != nil {
 					return fmt.Errorf("%s cannot be deleted: %v", f, err)
 				}
 				return nil
@@ -1894,6 +1911,11 @@ func (r *Retirer) deleteFiles(ctx context.Context, p Paths, set Settings, rt *re
 			r.say("beside:"+f, fmt.Sprintf("%s, beside the original %s of item %s, stays: %s", f, s.ID, s.ItemID, hold.Why))
 		}
 		if !moved {
+			if f == original {
+				if err := r.left(ctx, p, rt); err != nil {
+					return err
+				}
+			}
 			continue
 		}
 		pruned[filepath.Dir(f)] = root
@@ -2125,7 +2147,11 @@ func (r *Retirer) fail(ctx context.Context, rt *retirement, msg string) error {
 	s := rt.src
 	rt.why = msg
 	bg := context.WithoutCancel(ctx)
-	recorded, begun, _ := r.eventOf(rt)
+	// one whose event can't be told of, its disk away, is taken for recorded
+	recorded, begun, untold := r.eventOf(rt)
+	if untold != nil {
+		recorded, begun = "not told", ""
+	}
 	if _, err := r.pool.Exec(bg, `UPDATE com_nalet_katalog_itemsources SET error = $2, modifiedat = now(),
 			state = CASE WHEN state = 'retiring' AND NOT $3 THEN $4 ELSE state END,
 			retireeventid = CASE WHEN state = 'retiring' AND NOT $3 THEN NULL ELSE retireeventid END,
@@ -2142,13 +2168,17 @@ func (r *Retirer) fail(ctx context.Context, rt *retirement, msg string) error {
 		}
 	}
 	r.say("source:"+s.ID, fmt.Sprintf("original %s of item %s is not deleted: %s", s.ID, s.ItemID, msg))
-	return &retireFailed{fmt.Sprintf("original %s of item %s: %s", s.ID, s.ItemID, msg)}
+	return &retireFailed{msg: fmt.Sprintf("original %s of item %s: %s", s.ID, s.ItemID, msg)}
 }
 
 // retireFailed is a retirement the retire path refused, saying why (fail):
 // what the library and its records say, no error of the catalog's, which
-// whoever retires the original may try again.
-type retireFailed struct{ msg string }
+// whoever retires the original may try again. waits says that its disk did not
+// answer (wait), and is not to be asked now.
+type retireFailed struct {
+	msg   string
+	waits bool
+}
 
 func (e *retireFailed) Error() string { return e.msg }
 

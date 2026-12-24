@@ -149,9 +149,13 @@ func (r *Retirer) retireExtra(ctx context.Context, p Paths, set Settings, now ti
 	}
 	_, statErr := os.Lstat(x.path)
 	switch {
-	case errors.Is(statErr, os.ErrNotExist):
+	case NotThere(statErr):
 		// Moved into the trash or unlinked by a pass that stopped short, or
-		// gone by itself: what is left of it is its folder, which must hold.
+		// gone by itself, not away with its disk: what is left of it is its
+		// folder, which must hold.
+		if err := surelyNot(root, x.path, ""); err != nil {
+			return err
+		}
 		if _, err := VerifyExtra(x.dir, set.Verify == VerifyFull); err != nil {
 			return fmt.Errorf("its original is gone, and its folder does not verify: %v", err)
 		}
