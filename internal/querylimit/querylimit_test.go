@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -19,7 +20,8 @@ const testSDL = `
 schema { query: Query mutation: Mutation }
 type Query { node: Node! wait: String! }
 type Node { child: Node! id: String! tag(v: String): String! }
-type Mutation { touch(v: [String!]): Boolean! slow: Boolean! }
+type Mutation { touch(v: [String!]): Boolean! slow: Boolean! paint(c: [Colour!]): Boolean! }
+enum Colour { RED }
 `
 
 type root struct {
@@ -34,6 +36,8 @@ func (node) ID() string                          { return "n" }
 func (node) Tag(struct{ V *string }) string      { return "t" }
 func (r *root) Node() node                       { r.calls.Add(1); return node{} }
 func (r *root) Touch(struct{ V *[]string }) bool { r.calls.Add(1); return true }
+
+func (r *root) Paint(struct{ C *[]string }) bool { r.calls.Add(1); return true }
 
 // Wait ends only with its context.
 func (r *root) Wait(ctx context.Context) (string, error) {
@@ -283,6 +287,42 @@ func TestTheOverlappingFields(t *testing.T) {
 	refusedFor(t, a, r, "overlapping fields")
 	if a.Errors[0].Extensions["max"] != float64(45) {
 		t.Errorf("max %v, want 45", a.Errors[0].Extensions["max"])
+	}
+}
+
+func TestAnAnswerSaysAHundredErrorsAtMost(t *testing.T) {
+	h, r := handler(open)
+	// n values that are no colour: an error each
+	bad := func(n int) answer {
+		return serve(t, h, httptest.NewRequest(http.MethodPost, "/query", strings.NewReader(body(t,
+			`mutation($c: [Colour!]) { paint(c: $c) }`, map[string]any{"c": slices.Repeat([]string{"x"}, n)}))))
+	}
+	const more = "there are more errors"
+	for _, c := range []struct {
+		values, errors int
+		more           bool
+	}{{100, 100, false}, {101, 100, true}, {100_000, 100, true}} {
+		a := bad(c.values)
+		if len(a.Errors) != c.errors || r.calls.Load() != 0 {
+			t.Fatalf("%d bad values: %d errors, %d ran, want %d and nothing", c.values, len(a.Errors), r.calls.Load(), c.errors)
+		}
+		if got := strings.Contains(a.Errors[c.errors-1].Message, more); got != c.more {
+			t.Errorf("%d bad values: the last error is %q, more said: %v", c.values, a.Errors[c.errors-1].Message, got)
+		}
+		if strings.Contains(a.Errors[0].Message, more) {
+			t.Errorf("%d bad values: the first error says there are more", c.values)
+		}
+	}
+
+	// The refusal of too many comparisons stands alone, not behind what the
+	// comparisons found until then.
+	l := open
+	l.Pairs = 500
+	h, r = handler(l)
+	a := ask(t, h, "{ node {"+strings.Repeat(` x: id x: tag`, 40)+" } }")
+	refusedFor(t, a, r, "overlapping fields")
+	if len(a.Errors) != 1 {
+		t.Errorf("%d errors, want the refusal alone", len(a.Errors))
 	}
 }
 

@@ -4,7 +4,10 @@
 // out.
 //
 // The limits stand well above the largest request of each caller (the console,
-// zae, the portal, the chart's scan job), which testdata/callers.json keeps.
+// zae, the portal, the chart's scan job). callers_test.go holds that for every
+// document zae sends, read from the service's descriptor, and for the
+// console's two largest, kept in testdata (console-rules.graphql,
+// console-item.graphql).
 package querylimit
 
 import (
@@ -109,7 +112,24 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	write(w, http.StatusOK, h.answer(r.Context(), p))
+	write(w, http.StatusOK, brief(h.answer(r.Context(), p)))
+}
+
+// MaxErrors is how many errors an answer says at most: a list of bad values
+// gets one error each, which would answer a request of a size with many times
+// that.
+const MaxErrors = 100
+
+// brief keeps the first MaxErrors errors of an answer, and says in the last of
+// them that there are more.
+func brief(res *graphql.Response) *graphql.Response {
+	if len(res.Errors) > MaxErrors {
+		res.Errors = res.Errors[:MaxErrors]
+		last := *res.Errors[MaxErrors-1]
+		last.Message += " (there are more errors, not shown)"
+		res.Errors[MaxErrors-1] = &last
+	}
+	return res
 }
 
 func (h *Handler) answer(ctx context.Context, p params) *graphql.Response {
@@ -155,11 +175,13 @@ func (h *Handler) answer(ctx context.Context, p params) *graphql.Response {
 }
 
 // marked names the limit in the library's refusal of too many comparisons,
-// whose message says it in words.
+// whose message says it in words, and answers it alone, as every refusal for a
+// limit: it comes after whatever the comparisons found until then.
 func marked(errs []*gqlerrors.QueryError, l Limits) []*gqlerrors.QueryError {
 	for _, e := range errs {
 		if e.Rule == overlapRule {
 			e.Extensions = map[string]any{"code": Code, "limit": "overlapping fields", "max": l.Pairs}
+			return []*gqlerrors.QueryError{e}
 		}
 	}
 	return errs
