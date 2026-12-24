@@ -431,14 +431,37 @@ func TestWhatComesBetweenTheLookAndTheDeletionStays(t *testing.T) {
 						if moved != 1 || !taken && (err != nil || !res.Deleted || !says(res.Errors, dir) || there(asideOf(dir))) {
 							t.Errorf("RemoveItem: %+v, %v; moved aside %d times", res, err, moved)
 						}
-						if taken && err == nil && !says(res.Errors, lies) {
-							t.Errorf("RemoveItem: %+v; it is to name %s", res, lies)
+						if want := map[string]int32{series: 4}[c.target]; !taken && res.PackagesRemoved != want {
+							t.Errorf("RemoveItem: %d packages, want %d: what stays is not counted", res.PackagesRemoved, want)
+						}
+						if taken { // it stops there, and names what is unknown where it lies now
+							named := c.in
+							if rest, ok := strings.CutPrefix(c.in, "episodes/"); ok {
+								named = "episodes/" + strings.Split(rest, "/")[0]
+							}
+							refusal(t, err, codeRemovalUnfinished, "could not go back", filepath.Join(lies, filepath.FromSlash(named)))
 						}
 					})
 				}
 			}
 		}
 	})
+}
+
+// The folder of an episode the removal takes, which a worker writes again before
+// the series' folder goes, goes with it.
+func TestAnEpisodesFolderWrittenAgainGoesWithItsSeries(t *testing.T) {
+	r := newRemoving(t, "v2")
+	episode := r.itemDir(rmDirect)
+	seams(t, func() {}, func(aside string) {
+		if aside == asideOf(episode) {
+			librarytest.Write(t, filepath.Join(episode, "versions", "78787878-0000-4000-8000-000000000099", "hls", "master.m3u8"), []byte("x"))
+		}
+	})
+	res, err := r.svc.RemoveItem(context.Background(), series, true, true, "")
+	if err != nil || !res.Deleted || len(res.Errors) != 0 || there(r.p.SeriesDir(series)) {
+		t.Errorf("RemoveItem: %+v, %v; the series' folder is there: %v", res, err, there(r.p.SeriesDir(series)))
+	}
 }
 
 // A preview and a removal of titles with nothing unknown in their folders say
