@@ -28,7 +28,9 @@
         "sourceStreamIndex": 0,
         "videoRange": "PQ",
         "encoder": "hevc_nvenc",
-        "durationMs": 2700000
+        "pictures": 64800,
+        "durationMs": 2700000,
+        "startMs": 0
       }
     ],
     "audio": [
@@ -49,7 +51,8 @@
         "purposeFrom": "assumed",
         "variant": null,
         "original": true,
-        "durationMs": 2700000
+        "durationMs": 2700000,
+        "startMs": 0
       }
     ]
   },

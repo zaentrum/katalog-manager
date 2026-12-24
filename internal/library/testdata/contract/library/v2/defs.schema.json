@@ -139,7 +139,13 @@
       "required": ["form", "codec", "complete", "captions"],
       "additionalProperties": false,
       "if": { "properties": { "complete": { "const": true } } },
-      "then": { "required": ["packets", "span", "sizeBytes", "qh1"], "if": { "properties": { "form": { "minimum": 2 } } }, "then": { "required": ["hdr10plus", "sha256"] } },
+      "then": {
+        "required": ["packets", "span", "sizeBytes", "qh1"],
+        "allOf": [
+          { "if": { "properties": { "form": { "minimum": 2 } } }, "then": { "required": ["hdr10plus", "sha256"] } },
+          { "if": { "properties": { "form": { "minimum": 5 } } }, "then": { "required": ["subtitles", "starts"] } }
+        ]
+      },
       "properties": {
         "form": { "type": "integer", "minimum": 1, "description": "The plan's form of the scan (scan.form): which signatures it looks for, and how it reads. A scan of another form tells no none: one of an older form that found none counts as no scan, and one of a newer form holds the original." },
         "codec": { "type": "string", "minLength": 1, "description": "The codec the picture was read as, as ffprobe names it: it says which signatures were looked for." },
@@ -161,6 +167,33 @@
             "transfer": { "type": ["string", "null"], "description": "ffprobe's color_transfer of the frame." },
             "matrix": { "type": ["string", "null"], "description": "ffprobe's color_space of the frame." },
             "sideData": { "type": "array", "items": { "type": "string" }, "description": "The types of the frame's side data, each once, as ffprobe names them." }
+          }
+        },
+        "subtitles": {
+          "type": "array",
+          "description": "Of a complete scan, from form 5 on, required then: how many events each subtitle stream of the file has, counted in the same listing of its packets; empty of a file without a subtitle stream. The deletion gate asks of a package as many lines of a subtitle (cues, and styled.cues of a script); of a stream not listed here, or listed with null, the lines are not known, a loss a person has to accept (subtitleCues:<index>).",
+          "items": {
+            "type": "object",
+            "required": ["index", "events"],
+            "additionalProperties": false,
+            "properties": {
+              "index": { "type": "integer", "minimum": 0, "description": "The stream's index in the file." },
+              "events": { "type": ["integer", "null"], "minimum": 0, "description": "Its packets that hold something, one each line, script event or display set of pictures, those that clear the screen among them; an empty sample of an MP4's timed text, the pause between two lines, is none. Null where packets are not lines: a transport stream, whose sets lie in several packets, teletext, captions as a stream, and any container but Matroska and MP4." }
+            }
+          }
+        },
+        "starts": {
+          "type": "array",
+          "description": "Of a complete scan, from form 5 on, required then: when the picture and each sound of the file start (libv2_records.packets_again), taken from the same listing of its packets, of an MP4 from one more read of the first packets of each, as its edit lists have them. A probe reads the first few MB of a file alone, and may give a stream whose first packet lies behind them the start of another. The deletion gate holds the starts a package gives (startMs) to the distance between these; of a stream not listed here, or listed with null, the start is not known, and the original is kept (soundStart).",
+          "items": {
+            "type": "object",
+            "required": ["index", "at", "priming"],
+            "additionalProperties": false,
+            "properties": {
+              "index": { "type": "integer", "minimum": 0, "description": "The stream's index in the file." },
+              "at": { "type": ["number", "null"], "description": "In seconds on the file's own timeline, to a thousandth. The picture: the presentation time of its first keyframe; of an MP4 whose edit list hides that one, of the first picture it shows. A sound: that of its first packet, the samples its codec put in front (priming) not counted. The decoding time where the container keeps no other. Null where no packet tells it, or where so many pictures of an MP4 are hidden that the first one behind them isn't sure." },
+              "priming": { "type": ["number", "null"], "minimum": 0, "description": "Of a sound: how long the samples are that its codec put in front of it, in seconds, to a thousandth. Of a Matroska file the probe's initial_padding over its sample_rate; of an MP4 the first packet's skip_samples times the stream's time_base, as they count in the track's timescale, which may be another than the sample_rate; 0 of any other container, which has no word for them, and of the picture. Null where that can't be told: the start is not known then. A release of ffmpeg leaves these samples out or plays them, so a package may start the sound at at or at at + priming, and the deletion gate wants it within its 50 ms of both." }
+            }
           }
         },
         "sizeBytes": { "type": "integer", "minimum": 0, "description": "Of a complete scan: the size of the file it read, taken from the open file it read, not from its path before or after. The gate takes the scan only where this is the source record's file.sizeBytes." },

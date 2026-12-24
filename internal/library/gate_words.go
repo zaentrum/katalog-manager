@@ -27,6 +27,8 @@ var contractSaid = map[string]string{
 	"duration":      "length: not the original's, or not known",
 	"copiedPicture": "picture: not known to be re-encoded",
 	"sources":       "originals of the package: not known",
+	"soundStart":    "start of the sound: not the original's, or not known",
+	"pictures":      "number of pictures: not the original's, or not known",
 }
 
 // contractKept says why the contract's check held keeps an original whatever
@@ -71,14 +73,16 @@ var lossWords = map[string]string{
 	"commentarySubtitles": "commentary subtitles", "audioDescriptionTracks": "audio description tracks",
 	"interlaced": "fields", "hdr": "HDR", "frameRate": "frame rate", "maxVideoWidth": "picture width or shape",
 	"videoRange": "picture range (SDR, HDR)", "hdr10Plus": "HDR10+ metadata", "chapters": "chapters",
-	"pictureMetadata": "picture metadata, such as a crop", "alpha": "transparency", "programs": "more than one programme",
+	"pictureMetadata": "picture metadata, such as a crop", "alpha": "transparency", "chroma": "colour detail beyond 4:2:0",
+	"programs": "more than one programme",
 }
 
 // streamWords name a stream of an original a package has less of, by the
 // name of the gate before its index.
 var streamWords = map[string]string{
 	"audioTrack": "audio track", "audioChannels": "channels of audio track", "subtitleTrack": "subtitle",
-	"styledSubtitle": "style of subtitle", "font": "font", "attachment": "attached file", "dataStream": "data track",
+	"styledSubtitle": "style of subtitle", "subtitleCues": "lines of subtitle", "font": "font", "attachment": "attached file",
+	"dataStream": "data track",
 }
 
 // languageWords name the lists of languages of the gate.

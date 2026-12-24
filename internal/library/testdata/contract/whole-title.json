@@ -137,7 +137,7 @@
     "captionQh1": "sha256:5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
     "captionSignature": false,
     "captionScan": {
-     "form": 4,
+     "form": 5,
      "codec": "h264",
      "complete": true,
      "packets": 25000,
@@ -159,7 +159,25 @@
       "sideData": [
        "H.26[45] User Data Unregistered SEI message"
       ]
-     }
+     },
+     "subtitles": [
+      {
+       "index": 2,
+       "events": 900
+      }
+     ],
+     "starts": [
+      {
+       "index": 0,
+       "at": 0.0,
+       "priming": 0.0
+      },
+      {
+       "index": 1,
+       "at": 0.0,
+       "priming": 0.0
+      }
+     ]
     }
    },
    {
@@ -253,7 +271,7 @@
    "version": "ffprobe version 7.1 Copyright (c) 2007-2024 the FFmpeg developers",
    "at": "2026-12-23T08:00:00Z",
    "file": "sources/5b0e4f0e-8d0b-5a53-9a4e-7f3f0d3a1c11/ffprobe.json",
-   "sha256": "sha256:9540cc25f2def3ed4c591fe71810c56529bdab211ef8826eeff29489a2388200",
+   "sha256": "sha256:cb7166d13ea8182ea99ec09e22aa4460a67c3d0c9b40c18040ac59fd5823a7ee",
    "note": null
   }
  },
@@ -300,7 +318,8 @@
     },
     "tags": {
      "language": "eng"
-    }
+    },
+    "start_time": "0.000000"
    },
    {
     "index": 2,
@@ -337,7 +356,9 @@
      "segments": 167,
      "targetDuration": 6,
      "sourceStreamIndex": 0,
+     "startMs": 0,
      "durationMs": 1000000,
+     "pictures": 25000,
      "videoRange": "SDR",
      "encoder": "hevc_nvenc"
     }
@@ -359,6 +380,7 @@
      "variant": null,
      "sourceStreamIndex": 1,
      "sourceChannels": 2,
+     "startMs": 0,
      "durationMs": 1000000
     }
    ]
@@ -376,7 +398,9 @@
     "purpose": "dialogue",
     "purposeFrom": "assumed",
     "variant": null,
-    "sourceStreamIndex": 2
+    "sourceStreamIndex": 2,
+    "cues": 900,
+    "emptyCues": 0
    }
   ],
   "trickplay": null,
@@ -554,7 +578,7 @@
   "sizeBytes": 4294967296,
   "qh1": "sha256:5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
   "scan": {
-   "form": 4,
+   "form": 5,
    "codec": "h264",
    "complete": true,
    "packets": 25000,
@@ -576,7 +600,25 @@
     "sideData": [
      "H.26[45] User Data Unregistered SEI message"
     ]
-   }
+   },
+   "subtitles": [
+    {
+     "index": 2,
+     "events": 900
+    }
+   ],
+   "starts": [
+    {
+     "index": 0,
+     "at": 0.0,
+     "priming": 0.0
+    },
+    {
+     "index": 1,
+     "at": 0.0,
+     "priming": 0.0
+    }
+   ]
   },
   "scanOf": {
    "container": "matroska,webm",

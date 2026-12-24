@@ -138,7 +138,7 @@ func contractAsked(itemDir, versionID string, sourceIDs []string, f GateFacts) m
 		r := contractRecords(itemDir, sid)
 		reads := readsOf(sid, r.probe)
 		out.addAll(ContractAlone(sid, r.record, r.probe, packages, reads))
-		out.addAll(contractAgainstMaster(version, r.record, r.probe, pkg, reads))
+		out.addAll(contractAgainstMaster(version, r.record, r.probe, pkg, packages, reads))
 	}
 	return out
 }
@@ -160,10 +160,12 @@ func ContractAlone(sid string, record, probe any, packages, reads []any) map[str
 // contractAgainstMaster is what the title's master, whose package pkg is made
 // of another original, has less of than the original of record and probe, by
 // the contract's functions: what the essences computed of both say, the
-// picture, its light, the file, its chapters, and its length, of which the
-// master may have more. Which stream a track of the master was made of says
-// nothing of this original's: its tracks are counted (TrackCounts).
-func contractAgainstMaster(version, record, probe, pkgV any, reads []any) (lost map[string]string) {
+// picture, its light, the file, its chapters, and its length and its pictures,
+// of which the master may have more. Which stream a track of the master was
+// made of says nothing of this original's: its tracks are counted
+// (TrackCounts), and of where its sounds start only whether the master says
+// it. packages are the package records of every version of the title.
+func contractAgainstMaster(version, record, probe, pkgV any, packages, reads []any) (lost map[string]string) {
 	defer func() {
 		if r := recover(); r != nil {
 			x, ok := r.(raised)
@@ -210,15 +212,55 @@ func contractAgainstMaster(version, record, probe, pkgV any, reads []any) (lost 
 	} else if why := masterShort(pkg, of); why != "" {
 		held["duration"] = why
 	}
+	if why := masterFewer(pkg, plan, packages); why != "" {
+		held["pictures"] = why
+	}
+	if why := masterStartsUntold(pkg); why != "" {
+		held["soundStart"] = why
+	}
 	// what the master says of its own HDR10 metadata is of its own original
 	own := Doc{{"hdr10Metadata", pyGet(essenceOf(pkg), "hdr10Metadata") == true}}
 	out := map[string]string{}
 	for k := range contractDeletionGate([]Doc{essence}, contractPackageEssence(pkg, own, nil), held) {
-		if k == "duration" || !NeverAccepted(k) {
+		if slices.Contains(masterAsked, k) || !NeverAccepted(k) {
 			out[k] = held[k]
 		}
 	}
 	return out
+}
+
+// masterAsked are the keys no person's word lets an original go by that a
+// master made of another original is asked for. The rest are of the original
+// alone (ContractAlone), or of a package made of it.
+var masterAsked = []string{"duration", "pictures", "soundStart"}
+
+// masterFewer is why the master's package pkg is not known to have as many
+// pictures as the original of the plan plan, "" where it is, or where no
+// read-through counted the original's (interlaced keeps it then). A master at
+// a lower rate is frameRate's, and one that is longer has more.
+func masterFewer(pkg Doc, plan *contractPlan, packages []any) string {
+	top := topRendition(pkg)
+	had, read := contractPicturesRead(packages, plan)
+	if has, ok := contractCount(pyGet(top, "pictures")); !ok {
+		return "its package does not say how many pictures its top video rendition has (pictures " + pyRepr(pyGet(top, "pictures")) + ")"
+	} else if read && has < had-pictureEnds {
+		return fmt.Sprintf("its top video rendition has %d pictures, the original %d", has, had)
+	}
+	return ""
+}
+
+// masterStartsUntold is why the master's package pkg does not say where its
+// picture and each of its sounds start, "" where it does.
+func masterStartsUntold(pkg Doc) string {
+	shown := pyGet(topRendition(pkg), "startMs")
+	_, ok := contractWhole(shown)
+	for _, a := range soundRenditions(pkg) {
+		if _, okSound := contractWhole(pyGet(a, "startMs")); !ok || !okSound {
+			return fmt.Sprintf("its package does not say where its picture and its sounds start (startMs %s and %s)", pyRepr(shown),
+				pyRepr(pyGet(a, "startMs")))
+		}
+	}
+	return ""
 }
 
 // masterShort is why the master's package pkg is shorter than the original of

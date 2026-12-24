@@ -25,8 +25,8 @@ import (
 // which the record logic wrote.
 const (
 	contractDir         = "testdata/contract"
-	contractSumsSHA256  = "09d9042aebbe6dee16e543c50a73e701afe8447456a7d8a5949dbcfd960a3ebd"
-	validatorSHA256     = "ed1b182c97b42b630299ba3b4b8d70d2c758ee599ec21e728cc8ba29a5f17e40"
+	contractSumsSHA256  = "339c35fc3ebe1b830f053564000d591b3ba05a63290e14e23d14b2d92fa28cb6"
+	validatorSHA256     = "1d2f64871a1e0ad5efd3e2123cda050cd85f98db44787372f5005475838e6a73"
 	exampleSeries       = "8dae7353-070a-5ff5-8ee3-a2d54615f984"
 	exampleEpisode      = "fb7dca21-b87b-5a41-af9f-a837fc5f0d1c"
 	exampleVersion      = "d40ee9b9-0cf6-5e72-881e-84eb858082b7"
@@ -290,6 +290,63 @@ func TestALibraryARetireWroteInPassesTheValidator(t *testing.T) {
 	}
 	if ok, out := validate(t, py, root); !ok {
 		t.Errorf("the validator: %s", out)
+	}
+}
+
+// A deletion by a scan of the form before (4), which says nothing of the
+// sounds' starts and the subtitles' lines, stands in the library where it
+// happened before 2027-01-01: the validator notes it, and what its package
+// doesn't say; from then on it is an error. The check itself takes no such
+// scan of a deletion it is asked of now, whatever the day
+// (TestEveryConditionOfTheCheckKeepsByItsName).
+func TestADeletionByAScanOfTheFormBeforeIsNoted(t *testing.T) {
+	contractFiles(t)
+	py := validatorPython(t)
+	if py == "" {
+		t.Skip("no python3 with jsonschema and referencing: the validator is not run (" + validatorPythonEnv + ")")
+	}
+	root, itemDir, rep, s, _ := retiredLibrary(t, func(d Doc) Doc { return d })
+	if rep.Originals != 1 || s.State != SourceDeleted {
+		t.Fatalf("the pass: %+v; the source %s (%s); want the original deleted", rep, s.State, deref(s.Error))
+	}
+	dir, err := FindEvent(itemDir, *s.RetireEventID, EventOriginalDeleted)
+	if err != nil || dir == "" {
+		t.Fatalf("the event: %q, %v", dir, err)
+	}
+	formBefore := func(scan any) Doc {
+		return scan.(Doc).With("form", json.Number("4")).Without("subtitles").Without("starts")
+	}
+	sourceDir := SourceDir(itemDir, exampleSource)
+	resum(t, filepath.Join(sourceDir, SumsFile), "source.json", rewriteJSON(t, filepath.Join(sourceDir, "source.json"), func(d Doc) Doc {
+		streams, _ := d.Get("streams")
+		film := streams.([]any)[0].(Doc)
+		if scan, ok := film.Get("captionScan"); ok {
+			streams.([]any)[0] = film.With("captionScan", formBefore(scan))
+		}
+		return d
+	}))
+	for _, c := range []struct {
+		at, stamp string
+		ok        bool
+		says      string
+	}{
+		{"2026-12-31T23:59:59Z", "20261231T235959Z", true, "deleted, before 2027-01-01, by a scan of form 4"},
+		{"2027-01-01T00:00:00Z", "20270101T000000Z", false, "deletes an original the gate keeps (closedCaptions"},
+	} {
+		// the event as it was written on that day
+		to := filepath.Join(filepath.Dir(dir), c.stamp+"-"+(*s.RetireEventID)[:8]+"-"+EventOriginalDeleted)
+		if err := os.Rename(dir, to); err != nil {
+			t.Fatal(err)
+		}
+		dir = to
+		resum(t, filepath.Join(dir, SumsFile), EventFile, rewriteJSON(t, filepath.Join(dir, EventFile), func(d Doc) Doc {
+			read, _ := d.Get("captionsRead")
+			scan, _ := read.(Doc).Get("scan")
+			return d.With("at", c.at).With("captionsRead", read.(Doc).With("scan", formBefore(scan)).With("at", "2026-12-24T00:00:00Z"))
+		}))
+		if ok, out := validate(t, py, root); ok != c.ok || !strings.Contains(out, c.says) {
+			t.Errorf("a deletion of %s by a scan of the form before: %v, %s; want %v, %q", c.at, ok, out, c.ok, c.says)
+		}
 	}
 }
 

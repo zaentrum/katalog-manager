@@ -77,7 +77,9 @@
           }
         ],
         "timestampOffset": 0.0,
-        "durationMs": 2700000
+        "pictures": 64800,
+        "durationMs": 2700000,
+        "startMs": 0
       },
       {
         "id": "v1",
@@ -143,7 +145,9 @@
           }
         ],
         "timestampOffset": 0.0,
-        "durationMs": 2700000
+        "pictures": 64800,
+        "durationMs": 2700000,
+        "startMs": 0
       }
     ],
     "audio": [
@@ -166,7 +170,8 @@
         "original": true,
         "group": "audio",
         "name": "English",
-        "durationMs": 2700000
+        "durationMs": 2700000,
+        "startMs": 0
       }
     ],
     "audioSurround": [
@@ -189,7 +194,8 @@
         "original": true,
         "group": "audio-surround",
         "name": "English 5.1",
-        "durationMs": 2700000
+        "durationMs": 2700000,
+        "startMs": 0
       }
     ]
   },
@@ -206,6 +212,8 @@
       "purpose": "dialogue",
       "purposeFrom": "assumed",
       "variant": null,
+      "cues": 640,
+      "emptyCues": 0,
       "name": "Deutsch",
       "hls": "hls/s0",
       "fromSidecar": "sources/711a19f3-61aa-5d68-b4d3-7e9672694a15/subtitle-1.de.srt"

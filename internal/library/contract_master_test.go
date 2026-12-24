@@ -33,6 +33,15 @@ var masterRows = []contractRow{
 	{"an original with HDR10+", scanned + "/hdr10plus = true", "hdr10Plus"},
 	{"an original with a chapter the version hasn't", `probe/chapters = [{"id": 0, "start_time": "0.000000", "end_time": "10.000000"}]`, "chapters"},
 	{"an original with a hidden chapter", scanned + "/chapters = 1", "chapters"},
+	{"a master of two pictures fewer", top + "/pictures = 24998", ""},
+	{"a master of three pictures fewer", top + "/pictures = 24997", "pictures"},
+	{"a longer master, of more pictures", top + "/durationMs = 2000000\n" + top + "/pictures = 50000", ""},
+	{"a master that says no number of pictures", "- " + top + "/pictures", "pictures"},
+	{"a master whose sound starts elsewhere", heard + "/startMs = 1000", ""},
+	{"a master whose sound says no start", "- " + heard + "/startMs", "soundStart"},
+	{"a master whose picture says no start", top + "/startMs = null", "soundStart"},
+	{"a master of fewer colours", atFilm + `/pix_fmt = "yuv422p"`, "chroma"},
+	{"a master at the average of a rate that goes up", atFilm + `/r_frame_rate = "50/1"`, "frameRate"},
 	{"no package", "package = null", "package"},
 	{"a time nobody reads", `probe/format/duration = "1_000.0"`, "records"},
 }
@@ -47,7 +56,8 @@ func TestAMasterThatHasLessKeepsTheOriginalItReplaced(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got := contractAgainstMaster(pyGet(d, "version"), pyGet(d, "source"), pyGet(d, "probe"), pyGet(d, "package"), nil)
+		got := contractAgainstMaster(pyGet(d, "version"), pyGet(d, "source"), pyGet(d, "probe"), pyGet(d, "package"),
+			[]any{pyGet(d, "package")}, nil)
 		want := strings.Fields(r.keeps)
 		if len(want) == 0 && len(got) > 0 {
 			t.Errorf("%s: kept for %v; want it let go", r.is, got)

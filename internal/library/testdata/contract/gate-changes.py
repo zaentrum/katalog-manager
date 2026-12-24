@@ -2,14 +2,16 @@
 """Changes the titles of the contract's vectors, one field at a time and two at a time, and says what the record logic
 (tools/libv2_records.py beside this file) answers of each: what TestThePortAnswersAsTheContract holds the port to.
 
-usage: gate-changes.py <gate-vectors.jsonl.gz> <values> <pairs> <shard> <shards>
+usage: gate-changes.py <gate-vectors.jsonl.gz> <values> <pairs> <made> <shard> <shards>
 
 The titles are those the vectors let go, so that whatever a change keeps is kept for that change; and some they keep.
 Every place in every record of a title is changed: left out, null, of another type, a little more and less, the edges of
 a count, and each word any record of the vectors has under the same name; every object, the record itself among them,
 gets a key more, one of them without a name. Of the first title every place takes every value; of the others, each place
 takes <values> of them, by a seed of their own, and every object the key without a name. Then <pairs> times two changes
-at once.
+at once. Then <made> titles made of these (Made): their numbers - where the picture and each sound start, how many pictures
+and lines there are, the rates - set to values at the edges of what the check allows and to ones no writer gives, with one
+to three scans of the file more, of this form or another, and more renditions of the picture, its sounds and its subtitles.
 One line is {"doc": <a record>}, numbered from 0, or
 {"is": <what was changed>, "gate": [version, [sources], package, standing, [packages], [probes], [[reads]]], "says": ...}
 where a record is its number or {"is": <the changed one>}, and says is {key: why}, or text where the record logic raised.
@@ -150,6 +152,134 @@ class Title:
         return of(take), of(name)
 
 
+class Made:
+    """Titles made of the vectors': each number the check compares at an edge or off it, and more scans, renditions and
+    sounds than a title of the vectors has. One value in ODD times is one no writer gives."""
+
+    ODD = [None, GONE, True, "", "0", "900", -1, -2 ** 63, 2 ** 63 - 1, 2 ** 63, 10 ** 400, 1e300, -1e308, 1.5, [], {}]
+    MS = [0, 0, 0, 1, -1, 7, 21, 23, 43, 49, 50, 51, -49, -50, -51, 80, 83, -83, 1000, -1000, 7000]
+    AT = [0.0, 0.0, 0.0, 0, 0.001, -0.007, 0.021333, 0.0426667, 0.05, 0.0500004, 0.0500006, 0.0505, -0.05, -0.0505, 0.0834, 1.0, 7.0]
+    PRIMING = [0.0, 0.0, 0, -0.0, 0.005, 0.0065, 0.021333, 0.0426667, 0.05, 0.0505, 0.088, 1.0, -0.001]
+    LINES = [900, 900, 899, 901, 0, 1, 2, 1800, 1799]
+    EMPTY = [0, 0, 1, 2, 3, 18, 19, 20, 899, 900, 901]
+    RATES = ["25/1", "25/1", "50/1", "12/1", "12.5", "24/1", "24000/1001", "25.0025", "25.003", "24.9975", "24.997", "25", "0/0", "999999.9"]
+    PIXELS = ["yuv420p", "yuv420p10le", "yuvj420p", "nv12", "nv21", "p010le", "p016be", "gray", "gray10le", "ya8", "yuva420p", "yuv422p", "yuv444p10le",
+              "yuv411p", "gbrp", "rgb24", "pal8", "p210le", "yuv420p11le", "nv16", "yuv420p\n", " yuv420p", "x2rgb10le"]
+
+    def __init__(self, r):
+        self.r = r
+
+    def pick(self, some):
+        return self.r.choice(self.ODD if self.r.random() < 0.06 else some)
+
+    def set(self, of, key, some):
+        v = self.pick(some)
+        if v is GONE:
+            of.pop(key, None)
+        else:
+            of[key] = v
+
+    def scan(self, scan):
+        """A scan changed in what it says of the subtitles and the starts, and now and then in its form."""
+        r = self.r
+        if r.random() < 0.12:
+            self.set(scan, "form", [0, 1, 2, 3, 4, 6, 7, 5.0])
+        for key, fields in (("starts", {"at": self.AT, "priming": self.PRIMING}), ("subtitles", {"events": self.LINES + [None]})):
+            entries = scan.get(key)
+            if not isinstance(entries, list):
+                continue
+            for x in entries:
+                for k, some in fields.items():
+                    if isinstance(x, dict) and r.random() < 0.4:
+                        self.set(x, k, some)
+            what = r.random()
+            if what < 0.02:
+                scan.pop(key)
+            elif what < 0.04:
+                entries.append(copy.deepcopy(r.choice(entries)) if entries else None)
+            elif what < 0.06 and entries:
+                entries.pop()
+            elif what < 0.08:
+                entries.append({"index": r.choice([5, 6, -1, None]), **{k: r.choice(some) for k, some in fields.items()}})
+            elif what < 0.09 and entries and isinstance(entries[0], dict):
+                entries[0]["also"] = 1
+
+    def package(self, package):
+        r, ren = self.r, package.get("renditions")
+        ren = ren if isinstance(ren, dict) else {}
+        lists = [ren.get("video"), ren.get("audio"), ren.get("audioSurround"), package.get("subtitles")]
+        # more qualities, more renditions of a sound and of a subtitle
+        for entries in lists:
+            if isinstance(entries, list) and entries and r.random() < 0.3:
+                entries.insert(r.randrange(len(entries) + 1), copy.deepcopy(r.choice(entries)))
+        if isinstance(ren.get("audio"), list) and ren["audio"] and r.random() < 0.15:
+            ren["audioSurround"] = [copy.deepcopy(ren["audio"][0])]
+            lists[2] = ren["audioSurround"]
+        for v in lists[0] if isinstance(lists[0], list) else ():
+            if isinstance(v, dict):
+                if r.random() < 0.3:
+                    self.set(v, "startMs", self.MS)
+                if r.random() < 0.4:
+                    n = v.get("pictures")
+                    n = n if isinstance(n, int) else 25000
+                    self.set(v, "pictures", [n, n - 1, n - 2, n - 3, n - 4, n - 5, n + 1, n + 2, n + 3, n + 5, n // 2, n // 2 - 2, n // 2 - 3, n * 2, n * 2 + 7, 0])
+                if r.random() < 0.25:
+                    self.set(v, "frameRate", self.RATES)
+        for a in [a for x in lists[1:3] if isinstance(x, list) for a in x]:
+            if isinstance(a, dict) and r.random() < 0.4:
+                self.set(a, "startMs", self.MS)
+        for s in lists[3] if isinstance(lists[3], list) else ():
+            for x in (s, s.get("styled")) if isinstance(s, dict) else ():
+                if isinstance(x, dict):
+                    if r.random() < 0.35:
+                        self.set(x, "cues", self.LINES)
+                    if r.random() < 0.35:
+                        self.set(x, "emptyCues", self.EMPTY)
+
+    def probe(self, probe):
+        r, streams = self.r, probe.get("streams")
+        for st in streams if isinstance(streams, list) else ():
+            if isinstance(st, dict) and st.get("codec_type") == "video":
+                if r.random() < 0.12:
+                    self.set(st, "pix_fmt", self.PIXELS)
+                if r.random() < 0.2:
+                    self.set(st, "r_frame_rate", ["25/1", "50/1", "24/1", "12/1", "24000/1001", "25/2", "2500/99", "90000/1", "0/0", "25"])
+                if r.random() < 0.2:
+                    self.set(st, "duration", ["1000.000000", "0.040000", "1.000000", "25.000000", "0", "-1", 1000, "1e3", "nan", "x"])
+
+    def title(self, title):
+        """A question made of the title title: as version_gate takes it."""
+        r = self.r
+        version, sources, package, standing, packages, probes, reads = copy.deepcopy(title.asked({})[0])
+        at = [i for i, p in enumerate(packages) if p == package]
+        for s, probe, of in zip(sources, probes, reads):
+            streams = s.get("streams") if isinstance(s, dict) else None
+            pictures = [x for x in streams if isinstance(x, dict) and isinstance(x.get("captionScan"), dict)] if isinstance(streams, list) else []
+            for x in pictures[:1]:
+                # the same read once more, or twice, with scans of their own
+                for _ in range(r.choice([0, 0, 0, 1, 1, 2])):
+                    of.append({"windows": copy.deepcopy(x.get("captionWindows")), "span": copy.deepcopy(x.get("captionSpan")), "gop": x.get("captionGop"),
+                               "sizeBytes": x.get("captionSizeBytes"), "qh1": x.get("captionQh1"), "scan": copy.deepcopy(x["captionScan"])})
+                if r.random() < 0.6:
+                    self.scan(x["captionScan"])
+            for x in of:
+                if isinstance(x, dict) and isinstance(x.get("scan"), dict) and r.random() < 0.6:
+                    self.scan(x["scan"])
+            if isinstance(probe, dict):
+                self.probe(probe)
+        if isinstance(package, dict):
+            verified = rec.gate_dict(rec.gate_dict(package.get("scan")).get("verified"))
+            if r.random() < 0.15 and isinstance(verified.get("packets"), int):
+                n = r.choice([1, 2, 3, 5, 16])
+                self.set(verified, "leading", [0, n, n + 1, 17])
+                verified["frames"] = verified["packets"] - r.choice([0, n])
+            if r.random() < 0.8:
+                self.package(package)
+        for i in at:
+            packages[i] = package
+        return [version, sources, package, standing, packages, probes, reads]
+
+
 def says(asked):
     """What the record logic answers, each record its own object, as read of its file: it finds a source's probe by the
     object, and would take the last of two for one that stands twice."""
@@ -160,7 +290,7 @@ def says(asked):
 
 
 def main():
-    vectors, few, pairs, shard, shards = sys.argv[1], *map(int, sys.argv[2:6])
+    vectors, few, pairs, made, shard, shards = sys.argv[1], *map(int, sys.argv[2:7])
     docs, gone, kept = [], [], []
     with gzip.open(vectors, "rt", encoding="utf-8") as f:
         for line in f:
@@ -251,6 +381,23 @@ def main():
             what.append(said(title, i, at, v))
         if changed:
             ask("; ".join(what), title, changed)
+    # the titles with numbers to compare: a package record, and a scan in the original's
+    numbers = {json.dumps(d, sort_keys=True): n for n, d in enumerate(docs)}
+    whole = lambda t: isinstance(docs[t.numbers[1 + t.shape[0]]], dict) and any('"starts"' in json.dumps(docs[n]) for n in t.numbers)  # noqa: E731
+    gone_whole, held_whole = [t for t in titles if whole(t)], [t for t in held if whole(t)]
+    several = [t for t in gone_whole + held_whole if t.shape[0] > 1]
+    r = random.Random("made")
+    for n in range(made):
+        title = r.choice(several if several and n % 6 == 0 else held_whole if n % 6 == 1 else gone_whole)
+        asked = Made(r).title(title)
+        count += 1
+        if count % shards != shard:
+            continue
+        name = lambda d: numbers.get(json.dumps(d, sort_keys=True), {"is": d})  # noqa: E731
+        version, sources, package, standing, packages, probes, reads = asked
+        put_line({"is": f"title {title.n} made {n}", "made": True, "says": says(asked), "gate": [
+            name(version), list(map(name, sources)), name(package), standing, list(map(name, packages)), list(map(name, probes)),
+            [list(map(name, of)) for of in reads]]})
     put_line({"asked": count, "logic": rec.LIBV2_RECORDS})
     out.flush()
 

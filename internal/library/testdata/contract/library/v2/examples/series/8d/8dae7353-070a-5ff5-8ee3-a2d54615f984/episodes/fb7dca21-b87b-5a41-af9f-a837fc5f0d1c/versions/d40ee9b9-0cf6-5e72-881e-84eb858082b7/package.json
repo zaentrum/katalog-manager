@@ -28,7 +28,9 @@
         "sourceStreamIndex": 0,
         "videoRange": "PQ",
         "encoder": "hevc_nvenc",
-        "durationMs": 2700000
+        "pictures": 64800,
+        "durationMs": 2700000,
+        "startMs": 0
       }
     ],
     "audio": [
@@ -49,7 +51,8 @@
         "purposeFrom": "assumed",
         "variant": null,
         "original": true,
-        "durationMs": 2700000
+        "durationMs": 2700000,
+        "startMs": 0
       },
       {
         "id": "a1",
@@ -68,7 +71,8 @@
         "purposeFrom": "disposition",
         "variant": null,
         "original": null,
-        "durationMs": 2700000
+        "durationMs": 2700000,
+        "startMs": 0
       }
     ]
   },
@@ -85,7 +89,9 @@
       "sourceStreamIndex": 3,
       "purpose": "forced",
       "purposeFrom": "disposition",
-      "variant": null
+      "variant": null,
+      "cues": 40,
+      "emptyCues": 0
     },
     {
       "id": "sub1",
@@ -99,7 +105,9 @@
       "sourceStreamIndex": 4,
       "purpose": "dialogue",
       "purposeFrom": "assumed",
-      "variant": null
+      "variant": null,
+      "cues": 900,
+      "emptyCues": 0
     },
     {
       "id": "sub2",
@@ -113,7 +121,9 @@
       "sourceStreamIndex": 5,
       "purpose": "sdh",
       "purposeFrom": "disposition",
-      "variant": null
+      "variant": null,
+      "cues": 900,
+      "emptyCues": 0
     }
   ],
   "trickplay": {

@@ -19,6 +19,7 @@ import (
 //	contract_lists.go     the closed lists, and what a record says that its essence doesn't
 //	contract_essence.go   what an original and a package carry, of their own records
 //	contract_compare.go   what a package has less of: length, picture, streams, chapters
+//	contract_counts.go    its own numbers: where its sounds start, its pictures, the lines of its subtitles
 //	contract.go           the check itself, and the read an event carries
 //
 // Following the contract: a condition it adds lands in the function of the
@@ -33,21 +34,25 @@ const (
 	// RecordLogic is the record logic the port is of (LIBV2_RECORDS). What an
 	// older one let go is asked again: RecordLogic is part of what a verdict
 	// is kept under.
-	RecordLogic = 18
+	RecordLogic = 20
 	// ScanForm is the one form of a scan of every packet the check takes a
-	// none from (the plan's scan.form).
-	ScanForm = 4
+	// none from (the plan's scan.form): the first that counts the lines of
+	// each subtitle (subtitles) and says when the picture and the sounds
+	// start (starts).
+	ScanForm = 5
 )
 
 // contractCarried are the two keys an original's records hold it by, and
 // contractNever every key no person's word lets an original go by (the record
 // logic's CARRIED_KEYS and NEVER_ACCEPTED): its captions, its fields, a
 // package that doesn't stand for it, records that don't agree, a length, a
-// copied picture and originals that aren't told. Every other key is a loss
-// that may be accepted by its name.
+// copied picture, originals that aren't told, a sound that is not known to
+// start where it did, and a picture that is not known to have every picture.
+// Every other key is a loss that may be accepted by its name.
 var (
 	contractCarried = []string{"closedCaptions", "interlaced"}
-	contractNever   = append(slices.Clone(contractCarried), "package", "records", "duration", "copiedPicture", "sources")
+	contractNever   = append(slices.Clone(contractCarried), "package", "records", "duration", "copiedPicture", "sources",
+		"soundStart", "pictures")
 )
 
 // NeverAccepted reports whether the key of a deletion check is one no
@@ -105,7 +110,7 @@ func contractVersionGate(of VersionGateOf) map[string]string {
 	}
 	var essences []Doc
 	var chapters []string
-	var frames [][]Doc
+	var scanned scansTold
 	for i := range min(len(sources), len(probes), len(reads)) {
 		probe := probes[i]
 		if why := contractSourceAgainst(sources[i], probe); why != "" {
@@ -133,7 +138,9 @@ func contractVersionGate(of VersionGateOf) map[string]string {
 		if why := contractChaptersHidden(probe, told); why != "" {
 			chapters = append(chapters, why)
 		}
-		frames = append(frames, contractFramesTold(told))
+		scanned.frames = append(scanned.frames, contractFramesTold(told))
+		scanned.lines = append(scanned.lines, contractLinesTold(told))
+		scanned.starts = append(scanned.starts, contractStartsTold(told))
 		if why := contractBytesDiffer(plan, scans, of.Packages); why != "" {
 			held.carried(why)
 		}
@@ -166,7 +173,7 @@ func contractVersionGate(of VersionGateOf) map[string]string {
 			held.add("records", why)
 		}
 	}
-	held.addAll(contractCompared(sources, probes, of.Package, frames))
+	held.addAll(contractCompared(sources, probes, of.Package, of.Packages, scanned))
 	captions := "its closed captions are not known"
 	if slices.ContainsFunc(essences, func(e Doc) bool { return pyGet(e, "closedCaptions") == true }) {
 		captions = "its closed captions are carried"

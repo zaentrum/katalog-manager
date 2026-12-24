@@ -210,6 +210,8 @@ var (
 		"Dolby Vision Metadata", "Stereo 3D", "HDR Dynamic Metadata SMPTE2094-40 (HDR10+)", "3x3 displaymatrix", "AVPanScan",
 		"GOP timecode", "SMPTE 12-1 timecode", "Film grain parameters", "H.26[45] User Data Unregistered SEI message"}
 	contractOpaque = regexp.MustCompile(`^(?:(yuvj?4(00|10|11|20|22|40|44)p|yuyv422|uyvy422|gray|gbrp|nv(12|16|20|21|24)|p[024]1[026]|x2(rgb|bgr)10|(rgb|bgr)(24|48))(9|1[0246])?(le|be)?)$`)
+	// the pixel formats whose colour detail 4:2:0 holds whole (CHROMA_HELD)
+	contractChromaHeld = regexp.MustCompile(`^(?:(yuv[aj]?420p|nv(12|21)|p01[026]|gray|ya)(8|9|1[0246])?(le|be)?)$`)
 )
 
 // sideBeyond are the kinds of a stream's side data that are not on the list
@@ -244,6 +246,9 @@ func contractPictureUnseen(film Doc) heldWhy {
 	if !contractOpaque.MatchString(pixels) ||
 		slices.ContainsFunc(contractTagsOf(film, "alpha_mode"), func(x string) bool { return x != "0" }) {
 		out["alpha"] = fmt.Sprintf("its picture is transparent, or may be (%s), and no package's is", pixels)
+	}
+	if !contractChromaHeld.MatchString(pixels) {
+		out["chroma"] = fmt.Sprintf("its picture has more colour detail than 4:2:0, or may have (%s), and every encode is 4:2:0", pixels)
 	}
 	return out
 }

@@ -288,28 +288,30 @@ func TestThePortAnswersTheContractsOwnVectors(t *testing.T) {
 // vectorsLeast and changesLeast are how many questions there are at least:
 // fewer compare fewer.
 const (
-	vectorsLeast = 740
-	changesLeast = 100000
+	vectorsLeast = 1040
+	changesLeast = 340000
 )
 
 // contractKeys are all keys the check gives, a stream's index and a language
 // left out.
 var contractKeys = slices.Concat(contractNever, lossFlags[:len(lossFlags)-1], lossCounts, lossLanguages, []string{"frameRate",
-	"maxVideoWidth", "videoRange", "hdr10Plus", "chapters", "pictureMetadata", "alpha", "programs", "audioTrack", "audioChannels",
-	"subtitleTrack", "styledSubtitle", "font", "attachment", "dataStream"})
+	"maxVideoWidth", "videoRange", "hdr10Plus", "chapters", "pictureMetadata", "alpha", "chroma", "programs", "audioTrack",
+	"audioChannels", "subtitleTrack", "subtitleCues", "styledSubtitle", "font", "attachment", "dataStream"})
 
 // The port answers as the record logic where the titles its tests let go, and
 // some they keep, are changed in one place, and in two: every place of every
 // record left out, null, of another type, a little more or less, at the edges
 // of a count, or saying what another record says there (gate-changes.py,
-// which asks the vendored logic). KATALOG_TEST_GATE_CHANGES sets how many
-// values a place of a title but the first takes, and how many changes of two
-// places there are ("3 100000").
+// which asks the vendored logic); and of titles made of these, with more
+// scans, qualities and sounds, and their numbers at the edges of what the
+// check allows. KATALOG_TEST_GATE_CHANGES sets how many values a place of a
+// title but the first takes, how many changes of two places there are, and how
+// many titles are made ("3 100000 100000").
 func TestThePortAnswersAsTheContract(t *testing.T) {
 	contractFiles(t)
 	py := contractPython(t)
-	many := []string{"1", "20000"}
-	if n := strings.Fields(os.Getenv("KATALOG_TEST_GATE_CHANGES")); len(n) == 2 {
+	many := []string{"1", "20000", "30000"}
+	if n := strings.Fields(os.Getenv("KATALOG_TEST_GATE_CHANGES")); len(n) == 3 {
 		many = n
 	}
 	const shards = 3
@@ -320,7 +322,7 @@ func TestThePortAnswersAsTheContract(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			cmd := exec.Command(py, "-I", "-B", filepath.FromSlash(gateChanges), gateVectors, many[0], many[1], strconv.Itoa(shard), strconv.Itoa(shards))
+			cmd := exec.Command(py, "-I", "-B", filepath.FromSlash(gateChanges), gateVectors, many[0], many[1], many[2], strconv.Itoa(shard), strconv.Itoa(shards))
 			var said strings.Builder
 			cmd.Stderr = &said
 			pipe, err := cmd.StdoutPipe()

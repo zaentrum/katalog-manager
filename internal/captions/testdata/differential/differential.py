@@ -184,7 +184,7 @@ def package(plan=None, ms=600000, rate="24/1", codec="h264", index=0):
     """The package record of a picture of the plan plan."""
     video = {"id": "v0", "dir": "hls/v0", "codec": "avc1.640028", "width": 1920, "height": 1080, "bitrateBps": 8000000, "hdr": False,
              "frameRate": rate, "segments": 100, "targetDuration": 6, "videoRange": "SDR", "encoder": "libx264",
-             "sourceStreamIndex": index, "durationMs": ms}
+             "sourceStreamIndex": index, "startMs": 0, "durationMs": ms, "pictures": packets_of(plan or PLAIN)}
     rec, _ = L.package_record("0b5a4a55-0a8e-5c55-8f0e-3f6f2f1f7a11", {
         "packagedAt": "2026-10-01T10:00:00Z", "packager": "tests", "durationMs": ms, "scan": scan(packets_of(plan or PLAIN), rate, codec, index),
         "renditions": {"video": [video], "audio": []}, "subtitles": [], "sourceIds": [SOURCE]}, [])
@@ -212,7 +212,7 @@ def read_of(plan, gop=2.0, whole=None, codec="h264"):
     r = {"span": {"start": start, "end": end}, "duration": end - start, "sizeBytes": SIZE, "qh1": QH1, "ffprobe": "7.1.5",
          "scan": {"form": L.CAPTION_SCAN["form"], "codec": codec, "complete": True, "packets": packets_of(plan),
                   "span": {"start": start, "end": end}, "captions": False, "hdr10plus": False, "sizeBytes": SIZE, "qh1": QH1,
-                  "sha256": WHOLE, "endsAt": SIZE, "chapters": 0,
+                  "sha256": WHOLE, "endsAt": SIZE, "chapters": 0, "subtitles": [], "starts": [{"index": 0, "at": start, "priming": 0.0}],
                   "firstFrame": {"primaries": None, "transfer": None, "matrix": None, "sideData": []}},
          "scanOf": {"container": "matroska,webm", "stream": 0, "streams": 1}}
     if gop is not MISSING:
@@ -272,6 +272,8 @@ def add(cid, src=None, prb=None, pkg=None, ver=None, others=None, read="plan", g
         read = read_of(plan, gop, codec=codec if isinstance(codec, str) else "h264")
         read["scanOf"].update(stream=index, streams=len(p["streams"]) if isinstance(p, dict) and isinstance(p.get("streams"), list) else 0,
                               container=L.gate_dict(L.gate_dict(p).get("format")).get("format_name"))
+        if type(index) is int:
+            read["scan"]["starts"][0]["index"] = index
     case["read"] = None if read is None else (read.text if isinstance(read, Raw) else dumps(read))
     CASES.append(case)
 

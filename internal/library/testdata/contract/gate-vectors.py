@@ -31,7 +31,8 @@ SIZE, QH1, SHA = 4 << 30, "sha256:" + "5a" * 32, "sha256:" + "5c" * 32
 SECTIONS = ("closed captions and fields", "the caption plan and the shared gate", "a read that says nothing clearly",
             "closed captions said anywhere", "windows of the file they name", "every frame of the file", "the values of a read-through",
             "a signature beside a scan", "a probe of another file", "the essence is computed", "what a package has less of",
-            "what a probe tells of an original", "a copy, HDR10+, two files", "ordinary files", "the gate's film, numbers and counts",
+            "what a probe tells of an original", "a variable rate and colour detail", "where a sound starts, the pictures and the lines",
+            "a copy, HDR10+, two files", "ordinary files", "the gate's film, numbers and counts",
             "records no writer gives")
 
 

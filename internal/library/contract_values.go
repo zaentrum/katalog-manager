@@ -365,6 +365,14 @@ func (n pyNum) plus(k int64) pyNum {
 	return pyNum{whole: new(big.Int).Add(n.whole, big.NewInt(k))}
 }
 
+// add is n + m.
+func (n pyNum) add(m pyNum) pyNum {
+	if n.whole == nil || m.whole == nil {
+		return pyNum{f: n.float() + m.float()}
+	}
+	return pyNum{whole: new(big.Int).Add(n.whole, m.whole)}
+}
+
 // minus is n - m.
 func (n pyNum) minus(m pyNum) pyNum {
 	if n.whole == nil || m.whole == nil {

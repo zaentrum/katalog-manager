@@ -65,7 +65,8 @@
       "tags": {
         "language": "eng"
       },
-      "channels": 6
+      "channels": 6,
+      "start_time": "0.000000"
     }
   ],
   "chapters": []

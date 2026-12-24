@@ -452,7 +452,7 @@ func contractWindowsTell(read any, plan *contractPlan) bool {
 // beside its side data.
 var (
 	contractScanKeys = []string{"form", "codec", "complete", "packets", "span", "captions", "hdr10plus", "sizeBytes",
-		"qh1", "sha256", "endsAt", "chapters", "firstFrame"}
+		"qh1", "sha256", "endsAt", "chapters", "firstFrame", "subtitles", "starts"}
 	contractFrameWords = []string{"primaries", "transfer", "matrix"}
 )
 
@@ -471,6 +471,46 @@ func contractFrameTold(frame any) bool {
 	}
 	side, ok := pyGet(d, "sideData").([]any)
 	return ok && !slices.ContainsFunc(side, func(x any) bool { _, isText := x.(string); return !isText })
+}
+
+// contractStreamsTold reports whether v is a list a scan says of the streams
+// of its file: an object of index and keys alone for each, each stream once,
+// and each value under one of keys as sound says, or null.
+func contractStreamsTold(v any, keys []string, sound func(key string, v any) bool) bool {
+	list, ok := v.([]any)
+	if !ok {
+		return false
+	}
+	once := map[int64]bool{}
+	for _, e := range list {
+		x := pyDict(e)
+		index, okIndex := contractCount(pyGet(x, "index"))
+		if !okIndex || once[index] || len(x) != len(keys)+1 {
+			return false
+		}
+		once[index] = true
+		for _, k := range keys {
+			if v, has := x.Get(k); !has || (v != nil && !sound(k, v)) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// contractEventsTold is the record logic's events_told: whether what a scan
+// says of the subtitle streams of its file can be read.
+func contractEventsTold(v any) bool {
+	return contractStreamsTold(v, []string{"events"}, func(_ string, v any) bool { _, ok := contractCount(v); return ok })
+}
+
+// contractTimesTold is the record logic's times_told: whether what a scan says
+// of when the streams of its file start can be read.
+func contractTimesTold(v any) bool {
+	return contractStreamsTold(v, []string{"at", "priming"}, func(key string, v any) bool {
+		n, ok := contractNumber(v)
+		return ok && (key != "priming" || n >= 0)
+	})
 }
 
 // contractScanOf is the record logic's scan_of: a scan of every packet of a
@@ -494,7 +534,8 @@ func contractScanOf(v any) Doc {
 		if _, isCount := contractCount(f.Value); !isCount && (f.Key == "endsAt" || f.Key == "chapters") {
 			return nil
 		}
-		if f.Key == "firstFrame" && !contractFrameTold(f.Value) {
+		if (f.Key == "firstFrame" && !contractFrameTold(f.Value)) || (f.Key == "subtitles" && !contractEventsTold(f.Value)) ||
+			(f.Key == "starts" && !contractTimesTold(f.Value)) {
 			return nil
 		}
 	}
@@ -506,6 +547,9 @@ func contractScanOf(v any) Doc {
 			return nil
 		}
 		if _, isBool := pyGet(scan, "hdr10plus").(bool); form >= 2 && !(isBool && contractSHA(scan, "sha256") != "") {
+			return nil
+		}
+		if form >= 5 && !(pyHas(scan, "subtitles") && pyHas(scan, "starts")) {
 			return nil
 		}
 	}

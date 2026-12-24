@@ -76,7 +76,7 @@ func TestAHoldSaysWhichCheckWroteIt(t *testing.T) {
 		f, _ := newWholeFixture(t, twoProgrammes(t))
 		f.passKeeping(t)
 		got, want := f.step(t, rtFilm), " details="+HeldDetails(rtVersion)
-		if !strings.HasSuffix(got, want) || !strings.HasSuffix(want, ", check 18") {
+		if !strings.HasSuffix(got, want) || !strings.HasSuffix(want, ", check 20") {
 			t.Errorf("the retire step: %s; want it to end %q", got, want)
 		}
 		if !strings.Contains(got, "more than one programme") {

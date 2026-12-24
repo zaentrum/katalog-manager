@@ -19,7 +19,7 @@ const (
 		picture + "/captionWindows/3/start = 250.0\n" + picture + "/captionWindows/3/end = 251.92\n" +
 		picture + "/captionWindows/4/start = 350.0\n" + picture + "/captionWindows/4/end = 351.92\n" +
 		picture + "/captionWindows/5/start = 450.0\n" + picture + "/captionWindows/5/end = 451.92\n"
-	halfPackaged = "package/durationMs = 500000\n" + top + "/durationMs = 500000\n" + heard + "/durationMs = 500000\n"
+	halfPackaged = "package/durationMs = 500000\n" + top + "/durationMs = 500000\n" + top + "/pictures = 12500\n" + heard + "/durationMs = 500000\n"
 	halfScanned  = scanned + "/span/end = 500.0\n" + scanned + "/packets = 12500\n"
 	halfRead     = readThru + "/packets = 12500\n" + readThru + "/frames = 12500\n" + readThru + "/determined = 11250\n" + readThru +
 		"/offCadence = 2500\n"

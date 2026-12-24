@@ -131,18 +131,63 @@ func contractLengthLost(records, probes []any, pkg Doc) string {
 	return ""
 }
 
+// contractOfOriginal is the record logic's of_original: whether a rendition, a
+// script or a font of a package is of the original source; several: the
+// package is made of more originals, and one that names none is of none.
+func contractOfOriginal(x Doc, source any, several bool) bool {
+	named, has := x.Get("sourceIds")
+	return pyInList(source, pyList(named)) || (!several && !has)
+}
+
+// contractRenditionsOf is the record logic's renditions_of: the renditions a
+// package has of a sound or a subtitle st of the original source, and those of
+// them in its language, any where it tells none. A subtitle made from a file
+// beside the original is of no stream.
+func contractRenditionsOf(st, pkg Doc, source any, several bool) (of, same []Doc) {
+	i := indexOf(st, "index")
+	told, _ := contractLang(pyGet(pyDict(pyGet(st, "tags")), "language"))
+	tracks := soundRenditions(pkg)
+	if pyGet(st, "codec_type") != "audio" {
+		tracks = slices.DeleteFunc(pyDictsOf(pyGet(pkg, "subtitles")), func(x Doc) bool { return pyHas(x, "fromSidecar") })
+	}
+	for _, x := range tracks {
+		if i == noIndex || indexOf(x, "sourceStreamIndex") != i || !contractOfOriginal(x, source, several) {
+			continue
+		}
+		of = append(of, x)
+		if code, _ := contractLang(pyGet(x, "language")); told == nil || told == "und" || code == told {
+			same = append(same, x)
+		}
+	}
+	return of, same
+}
+
+// contractScriptsOf is the record logic's scripts_of: the scripts the
+// subtitles entries of a package keep beside them of the original source.
+func contractScriptsOf(entries []Doc, source any, several bool) []Doc {
+	var out []Doc
+	for _, y := range entries {
+		x := pyDict(pyGet(y, "styled"))
+		if hasPath(x) && pyIn(pyGet(x, "format"), contractStyledFormats) && contractOfOriginal(x, source, several) {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+// contractAsForm is the record logic's as_form: whether a subtitle of a
+// package is one of pictures, where pictures says so, or one of text.
+func contractAsForm(x Doc, pictures bool) bool {
+	format, isText := pyGet(x, "format").(string)
+	return isText && slices.Contains(contractImageFormats, format) == pictures
+}
+
 // contractTracksLost is the record logic's tracks_lost: the streams of an
 // original its package has none of, {key: why}, each by its index in the
 // probe; several: the package is made of more originals than source, and the
 // key names it too.
 func contractTracksLost(probeV any, pkg Doc, source any, several bool) heldWhy {
 	probe, out := pyDict(probeV), heldWhy{}
-	ofIt := func(x Doc) bool {
-		named, has := x.Get("sourceIds")
-		return pyInList(source, pyList(named)) || (!several && !has)
-	}
-	sounds := soundRenditions(pkg)
-	subs := slices.DeleteFunc(pyDictsOf(pyGet(pkg, "subtitles")), func(x Doc) bool { return pyHas(x, "fromSidecar") })
 	for _, st := range pyDictsOf(pyGet(probe, "streams")) {
 		i, kind, codec := indexOf(st, "index"), pyGet(st, "codec_type"), pyFormat(pyGet(st, "codec_name"))
 		index := indexText(i)
@@ -154,20 +199,7 @@ func contractTracksLost(probeV any, pkg Doc, source any, several bool) heldWhy {
 			out[name] = fmt.Sprintf(format, args...)
 		}
 		told, _ := contractLang(pyGet(pyDict(pyGet(st, "tags")), "language"))
-		ofStream := func(x Doc) bool { return i != noIndex && indexOf(x, "sourceStreamIndex") == i && ofIt(x) }
-		tracks := subs
-		if kind == "audio" {
-			tracks = sounds
-		}
-		var of, same []Doc
-		for _, x := range tracks {
-			if ofStream(x) {
-				of = append(of, x)
-				if code, _ := contractLang(pyGet(x, "language")); told == nil || told == "und" || code == told {
-					same = append(same, x)
-				}
-			}
-		}
+		of, same := contractRenditionsOf(st, pkg, source, several)
 		switch {
 		case kind == "audio":
 			most, okMost := contractMostChannels(same)
@@ -189,21 +221,16 @@ func contractTracksLost(probeV any, pkg Doc, source any, several bool) heldWhy {
 			if pictures {
 				form = "pictures"
 			}
-			if !slices.ContainsFunc(same, func(x Doc) bool {
-				_, isText := pyGet(x, "format").(string)
-				return isText && pyIn(pyGet(x, "format"), contractImageFormats) == pictures
-			}) {
+			if !slices.ContainsFunc(same, func(x Doc) bool { return contractAsForm(x, pictures) }) {
 				lost("subtitleTrack", "no subtitle is of stream %s (%s, %s), as %s", index, codec, pyFormat(told), form)
 			}
-			if slices.Contains(contractStyledSubs, pyLower(pyOrText(pyGet(st, "codec_name"), ""))) &&
-				!slices.ContainsFunc(of, func(y Doc) bool {
-					x := pyDict(pyGet(y, "styled"))
-					return hasPath(x) && pyIn(pyGet(x, "format"), contractStyledFormats) && ofIt(x)
-				}) {
+			if pyGet(contractProbeFacts(st), "styled") == true && len(contractScriptsOf(of, source, several)) == 0 {
 				lost("styledSubtitle", "no subtitle keeps the script of the styled stream %s (%s, %s)", index, codec, pyFormat(told))
 			}
 		case kind == "attachment" && pyGet(contractProbeFacts(st), "font") == true:
-			if !slices.ContainsFunc(pyDictsOf(pyGet(pkg, "fonts")), func(x Doc) bool { return ofStream(x) && hasPath(x) }) {
+			if i == noIndex || !slices.ContainsFunc(pyDictsOf(pyGet(pkg, "fonts")), func(x Doc) bool {
+				return indexOf(x, "sourceStreamIndex") == i && hasPath(x) && contractOfOriginal(x, source, several)
+			}) {
 				lost("font", "no font file is of attachment %s (%s)", index, codec)
 			}
 		case kind == "attachment" || (kind == "video" && probeCover(st)):
@@ -284,6 +311,34 @@ func saidOrUntold(v any) string {
 	return pyFormat(v)
 }
 
+// contractTopStep is the record logic's top_step_of: one over the frame rate
+// the top rendition of a package is held to, and whether the probe of the
+// original (film, its picture, in the container container) tells one. An
+// r_frame_rate above the average is the one; below it, the average is where it
+// has no more than one picture more than r_frame_rate holds in the stream's
+// length. MPEG-1 alone has twice its rate there, in a transport or a program
+// stream.
+func contractTopStep(film Doc, container any) (float64, bool) {
+	step, ok := frameStepOf(film)
+	fastest, okFastest := frameStepOf(Doc{{"avg_frame_rate", pyGet(film, "r_frame_rate")}})
+	if !ok || !okFastest {
+		return 0, false
+	}
+	streamed := pyGet(film, "codec_name") == "mpeg1video" && pyIn(container, CaptionContainers[2:4])
+	switch {
+	case streamed && math.Abs(step/fastest-2) <= 2*rateSlack:
+		return step, true
+	case step > fastest*(1+rateSlack):
+		return fastest, true
+	case fastest > step*(1+rateSlack):
+		seconds, told := contractSeconds(pyGet(film, "duration"))
+		if !told || seconds <= 0 || seconds*(1/step-1/fastest) > 1+rateSlack {
+			return 0, false
+		}
+	}
+	return step, true
+}
+
 // contractPictureLost is the record logic's picture_lost: what the top video
 // rendition of a package doesn't have as the original's picture does.
 func contractPictureLost(probe any, pkg Doc, frames []Doc) heldWhy {
@@ -292,11 +347,11 @@ func contractPictureLost(probe any, pkg Doc, frames []Doc) heldWhy {
 		return out
 	}
 	top := topRendition(pkg)
-	step, okStep := frameStepOf(film)
+	step, okStep := contractTopStep(film, pyGet(pyDict(pyGet(pyDict(probe), "format")), "format_name"))
 	rate, okRate := contractRateOf(pyGet(top, "frameRate"))
 	if share := rate * step; !okStep || !okRate || share < 1-rateSlack || share > 1+rateSlack {
-		out["frameRate"] = fmt.Sprintf("the original has %s frames a second, its package %s", pyFormat(pyGet(film, "avg_frame_rate")),
-			pyRepr(pyGet(top, "frameRate")))
+		out["frameRate"] = fmt.Sprintf("the original has %s frames a second, its r_frame_rate is %s, its package has %s",
+			pyFormat(pyGet(film, "avg_frame_rate")), pyFormat(pyGet(film, "r_frame_rate")), pyRepr(pyGet(top, "frameRate")))
 	}
 	if why := contractShapeLost(film, top); why != "" {
 		out["maxVideoWidth"] = why
@@ -510,25 +565,47 @@ func contractFileUnseen(probeV any) heldWhy {
 	return out
 }
 
+// scansTold is what the scans of each original's packets that tell none say
+// of it: its first frame by each of them (contractFramesTold), the lines of
+// its subtitles (contractLinesTold) and where its streams start
+// (contractStartsTold).
+type scansTold struct {
+	frames [][]Doc
+	lines  []linesTold
+	starts [][]map[int64]startTold
+}
+
 // contractCompared is the record logic's compared: what a version's package
-// has less of than its originals beyond what the essences say; frames is what
-// the first frame of each says, by each scan of it.
-func contractCompared(records, probes []any, pkgV any, frames [][]Doc) heldWhy {
+// has less of than its originals beyond what the essences say. packages are
+// the package records of every version of the title, told what the scans of
+// the originals say.
+func contractCompared(records, probes []any, pkgV any, packages []any, told scansTold) heldWhy {
 	out := heldWhy{}
 	pkg, ok := pkgV.(Doc)
 	if !ok {
 		return out
 	}
+	var starts []map[int64]startTold
+	if len(told.starts) > 0 {
+		starts = told.starts[0]
+	}
 	for key, why := range map[string]string{"duration": contractLengthLost(records, probes, pkg),
-		"copiedPicture": contractCopiedPicture(pkg), "sources": contractPictureOfAnother(probes, pkg)} {
+		"copiedPicture": contractCopiedPicture(pkg), "sources": contractPictureOfAnother(probes, pkg),
+		"soundStart": contractSoundShifted(probes[:min(len(records), len(probes))], pkg, starts),
+		"pictures":   contractPicturesLost(records, probes, pkg, packages)} {
 		if why != "" {
 			out[key] = why
 		}
 	}
+	ids := make([]any, len(records))
+	for n, r := range records {
+		ids[n] = pyGet(pyDict(r), "sourceId")
+	}
+	out.addAll(contractCuesLost(ids, probes, pkg, told.lines))
 	for n := range min(len(records), len(probes)) {
 		var seen []Doc
-		if n < len(frames) {
-			seen = frames[n]
+		if n < len(told.frames) {
+			seen = told.frames[n]
 		}
 		out.addAll(contractPictureLost(probes[n], pkg, seen))
 		out.addAll(contractFileUnseen(probes[n]))

@@ -19,7 +19,7 @@ import (
 const (
 	differentialDir      = "testdata/differential"
 	recordLogicFile      = "../library/testdata/contract/tools/libv2_records.py"
-	recordLogicSHA256    = "4843db29780e797633cc429f373a360cf904011bada142a325edfe7869262cbd"
+	recordLogicSHA256    = "249ab1530fd80f3c71c7e517a1811618d4650dd6c9584adb2d7d1a35efa98199"
 	differentialMaxShown = 40
 	// differentialSource is the source the inputs are of (differential.py's
 	// SOURCE), its records in the folder its id names
@@ -30,7 +30,7 @@ const (
 // it is one made on purpose, its pin with it), and the least it must make:
 // of every input, and of each family (the part of an id before its first
 // /), so that a generator that makes fewer compares fewer and fails.
-const generatorSHA256 = "e7cac584fa993fbdad5d74cd4c20c02c9188456ec956b599b92c4b319685368f"
+const generatorSHA256 = "9c86f3543873a4a4d1b63b34cf779b82485c07f96ae5bed1078410432b2eaad3"
 
 var differentialFloor = map[string]int{"": 64780, "C": 3426, "E": 227, "J": 168, "L": 481, "P": 594, "R": 58243, "S": 247, "W": 1018, "X": 375}
 

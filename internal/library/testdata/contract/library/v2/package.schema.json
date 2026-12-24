@@ -213,6 +213,8 @@
         "targetDuration": { "type": "integer" },
         "dynamicRange": { "enum": ["sdr", "hdr10", "hdr10plus", "hlg", "dolby-vision", "unknown"] },
         "durationMs": { "type": "integer", "minimum": 0, "description": "Where the rendition's last segment ends, in milliseconds after its first begins, as the packager measured it from the segments it wrote, never the original's length copied. The deletion gate needs it of the top rendition, as long as the original's picture; left out, the original is kept." },
+        "startMs": { "type": "integer", "description": "When the rendition's first shown picture is presented, on the package's clock, in whole milliseconds, below 0 where it is before 0: as a player that honours the init segment's edit list shows it (a picture the edit begins inside starts with the edit), measured from the init and the first segment. The deletion gate holds each sound's startMs to the top rendition's, as far apart as in the original within 50 ms; left out, the original is kept." },
+        "pictures": { "type": "integer", "minimum": 0, "description": "How many pictures the rendition shows: the samples of every segment its playlist lists, less those the init segment's edit list hides whole, counted from the segments and never taken from the original. The deletion gate holds the top rendition's to the packets the read-through of the original counted (scan.verified); left out, the original is kept." },
         "sampleAspectRatio": { "type": "string", "pattern": "^[1-9][0-9]{0,8}:[1-9][0-9]{0,8}$", "description": "How wide a sample of the rendition is beside its height, e.g. '64:45', and 1:1 where they are square; width is the coded width it belongs to then, not the width as shown. It may be left out only where the original's samples are square too: the deletion gate compares the widths as shown, and keeps an original whose samples are not square where the top rendition states no ratio, or is wider than its height allows (maxVideoWidth)." },
         "sourceStreamIndex": { "type": ["integer", "null"], "description": "The original's stream this was made from. The deletion gate takes the top rendition only as made of the original's film: another stream, or none named, keeps the original (sources)." },
         "peakBitrateBps": { "type": "integer", "minimum": 0, "description": "The highest bitrate of any segment of the rendition, where bitrateBps is the average." },
@@ -241,6 +243,7 @@
         "segments": { "type": "integer" },
         "visible": { "type": "boolean", "description": "As written into the playlist; see default." },
         "durationMs": { "type": "integer", "minimum": 0, "description": "Where the rendition's last segment ends, as a video rendition's durationMs. The deletion gate needs it of every rendition of a sound of the original." },
+        "startMs": { "type": "integer", "description": "When the first sample of the original's sound is heard, on the package's clock, in whole milliseconds, below 0 where it is before 0: the first sample the init and the first segment present (of a frame the edit begins inside, the first one behind the edit's start), and behind it, where no edit list hides them, the samples the encoder itself put in front of the sound (its priming: 1024 of ffmpeg's AAC-LC, 256 of its AC-3 and E-AC-3, none of a copy). The deletion gate needs it of every rendition of a sound of the original; left out, the original is kept." },
         "sourceStreamIndex": { "type": ["integer", "null"], "description": "The original's stream this was made from. A sound of the original no rendition names is lost to the deletion gate, one by one, whatever its language." },
         "sourceIds": { "$ref": "#/$defs/ofSources" },
         "sourceChannels": { "type": ["integer", "null"], "description": "Channels of the original track, e.g. 6 when a 5.1 track was downmixed to stereo." },
@@ -264,6 +267,8 @@
         "default": { "type": "boolean", "description": "As written into the playlist; see the audio rendition's default." },
         "forced": { "type": "boolean", "description": "As written into the playlist. The content fact is purpose 'forced'." },
         "format": { "type": "string" },
+        "cues": { "type": "integer", "minimum": 0, "description": "How many lines the file path names has, counted in the file as it was written and never taken from the original: the timing lines of a WebVTT, the display sets of a PGS, those that clear the screen among them, the entries of a VobSub's index. The deletion gate asks for as many as the scan of the original counted (captionScan's subtitles); left out, the subtitle's lines are a loss a person has to accept (subtitleCues:<index>)." },
+        "emptyCues": { "type": "integer", "minimum": 0, "description": "Of a subtitle kept as text: how many of its cues show nothing, neither a letter nor a sign, once tags and white space are taken away. The deletion gate takes 2, or 2 % of the cues if that is more; left out, the lines are not known." },
         "visible": { "type": "boolean", "description": "As written into the playlist." },
         "sourceStreamIndex": { "type": ["integer", "null"], "description": "The original's stream this was made from; left out of one that was made otherwise, which stands for no stream at the deletion gate." },
         "sourceIds": { "$ref": "#/$defs/ofSources" },
@@ -280,6 +285,8 @@
           "properties": {
             "path": { "$ref": "defs.schema.json#/$defs/relPath" },
             "format": { "const": "ass", "description": "An ASS (v4+) or SSA (v4) script, as libass reads either; its [Script Info] says which. UTF-8." },
+            "cues": { "type": "integer", "minimum": 0, "description": "How many events the script has: its Dialogue lines, Comment lines not counted. The deletion gate asks it, not the WebVTT copy beside it, for as many as the original's stream has." },
+            "emptyCues": { "type": "integer", "minimum": 0, "description": "How many of those events show nothing: those whose text has nothing left once its override blocks ({...}), its breaks and hard spaces (\\N, \\n, \\h) and white space are taken away. The commands of a drawing are something. The deletion gate takes 2, or 2 % of the events if that is more, and never all of them; left out, the lines are not known." },
             "sourceIds": { "$ref": "#/$defs/ofSources" }
           }
         },

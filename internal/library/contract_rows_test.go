@@ -15,7 +15,7 @@ import (
 // the keys it is kept for then, by blanks between them ("": it goes still).
 // A change is "<place> = <JSON>", or "- <place>" of what is left out, one a
 // line; a place is a path in the title's source, probe, package, version or
-// read.
+// read, where read = "again" is a second read of the original, as its own.
 type contractRow struct{ is, change, keeps string }
 
 const (
@@ -27,6 +27,12 @@ const (
 	sampled  = "package/scan/idet"
 	top      = "package/renditions/video/0"
 	heard    = "package/renditions/audio/0"
+	told     = "package/subtitles/0"
+	// where the scan says the picture and the sound start, and its lines
+	filmAt   = scanned + "/starts/0"
+	soundAt  = scanned + "/starts/1"
+	lines    = scanned + "/subtitles/0"
+	again    = "read = \"again\"\nread/scan"
 	qh1Of    = `"sha256:5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"`
 	otherSHA = `"sha256:1111111111111111111111111111111111111111111111111111111111111111"`
 	// a picture that ends 5 s before its sound does, as the file's tags say
@@ -170,8 +176,31 @@ var contractRows = []contractRow{
 	// exact sets
 	{"a scan with a key more", scanned + "/zz = 1", "closedCaptions"},
 	{"a word in capitals", "package/scan/found = \"Progressive\"", "interlaced"},
+	{"a scan of the form before", scanned + "/form = 4", "closedCaptions"},
+	{"a scan of the form before, without its lists", scanned + "/form = 4\n- " + scanned + "/subtitles\n- " + scanned + "/starts", "closedCaptions"},
 	{"a scan of an older form", scanned + "/form = 3", "closedCaptions"},
-	{"a scan of a form to come", scanned + "/form = 5", "closedCaptions"},
+	{"a scan of the first form", scanned + "/form = 1", "closedCaptions"},
+	{"a scan of form 0", scanned + "/form = 0", "closedCaptions"},
+	{"a scan of no form", "- " + scanned + "/form", "closedCaptions"},
+	{"a scan of a form to come", scanned + "/form = 6", "closedCaptions"},
+	{"a scan without its subtitles", "- " + scanned + "/subtitles", "closedCaptions"},
+	{"a scan whose subtitles are null", scanned + "/subtitles = null", "closedCaptions"},
+	{"a scan that lists a subtitle twice", scanned + `/subtitles = [{"index": 2, "events": 900}, {"index": 2, "events": 900}]`, "closedCaptions"},
+	{"a scan that says more of a subtitle", lines + "/zz = 1", "closedCaptions"},
+	{"a scan that says no lines of a subtitle", "- " + lines + "/events", "closedCaptions"},
+	{"a scan whose lines are text", lines + `/events = "900"`, "closedCaptions"},
+	{"a scan whose lines are below 0", lines + "/events = -1", "closedCaptions"},
+	{"a scan of a subtitle without its index", lines + "/index = null", "closedCaptions"},
+	{"a scan without its starts", "- " + scanned + "/starts", "closedCaptions"},
+	{"a scan whose starts are null", scanned + "/starts = null", "closedCaptions"},
+	{"a scan that lists a start twice", scanned + `/starts = [{"index": 0, "at": 0.0, "priming": 0.0}, {"index": 0, "at": 0.0, "priming": 0.0}]`,
+		"closedCaptions"},
+	{"a scan that says more of a start", soundAt + "/zz = 1", "closedCaptions"},
+	{"a scan that leaves the priming out", "- " + soundAt + "/priming", "closedCaptions"},
+	{"a scan that leaves a start out", "- " + soundAt + "/at", "closedCaptions"},
+	{"a scan whose start is text", soundAt + `/at = "0"`, "closedCaptions"},
+	{"a scan whose priming is below 0", soundAt + "/priming = -0.001", "closedCaptions"},
+	{"a scan whose start no double holds", soundAt + "/at = 1" + strings.Repeat("0", 400), "closedCaptions"},
 	{"an encoder nobody listed", top + `/encoder = "av1_nvenc"`, "copiedPicture"},
 	{"a filter nobody listed", `package/scan/filter = "yadif"`, "interlaced"},
 
@@ -298,6 +327,143 @@ var contractRows = []contractRow{
 	{"a chapter the version hasn't", `probe/chapters = [{"id": 0, "start_time": "0.000000", "end_time": "10.000000"}]`, "chapters"},
 }
 
+// countRows are the numbers a package says of its own content beside those of
+// its original (contract_counts.go), its rate and its colour detail.
+var countRows = []contractRow{
+	// where a sound starts: 50 ms either way
+	{"a sound 50 ms later", heard + "/startMs = 50", ""},
+	{"a sound 51 ms later", heard + "/startMs = 51", "soundStart"},
+	{"a sound 50 ms earlier", heard + "/startMs = -50", ""},
+	{"a sound 51 ms earlier", heard + "/startMs = -51", "soundStart"},
+	{"a sound as late as its original's", soundAt + "/at = 0.4\n" + heard + "/startMs = 400", ""},
+	{"a sound that lost how late it was", soundAt + "/at = 0.4", "soundStart"},
+	{"a picture that starts late in the original alone", filmAt + "/at = 0.083", "soundStart"},
+	{"a picture that starts late in the package alone", top + "/startMs = 83", "soundStart"},
+	{"a picture and a sound that start late in the package", top + "/startMs = 83\n" + heard + "/startMs = 83", ""},
+	{"a sound 50.0004 ms off", soundAt + "/at = 0.0500004", ""},
+	{"a sound 50.0006 ms off", soundAt + "/at = 0.0500006", "soundStart"},
+	// by both readings of what the codec put in front
+	{"50 ms in front of it, left out", soundAt + "/priming = 0.05", ""},
+	{"51 ms in front of it, left out", soundAt + "/priming = 0.051", "soundStart"},
+	{"51 ms in front of it, heard", soundAt + "/priming = 0.051\n" + heard + "/startMs = 51", "soundStart"},
+	{"51 ms in front of it, between the two", soundAt + "/priming = 0.051\n" + heard + "/startMs = 25", ""},
+	// a start nobody says
+	{"a sound that says no start", "- " + heard + "/startMs", "soundStart"},
+	{"a sound whose start is null", heard + "/startMs = null", "soundStart"},
+	{"a sound whose start is text", heard + `/startMs = "0"`, "soundStart"},
+	{"a sound whose start has a point", heard + "/startMs = 0.0", "soundStart"},
+	{"a sound whose start is past 2^63", heard + "/startMs = -9223372036854775808", "soundStart"},
+	{"a picture that says no start", "- " + top + "/startMs", "soundStart"},
+	{"a picture whose start is null", top + "/startMs = null", "soundStart"},
+	{"a scan that can't tell when the sound starts", soundAt + "/at = null", "soundStart"},
+	{"a scan that can't tell what is in front of it", soundAt + "/priming = null", "soundStart"},
+	{"a scan that can't tell when the picture starts", filmAt + "/at = null", "soundStart"},
+	{"a scan that lists no start of the sound", "- " + soundAt, "soundStart"},
+	{"a scan that lists no start of the picture", "- " + filmAt, "soundStart"},
+	{"a second rendition of the sound out of step", `package/renditions/audioSurround = [{"id": "s0", "sourceStreamIndex": 1, "language": "eng", ` +
+		`"channels": 2, "segments": 167, "durationMs": 1000000, "startMs": 60}]`, "soundStart"},
+	{"a second scan as the first", again + "/captions = false", ""},
+	{"a second scan the sound is out of step by", again + "/starts/1/at = 0.06", "soundStart"},
+	{"a second scan that can't tell", again + "/starts/1/priming = null", "soundStart"},
+
+	// how many pictures
+	{"two pictures fewer", top + "/pictures = 24998", ""},
+	{"three pictures fewer", top + "/pictures = 24997", "pictures"},
+	{"as many as fill its length, and two", top + "/pictures = 25015", ""},
+	{"more than fill its length", top + "/pictures = 25016", "pictures"},
+	{"a picture that says no number", "- " + top + "/pictures", "pictures"},
+	{"a number of pictures that is null", top + "/pictures = null", "pictures"},
+	{"a number of pictures that is text", top + `/pictures = "25000"`, "pictures"},
+	{"a number of pictures with a point", top + "/pictures = 25000.0", "pictures"},
+	{"a number of pictures below 0", top + "/pictures = -25000", "pictures"},
+	{"leading pictures no decoder gives", readThru + "/frames = 24990\n" + readThru + "/leading = 10\n" + readThru + "/offCadence = 0\n" +
+		top + "/pictures = 24988", ""},
+	{"one fewer than without its leading pictures", readThru + "/frames = 24990\n" + readThru + "/leading = 10\n" + readThru +
+		"/offCadence = 0\n" + top + "/pictures = 24987", "pictures"},
+	{"a lower rate, its pictures fewer still", top + "/frameRate = \"24/1\"\n" + top + "/pictures = 23997", "pictures frameRate"},
+
+	// how many lines
+	{"one line fewer", told + "/cues = 899", "subtitleCues:2"},
+	{"one line more", told + "/cues = 901", ""},
+	{"no line", told + "/cues = 0", "subtitleCues:2"},
+	{"a subtitle that says no number", "- " + told + "/cues", "subtitleCues:2"},
+	{"a number of lines that is null", told + "/cues = null", "subtitleCues:2"},
+	{"a number of lines that is text", told + `/cues = "900"`, "subtitleCues:2"},
+	{"18 lines without text of 900", told + "/emptyCues = 18", ""},
+	{"19 lines without text of 900", told + "/emptyCues = 19", "subtitleCues:2"},
+	{"2 lines without text of 3", lines + "/events = 3\n" + told + "/cues = 3\n" + told + "/emptyCues = 2", ""},
+	{"3 lines without text of 4", lines + "/events = 4\n" + told + "/cues = 4\n" + told + "/emptyCues = 3", "subtitleCues:2"},
+	{"2 lines without text of 2", lines + "/events = 2\n" + told + "/cues = 2\n" + told + "/emptyCues = 2", "subtitleCues:2"},
+	{"a subtitle that says nothing of its empty lines", "- " + told + "/emptyCues", "subtitleCues:2"},
+	{"a scan that can't count the lines", lines + "/events = null", "subtitleCues:2"},
+	{"a scan that lists no such subtitle", "- " + lines, "subtitleCues:2"},
+	{"an original without a line, a package that says none", lines + "/events = 0\n- " + told + "/cues", ""},
+	{"a second scan that counts one line more", again + "/subtitles/0/events = 901", "subtitleCues:2"},
+	{"a second scan that can't count", again + "/subtitles/0/events = null", "subtitleCues:2"},
+	{"a second scan that counts fewer", again + "/subtitles/0/events = 1", ""},
+	{"a second scan that counts fewer, and a line fewer than the first", again + "/subtitles/0/events = 1\n" + told + "/cues = 899",
+		"subtitleCues:2"},
+	{"a script whose lines are fewer", `probe/streams/2/codec_name = "ass"` + "\n" + told +
+		`/styled = {"path": "subs/0.ass", "format": "ass", "cues": 899, "emptyCues": 0}`, "subtitleCues:2"},
+	{"pictures that are fewer", `probe/streams/2/codec_name = "hdmv_pgs_subtitle"` + "\n" + told + `/format = "pgs"` + "\n" + told +
+		"/cues = 899", "subtitleCues:2"},
+
+	// the rate the top rendition is held to
+	{"a rate that goes up", atFilm + `/r_frame_rate = "50/1"`, "frameRate"},
+	{"a rate that goes up, packaged so", atFilm + `/r_frame_rate = "50/1"` + "\n" + top + `/frameRate = "50/1"`, ""},
+	{"a rate nobody says the highest of", "- " + atFilm + "/r_frame_rate", "frameRate"},
+	{"a highest rate that is null", atFilm + "/r_frame_rate = null", "frameRate"},
+	{"a highest rate of 0/0", atFilm + `/r_frame_rate = "0/0"`, "frameRate"},
+	{"a highest rate within the slack", atFilm + `/r_frame_rate = "25002/1000"`, ""},
+	{"a highest rate below the average", atFilm + `/r_frame_rate = "24/1"`, "frameRate"},
+	{"a highest rate below it, one picture's worth", atFilm + `/r_frame_rate = "24/1"` + "\n" + atFilm + `/duration = "1.000000"`, bothKeys},
+	{"a highest rate below it, more than a picture's worth", atFilm + `/r_frame_rate = "24/1"` + "\n" + atFilm + `/duration = "1.010000"`, bothKeys + " frameRate"},
+	{"a highest rate below it, a length of 0", atFilm + `/r_frame_rate = "24/1"` + "\n" + atFilm + `/duration = "0"`, "frameRate"},
+	{"twice the rate, in no transport stream", atFilm + `/codec_name = "mpeg1video"` + "\n" + atFilm + `/r_frame_rate = "50/1"`, "frameRate"},
+
+	// the colour detail
+	{"a picture in 4:2:2", atFilm + `/pix_fmt = "yuv422p"`, "chroma"},
+	{"a picture in 4:4:4 of 10 bits", atFilm + `/pix_fmt = "yuv444p10le"`, "chroma"},
+	{"a picture in RGB", atFilm + `/pix_fmt = "gbrp"`, "chroma"},
+	{"a picture whose pixels nobody states", atFilm + "/pix_fmt = null", "chroma"},
+	{"a grey picture", atFilm + `/pix_fmt = "gray"`, ""},
+	{"a picture in nv12", atFilm + `/pix_fmt = "nv12"`, ""},
+}
+
+// Each number a package says of its content is held to its original's, at the
+// edges of what may be between them, and one it doesn't say, or no scan
+// counted, keeps the original; the record logic says the same of each.
+func TestThePackagesOwnNumbersAreHeldToItsOriginal(t *testing.T) { askRows(t, countRows) }
+
+// A change that keeps an original for a number of its package keeps it for no
+// other key: what the package says of one thing is no word of another.
+func TestANumberKeepsForItsOwnKeyAlone(t *testing.T) {
+	for _, r := range countRows {
+		want := strings.Fields(r.keeps)
+		if len(want) != 1 || want[0] == "chroma" || want[0] == "frameRate" || strings.Contains(r.change, "codec_name") {
+			continue
+		}
+		b, err := json.Marshal(r.changed(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, err := DecodeDoc(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pkg := pyGet(d, "package")
+		reads := []any{}
+		if x, has := d.Get("read"); has {
+			reads = append(reads, x)
+		}
+		got := VersionGate(VersionGateOf{Version: pyGet(d, "version"), Sources: []any{pyGet(d, "source")}, Package: pkg, Packages: []any{pkg},
+			Probes: []any{pyGet(d, "probe")}, Reads: [][]any{reads}})
+		if len(got) != 1 || got[want[0]] == "" {
+			t.Errorf("%s: kept for %v; want %s alone", r.is, got, r.keeps)
+		}
+	}
+}
+
 // changed is the record of a row's change of the title: its records by name.
 func (r contractRow) changed(t *testing.T) map[string]any {
 	t.Helper()
@@ -319,11 +485,20 @@ func (r contractRow) changed(t *testing.T) map[string]any {
 			}
 		}
 		path := strings.Split(at, "/")
+		if at == "read" && v == "again" {
+			// the title's own read, as a deletion's captionsRead has it
+			r := map[string]any{"windows": w.Read["captionWindows"]}
+			for _, k := range []string{"span", "gop", "sizeBytes", "qh1", "scan"} {
+				r[k] = w.Read[k]
+			}
+			docs["read"] = r
+			continue
+		}
 		if len(path) == 1 {
 			docs[at] = v
 			continue
 		}
-		if path[0] == "read" {
+		if path[0] == "read" && docs["read"] == nil {
 			docs["read"] = map[string]any{path[1]: v}
 			continue
 		}

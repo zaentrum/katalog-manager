@@ -82,7 +82,7 @@ func (c *scanCatalog) film(t *testing.T, id, codec string, packaged bool) *scanF
 	probed := f.Probe["streams"].([]any)[0].(map[string]any)
 	probed["codec_name"], probed["nb_frames"] = codec, "25000"
 	f.Read["scan"].(map[string]any)["codec"] = codec
-	f.Read["ffprobe"], f.Read["captionStreams"], f.Read["offList"], f.Read["scanLogic"] = "7.1.5", 0, []any{}, 19
+	f.Read["ffprobe"], f.Read["captionStreams"], f.Read["offList"], f.Read["scanLogic"] = "7.1.5", 0, []any{}, 20
 	if codec == "hevc" {
 		f.Read["captionsKnown"], f.Read["reason"] = false, "hevc: needs the packets' signature"
 		f.Package["scan"].(map[string]any)["verified"].(map[string]any)["codec"] = codec
