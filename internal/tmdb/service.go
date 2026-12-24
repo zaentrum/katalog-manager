@@ -225,7 +225,8 @@ func (s *Service) IdentifyOne(ctx context.Context, id, titleOverride string, tmd
 	if ctx, err = s.identifying(ctx, id, tmdbID); err != nil {
 		return "", "", fmt.Errorf("match item %s: %w", id, err)
 	}
-	status, msg := s.enrich(ctx, id, typ, title, year, rematch)
+	// A person's match: the ids of its details file have no say in it.
+	status, msg := s.enrich(context.WithValue(ctx, handMatch{}, true), id, typ, title, year, rematch)
 	s.identified(ctx, id)
 	return status, msg, nil
 }
@@ -485,12 +486,17 @@ func (s *Service) enrichMovie(ctx context.Context, id, title string, year *int, 
 		return st, msg
 	}
 
-	m, ok := s.tmdb.getMovie(ctx, tmdbID)
-	if !ok {
+	m, err := s.tmdb.movie(ctx, tmdbID)
+	if isNotFound(err) && s.fileIDUnknown(ctx, id) {
+		s.markStatus(ctx, id, "not_found", nil)
+		return statusNotFound, ""
+	}
+	if err != nil {
 		msg := "movie detail fetch returned nothing"
 		s.markStatus(ctx, id, "failed", &msg)
 		return statusFailed, msg
 	}
+	s.fileIDKnown(ctx, id)
 	s.applyMovie(ctx, id, m, replace)
 	s.rateEnriched(ctx, id, "movie", tmdbID)
 
@@ -539,12 +545,17 @@ func (s *Service) enrichSeries(ctx context.Context, id, title string, year *int,
 		return st, msg
 	}
 
-	t, credits, ok := s.tmdb.getTv(ctx, tmdbID) // its credits and creators come with it
-	if !ok {
+	t, credits, err := s.tmdb.tv(ctx, tmdbID) // its credits and creators come with it
+	if isNotFound(err) && s.fileIDUnknown(ctx, id) {
+		s.markStatus(ctx, id, "not_found", nil)
+		return statusNotFound, ""
+	}
+	if err != nil {
 		msg := "tv detail fetch returned nothing"
 		s.markStatus(ctx, id, "failed", &msg)
 		return statusFailed, msg
 	}
+	s.fileIDKnown(ctx, id)
 	s.applyTv(ctx, id, t, replace)
 	s.rateEnriched(ctx, id, "series", tmdbID)
 

@@ -110,6 +110,7 @@ func (s *Service) titleFields(ctx context.Context, id, kind string, fields []str
 		return m, err
 	}
 	if tmdbID == 0 {
+		// By an id it was handed over with, or its details file gave.
 		by := s.byHandedID(ctx, id, kind)
 		if by.err != nil {
 			return m, unavailable(by.err)

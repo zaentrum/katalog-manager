@@ -38,12 +38,13 @@ const standingSQL = `concat_ws('|', COALESCE(i.parent_id, ''), COALESCE(i.season
 		FROM com_nalet_katalog_itemexternalids e WHERE e.item_id = i.id AND ` + setByOthers + `))`
 
 // standing is a title's identity as an enrichment follows it, whether what an
-// old match left of the title is to be replaced, and where the title's name
-// comes from.
+// old match left of the title is to be replaced, where the title's name comes
+// from, and the ids its details files give.
 type standing struct {
 	identity string
 	rematch  bool
 	namedBy  string
+	files    string
 }
 
 // namedKey marks a context an enrichment writes a title's texts with: where the
@@ -85,6 +86,10 @@ func (s *Service) standingOf(ctx context.Context, id string) (standing, error) {
 	if errors.Is(err, pgx.ErrNoRows) {
 		return st, nil // removed meanwhile
 	}
+	if err != nil {
+		return st, err
+	}
+	st.files, err = s.filesIDs(ctx, id)
 	return st, err
 }
 
@@ -111,15 +116,20 @@ const statusAgain = "again"
 func (s *Service) enrich(ctx context.Context, id, typ, title string, year *int, replace bool) (status, message string) {
 	s.settleSources(ctx, id)
 	for attempt := 0; ; attempt++ {
+		if attempt > 0 {
+			s.dropNameIDs(ctx, id)
+		}
+		// The ids of its details file, before anything else is asked of it.
+		filed, status, message := s.followFiles(ctx, id, typ)
+		if status != "" {
+			return status, message
+		}
 		was, err := s.standingOf(ctx, id)
 		if err != nil {
 			return statusFailed, "its identity could not be read"
 		}
 		replace = replace || was.rematch
-		if attempt > 0 {
-			s.dropNameIDs(ctx, id)
-		}
-		status, message = s.match(s.named(ctx, was.namedBy), id, typ, title, year, replace)
+		status, message = s.match(s.named(filed, was.namedBy), id, typ, title, year, replace)
 		if was.rematch && status == statusNotFound {
 			s.dropOldMatch(ctx, id)
 		}
@@ -132,7 +142,7 @@ func (s *Service) enrich(ctx context.Context, id, typ, title string, year *int, 
 		}
 		now, err := s.standingOf(ctx, id)
 		if err != nil || status != statusAgain && (status == statusSkipped ||
-			now.identity == was.identity && !renamed(was.namedBy, now.namedBy)) {
+			now.identity == was.identity && now.files == was.files && !renamed(was.namedBy, now.namedBy)) {
 			return status, message
 		}
 		if attempt == 4 {
@@ -169,10 +179,15 @@ func (s *Service) dropNameIDs(ctx context.Context, id string) {
 // dropOldMatch drops what an old match left of a title that has no match now:
 // its ids, original title, genres, credits, trailers, images, certification and
 // language. Its other texts are those it was handed over with, and genres of its details file stay.
+// Of a title whose details file named another id, the old match's description,
+// tagline and rating go too: no hand-over wrote over them.
 func (s *Service) dropOldMatch(ctx context.Context, id string) {
 	s.dropNameIDs(ctx, id)
 	s.writeBeside(ctx, id, func(q writer, keep keeps) bool {
 		writeTexts(ctx, q, id, keep, matchTexts{retitles: true})
+		if keep.fields {
+			dropMatchTexts(ctx, q, id, keep)
+		}
 		return !keep.genres && replaceGenres(ctx, q, id, nil)
 	})
 	if _, err := s.pool.Exec(ctx, `UPDATE com_nalet_katalog_items SET certification = NULL, certification_country = NULL,
@@ -185,6 +200,24 @@ func (s *Service) dropOldMatch(ctx context.Context, id string) {
 	}
 	s.applyTrailerLinks(ctx, id, nil, false, rematch)
 	s.applyArtwork(ctx, id, "", "", rematch)
+}
+
+// dropMatchTexts takes from a title whose ids are its details file's, through
+// q, the description, tagline and rating its old match gave: those noted as
+// enrichment's, and the rating, which an admin and the file alone keep.
+func dropMatchTexts(ctx context.Context, q writer, id string, keep keeps) {
+	if _, err := q.Exec(ctx, `UPDATE com_nalet_katalog_items i SET
+			description = CASE WHEN $2 AND i.fieldsources->>'description' = 'ENRICHMENT' THEN NULL ELSE i.description END,
+			tagline = CASE WHEN $3 AND i.fieldsources->>'tagline' = 'ENRICHMENT' THEN NULL ELSE i.tagline END,
+			rating = CASE WHEN $4 THEN NULL ELSE i.rating END,
+			fieldsources = i.fieldsources - ARRAY(SELECT n.key FROM jsonb_each_text(i.fieldsources) n
+				WHERE n.value = 'ENRICHMENT' AND (n.key = 'description' AND $2 OR n.key = 'tagline' AND $3)),
+			modifiedat = now()
+		WHERE i.id = $1 AND EXISTS (SELECT 1 FROM com_nalet_katalog_itemexternalids e
+			WHERE e.item_id = i.id AND e.setby IN ('details', 'details-unknown'))`,
+		id, !keep.description, !keep.tagline, !keep.rating && !keep.locked); err != nil {
+		log.Printf("tmdb: the texts of the old match of %s could not be dropped: %v", id, err)
+	}
 }
 
 // inTxOf runs do in a transaction that holds the title id's row, as whoever
@@ -218,6 +251,7 @@ func (s *Service) claim(ctx context.Context, id string, tmdbID int64, byName boo
 		by = &from
 	}
 	ok := false
+	files := s.filesOn(ctx) // no name finds a title whose file gave an id
 	if err := s.inTxOf(ctx, id, func(tx pgx.Tx) error {
 		if person {
 			if err := overrule(ctx, tx, id, ext); err != nil {
@@ -227,8 +261,8 @@ func (s *Service) claim(ctx context.Context, id string, tmdbID int64, byName boo
 		var have *string
 		var others bool
 		if err := tx.QueryRow(ctx, `SELECT (array_agg(e.externalid ORDER BY e.id) FILTER (WHERE e.source = 'tmdb'))[1],
-				COALESCE(bool_or(`+setByOthers+`), false)
-			FROM com_nalet_katalog_itemexternalids e WHERE e.item_id = $1`, id).Scan(&have, &others); err != nil {
+				COALESCE(bool_or(`+setByOthers+` OR $2 AND to_jsonb(e)->>'setby' = 'details'), false)
+			FROM com_nalet_katalog_itemexternalids e WHERE e.item_id = $1`, id, files).Scan(&have, &others); err != nil {
 			return err
 		}
 		if have != nil {
@@ -250,24 +284,26 @@ func (s *Service) claim(ctx context.Context, id string, tmdbID int64, byName boo
 }
 
 // overrule has a match a person's words found, of the TMDB id ext, "" for none,
-// count for more in tx than the ids the title id was handed over with while it
-// was searched: another TMDB id goes, and the other ids give way to the match's.
+// count for more in tx than the ids the title id was handed over with, or its
+// details file gave, while it was searched: another TMDB id goes, and the other
+// ids give way to the match's.
 func overrule(ctx context.Context, tx pgx.Tx, id, ext string) error {
 	if _, err := tx.Exec(ctx, `DELETE FROM com_nalet_katalog_itemexternalids
-		WHERE item_id = $1 AND setby = 'handover' AND source = 'tmdb' AND btrim(externalid) <> $2`, id, ext); err != nil {
+		WHERE item_id = $1 AND setby IN ('handover', 'details', 'details-unknown') AND source = 'tmdb' AND btrim(externalid) <> $2`,
+		id, ext); err != nil {
 		return err
 	}
 	_, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_itemexternalids SET setby = CASE WHEN source = 'tmdb' THEN 'person' END
-		WHERE item_id = $1 AND setby = 'handover'`, id)
+		WHERE item_id = $1 AND setby IN ('handover', 'details', 'details-unknown')`, id)
 	return err
 }
 
 // keepExternalID keeps an id a title's match names (its IMDb id, an episode's
 // own TMDB id) as the title's, in place of the one it holds of the source,
-// unless that was handed over or set by a person. One of a match made by the
-// file's name is of the file's name too, until the title is looked up as
-// another's; so is one of a look-up by that name that the title was named
-// during (dropNameIDs).
+// unless that was handed over or set by a person, or its details file gave it
+// while the files are read. One of a match made by the file's name is of the
+// file's name too, until the title is looked up as another's; so is one of a
+// look-up by that name that the title was named during (dropNameIDs).
 func (s *Service) keepExternalID(ctx context.Context, id, source, ext string) {
 	began, _ := ctx.Value(namedKey{}).(string)
 	const of = `CASE
@@ -275,12 +311,16 @@ func (s *Service) keepExternalID(ctx context.Context, id, source, ext string) {
 		WHEN i.type = 'episode' THEN CASE WHEN i.namedby = 'file' THEN 'file' END
 		WHEN NOT EXISTS (SELECT 1 FROM com_nalet_katalog_itemexternalids e WHERE e.item_id = i.id
 			AND (` + setByOthers + ` OR e.source = 'tmdb' AND e.setby IS NULL)) THEN 'file' END`
+	files := s.filesOn(ctx)
+	const kept = setByOthers + ` OR $5 AND COALESCE(e.setby, '') IN ('details', 'details-unknown')`
 	if err := s.inTxOf(ctx, id, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_itemexternalids e SET
-				externalid = CASE WHEN `+setByOthers+` THEN e.externalid ELSE $3 END,
-				setby = CASE WHEN e.setby = 'file' THEN `+of+` ELSE e.setby END
+				externalid = CASE WHEN `+kept+` THEN e.externalid ELSE $3 END,
+				setby = CASE WHEN e.setby = 'file'
+					OR NOT $5 AND e.setby IN ('details', 'details-unknown') AND btrim(e.externalid) <> $3::text THEN `+of+`
+					ELSE e.setby END
 			FROM com_nalet_katalog_items i
-			WHERE i.id = e.item_id AND e.item_id = $1 AND e.source = $2`, id, source, ext, began)
+			WHERE i.id = e.item_id AND e.item_id = $1 AND e.source = $2`, id, source, ext, began, files)
 		if err != nil || tag.RowsAffected() > 0 {
 			return err
 		}
@@ -300,32 +340,40 @@ type handedMatch struct {
 	by     bool
 	tmdbID int64 // 0: TMDB knows no title of them
 	imdbID string
+	file   bool  // the ids are a details file's
 	err    error // TMDB could not be asked
 }
 
 // byHandedID asks TMDB which title of the kind (movie or series) has the IMDb or
-// TheTVDB id the title id was handed over with, or matched to by a person.
+// TheTVDB id the title id was handed over with, or matched to by a person, or
+// given by its details file while the files are read, whose come first.
 func (s *Service) byHandedID(ctx context.Context, id, kind string) handedMatch {
 	var m handedMatch
-	rows, err := s.pool.Query(ctx, `SELECT e.source, e.externalid FROM com_nalet_katalog_itemexternalids e
-		WHERE e.item_id = $1 AND e.source IN ('imdb', 'tvdb') AND `+setByOthers+` ORDER BY e.source DESC`, id)
+	rows, err := s.pool.Query(ctx, `SELECT e.source, e.externalid, COALESCE(to_jsonb(e)->>'setby', '') = 'details'
+		FROM com_nalet_katalog_itemexternalids e
+		WHERE e.item_id = $1 AND e.source IN ('imdb', 'tvdb') AND (`+setByOthers+` OR $2 AND to_jsonb(e)->>'setby' = 'details')
+		ORDER BY 3 DESC NULLS LAST, e.source DESC`, id, s.filesOn(ctx))
 	if err != nil {
 		return handedMatch{by: true, err: err}
 	}
-	ids, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (v [2]string, err error) {
-		err = r.Scan(&v[0], &v[1])
+	type given struct {
+		source, id string
+		file       bool
+	}
+	ids, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (v given, err error) {
+		err = r.Scan(&v.source, &v.id, &v.file)
 		return v, err
 	})
 	if err != nil {
 		return handedMatch{by: true, err: err}
 	}
-	for _, v := range ids {
-		m.by = true
-		if v[0] == "imdb" {
-			m.imdbID = v[1]
+	for _, g := range ids {
+		m.by, m.file = true, m.file || g.file
+		if g.source == "imdb" {
+			m.imdbID = g.id
 		}
 		if m.tmdbID == 0 {
-			if m.tmdbID, err = s.tmdb.find(ctx, v[0], v[1], kind); err != nil {
+			if m.tmdbID, err = s.tmdb.find(ctx, g.source, g.id, kind); err != nil {
 				m.err = err
 				return m
 			}
@@ -337,12 +385,18 @@ func (s *Service) byHandedID(ctx context.Context, id, kind string) handedMatch {
 // find asks TMDB for the title of the kind (movie or series) that has the id ext
 // in the reference database source (imdb or tvdb); 0 when it knows none.
 func (c *client) find(ctx context.Context, source, ext, kind string) (int64, error) {
+	found, _, err := c.findOf(ctx, source, ext, kind)
+	return found, err
+}
+
+// findOf is find saying, too, whether a title of the other kind has the id.
+func (c *client) findOf(ctx context.Context, source, ext, kind string) (id int64, otherKind bool, err error) {
 	body, err := c.get(ctx, c.apiBase+"/find/"+url.PathEscape(ext)+"?external_source="+source+"_id&language="+url.QueryEscape(c.language))
 	if isNotFound(err) {
-		return 0, nil
+		return 0, false, nil
 	}
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	type found []struct {
 		ID int64 `json:"id"`
@@ -352,19 +406,19 @@ func (c *client) find(ctx context.Context, source, ext, kind string) (int64, err
 		Series found `json:"tv_results"`
 	}
 	if err := json.Unmarshal(body, &n); err != nil {
-		return 0, err
+		return 0, false, err
 	}
-	of := n.Movies
+	of, others := n.Movies, n.Series
 	if kind == "series" {
-		of = n.Series
+		of, others = n.Series, n.Movies
 	}
 	if of == nil {
-		return 0, errors.New("tmdb: the answer does not say which titles have the id")
+		return 0, false, errors.New("tmdb: the answer does not say which titles have the id")
 	}
 	if len(of) == 0 {
-		return 0, nil
+		return 0, len(others) > 0, nil
 	}
-	return of[0].ID, nil
+	return of[0].ID, len(others) > 0, nil
 }
 
 // matchOf finds the TMDB id a movie or a series (kind) is looked up by: the one
@@ -407,6 +461,8 @@ func (s *Service) matchOf(ctx context.Context, id, kind, title string, year *int
 	}
 	by := s.byHandedID(ctx, id, kind)
 	answered := by.by // TMDB was asked, and answered
+	// A title whose details file gave an id is never searched by its name.
+	by.by = by.by || ctx.Value(noName{}) != nil
 	switch {
 	case by.err != nil:
 		msg := "TMDB could not be asked for the title of its ids: " + by.err.Error()
@@ -423,6 +479,9 @@ func (s *Service) matchOf(ctx context.Context, id, kind, title string, year *int
 	if ok {
 		if !s.claim(ctx, id, tmdbID, !by.by) {
 			return 0, statusAgain, ""
+		}
+		if by.file {
+			s.claimedByFile(ctx, id, tmdbID)
 		}
 		return tmdbID, "", ""
 	}

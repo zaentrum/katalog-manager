@@ -35,6 +35,8 @@ type sidecarStore interface {
 	TitleFieldsReady(ctx context.Context, q store.Querier) (bool, error)
 	SettleFieldSources(ctx context.Context, q store.Querier, item string) error
 	BackOfLocked(ctx context.Context, q store.Querier, item string) (map[string]bool, error)
+	FollowFileIDs(ctx context.Context, tx pgx.Tx, item, typ string, gave map[string]string) (store.FileIDs, error)
+	AnsweredFileIDs(ctx context.Context, tx pgx.Tx, item, typ string, gave map[string]string, tmdbID int64) error
 }
 
 // writer is the pool, or a transaction on it, as enrichment writes a title's
