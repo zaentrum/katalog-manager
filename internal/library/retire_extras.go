@@ -299,7 +299,8 @@ func (r *Retirer) extraGoesStill(ctx context.Context, tx pgx.Tx, x pendingExtra,
 // noteExtra notes the original of x as deleted, which lies in the trash at at, ""
 // where it is gone: asked once more in the transaction that notes it. Of one that is
 // gone the quick hash goes too, as nothing else of the row tells that it did not lie
-// in the trash: a purge takes no file for it then, should the trash have been away.
+// in the trash: a purge takes no file for it then, should the trash have been away. Its
+// error says it to an admin.
 func (r *Retirer) noteExtra(ctx context.Context, now time.Time, x pendingExtra, at string, seen os.FileInfo) error {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
@@ -318,8 +319,8 @@ func (r *Retirer) noteExtra(ctx context.Context, now time.Time, x pendingExtra, 
 		}
 	}
 	tag, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_itemextras SET sourcepath = NULL, sourcedeletedat = $3,
-			sourceqh1 = CASE WHEN $4 THEN sourceqh1 END, modifiedat = now()
-		WHERE id = $1 AND sourcepath = $2`, x.id, x.path, now, at != "")
+			sourceqh1 = CASE WHEN $4 THEN sourceqh1 END, error = CASE WHEN $4 THEN error ELSE $5 END, modifiedat = now()
+		WHERE id = $1 AND sourcepath = $2`, x.id, x.path, now, at != "", NotInTheTrash)
 	if err != nil {
 		return err
 	}

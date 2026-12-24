@@ -145,3 +145,151 @@ func TestAVersionWithAnOriginalInItsHiddenTrashStays(t *testing.T) {
 		}
 	}
 }
+
+// A trash mounted empty in which another title's move made the day's folder first
+// says nothing of an original that went into it: its retirement waits, held or not, and
+// the film is put back, or noted as deleted, once the trash is there.
+func TestAnotherTitlesFolderInAnEmptyTrashTellsNothing(t *testing.T) {
+	for _, held := range []bool{false, true} {
+		for _, other := range []string{"the day's", "its own"} {
+			for _, hours := range []int{0, 25} {
+				t.Run(fmt.Sprintf("held %v, %s folder there, %d hours", held, other, hours), func(t *testing.T) {
+					f := newRetireFixture(t)
+					f.recordedBefore(t, "maxAudioChannels")
+					was := content(t, f.original)
+					f.diesAt(t, stepMoved, f.original)
+					f.hold(t, held)
+					trash, in := filepath.Join(f.p.Work, WorkTrash), f.inTheTrash(t, "Example Film.mkv")
+					back := away(t, trash, true)
+					theirs := filepath.Join(filepath.Dir(filepath.Dir(filepath.Dir(in))), "another", "moving-01234567", "Another Film.mkv")
+					if other == "its own" {
+						theirs = filepath.Join(filepath.Dir(filepath.Dir(in)), "moving-76543210", "Another Film.mkv")
+					}
+					librarytest.Write(t, theirs, []byte("another"))
+					next := f.another(t)
+					next.now = func() time.Time { return time.Now().Add(time.Duration(hours) * time.Hour) }
+					_, _ = next.Pass(context.Background())
+					s := f.source(t, rtSource)
+					if s.State == SourceDeleted {
+						t.Fatal("noted as deleted, its trash away")
+					}
+					if hours == 0 && (s.State != SourceRetiring || !strings.Contains(deref(s.Error), "folder of the trash it went to: not there")) {
+						t.Errorf("the source: %s, %q", s.State, deref(s.Error))
+					}
+					if hours > 0 && s.State != SourcePresent {
+						t.Errorf("a day after: %s, %q", s.State, deref(s.Error))
+					}
+					back()
+					next.now = time.Now
+					f.set(t, SettingOriginals, OriginalsKeep)
+					_, _ = next.Pass(context.Background())
+					s = f.source(t, rtSource)
+					switch {
+					case s.State == SourceDeleted && content(t, f.inTheTrash(t, "Example Film.mkv")) == was && s.Error == nil:
+					case s.State == SourcePresent && content(t, f.original) == was:
+					default:
+						t.Errorf("there again: the source %s, %q; the original at its place %v, the trash %v", s.State, deref(s.Error),
+							exists(f.original), f.trashed(t))
+					}
+				})
+			}
+		}
+	}
+}
+
+// An original noted as deleted that did not lie in the trash then says so in its row,
+// which an admin is shown, and where its file lies once it turns up in there. One that
+// lay there says nothing. So with an extra's.
+func TestADeletionOutsideTheTrashIsShown(t *testing.T) {
+	const nowhere = "file: not in the trash when its deletion was noted"
+	f := newRetireFixture(t)
+	f.pass(t)
+	if s := f.source(t, rtSource); s.State != SourceDeleted || s.Error != nil {
+		t.Errorf("one in the trash: %s, %q", s.State, deref(s.Error))
+	}
+	days(t, f.r, 6)
+	if s := f.source(t, rtSource); s.Error != nil || len(f.trashed(t)) != 0 {
+		t.Errorf("one purged: %q, the trash %v", deref(s.Error), f.trashed(t))
+	}
+
+	f = newRetireFixture(t)
+	f.recordedBefore(t, "maxAudioChannels")
+	aside := filepath.Join(f.p.Work, "aside.mkv")
+	well(t, os.Rename(f.original, aside))
+	f.pass(t)
+	if s := f.source(t, rtSource); s.State != SourceDeleted || deref(s.Error) != nowhere {
+		t.Errorf("one that was nowhere: %s, %q", s.State, deref(s.Error))
+	}
+	in := filepath.Join(f.p.TrashDir(time.Now(), rtSource), "moving-01234567", "Example Film.mkv")
+	well(t, os.MkdirAll(filepath.Dir(in), 0o775))
+	well(t, os.Rename(aside, in))
+	days(t, f.r, 6)
+	if s := f.source(t, rtSource); !exists(in) || deref(s.Error) != nowhere+"; in the trash since: "+in {
+		t.Errorf("it turned up: %q; there %v", deref(s.Error), exists(in))
+	}
+
+	extra := func(g *retireFixture) string {
+		var said *string
+		well(t, g.st.Pool().QueryRow(context.Background(), `SELECT error FROM com_nalet_katalog_itemextras WHERE id = $1`, theExtra).Scan(&said))
+		return deref(said)
+	}
+	g, src := goingExtra(t)
+	g.pass(t)
+	if !g.extraNoted(t) || extra(g) != "" {
+		t.Errorf("an extra's in the trash: noted %v, %q", g.extraNoted(t), extra(g))
+	}
+	g, src = goingExtra(t)
+	aside = filepath.Join(g.p.Work, "aside.mkv")
+	well(t, os.Rename(src, aside))
+	g.pass(t)
+	if !g.extraNoted(t) || extra(g) != nowhere {
+		t.Errorf("an extra's that was nowhere: noted %v, %q", g.extraNoted(t), extra(g))
+	}
+	in = filepath.Join(g.p.ExtraTrashDir(time.Now(), theExtra), "moving-01234567", "Trailer.mkv")
+	well(t, os.MkdirAll(filepath.Dir(in), 0o775))
+	well(t, os.Rename(aside, in))
+	days(t, g.r, 6)
+	if !exists(in) || extra(g) != nowhere+"; in the trash since: "+in {
+		t.Errorf("the extra's turned up: %q; there %v", extra(g), exists(in))
+	}
+	if storetest.Count(t, g.st, `SELECT count(*) FROM com_nalet_katalog_itemextras WHERE id = $1 AND state = 'ready'`, theExtra) != 1 {
+		t.Error("the extra is not ready any more")
+	}
+}
+
+// The folder of a deleted original in the trash that names no folder beside its place,
+// where its marker can't be read, stays: its files may lie there.
+func TestATrashWhoseMarkerNamesNothingIsKept(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		mark func(t *testing.T, mark string)
+	}{
+		{"half written", func(t *testing.T, mark string) { librarytest.Write(t, mark, []byte("/arriv")) }},
+		{"empty", func(t *testing.T, mark string) { librarytest.Write(t, mark, nil) }},
+		{"not to be read", func(t *testing.T, mark string) {
+			if os.Geteuid() == 0 {
+				t.Skip("this user reads every file")
+			}
+			well(t, os.Chmod(mark, 0))
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newRetireFixture(t)
+			otherDisk(t, f.p)
+			f.pass(t)
+			mark := f.inTheTrash(t, besideMark)
+			in := fileOf(t, f.folder, "Example Film.mkv")
+			if !exists(mark) || !exists(in) {
+				t.Fatalf("the trash %v, the film beside its place %v", f.trashed(t), exists(in))
+			}
+			c.mark(t, mark)
+			days(t, f.r, 6)
+			if !exists(mark) || !exists(in) {
+				t.Errorf("the marker there %v, the film %v", exists(mark), exists(in))
+			}
+			if said := f.r.said["trash:"+filepath.Dir(mark)]; !strings.Contains(said, mark+": names no folder of its original") {
+				t.Errorf("the log says %q", said)
+			}
+		})
+	}
+}

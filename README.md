@@ -3998,9 +3998,13 @@ share that is away, an empty mount point or a folder that can't be read tells
 nothing: the retirement waits as it stands (`disk of …: not ready`) and is gone on
 with once the share is there. After 24 hours without word it is called off: the
 source is present again, saying why, and no title stays `retiring` for ever; what
-of it lies in the trash is put back once that is there. One noted as deleted that
-was found nowhere has no folder of the trash in its row, and the purge takes no
-original for it. Nor is a share that hangs waited
+of it lies in the trash is put back once that is there. One that was about to go into
+the trash waits the same way while the folder made for its move is not there: a trash
+that is not mounted may hold what another title's move made in its place. One noted as
+deleted that was found nowhere has no folder of the trash in its row, and the purge
+takes no original for it; its `error` (`LibrarySource.error`, `Extra.error`, and the
+console's line under it) says `file: not in the trash when its deletion was noted`, and,
+once a purge finds the file in the trash after all, where it lies. Nor is a share that hangs waited
 for: a title has the larger of ten minutes and three times as long as what it
 has to read takes at 50 MB/s, and then is left (`disk: no answer within …`),
 its original where it is, for the next one; it is asked again ten minutes later,

@@ -2226,7 +2226,8 @@ func pruneEmpty(dir, stop string) {
 // saying what the deletion gave up. Of an original in the trash the title is asked
 // once more under its lock (goesStill): between its move and here nothing kept it.
 // Its trashpath says that it lay in the trash then, and where; of one that was
-// nowhere there is none, and the purge deletes no original of it.
+// nowhere there is none, its error says so (NotInTheTrash), and the purge deletes no
+// original of it.
 func (r *Retirer) deleted(ctx context.Context, now time.Time, rt *retirement) error {
 	err := r.noteDeleted(ctx, now, rt)
 	called, stays, later, theirs := new(off), new(kept), new(unanswered), new(retireFailed)
@@ -2246,10 +2247,13 @@ func (r *Retirer) noteDeleted(ctx context.Context, now time.Time, rt *retirement
 	if err != nil {
 		return err
 	}
-	var trash *string
+	var trash, says *string
 	if rt.movedAway() {
 		dir := rt.aside(PathsOf(r.cfg)).trashOfFile(rt.at)
 		trash = &dir
+	} else {
+		nowhere := NotInTheTrash
+		says = &nowhere
 	}
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
@@ -2272,8 +2276,8 @@ func (r *Retirer) noteDeleted(ctx context.Context, now time.Time, rt *retirement
 		by = rt.auth.By
 	}
 	tag, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_itemsources SET state = 'deleted', deletedat = $2, deletedby = $3,
-			arrivalpath = NULL, error = NULL, lost = $4, trashpath = $6, modifiedat = now()
-		WHERE id = $1 AND state = 'retiring' AND arrivalpath IS NOT DISTINCT FROM $5`, s.ID, now, clip(by, 255), lost, s.ArrivalPath, trash)
+			arrivalpath = NULL, error = $7, lost = $4, trashpath = $6, modifiedat = now()
+		WHERE id = $1 AND state = 'retiring' AND arrivalpath IS NOT DISTINCT FROM $5`, s.ID, now, clip(by, 255), lost, s.ArrivalPath, trash, says)
 	if err != nil {
 		return err
 	}

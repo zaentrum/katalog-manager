@@ -233,7 +233,9 @@ type LibrarySource {
   deletedAt: Time
   deletedBy: String
   lost: [String!]!
-  # why its retirement did not go through
+  # why its retirement did not go through; of a deleted one, that its file did
+  # not lie in the trash when its deletion was noted, and where in the trash
+  # it lies since; null for one that did
   error: String
   # of an original another file took the place of (superseded): the source
   # that took its place, and since when; null for one none did
@@ -330,7 +332,8 @@ type Extra {
   # packaging, ready, failed (no attempt left: packageExtra tries again) or
   # missing (the scanner found its file gone)
   state: String!
-  # the error of its last failed run, credentials redacted
+  # the error of its last failed run, credentials redacted; of one whose
+  # original is deleted, as LibrarySource.error
   error: String
   # the runs of its packaging started, and its failed runs in a row
   attempts: Int!

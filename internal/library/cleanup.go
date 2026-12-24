@@ -522,6 +522,9 @@ func (r *Retirer) purgeTrash(ctx context.Context, p Paths, dir string, before ti
 		for _, path := range files {
 			if why := d.stays(path); why != "" {
 				stay = append(stay, path+": "+why)
+				if d.mayBe(path) {
+					errs = append(errs, r.turnedUp(ctx, e.Name(), path))
+				}
 			} else if err := os.Remove(path); err != nil {
 				errs = append(errs, fmt.Errorf("%s cannot be deleted: %w", path, err))
 			}
@@ -570,6 +573,21 @@ type trashed struct {
 	size   int64
 	qh1    *string
 	record string // the folder of its record, "" for none
+}
+
+// mayBe reports whether the file at path may be the original d that did not lie in the
+// trash when its deletion was noted: by its size, and its quick hash where the row has
+// one still (noteExtra).
+func (d trashed) mayBe(path string) bool {
+	if d.lay {
+		return false
+	}
+	if d.qh1 != nil {
+		its, err := theOriginal(d.size, d.qh1)(path)
+		return err == nil && its
+	}
+	fi, err := os.Lstat(path)
+	return err == nil && fi.Size() == d.size
 }
 
 // stays is why the file at path, in the trash's folder of the original d, is not

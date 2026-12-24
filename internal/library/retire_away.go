@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/zaentrum/katalog-manager/internal/processing"
@@ -68,6 +69,23 @@ func trashOf(p Paths, rt *retirement) string {
 	return p.TrashDir(*rt.src.RetireEventAt, rt.src.ID)
 }
 
+// NotInTheTrash is what the row of an original noted as deleted says, as its error, where
+// its file did not lie in the trash then: nobody can tell where it is. The purge adds
+// where it finds it since (turnedUp).
+const NotInTheTrash = "file: not in the trash when its deletion was noted"
+
+// turnedUp has the row of the original whose folder in the trash is name say that its
+// file lies there, at path, though it was noted as deleted while it did not.
+func (r *Retirer) turnedUp(ctx context.Context, name, path string) error {
+	table, id := "com_nalet_katalog_itemsources", name
+	if of, is := strings.CutPrefix(name, extraPrefix); is {
+		table, id = "com_nalet_katalog_itemextras", of
+	}
+	_, err := r.pool.Exec(ctx, `UPDATE `+table+` SET error = $2, modifiedat = now()
+		WHERE id = $1 AND error IS DISTINCT FROM $2`, id, clip(NotInTheTrash+"; in the trash since: "+path, 500))
+	return err
+}
+
 // tellWait is how long a retirement waits for word of an original that is nowhere.
 const tellWait = 24 * time.Hour
 
@@ -105,6 +123,9 @@ func (r *Retirer) wentBefore(ctx context.Context, p Paths, rt *retirement) error
 		if err := surelyNot(filepath.Join(p.Work, WorkTrash), to, ""); err != nil {
 			return err
 		}
+		if err := movedThere(rt.aside(p), to); err != nil {
+			return err
+		}
 	}
 	root, err := r.originalRootOf(p, rt, path)
 	if err != nil {
@@ -123,6 +144,19 @@ func (r *Retirer) wentBefore(ctx context.Context, p Paths, rt *retirement) error
 		return &unanswered{msg: fmt.Sprintf("original %s: not there, its title at work", path)}
 	}
 	return nil
+}
+
+// movedThere is nil where the folder to of the trash, made for the one move of an
+// original, is there, or the one of its name beside the original's place: the file that
+// is in neither left it since. Else an unanswered: a trash that is not mounted may hold
+// what another title's move made in its place, and tells nothing by it.
+func movedThere(a aside, to string) error {
+	for _, dir := range append([]string{filepath.Dir(to)}, a.nextTo()...) {
+		if there, err := lies(filepath.Join(dir, filepath.Base(to))); err != nil || there {
+			return err
+		}
+	}
+	return &unanswered{msg: fmt.Sprintf("folder of the trash it went to: not there: %s", to)}
 }
 
 // failed is fail of err, or, where err says that a disk did not answer, wait. One

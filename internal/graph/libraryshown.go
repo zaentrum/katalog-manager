@@ -68,6 +68,9 @@ func (r *librarySourceResolver) shown() (state, line string) {
 		if lost := r.Lost(); len(lost) > 0 {
 			line = strings.TrimPrefix(line+" · not in the package: "+library.LossesWords(lost), " · ")
 		}
+		if r.m.Error != nil {
+			line = strings.TrimPrefix(line+" · "+*r.m.Error, " · ")
+		}
 		return "deleted", line
 	case library.SourcePresent:
 		switch {
