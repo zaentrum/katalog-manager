@@ -57,6 +57,9 @@ func (*nullStrings) ImplementsGraphQLType(name string) bool { return name == "[S
 func (*nullStrings) Nullable()                              {}
 
 func (l *nullStrings) UnmarshalGraphQL(input any) error {
+	if _, is := input.(notSent); is {
+		return nil
+	}
 	l.Set = true
 	values, ok := input.([]any)
 	if !ok && input != nil {
@@ -73,15 +76,15 @@ func (l *nullStrings) UnmarshalGraphQL(input any) error {
 }
 
 type itemFieldsInput struct {
-	Title         graphql.NullString
-	SortTitle     graphql.NullString
-	OriginalTitle graphql.NullString
-	Year          graphql.NullInt
-	Tagline       graphql.NullString
-	Description   graphql.NullString
+	Title         fieldText
+	SortTitle     fieldText
+	OriginalTitle fieldText
+	Year          fieldNumber
+	Tagline       fieldText
+	Description   fieldText
 	Genres        nullStrings
 	Tags          nullStrings
-	MinAge        graphql.NullInt
+	MinAge        fieldNumber
 }
 
 // fieldRefused is a write refused for the value of one field, nothing changed.
@@ -100,7 +103,7 @@ const (
 	words500      = "Use 500 characters at most."
 	wordsYear     = "Use a year from 1888 to 2100."
 	wordsGenres   = "Use 20 genres at most, each of 80 characters at most."
-	wordsTag      = "Use 120 characters at most for a tag."
+	wordsTags     = "Use 100 tags at most, each of 120 characters at most."
 	wordsMinAge   = "Use a whole number from 0 to 21."
 	wordsControl  = "Leave out the characters that can't be shown."
 	wordsBothWays = "Set a field or give it back, not both."
@@ -114,7 +117,7 @@ func (in *itemFieldsInput) toWrite(back []string) (w store.FieldsWrite, err erro
 			err = &fieldRefused{field, why}
 		}
 	}
-	text := func(name string, v graphql.NullString, into *string, most int, why string) {
+	text := func(name string, v fieldText, into *string, most int, why string) {
 		if !v.Set {
 			return
 		}
@@ -128,7 +131,7 @@ func (in *itemFieldsInput) toWrite(back []string) (w store.FieldsWrite, err erro
 			refuse(name, wordsControl)
 		}
 	}
-	number := func(name string, v graphql.NullInt, into **int32, least, most int32, why string) {
+	number := func(name string, v fieldNumber, into **int32, least, most int32, why string) {
 		if !v.Set {
 			return
 		}
@@ -152,12 +155,12 @@ func (in *itemFieldsInput) toWrite(back []string) (w store.FieldsWrite, err erro
 				refuse(name, wordsControl)
 			}
 		}
-		if most > 0 && len(*into) > most {
+		if len(*into) > most {
 			refuse(name, why)
 		}
 	}
 	text("TITLE", in.Title, &w.Title, 255, wordsTitle)
-	if in.Title.Set && w.Title == "" {
+	if in.Title.Set && !strings.ContainsFunc(w.Title, visible) {
 		refuse("TITLE", wordsTitle)
 	}
 	text("SORT_TITLE", in.SortTitle, &w.SortTitle, 255, words255)
@@ -166,7 +169,7 @@ func (in *itemFieldsInput) toWrite(back []string) (w store.FieldsWrite, err erro
 	text("TAGLINE", in.Tagline, &w.Tagline, 500, words500)
 	text("DESCRIPTION", in.Description, &w.Description, 0, "")
 	list("GENRES", in.Genres, &w.Genres, 20, 80, wordsGenres)
-	list("TAGS", in.Tags, &w.Tags, 0, 120, wordsTag)
+	list("TAGS", in.Tags, &w.Tags, 100, 120, wordsTags)
 	number("MIN_AGE", in.MinAge, &w.MinAge, 0, 21, wordsMinAge)
 	for _, name := range back {
 		f := itemFields[name]
@@ -181,11 +184,19 @@ func (in *itemFieldsInput) toWrite(back []string) (w store.FieldsWrite, err erro
 }
 
 // shown reports whether s is a text without control characters, apart from the
-// breaks of a text of several lines.
+// breaks of a text of several lines, and without the two that turn the letters
+// after them round, whatever these are.
 func shown(s string, lines bool) bool {
 	return utf8.ValidString(s) && !strings.ContainsFunc(s, func(r rune) bool {
-		return unicode.IsControl(r) && !(lines && (r == '\n' || r == '\r' || r == '\t'))
+		return r == '\u202d' || r == '\u202e' || unicode.IsControl(r) && !(lines && (r == '\n' || r == '\r' || r == '\t'))
 	})
+}
+
+// visible reports whether r shows something of itself, as a blank, a zero width
+// space or a byte order mark does not.
+func visible(r rune) bool {
+	return !unicode.IsSpace(r) && !unicode.IsControl(r) &&
+		!unicode.In(r, unicode.Cf, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)
 }
 
 // UpdateItemFields is Mutation.updateItemFields. What enrichment gives of a
@@ -214,17 +225,28 @@ func (r *Resolver) UpdateItemFields(ctx context.Context, args struct {
 	w.By = auth.Actor(ctx, "katalog-manager")
 	if len(w.Set)+len(w.Back) > 0 {
 		if err := r.writeFields(ctx, id, w); err != nil {
-			return nil, busyError(err)
+			return nil, fieldsError(id, busyError(err))
 		}
 	}
 	it, err := r.store.GetItemBase(ctx, id)
 	if err != nil {
-		return nil, err
+		return nil, fieldsError(id, err)
 	}
 	if it == nil {
 		return nil, noSuchItem(id)
 	}
 	return newItemResolver(it, r.store, r.lib), nil
+}
+
+// fieldsError is err for the caller: a refusal as it is; any other, as the
+// database's, is logged, and the caller is told no more than that it failed.
+func fieldsError(id string, err error) error {
+	var refused *ExtraRefused
+	if errors.As(err, &refused) {
+		return err
+	}
+	log.Printf("graph: the fields of %s could not be written or read: %v", id, err)
+	return Refused(http.StatusInternalServerError, "CATALOG_FAILED", "The catalog could not do this. Look at the title before you try again.")
 }
 
 func noSuchItem(id string) error {

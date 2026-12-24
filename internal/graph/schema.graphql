@@ -1692,7 +1692,8 @@ type Mutation {
   # Writes fields of a title one by one, and nothing else of it, in one step.
   # set: each field it names is stored and MANUAL from then on (see
   # ItemFieldSources); given null, "" or [], the field is empty by hand. The
-  # title can't be emptied. A field that is left out stays as it is.
+  # title can't be emptied. A field that is left out stays as it is, and so does
+  # one given by a variable that was not sent.
   # giveBack: each field it names is MANUAL no more, and takes the value of the
   # next source, found before the answer: a file beside the title, else
   # enrichment, which is asked then, by the title's match, else the file's
@@ -1703,6 +1704,7 @@ type Mutation {
   # enrichment's, which gave no answer; ITEM_FIELD, a value is none the field
   # takes, or the field is in set and in giveBack (extensions.field names it);
   # CATALOG_BUSY, others held the title; NOT_FOUND, there is no such item.
+  # CATALOG_FAILED: the catalog could not do it, and its log says why.
   updateItemFields(id: ID!, set: ItemFieldsInput, giveBack: [ItemField!]): Item!
   # Remove an item from the catalog (a series cascades to its seasons and to
   # every episode, under it or under a season; a season to its episodes). File
@@ -2794,14 +2796,14 @@ enum ItemField { TITLE SORT_TITLE ORIGINAL_TITLE YEAR TAGLINE DESCRIPTION GENRES
 # The fields updateItemFields sets by hand. Blanks around a text are dropped,
 # and so are a list's blank and repeated entries.
 input ItemFieldsInput {
-  title: String          # 1 to 255 characters
+  title: String          # 1 to 255 characters, one of them visible
   sortTitle: String      # 255 characters at most, as originalTitle
   originalTitle: String
   year: Int              # 1888 to 2100
   tagline: String        # 500 characters at most
   description: String
   genres: [String!]      # 20 at most, each of 80 characters at most
-  tags: [String!]        # each of 120 characters at most
+  tags: [String!]        # 100 at most, each of 120 characters at most
   minAge: Int            # 0 to 21
 }
 

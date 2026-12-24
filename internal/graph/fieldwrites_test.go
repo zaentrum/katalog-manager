@@ -213,7 +213,13 @@ func TestKC6WritesThatAreRefused(t *testing.T) {
 		`set: {description: "a\u0007b"}`:                      "DESCRIPTION " + wordsControl,
 		`set: {genres: [` + genres(21) + `]}`:                 "GENRES " + wordsGenres,
 		`set: {genres: ["` + long(81) + `"]}`:                 "GENRES " + wordsGenres,
-		`set: {tags: ["` + long(121) + `"]}`:                  "TAGS " + wordsTag,
+		`set: {title: "\u200b"}`:                              "TITLE " + wordsTitle,
+		`set: {title: "\ufeff \u200b"}`:                       "TITLE " + wordsTitle,
+		`set: {title: "\u202egnp"}`:                           "TITLE " + wordsControl,
+		`set: {description: "a\u202db"}`:                      "DESCRIPTION " + wordsControl,
+		`set: {tags: ["\u202egnp"]}`:                          "TAGS " + wordsControl,
+		`set: {tags: [` + genres(101) + `]}`:                  "TAGS " + wordsTags,
+		`set: {tags: ["` + long(121) + `"]}`:                  "TAGS " + wordsTags,
 		`set: {tags: ["a\u0000b"]}`:                           "TAGS " + wordsControl,
 		`set: {minAge: -1}`:                                   "MIN_AGE " + wordsMinAge,
 		`set: {minAge: 22}`:                                   "MIN_AGE " + wordsMinAge,
@@ -240,9 +246,94 @@ func TestKC6WritesThatAreRefused(t *testing.T) {
 
 	// The longest and the outermost values are taken.
 	got := written(t, st, svc, admin, `id: "m1", set: {title: "`+long(255)+`", sortTitle: "`+long(255)+`", originalTitle: "`+long(255)+`",
-		year: 1888, tagline: "`+long(500)+`", genres: [`+genres(19)+`, "`+long(80)+`"], tags: ["`+long(120)+`"], minAge: 0}`)
+		year: 1888, tagline: "`+long(500)+`", genres: [`+genres(19)+`, "`+long(80)+`"], tags: [`+genres(99)+`, "`+long(120)+`"], minAge: 0}`)
 	if !strings.Contains(got, `"year":1888`) {
 		t.Errorf("the longest values: %.300s", got)
+	}
+}
+
+// K.C6: a variable that is declared and not sent leaves its field out, as the
+// GraphQL specification has it; one sent as null empties it.
+func TestKC6AVariableNotSentLeavesItsFieldOut(t *testing.T) {
+	const declared = `($t: String, $s: String, $o: String, $y: Int, $l: String, $d: String, $g: [String!], $k: [String!], $a: Int)`
+	const set = `{title: $t, sortTitle: $s, originalTitle: $o, year: $y, tagline: $l, description: $d, genres: $g, tags: $k, minAge: $a}`
+	const answer = ` { title sortTitle originalTitle year tagline description genres { name } tags ageRating { minAgeOverride }
+		fieldSources { title sortTitle originalTitle year tagline description genres tags minAge } }`
+	const one = `mutation` + declared + ` { updateItemFields(id: "m1", set: ` + set + `)` + answer + ` }`
+	film := func(t *testing.T) (*store.Store, func(q string, vars map[string]any) string) {
+		st, _, svc := aFilm(t)
+		written(t, st, svc, admin, `id: "m1", set: {originalTitle: "Der Film", genres: ["Drama"], tags: ["one"], minAge: 12}`)
+		return st, func(q string, vars map[string]any) string {
+			t.Helper()
+			resp := MustSchema(NewResolver(st, testConfig, svc)).Exec(as(admin), q, "", vars)
+			if len(resp.Errors) > 0 {
+				t.Fatalf("%s: %v", q, resp.Errors)
+			}
+			return string(resp.Data)
+		}
+	}
+	const kept = `"sortTitle":"a film","originalTitle":"Der Film","year":2001,"tagline":"A line.","description":"About it.",` +
+		`"genres":[{"name":"Drama"}],"tags":["one"],"ageRating":{"minAgeOverride":12},"fieldSources":{"title":"MANUAL","sortTitle":"FILE_NAME","originalTitle":"MANUAL",` +
+		`"year":"FILE_NAME","tagline":"ENRICHMENT","description":"ENRICHMENT","genres":"MANUAL","tags":"MANUAL","minAge":"MANUAL"}}`
+	typed := map[string]any{"t": "Typed"}
+	for what, c := range map[string]struct {
+		q    string
+		vars map[string]any
+	}{
+		"only the title": {one, typed},
+		"another name for the call, in a fragment": {`mutation` + declared + ` { ...f } fragment f on Mutation { a: updateItemFields(
+			set: ` + set + ` # not )
+			, id: "m1")` + answer + ` }`, typed},
+		"a call beside it": {`mutation` + declared + ` { x: updateItemFields(id: "m1", set: {title: "a) {\" b"}) { id }
+			updateItemFields(id: "m1", set: ` + set + `)` + answer + ` }`, typed},
+		"by its default": {strings.Replace(one, `$t: String`, `$t: String = "Typed"`, 1), nil},
+		"the whole object": {`mutation($s: ItemFieldsInput) { updateItemFields(id: "m1", set: $s)` + answer + ` }`,
+			map[string]any{"s": map[string]any{"title": "Typed"}}},
+	} {
+		t.Run(what, func(t *testing.T) {
+			_, run := film(t)
+			if got := run(c.q, c.vars); !strings.Contains(got, `"title":"Typed",`+kept) {
+				t.Errorf("it holds\n%s, want\n%s", got, kept)
+			}
+		})
+	}
+	t.Run("none sent", func(t *testing.T) {
+		st, run := film(t)
+		before := heldNow(t, st)
+		run(one, nil)
+		run(`mutation($s: ItemFieldsInput) { updateItemFields(id: "m1", set: $s) { id } }`, nil)
+		if after := heldNow(t, st); after != before {
+			t.Errorf("the title is\n%s, it was\n%s", after, before)
+		}
+	})
+	t.Run("sent as null", func(t *testing.T) {
+		_, run := film(t)
+		vars := map[string]any{"t": "Typed"}
+		for _, name := range []string{"s", "o", "y", "l", "d", "g", "k", "a"} {
+			vars[name] = nil
+		}
+		if got := run(one, vars); !strings.Contains(got, `"title":"Typed","sortTitle":null,"originalTitle":null,"year":null,"tagline":null,"description":null,"genres":[],"tags":[],"ageRating":{"minAgeOverride":null}`) ||
+			strings.Count(got, `"MANUAL"`) != 9 {
+			t.Errorf("each field emptied: %s", got)
+		}
+	})
+}
+
+// K.C6: what fails in the catalog is told as that, without the database's words.
+func TestKC6AFailureOfTheCatalogIsNotToldRaw(t *testing.T) {
+	st, _, svc := aFilm(t)
+	const want = "CATALOG_FAILED: The catalog could not do this. Look at the title before you try again."
+	storetest.Exec(t, st, `ALTER TABLE com_nalet_katalog_itemtags RENAME TO away`)
+	if got := written(t, st, svc, admin, `id: "m1", set: {tags: ["one"]}`); got != want {
+		t.Errorf("a table that is missing: %s", got)
+	}
+	storetest.Exec(t, st, `ALTER TABLE away RENAME TO com_nalet_katalog_itemtags`)
+
+	st, _, svc = aFilm(t)
+	storetest.Exec(t, st, `ALTER TABLE com_nalet_katalog_items DROP COLUMN fieldsources CASCADE`)
+	resp := MustSchema(NewResolver(st, testConfig, svc)).Exec(as(admin), `mutation { updateItemFields(id: "m1", set: {title: "Typed"}) { id } }`, "", nil)
+	if len(resp.Errors) != 1 || fmt.Sprint(resp.Errors[0].Extensions["code"], ": ", resp.Errors[0].Message) != want {
+		t.Errorf("a migration that is missing: %v", resp.Errors)
 	}
 }
 

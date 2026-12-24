@@ -2706,9 +2706,9 @@ enrichment's, of the title's certification.
   fields it changes, locked or not; unlocking gives back all but the tags
   and the minimum age.
 - **`originalTitle`** is the title as the work was first released, where that is not the title
-  itself: a details file's, else TMDB's. OMDb and episodes have none. Titles matched before
-  migration 076 get theirs at their next refresh. The title's record says it as
-  `titles.original`.
+  itself: a details file's, else TMDB's. OMDb and episodes have none. With migration 076 an
+  unlocked title gets the one its details file gives at once; any other gets its own at its next
+  refresh. The title's record says it as `titles.original`.
 
 `updateItemFields(id, set, giveBack)` writes the fields one by one, for admins, in one step or
 not at all:
@@ -2716,16 +2716,20 @@ not at all:
 - **`set`** stores the fields it names, `MANUAL` from then on, and changes nothing else. `null`,
   `""` or `[]` empties a field by hand; the title can't be emptied. No refresh, new match, scan,
   details file or hand-over changes a field that is by hand, and genres by hand are not added to.
-  A minimum age emptied leaves the certification's in force.
+  A minimum age emptied leaves the certification's in force. A field given by a variable that was
+  not sent is left out.
 - **`giveBack`** gives fields to the next source, and the answer holds their new values: a details
   file's, unless `scan.sidecars` is off, else enrichment's, else, for the title, the sort title
   and the year, what the file's name says. Tags and a minimum age given back are none. A sort
   title that is not by hand goes with a title given back, and stays while the title is by hand.
+  Of a locked title, a field given back follows its source again, a changed details file too,
+  until the title is locked anew.
 - **Enrichment** is asked before the answer, by the title's match, never by a search: a title
   without a match has nothing of it. A title matched to another meanwhile is asked for again.
 - **Refused**, with nothing changed: `ENRICHMENT_UNAVAILABLE` (no key, or no answer),
   `ITEM_FIELD` (a value the field does not take, or a field both set and given back;
-  `extensions.field` names it), `CATALOG_BUSY`, `NOT_FOUND`.
+  `extensions.field` names it), `CATALOG_BUSY`, `NOT_FOUND`. `CATALOG_FAILED` is a failure of the
+  catalog itself, whose log says why.
 
 ### Scans by themselves
 

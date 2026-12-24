@@ -20,6 +20,7 @@ func MustSchema(root *Resolver) *graphql.Schema {
 	opts := []graphql.SchemaOpt{
 		graphql.MaxParallelism(8),
 		graphql.UseStringDescriptions(),
+		graphql.Tracer(notSentVariables{}),
 	}
 	return graphql.MustParseSchema(sdl, root, opts...)
 }
