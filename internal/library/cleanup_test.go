@@ -2,6 +2,7 @@ package library
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -254,6 +255,45 @@ func TestADeletionOutsideTheTrashIsShown(t *testing.T) {
 	}
 	if storetest.Count(t, g.st, `SELECT count(*) FROM com_nalet_katalog_itemextras WHERE id = $1 AND state = 'ready'`, theExtra) != 1 {
 		t.Error("the extra is not ready any more")
+	}
+}
+
+// An original that lay in the trash when its deletion was noted, and that the purge keeps
+// for another reason, is no shown error: it never was anywhere else.
+func TestAnOriginalKeptInTheTrashIsNotShown(t *testing.T) {
+	f := newRetireFixture(t)
+	f.pass(t)
+	in := f.inTheTrash(t, "Example Film.mkv")
+	f.execSQL(t, `UPDATE com_nalet_katalog_itemsources SET qh1 = NULL WHERE id = $1`, rtSource)
+	days(t, f.r, 6)
+	if s := f.source(t, rtSource); s.State != SourceDeleted || s.Error != nil || !exists(in) {
+		t.Errorf("the source: %s, %q; its original there %v", s.State, deref(s.Error), exists(in))
+	}
+}
+
+// The folder of one move that lies beside the original's place, as where the trash is on
+// another disk, tells as much as one in the trash: a file that is in neither left it.
+func TestTheFolderOfAMoveIsLookedForBesideThePlaceToo(t *testing.T) {
+	dir := t.TempDir()
+	to := filepath.Join(dir, "trash", "20261224", "source", "moving-01234567")
+	a := aside{trash: filepath.Dir(to), beside: filepath.Join(dir, "arrivals", "aside")}
+	if err := movedThere(a, to); !errors.As(err, new(*unanswered)) {
+		t.Errorf("in neither: %v", err)
+	}
+	well(t, os.MkdirAll(filepath.Join(a.beside, filepath.Base(to)), 0o775))
+	if err := movedThere(a, to); err != nil {
+		t.Errorf("beside its place: %v", err)
+	}
+}
+
+// What a pass has of the versions that stayed it forgets once they are not due any more.
+func TestVersionsNotDueAnyMoreAreForgotten(t *testing.T) {
+	r := &Retirer{stay: map[string]int{"a": 1, "b": 2}}
+	if got := r.inTurn([]*Version{{ID: "b"}, {ID: "c"}}, 4); len(got) != 2 {
+		t.Errorf("due: %d", len(got))
+	}
+	if _, is := r.stay["a"]; is || len(r.stay) != 1 {
+		t.Errorf("it has %v", r.stay)
 	}
 }
 
