@@ -209,6 +209,33 @@ func TestThePurgeComparesEachFile(t *testing.T) {
 	})
 }
 
+// A superseded version's folder that holds a file its checksums do not list is not
+// deleted, and the log names the file.
+func TestAVersionsFolderWithAnotherFileStays(t *testing.T) {
+	f := newRetireFixture(t)
+	f.supersede(t, true, withFiveOne)
+	f.set(t, SettingSupersededGrace, "0")
+	f.execSQL(t, `UPDATE com_nalet_katalog_itemsources SET state = 'deleted' WHERE id = $1`, rtSource)
+	put := filepath.Join(f.versionDir, "hls", "v0", "notes.txt")
+	librarytest.Write(t, put, []byte("another"))
+	if rep := f.pass(t); rep.Versions != 0 || rep.Failed != 0 || !exists(put) || !exists(filepath.Join(f.versionDir, PackageFile)) {
+		t.Errorf("the pass: %+v; the file there %v", rep, exists(put))
+	}
+	if said := f.r.said["version:"+rtVersion]; !strings.Contains(said, "(hls/v0/notes.txt)") {
+		t.Errorf("the log says %q", said)
+	}
+	well(t, os.Remove(put))
+	// put there once its removal is noted
+	atStep(t, stepRemoving, f.versionDir, func() { librarytest.Write(t, put, []byte("another")) })
+	if rep := f.pass(t); rep.Versions != 0 || !exists(put) {
+		t.Errorf("one put there meanwhile: %+v; the file there %v", rep, exists(put))
+	}
+	well(t, os.Remove(put))
+	if rep := f.pass(t); rep.Versions != 1 || exists(f.versionDir) {
+		t.Errorf("once it is gone: %+v; the folder there %v", rep, exists(f.versionDir))
+	}
+}
+
 // Where the trash is on another filesystem, the folder beside an original is named in
 // the trash as long as the disk it lies on is away, and the purge leaves all of it: a
 // film in it is put back, or purged, once the disk is there.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,7 +22,8 @@ import (
 //     removed. A version whose folder still holds an original (one the
 //     catalog has there, present, superseded or being retired, or any file beside its
 //     record and its package's folders) is never removed: it waits until
-//     its original is retired;
+//     its original is retired; nor is one that holds a file its checksums don't
+//     list, until that is gone;
 //   - a legacy package folder (PACKAGES_ROOT/<category>/<aa>/<itemId>) of an
 //     item whose v2 version is complete for the same grace: moved to
 //     .work/legacy/<day>/packages/, never in the record, so no event;
@@ -40,6 +42,61 @@ const legacyBatch = 500
 // errHoldsOriginal says a superseded version is kept: its folder holds an
 // original.
 var errHoldsOriginal = errors.New("its folder holds an original, which is retired first")
+
+// errHoldsOthers says a superseded version is kept: its folder holds what is not its
+// package's.
+var errHoldsOthers = errors.New("its folder holds a file its checksums do not list")
+
+// holds is nil where all in the version folder dir is the version's: no file that may
+// be an original (errHoldsOriginal), and none its checksums don't list
+// (errHoldsOthers), its record, its chain, the files of its attached subtitles and
+// what operating systems drop there aside. The names are asked, not the bytes, and
+// of a version with no checksums the first alone.
+func holds(dir string) error {
+	names, err := MayBeOriginals(dir)
+	if err != nil {
+		return fmt.Errorf("its folder %s cannot be read: %v", dir, err)
+	}
+	if len(names) > 0 {
+		return fmt.Errorf("%w (%s)", errHoldsOriginal, strings.Join(names, ", "))
+	}
+	listed, err := ReadChecksums(filepath.Join(dir, SumsFile))
+	if NotThere(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("what its folder %s holds cannot be told: %v", dir, err)
+	}
+	err = filepath.WalkDir(dir, func(path string, e fs.DirEntry, err error) error {
+		switch {
+		case err != nil:
+			return err
+		case IsArtefact(e.Name()) && e.IsDir():
+			return fs.SkipDir
+		case e.IsDir() || IsArtefact(e.Name()):
+			return nil
+		}
+		rel, err := filepath.Rel(dir, path)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		if _, its := listed[rel]; !its && !versionRecords[rel] && !isAttachedFile(rel) {
+			names = append(names, rel)
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("its folder %s cannot be read: %v", dir, err)
+	}
+	if n := len(names); n > 5 {
+		names = append(names[:5], fmt.Sprintf("%d more", n-5))
+	}
+	if len(names) > 0 {
+		return fmt.Errorf("%w (%s)", errHoldsOthers, strings.Join(names, ", "))
+	}
+	return nil
+}
 
 // removeVersions removes the superseded versions whose grace is over, and
 // goes on with those whose removal began, at most n: it answers how many
@@ -87,7 +144,7 @@ func (r *Retirer) removeVersions(ctx context.Context, p Paths, set Settings, now
 		}
 		if _, err := within(ctx, r, "version:"+v.ID, r.patience(), func(ctx context.Context) (any, error) {
 			return nil, r.removeVersion(ctx, p, now, v)
-		}); errors.Is(err, errHoldsOriginal) {
+		}); errors.Is(err, errHoldsOriginal) || errors.Is(err, errHoldsOthers) {
 			r.say("version:"+v.ID, fmt.Sprintf("superseded version %s of item %s is kept: %v", v.ID, v.ItemID, err))
 			continue
 		} else if err != nil {
@@ -121,10 +178,8 @@ func (r *Retirer) removeVersion(ctx context.Context, p Paths, now time.Time, v *
 	if filepath.Base(dir) != v.ID || filepath.Base(filepath.Dir(dir)) != "versions" || !Within(p.Root, dir) || Within(p.Work, dir) {
 		return fmt.Errorf("its folder %s is no version folder of the library: nothing is deleted", dir)
 	}
-	if names, err := MayBeOriginals(dir); err != nil {
-		return fmt.Errorf("its folder %s cannot be read: %v", dir, err)
-	} else if len(names) > 0 {
-		return fmt.Errorf("%w (%s)", errHoldsOriginal, strings.Join(names, ", "))
+	if err := holds(dir); err != nil {
+		return err
 	}
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
@@ -156,10 +211,8 @@ func (r *Retirer) removeVersion(ctx context.Context, p Paths, now time.Time, v *
 	}
 	// asked again: a file put into it since is no part of the version
 	moveStep(stepRemoving, dir)
-	if names, err := MayBeOriginals(dir); err != nil {
-		return fmt.Errorf("its folder %s cannot be read: %v", dir, err)
-	} else if len(names) > 0 {
-		return fmt.Errorf("%w (%s)", errHoldsOriginal, strings.Join(names, ", "))
+	if err := holds(dir); err != nil {
+		return err
 	}
 	if err := os.RemoveAll(dir); err != nil {
 		return fmt.Errorf("its folder %s cannot be deleted: %v", dir, err)
