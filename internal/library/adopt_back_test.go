@@ -497,6 +497,74 @@ func TestARevertOfAPurgedSecondName(t *testing.T) {
 	}
 }
 
+// What a revert has to name it names in the answer it ends with, and in the journal,
+// though the file was put back, and nothing tells it any more, before it stopped.
+func TestARevertGoneOnWithNamesWhatItDidBefore(t *testing.T) {
+	begin := func() *migrationFixture {
+		f := newMigrationFixture(t)
+		f.retired(t)
+		librarytest.Write(t, f.inTrash(t, "Film.en.srt"), []byte("changed since"))
+		return f
+	}
+	steps := begin().revertDies(t, mgFilm, -1)
+	for _, step := range []string{backCleaned, backDatabase, backCommitted, backPruned} {
+		f := begin()
+		f.revertDies(t, mgFilm, slices.IndexFunc(steps, func(s string) bool { return strings.HasPrefix(s, step) }))
+		state, why := f.reverts(t, mgFilm)
+		if state != StateReverted || strings.Count(why, "told by its name alone, its record has no copy of it: ") == 0 {
+			t.Errorf("stopped at %s, again: %s, %q", step, state, why)
+		}
+		if ij := f.journal(t)[mgFilm]; ij.state() != StateReverted || ij.attempts[len(ij.attempts)-1].unit.Reason != why {
+			t.Errorf("stopped at %s: the journal ends with %+v", step, ij.attempts[len(ij.attempts)-1].unit)
+		}
+	}
+}
+
+// An original no move of the adoption is of comes back from the trash too: nothing
+// would tell whose it is once its row is as it was. One that is not retired is
+// refused there, and is no business of a revert anywhere else.
+func TestARevertOfAnOriginalTheAdoptionDidNotMove(t *testing.T) {
+	begin := func() (f *migrationFixture, place string) {
+		f = newMigrationFixture(t)
+		place = filepath.Join(f.p.Extras, "film", "trailer.mov")
+		u := f.units[mgFilm]
+		var left []Move
+		for _, mv := range u.Moves {
+			if filepath.Clean(mv.To) == place {
+				move(t, mv.From, mv.To)
+				continue
+			}
+			left = append(left, mv)
+		}
+		if len(left) != len(u.Moves)-1 {
+			t.Fatalf("the moves: %+v", u.Moves)
+		}
+		f.unit(t, mgFilm, "movie", left, &u.Guards, u.DB)
+		return f, place
+	}
+	f, place := begin()
+	before, was := f.state(t), content(t, place)
+	f.retired(t)
+	if exists(place) {
+		t.Fatal("the extra's original is not retired")
+	}
+	if state, why := f.reverts(t, mgFilm); state != StateReverted || f.state(t) != before || !exists(place) || content(t, place) != was {
+		t.Errorf("Revert: %s, %q; the database as before %v, the extra's original there %v", state, why, f.state(t) == before, exists(place))
+	}
+
+	f, place = begin()
+	f.adopts(t, mgFilm)
+	in := filepath.Join(f.p.Work, WorkTrash, "20261224", extraPrefix+mgExtra, "moving-01234567", "trailer.mov")
+	move(t, place, in)
+	if state, why := f.reverts(t, mgFilm); state != StateRefused || !strings.Contains(why, "is not retired and lies in the trash: "+in) {
+		t.Errorf("one in the trash, not retired: %s, %q", state, why)
+	}
+	well(t, os.Remove(in))
+	if state, why := f.reverts(t, mgFilm); state != StateReverted || why != "" {
+		t.Errorf("one that is nowhere: %s, %q", state, why)
+	}
+}
+
 // retirerOn is the retire job with the policy on.
 func (f *migrationFixture) retirerOn(t *testing.T) *Retirer {
 	t.Helper()

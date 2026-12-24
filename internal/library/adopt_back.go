@@ -127,9 +127,6 @@ func (m *Migration) original(g *goingBack, o wasOriginal, place, old string, lin
 	if o.deleted {
 		g.asides = append(g.asides, o.aside)
 	}
-	if itsOld && !placed && !link {
-		return nil // put back by a revert that stopped, or by a person
-	}
 	in, err := o.aside.find(filepath.Base(place), is)
 	if err == nil && in == "" && sure { // renamed since
 		in, err = o.aside.find("", is)
