@@ -4087,7 +4087,9 @@ is not asked yet.
 
 What the console and the command line show of a loss is in words
 (`LossWords`, `internal/library/gate_words.go`): "audio track 2", "picture
-metadata"; the contract's own reasons go to the service's log.
+metadata"; the contract's own reasons go to the service's log, once for an
+original and again when the check's answer changes ("the deletion check of
+original … names, against version …").
 
 Tests hold the port to the record logic, which is vendored with its schemas,
 its validator and its example library in `internal/library/testdata/contract`,

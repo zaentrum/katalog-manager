@@ -1377,6 +1377,9 @@ func (l *RetireList) preflight(ctx context.Context, itemDir, dir string, v *Vers
 		return "", "", "", err
 	}
 	g, err := ReadGateWith(itemDir, v.ID, facts, s.ID)
+	if err == nil {
+		l.r.sayReasons(s, map[string]Gate{v.ID: g})
+	}
 	switch {
 	case err != nil:
 		return "", "", fmt.Sprintf("the deletion gate can’t be read: %v", err), nil

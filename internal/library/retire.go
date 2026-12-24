@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -201,13 +203,18 @@ const heldFor = "held for version "
 
 // gateOf is the deletion gate of the version versionID of the item folder
 // itemDir for the original s, its title's admins' corrections of its track
-// languages read (TrackCorrections).
+// languages read (TrackCorrections), and what the contract's check names
+// logged (sayReasons).
 func (r *Retirer) gateOf(ctx context.Context, itemDir, versionID string, s *Source) (Gate, error) {
 	facts, err := FactsOf(ctx, r.pool, s)
 	if err != nil {
 		return Gate{}, err
 	}
-	return ReadGateWith(itemDir, versionID, facts, s.ID)
+	g, err := ReadGateWith(itemDir, versionID, facts, s.ID)
+	if err == nil {
+		r.sayReasons(s, map[string]Gate{versionID: g})
+	}
+	return g, err
 }
 
 // heldBy ends those details: the number of the deletion check that said so.
@@ -257,7 +264,10 @@ type Retirer struct {
 	// folders got in this process: the versions completed up to then.
 	legacyAt time.Time
 	legacyID string
-	said     map[string]string
+	// said is what say logged last of each subject, under its lock saying:
+	// two runs of a list may ask the check of a title at once.
+	saying sync.Mutex
+	said   map[string]string
 	// kept are the originals a pass names as kept (Report.Kept), and
 	// lastKept what the last pass that did nothing else said of them.
 	kept     []Kept
@@ -442,6 +452,8 @@ func (r *Retirer) Pass(ctx context.Context) (Report, error) {
 
 // say logs msg of the subject key once, until it says something else.
 func (r *Retirer) say(key, msg string) {
+	r.saying.Lock()
+	defer r.saying.Unlock()
 	if r.said[key] == msg {
 		return
 	}
@@ -451,6 +463,23 @@ func (r *Retirer) say(key, msg string) {
 	}
 	r.said[key] = msg
 	log.Printf("library: %s", msg)
+}
+
+// sayReasons logs what the contract's deletion check names of the original s
+// against its versions, in the check's own words, once until its answer
+// changes: the console says the same in words of its own (LossWords).
+func (r *Retirer) sayReasons(s *Source, against map[string]Gate) {
+	var says []string
+	for _, vid := range slices.Sorted(maps.Keys(against)) {
+		if why := against[vid].Reasons(); why != "" {
+			says = append(says, "against version "+vid+": "+why)
+		}
+	}
+	msg := ""
+	if len(says) > 0 {
+		msg = fmt.Sprintf("the deletion check of original %s of item %s names, %s", s.ID, s.ItemID, strings.Join(says, "; "))
+	}
+	r.say("check:"+s.ID, msg)
 }
 
 // originals resumes the retirements left retiring, then, with the policy
@@ -732,6 +761,7 @@ func (r *Retirer) retireOf(ctx context.Context, p Paths, set Settings, now time.
 		return false, r.fail(ctx, rt, fmt.Sprintf("the catalog could not note the deleted original: %v", err))
 	}
 	r.say("source:"+s.ID, "")
+	r.say("check:"+s.ID, "")
 	return true, nil
 }
 
@@ -913,6 +943,7 @@ func (r *Retirer) prepare(ctx context.Context, p Paths, set Settings, now time.T
 		return err
 	}
 	if g, err := ReadGateWith(rt.itemDir, ver.ID, facts, rt.src.ID); err == nil {
+		r.sayReasons(rt.src, map[string]Gate{ver.ID: g})
 		why := ""
 		if g.Unknown != "" {
 			why = g.Unknown + "; the original is kept"

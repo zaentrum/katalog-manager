@@ -292,6 +292,7 @@ func (r *Retirer) retireSuperseded(ctx context.Context, p Paths, set Settings, n
 		return false, r.fail(ctx, rt, fmt.Sprintf("the catalog could not note the deleted original: %v", err))
 	}
 	r.say("source:"+s.ID, "")
+	r.say("check:"+s.ID, "")
 	where := "unlinked (library.trash.grace is 0)"
 	if set.TrashGrace > 0 {
 		where = "moved into the trash " + deref(rt.src.TrashPath)
@@ -633,6 +634,11 @@ func (r *Retirer) judgeSuperseded(ctx context.Context, set Settings, rt *retirem
 	of := facts
 	of.Master = true
 	g, err := ReadGateWith(rt.itemDir, master.ID, of, s.ID)
+	asked := map[string]Gate{}
+	if err == nil {
+		asked[master.ID] = g
+	}
+	defer func() { r.sayReasons(s, asked) }()
 	// whether its retirement waits on its captions alone, that the captions
 	// backfill reads them first
 	if err := MarkCaptionsWaiting(ctx, r.pool, s, err == nil && g.OnlyCaptionsUnknown()); err != nil {
@@ -691,6 +697,9 @@ func (r *Retirer) judgeSuperseded(ctx context.Context, set Settings, rt *retirem
 	}
 	if _, err := os.Stat(VersionDir(rt.itemDir, vid)); vid != "" && err == nil {
 		old, err := ReadGateWith(rt.itemDir, vid, facts, s.ID)
+		if err == nil {
+			asked[vid] = old
+		}
 		why := old.Keeps()
 		if err != nil {
 			why = fmt.Sprintf("the deletion gate cannot be read: %v", err)
