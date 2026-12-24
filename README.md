@@ -4320,7 +4320,7 @@ that says it, and a package track says no stream, the records can't tell,
 which keeps the original as any unknown does. A stream's language is
 an admin's correction of it where the catalog records one for that stream of
 the title's source with who set it (`setTrackLanguage`), set since the
-original was recorded (one older was of the file the title had before), else
+original arrived (one older was of the file the title had before), else
 its label; the
 retire job's report names an original it holds for a track labelled
 otherwise than its stream, with both labels ("its audio track 1 (stream 2)
