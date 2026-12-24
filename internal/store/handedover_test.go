@@ -247,6 +247,53 @@ func TestAnEditNamesNoParentThatIsGone(t *testing.T) {
 	})
 }
 
+// A title is not made under a parent that is gone, also one that goes while it
+// is made. An empty parent names none, as that of an edit does, which takes the
+// title from under its own.
+func TestATitleIsMadeUnderNoParentThatIsGone(t *testing.T) {
+	const series = "5e500000-0000-4000-8000-000000000001"
+	st := storetest.Open(t)
+	storetest.AddItem(t, st, series, "series", "Show", "")
+	typ, title, parent, none := "episode", "Pilot", "gone", ""
+	refused := func(err error) {
+		t.Helper()
+		if !errors.Is(err, store.ErrNoParent) || storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_items WHERE title = 'Pilot'`) != 0 {
+			t.Errorf("%v, want it refused", err)
+		}
+	}
+	_, err := st.CreateItem(t.Context(), store.ItemWrite{Type: &typ, Title: &title, ParentID: &parent})
+	refused(err)
+	i, err := st.CreateItem(t.Context(), store.ItemWrite{Type: &typ, Title: &typ, ParentID: &none})
+	if err != nil {
+		t.Fatal("no parent: ", err)
+	}
+	parent = series
+	if i, err = st.UpdateItem(t.Context(), i.ID, store.ItemWrite{ParentID: &parent}); err != nil || i.ParentID == nil || *i.ParentID != series {
+		t.Fatalf("put under its series: %+v %v", i, err)
+	}
+	if i, err = st.UpdateItem(t.Context(), i.ID, store.ItemWrite{ParentID: &none}); err != nil || i.ParentID == nil || *i.ParentID != "" {
+		t.Errorf("taken from under it: %+v %v", i, err)
+	}
+	tx, err := st.Pool().Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(t.Context(), `DELETE FROM com_nalet_katalog_items WHERE id = $1`, series); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := st.CreateItem(context.Background(), store.ItemWrite{Type: &typ, Title: &title, ParentID: &parent})
+		done <- err
+	}()
+	waitsBehind(t, st, tx)
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	refused(<-done)
+}
+
 // An edit that is refused leaves the title as it was: it is no person's. One
 // that is made is.
 func TestARefusedEditMakesATitleNoPersons(t *testing.T) {

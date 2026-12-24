@@ -47,4 +47,9 @@ func TestARecordedItemKeepsItsIdentity(t *testing.T) {
 		storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_items WHERE id = 'm1' AND parent_id = 's2' AND title = 'Not Recorded'`) != 1 {
 		t.Errorf("a parent that is gone: %v", resp.Errors)
 	}
+	resp = schema.Exec(as(admin), `mutation { createItem(input: {type: "episode", title: "Made", parentId: "gone"}) { id } }`, "", nil)
+	if len(resp.Errors) != 1 || resp.Errors[0].Message != "parentId gone is no item of the catalog" || resp.Errors[0].Extensions["code"] != "NOT_FOUND" ||
+		storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_items WHERE title = 'Made'`) != 0 {
+		t.Errorf("made under a parent that is gone: %v", resp.Errors)
+	}
 }

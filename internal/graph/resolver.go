@@ -810,11 +810,20 @@ func (r *Resolver) CreateItem(ctx context.Context, args struct{ Input itemInput 
 	if err := r.allow(ctx, "Mutation.createItem"); err != nil {
 		return nil, err
 	}
-	it, err := r.store.CreateItem(ctx, args.Input.toWrite())
+	write := args.Input.toWrite()
+	it, err := r.store.CreateItem(ctx, write)
+	if errors.Is(err, store.ErrNoParent) {
+		return nil, noParent(write)
+	}
 	if err != nil {
 		return nil, err
 	}
 	return newItemResolver(it, r.store, r.lib), nil
+}
+
+// noParent refuses an item under a parent that is none (store.ErrNoParent).
+func noParent(w store.ItemWrite) error {
+	return Refused(http.StatusNotFound, store.RefusedNotFound, "parentId %s is no item of the catalog", *w.ParentID)
 }
 
 func (r *Resolver) UpdateItem(ctx context.Context, args struct {
@@ -833,7 +842,7 @@ func (r *Resolver) UpdateItem(ctx context.Context, args struct {
 		return nil, Refused(http.StatusConflict, "IDENTITY_KEPT", "%s", err.Error())
 	}
 	if errors.Is(err, store.ErrNoParent) {
-		return nil, Refused(http.StatusNotFound, store.RefusedNotFound, "parentId %s is no item of the catalog", *write.ParentID)
+		return nil, noParent(write)
 	}
 	if err != nil || it == nil {
 		return nil, busyError(err)

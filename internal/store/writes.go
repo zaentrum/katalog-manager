@@ -34,19 +34,25 @@ type ItemWrite struct {
 	LibraryID *string
 }
 
-// CreateItem inserts a new item. type and title are required.
+// CreateItem inserts a new item. type and title are required, and a parent the
+// catalog does not have is ErrNoParent.
 func (s *Store) CreateItem(ctx context.Context, w ItemWrite) (*model.Item, error) {
 	if w.Type == nil || *w.Type == "" || w.Title == nil || *w.Title == "" {
 		return nil, errors.New("type and title are required")
 	}
 	var i model.Item
-	err := scanItemBase(s.pool.QueryRow(ctx, `INSERT INTO com_nalet_katalog_items
-		(id, createdat, modifiedat, type, title, sorttitle, year, description, rating, durationms,
-		 parent_id, seasonnumber, episodenumber, tagline)
-		VALUES (gen_random_uuid()::varchar, now(), now(), $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-		RETURNING `+itemBaseCols,
-		*w.Type, *w.Title, w.SortTitle, w.Year, w.Description, w.Rating, w.DurationMs,
-		w.ParentID, w.SeasonNumber, w.EpisodeNumber, w.Tagline), &i)
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := HoldParent(ctx, tx, w.ParentID); err != nil {
+			return err
+		}
+		return scanItemBase(tx.QueryRow(ctx, `INSERT INTO com_nalet_katalog_items
+			(id, createdat, modifiedat, type, title, sorttitle, year, description, rating, durationms,
+			 parent_id, seasonnumber, episodenumber, tagline)
+			VALUES (gen_random_uuid()::varchar, now(), now(), $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+			RETURNING `+itemBaseCols,
+			*w.Type, *w.Title, w.SortTitle, w.Year, w.Description, w.Rating, w.DurationMs,
+			w.ParentID, w.SeasonNumber, w.EpisodeNumber, w.Tagline), &i)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -143,18 +149,32 @@ var ErrRecordedIdentity = errors.New("a recorded item keeps its identity")
 // a hand-over can have removed the series a form was opened with.
 var ErrNoParent = errors.New("the parent is no item of the catalog")
 
+// HoldParent holds in tx the parent an item is to get, until it is under it:
+// ErrNoParent when the catalog does not have it. nil and "" name none.
+func HoldParent(ctx context.Context, tx pgx.Tx, parent *string) error {
+	if parent == nil || *parent == "" {
+		return nil
+	}
+	var is bool
+	err := tx.QueryRow(ctx, `SELECT true FROM com_nalet_katalog_items WHERE id = $1 FOR KEY SHARE`, *parent).Scan(&is)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("%w: %s", ErrNoParent, *parent)
+	}
+	return err
+}
+
 // parentThere holds in tx the parent the item id is to get, so that it does not
 // go before the item is under it; ErrNoParent when it is not there. One that is
 // not there and is the item's already changes nothing: nil.
 func parentThere(ctx context.Context, tx pgx.Tx, id, parent string) (*string, error) {
-	var is bool
-	err := tx.QueryRow(ctx, `SELECT true FROM com_nalet_katalog_items WHERE id = $1 FOR KEY SHARE`, parent).Scan(&is)
+	err := HoldParent(ctx, tx, &parent)
 	if err == nil {
 		return &parent, nil
 	}
-	if !errors.Is(err, pgx.ErrNoRows) {
+	if !errors.Is(err, ErrNoParent) {
 		return nil, err
 	}
+	var is bool
 	err = tx.QueryRow(ctx, `SELECT true FROM com_nalet_katalog_items WHERE id = $1 AND parent_id = $2 FOR NO KEY UPDATE`, id, parent).Scan(&is)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("%w: %s", ErrNoParent, parent)
