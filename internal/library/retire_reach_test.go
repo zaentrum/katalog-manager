@@ -352,6 +352,7 @@ func TestNothingGoesForWhatIsNotThere(t *testing.T) {
 		f := newRetireFixture(t)
 		rt := f.recorded(t)
 		remove(t, filepath.Join(f.versionDir, "subs/0.vtt"))
+		rt.lookedAt(t) // gone before the package was looked at: the original doesn't stay for it here
 		if err := f.r.deleteFiles(ctx, f.p, f.settings(t), rt); err != nil || exists(f.original) || !exists(f.en) || exists(f.de) {
 			t.Errorf("%v; the original is there: %v; the subtitle file whose rendition is gone: %v; the other: %v", err,
 				exists(f.original), exists(f.en), exists(f.de))
