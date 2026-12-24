@@ -3781,7 +3781,34 @@ the file goes, and so does a package that is not there by then, or a catalog who
 files are written all the while; a subtitle file beside it that another title reaches stays where it
 is. An original kept once its event is recorded is what it was before: its
 source present (or superseded) again, saying why, and its event taken back, so that the
-record does not say that it was deleted. Where the packager makes 5.1 companions (the `surroundAudio` of the rules it
+record does not say that it was deleted.
+
+What changes about the title counts until its original is moved, its event
+recorded or not. Right before the move, under the title's lock, the job asks
+once more whether the title is held, the policy deletes originals still (of a
+retirement on its word: one an admin's list recorded goes on), the title's
+pipeline reads the original again, and the version complete now is the one the
+retirement went by; and whether the original and the version's folder (every
+folder of it, its `package.json`, `version.json`, `checksums.sha256` and
+`.complete`) are as they were before they were read, without reading them
+again. A title for which one of these does not hold is called off: its event is
+taken back, its retire step waits, saying why, and it is judged anew, by the
+version complete then. A version is taken while its original is being retired,
+as at any other time.
+
+An original that is not where it was is noted as deleted only where it is
+certain that it is gone: it lies in the trash, or its root and the last folder
+there is on its way can be read and hold something, and no step of the title is
+at work. A share that is away, an empty mount point or a folder that can't be
+read tells nothing: the retirement waits as it stands (`disk of …: not ready`)
+and is gone on with once the share is there. Nor is a share that hangs waited
+for: a title has the larger of ten minutes and three times as long as what it
+has to read takes at 50 MB/s, and then is left (`disk: no answer within …`),
+its original where it is, for the next one; it is asked again ten minutes later,
+once the share answered. The sweep waits for a pass a minute at most and goes on
+beside it.
+
+Where the packager makes 5.1 companions (the `surroundAudio` of the rules it
 reported last names a codec), no original is retired before its
 title's current package carries the surround it had: when the package's
 essence (which counts its 5.1 companions) lacks the `surround` of the
@@ -4088,17 +4115,17 @@ resumed from its event — the disk is asked (`contractDeletionProblems`,
 4. every file its checksums list is there with its bytes;
 5. they list every file `package.json` names, and every playlist is whole: its
    beginning and end, a duration for each segment, each of its files a whole
-   part of a movie, as many segments as the record says;
+   part of a movie, as many segments as the record says, their durations
+   together the length it says, within half a second and half a millisecond a
+   segment (a length that is missing, unreadable, 0 or below keeps the
+   original);
 6. the file to delete is none of the package's own;
 7. what can't be read is a problem.
 
-Two rules are the catalog's own, and stricter. The durations of each playlist
-together have to come to the length its record says, within half a second. A
-package that stopped half way through its film and was finished as a whole one,
-with the length of its original in its record, passes the contract's check and
-all seven. An original the version keeps in its folder and its checksums
-list stays too, where the contract lets it go: the catalog takes a version's
-record and its package's files alone for what its checksums may list. Then the
+One rule is the catalog's own, and stricter: an original the version keeps in
+its folder and its checksums list stays, where the contract lets it go: the
+catalog takes a version's record and its package's files alone for what its
+checksums may list. Then the
 file at the path has to be the very one that was read, by its device, its
 inode, its size and its times, the time of its last change among them. The log
 says what was wrong; the source's row says "original on the disk: not the file
@@ -4327,12 +4354,13 @@ word (the setting's, an admin's too) —, else its row recording its deletion
 (an original replaced before any version was made of it has no record);
 moved into the trash alone, the subtitle files beside it staying the
 title's where they are; its source `deleted`, by the retire job, the title's
-retire step left alone. Called off, or failed, before its event — the title
+retire step left alone. Called off before its file is moved — the title
 held, its pipeline reading an original again, its master changed meanwhile,
-the rules no longer letting it go — it is superseded again, never present,
+the rules no longer letting it go —, its event taken back where it is
+recorded, or failed before its event, it is superseded again, never present,
 its source saying why, and looked at again an hour later (one the rules
-hold, at its next turn); one whose event is recorded, or with no record
-whose file left its place, is finished by the next pass. Each counts against
+hold, at its next turn); one whose file certainly left its place, as above, is
+finished by the next pass. Each counts against
 `library.retire.rate`. The version made of it, superseded, is removed after
 its grace once its folder holds no original, and versions whose folders
 hold one take no other's turn of that.
@@ -4712,13 +4740,15 @@ when, in this order:
 A run that retires checks a title once it may act on it, its pace kept and
 the retire job's lock held, and the retire path asks the list again right
 before it records the event, once it claimed the original and verified the
-version, and before it resumes a retirement a restart interrupted: what
-turned meanwhile holds the title back. A title held back is skipped, saying
+version, before and after it reads the original and its package whole, and
+before it resumes a retirement a restart interrupted: what turned meanwhile
+holds the title back. A title held back is skipped, saying
 why, as the clause a sentence says after a colon ("its originals are held
 (holdOriginal)", "the compliance check finds it breaks OVER_BITRATE_CAP");
 the retire path checks the rest (the quick hash, the version's checksums) and
 a mismatch fails the title, saying why, its original kept. A failure once the
-event is recorded says so: the retire job finishes that retirement. A sidecar
+event is recorded says so: the retire job finishes that retirement. A title
+whose disk does not answer in its time (above) fails, saying so. A sidecar
 another title's row or another original names too stays where it is, and
 the retired title's row points at its copy all the same. The library's name
 of an original is all a list retires: a file with a second name, a hard link
@@ -4731,7 +4761,8 @@ background: the mutation answers the run as it begins, it goes on when the
 admin goes away, and a run a restart interrupted goes on where it stopped (a
 retirement it claimed is resumed, asking the list again; one the retire job
 called off meanwhile, as `keep` calls off one on the policy's word, is
-checked anew; one whose event it recorded is finished, by the job or by it;
+checked anew; one whose event it recorded is finished, by the job or by it,
+unless the title is held or changed meanwhile, as above;
 an original deleted meanwhile on another's word is skipped, saying by whom).
 `stopRetireRun` (admins) stops the run that runs after the title it is at,
 its titles still to come left as they are, and answers it (`STOPPED`, its
