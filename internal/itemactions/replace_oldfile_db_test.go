@@ -254,19 +254,58 @@ func TestANewFileThatIsTheOldInOtherLetterCaseStays(t *testing.T) {
 func waits(t *testing.T, on *pgx.Conn, kind string, n int) {
 	t.Helper()
 	for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
-		var got int
-		if err := on.QueryRow(context.Background(), `SELECT count(*) FROM pg_locks l WHERE NOT l.granted AND l.locktype = $1
-			AND l.pid IN (SELECT pid FROM pg_locks h WHERE h.granted AND h.relation::regclass::text LIKE '%com_nalet_katalog%'
-				UNION SELECT l.pid WHERE $1 = 'advisory' OR l.relation IN (
-				to_regclass('com_nalet_katalog_playbackassets'), to_regclass('com_nalet_katalog_itemsources')))`, kind).
-			Scan(&got); err != nil {
-			t.Fatal(err)
-		}
-		if got >= n {
+		if waiting(t, on, kind) >= n {
 			return
 		}
 	}
 	t.Fatalf("%d never waited", n)
+}
+
+// waiting is how many of the sessions of the test catalog of on wait for a lock of
+// the kind; the tests of other packages run beside it, each in a schema of its own
+// (an advisory lock names none).
+func waiting(t *testing.T, on *pgx.Conn, kind string) (n int) {
+	t.Helper()
+	if err := on.QueryRow(context.Background(), `SELECT count(*) FROM pg_locks l WHERE NOT l.granted AND l.locktype = $1
+		AND l.pid IN (SELECT h.pid FROM pg_locks h JOIN pg_class c ON c.oid = h.relation
+				WHERE h.granted AND c.relnamespace = to_regnamespace(current_schema())
+			UNION SELECT l.pid WHERE $1 = 'advisory' OR l.relation IN (
+			to_regclass('com_nalet_katalog_playbackassets'), to_regclass('com_nalet_katalog_itemsources')))`, kind).
+		Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// A session of another catalog on the server that waits is none of this one's: a
+// test that took it for its own went on before its replace was that far.
+func TestAWaitInAnotherCatalogIsNoneOfThisOnes(t *testing.T) {
+	ctx := context.Background()
+	f, other := newReplacing(t), newReplacing(t)
+	holds, err := other.beside(t).Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := holds.Exec(ctx, `LOCK TABLE com_nalet_katalog_playbackassets IN ROW EXCLUSIVE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan error, 1)
+	asks := other.beside(t)
+	go func() {
+		_, err := asks.Exec(ctx, `BEGIN; LOCK TABLE com_nalet_katalog_items IN ACCESS SHARE MODE;
+			LOCK TABLE com_nalet_katalog_playbackassets IN SHARE MODE; COMMIT`)
+		ended <- err
+	}()
+	waits(t, other.beside(t), "relation", 1)
+	if n := waiting(t, f.beside(t), "relation"); n != 0 {
+		t.Errorf("%d of this catalog's sessions wait; want none", n)
+	}
+	if err := holds.Rollback(ctx); err != nil {
+		t.Error(err)
+	}
+	if err := <-ended; err != nil {
+		t.Error(err)
+	}
 }
 
 // beside is a connection to the test catalog that is none of its pool's.
