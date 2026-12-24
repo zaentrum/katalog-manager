@@ -46,7 +46,8 @@ that the GraphQL schema binds to its resolvers, as the service does at start.
 The differential of the deletion gate against the schemas' record logic
 (`internal/captions/differential_test.go`) and the comparisons of its port
 with it, answer by answer (`internal/library/contract_port_test.go`,
-`contract_rows_test.go`, `contract_short_test.go`), need `python3`; the test that
+`contract_rows_test.go`, `contract_short_test.go`, `contract_disk_test.go`),
+need `python3`; the test that
 runs the schemas' validator on a library a retirement wrote in
 (`internal/library/contract_e2e_test.go`) and the second differential, of
 the gate's reading of a source record against that validator

@@ -250,6 +250,36 @@ func longest(of *originalLengths) float64 {
 	return most
 }
 
+// contractBytes are the bytes ("sha256:<hex>") the scans the check went by read
+// of the original sid of the item folder itemDir: its record's scan and the
+// catalog's read's, each where it tells that there are no closed captions. ""
+// where none does, or they read different ones.
+func contractBytes(itemDir, sid string, f GateFacts) string {
+	of := contractRecords(itemDir, sid)
+	plan := contractPlanOfRecord(pyDict(of.record), of.probe)
+	scans := []any{pyGet(contractPictureOf(pyGet(pyDict(of.record), "streams")), "captionScan")}
+	if f.Captions != nil {
+		scans = append(scans, pyGet(pyDict(contractRead(f.Captions.Report, of.probe)), "scan"))
+	}
+	sha := ""
+	for _, x := range scans {
+		if !contractScanTellsNone(x, plan) {
+			continue
+		}
+		s := contractSHA(x, "sha256")
+		if s == "" || sha != "" && s != sha {
+			return ""
+		}
+		sha = s
+	}
+	return sha
+}
+
+// askDisk is contractDeletionProblems, which tests of the retire job whose
+// packages are no whole ones leave out: the service asks it of every original
+// (TestTheServiceAsksTheContractsCheck).
+var askDisk = contractDeletionProblems
+
 // contractLosses are the keys of a check's answer a person may accept, in
 // order: what an original-deleted event names, all of them and no other.
 func contractLosses(held map[string]string) []string {

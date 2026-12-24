@@ -1,6 +1,7 @@
 package library
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -251,6 +252,54 @@ func TestTheEventAcceptsWhatTheCheckNames(t *testing.T) {
 	}
 	if got := f.step(t, rtFilm); !strings.HasSuffix(got, "details=lost: lossless audio") {
 		t.Errorf("the retire step: %s", got)
+	}
+}
+
+// Right before the file goes, on every path that comes to it, the disk is
+// asked: another file in its place, a package that lost a segment since it was
+// verified, a package shorter than its film.
+func TestTheDiskIsAskedRightBeforeADeletion(t *testing.T) {
+	f, _ := newWholeFixture(t, nil)
+	f.recordedBefore(t)
+	if err := os.Remove(f.versionDir + "/hls/v0/seg-00100.m4s"); err != nil {
+		t.Fatal(err)
+	}
+	if rep := f.passKeeping(t); rep.Originals != 0 {
+		t.Errorf("the pass: %+v; want it kept: its package lacks a segment", rep)
+	}
+	f.kept(t)
+	if said := deref(f.source(t, rtSource).Error); !strings.HasSuffix(said, " stays: package on the disk: not whole") {
+		t.Errorf("kept for %q; want its package on the disk", said)
+	}
+
+	// the middle of the file changed, its size, its ends and its time not
+	f, _ = newWholeFixture(t, nil)
+	f.recordedBefore(t)
+	fi, err := os.Stat(f.original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(f.original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b[len(b)/2] ^= 1
+	if err := os.WriteFile(f.original, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(f.original, fi.ModTime(), fi.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if _, qh1, err := QH1(f.original); err != nil || qh1 != deref(f.source(t, rtSource).QH1) {
+		t.Fatalf("its quick hash tells it from the one read: %v", err)
+	}
+	f.passKeeping(t)
+	f.kept(t)
+	if said := deref(f.source(t, rtSource).Error); !strings.HasSuffix(said, " stays: original on the disk: not the file that was read") {
+		t.Errorf("kept for %q; want its file on the disk", said)
+	}
+	if got, err := os.ReadFile(f.original); err != nil || !bytes.Equal(got, b) {
+		t.Errorf("the file: %v", err)
 	}
 }
 

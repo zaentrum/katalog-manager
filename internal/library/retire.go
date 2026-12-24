@@ -665,8 +665,8 @@ type retirement struct {
 	noRecord, unknown bool
 	// look is what it saw of the catalog's files (lookFor)
 	look *Look
-	// seen is its original as mayGo read it: nil where it wasn't asked, and
-	// then it doesn't go (deleteFiles)
+	// seen is its original as mayGo read it, whole: nil where it wasn't asked,
+	// and then it doesn't go (deleteFiles)
 	seen os.FileInfo
 }
 
@@ -1872,8 +1872,7 @@ func (r *Retirer) deleteFiles(ctx context.Context, p Paths, set Settings, rt *re
 // one recorded, is deleteFiles' to tell.
 func (r *Retirer) mayGo(ctx context.Context, set Settings, rt *retirement) error {
 	original := deref(rt.src.ArrivalPath)
-	seen, err := os.Lstat(original)
-	if original == "" || err != nil || isRecordedOriginal(original, rt.src.SizeBytes, rt.src.QH1) != nil {
+	if original == "" || isRecordedOriginal(original, rt.src.SizeBytes, rt.src.QH1) != nil {
 		return nil
 	}
 	if why, err := r.judgedStill(ctx, set, rt); err != nil {
@@ -1881,7 +1880,32 @@ func (r *Retirer) mayGo(ctx context.Context, set Settings, rt *retirement) error
 	} else if why != "" {
 		return &kept{fmt.Sprintf("the original %s stays: %s", original, why)}
 	}
-	rt.seen = seen
+	// the file and the package that stands for it, on the disk, read whole
+	stands := rt.ver
+	if rt.superseded != "" {
+		var err error
+		if stands, err = r.masterOf(ctx, rt.src); err != nil {
+			return err
+		}
+	}
+	facts, err := FactsOf(ctx, r.pool, rt.src)
+	if err != nil {
+		return err
+	}
+	dir := VersionDir(rt.itemDir, versionIDOf(stands))
+	pkg, err := readWritten(filepath.Join(dir, PackageFile), true)
+	if err != nil {
+		return &kept{fmt.Sprintf("the original %s stays: the package record of its version can't be read: %v", original, err)}
+	}
+	found := askDisk(ctx, original, contractBytes(rt.itemDir, rt.src.ID, facts), dir, pkg)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !found.none() {
+		log.Printf("library: original %s of item %s stays: %s", rt.src.ID, rt.src.ItemID, found.all())
+		return &kept{fmt.Sprintf("the original %s stays: %s", original, found.words())}
+	}
+	rt.seen = found.seen
 	return nil
 }
 

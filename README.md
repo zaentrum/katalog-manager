@@ -4079,11 +4079,30 @@ the check keeps it now or would accept other losses than the event names. An
 event accepts every loss the check names and no other, as the validator asks.
 
 Right before the file goes — the original of a version, a superseded one, one
-resumed from its event — the file at the path has to be the very one the check
-was asked of, by its device, its inode, its size and its times, the time of its
-last change among them. What the contract asks of the disk then, the original
-and the package read whole once more (the record logic's `deletion_problems`),
-is not asked yet.
+resumed from its event — the disk is asked (`contractDeletionProblems`,
+`internal/library/contract_disk.go`; the record logic's `deletion_problems`):
+
+1. the original, read whole once more, has the `sha256` its scan read;
+2. the version's folder is no link and holds none;
+3. `package.json` is the record the check was asked with, and stands;
+4. every file its checksums list is there with its bytes;
+5. they list every file `package.json` names, and every playlist is whole: its
+   beginning and end, a duration for each segment, each of its files a whole
+   part of a movie, as many segments as the record says;
+6. the file to delete is none of the package's own;
+7. what can't be read is a problem.
+
+Two rules are the catalog's own, and stricter. The durations of each playlist
+together have to come to the length its record says, within half a second. A
+package that stopped half way through its film and was finished as a whole one,
+with the length of its original in its record, passes the contract's check and
+all seven. An original the version keeps in its folder and its checksums
+list stays too, where the contract lets it go: the catalog takes a version's
+record and its package's files alone for what its checksums may list. Then the
+file at the path has to be the very one that was read, by its device, its
+inode, its size and its times, the time of its last change among them. The log
+says what was wrong; the source's row says "original on the disk: not the file
+that was read" or "package on the disk: not whole".
 
 What the console and the command line show of a loss is in words
 (`LossWords`, `internal/library/gate_words.go`): "audio track 2", "picture
@@ -4098,8 +4117,9 @@ every file by its sha256 (`SHA256SUMS`, itself pinned):
 - `TestThePortIsTheContracts`: the vendored record logic has the port's number,
   its scan the port's form, its lists the port's words. A record logic of
   another number fails here until the port follows it;
-- `TestThePortAnswersTheContractsOwnVectors`: every question the schemas' own
-  tests ask of the check, with the record logic's answer;
+- `TestThePortAnswersTheContractsOwnVectors` and
+  `TestThePortAnswersTheContractsDiskVectors`: every question the schemas' own
+  tests ask of the check, and of the disk, with the record logic's answer;
 - `TestThePortAnswersAsTheContract`: the titles of those questions with every
   place of every record changed, one at a time and two at a time;
 - `TestEveryConditionOfTheCheckKeepsByItsName`: each condition alone;
@@ -4111,10 +4131,11 @@ every file by its sha256 (`SHA256SUMS`, itself pinned):
   pictures at 25 rates and starts. It lets go nothing the record logic keeps.
 
 The questions of the check want the same keys with the same reasons, word for
-word; where the record logic raises, the port's hold of both keys; and one
-difference: a time of a probe written with `_` between its digits, or in the
-digits of another script, which no probe writes and Python's `float()` reads,
-is none to the port, and keeps the original. They need `python3`.
+word, and those of the disk a problem wherever the record logic finds one; where
+the record logic raises, the port's hold of both keys; and one difference: a
+time of a probe written with `_` between its digits, or in the digits of
+another script, which no probe writes and Python's `float()` reads, is none to
+the port, and keeps the original. They need `python3`.
 
 To follow a later record logic: run `testdata/contract/vendor.py <a checkout of
 the schemas>`, which copies the files, asks the schemas' tests for their

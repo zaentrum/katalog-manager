@@ -1,6 +1,7 @@
 package library
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"strings"
@@ -24,24 +25,32 @@ import (
 // the gate without it. The tests of the check, and of a deletion it lets go,
 // write whole records and ask it (withTheContract).
 func TestMain(m *testing.M) {
-	servicesCheck = askContract
+	servicesCheck, servicesDisk = askContract, askDisk
 	askContract = func(string, string, []string, GateFacts) map[string]string { return nil }
+	askDisk = func(_ context.Context, original, _, _ string, _ Doc) diskProblems {
+		fi, _ := os.Lstat(original)
+		return diskProblems{seen: fi}
+	}
 	librarytest.VideoEncoder = "libx264"
 	reportOfRead = testReport
 	sourceRecordCheck = fixtureRecordCheck
 	os.Exit(m.Run())
 }
 
-// servicesCheck is askContract as the service has it.
-var servicesCheck func(string, string, []string, GateFacts) map[string]string
+// servicesCheck and servicesDisk are askContract and askDisk as the service
+// has them.
+var (
+	servicesCheck func(string, string, []string, GateFacts) map[string]string
+	servicesDisk  func(context.Context, string, string, string, Doc) diskProblems
+)
 
-// withTheContract has the gate ask the contract's check, as the service does,
-// for the test t.
+// withTheContract has the gate ask the contract's check, and a deletion what
+// it asks of the disk, as the service does, for the test t.
 func withTheContract(t *testing.T) {
 	t.Helper()
-	check := askContract
-	askContract = servicesCheck
-	t.Cleanup(func() { askContract = check })
+	check, disk := askContract, askDisk
+	askContract, askDisk = servicesCheck, servicesDisk
+	t.Cleanup(func() { askContract, askDisk = check, disk })
 }
 
 // fixtureID is the source id a record a test writes is given where its own
