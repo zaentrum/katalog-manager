@@ -53,10 +53,13 @@ the gate's reading of a source record against that validator
 (`internal/library/schema_differential_test.go`), need a `python3` with `jsonschema`
 and `referencing` (`pip install "jsonschema[format-nongpl]>=4.23"
 referencing`; `KATALOG_TEST_PYTHON` names another python). Without them
-they are skipped, except in CI (`CI` set), where they fail. CI gives each
-package 30 minutes (`go test -timeout 30m ./...`): the differential takes
-10 to 13 minutes there and the library's tests, the second differential
-among them, 14 to 18, longer with `-race`. CI runs both differentials once
+they are skipped, except in CI (`CI` set), where they fail. The two longest
+comparisons, `TestThePortAnswersAsTheContract` and the second differential,
+have a job of their own there (`comparisons`), beside the job `build`, which
+runs every other test and gives each package 20 minutes (`go test -timeout
+20m -skip …`): the first differential takes 10 to 13 of them. All of them
+together, as `go test ./...` runs them, need more than go test's 10 minutes
+for the library (`-timeout 40m`). CI runs both differentials once
 more on an arm64 runner (the job `fused`),
 where the compiler fuses a multiply and an add into one; Go 1.24 does not
 on amd64, not even for x86-64-v3 (`GOAMD64=v3` fuses from Go 1.25 on).

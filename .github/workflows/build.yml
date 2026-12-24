@@ -5,6 +5,12 @@ on:
     branches: [main]
   pull_request:
 
+env:
+  # The two longest comparisons of the library's tests with the schemas' own
+  # tools, which the job comparisons runs and the job build leaves out. One
+  # that is renamed runs in build again.
+  LONG_COMPARISONS: ^(TestThePortAnswersAsTheContract|TestTheRecordCheckTakesNoSourceRecordTheValidatorRefuses)$
+
 jobs:
   # The organisation's shared neutrality check.
   neutrality:
@@ -64,10 +70,27 @@ jobs:
           sudo mount -t nfs -o vers=4.2 127.0.0.1:/srv/served /srv/share
       # A test makes a user namespace, in which it sets the limits of inotify.
       - run: sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0
-      # Each package's tests get 30 minutes, not go test's default 10: the
-      # differential (internal/captions) takes 10 to 13 minutes on this runner
-      # and the library's tests 14 to 18, and their full input sets stay.
-      - run: go test -timeout 30m ./...
+      # Each package's tests get 20 minutes, not go test's default 10: the
+      # differential (internal/captions) takes 10 to 13 minutes on this runner,
+      # and its full input set stays.
+      - run: go test -timeout 20m -skip "$LONG_COMPARISONS" ./...
+
+  # The long comparisons, with their full input sets, beside the other tests:
+  # the deletion check's port against the record logic, answer by answer, and
+  # the gate's reading of a source record against the schemas' validator.
+  # They need no catalog. -v: the log shows how much each compared.
+  comparisons:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python3 -m pip install "jsonschema[format-nongpl]>=4.23" referencing
+      - run: go test -v -timeout 30m -count=1 -run "$LONG_COMPARISONS" ./internal/library/
 
   # The differential once more where the compiler fuses a multiply and an add
   # into one multiply-add, which rounds once where the record logic rounds
