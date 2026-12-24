@@ -16,8 +16,9 @@ import (
 // what windows can't tell of a picture, for the length of a test.
 func takesUnscanned(t *testing.T) {
 	t.Helper()
+	was := library.ScanTellsUnscanned
 	library.ScanTellsUnscanned = true
-	t.Cleanup(func() { library.ScanTellsUnscanned = false })
+	t.Cleanup(func() { library.ScanTellsUnscanned = was })
 }
 
 // gone takes the film's file away from its place; back puts it there again.
@@ -158,6 +159,9 @@ func TestAScanItsDiskEnded(t *testing.T) {
 	c.noScan(t, "3 scans were handed out in the last 24 hours")
 	c.now = c.now.Add(25 * time.Hour)
 	c.scanJob(t, b)
+	if r := b.row(t); r.Reason != "" {
+		t.Errorf("handed out again: %+v; want it said to wait no more", r)
+	}
 }
 
 // A scan the window's end cut is not begun again in the same window, though
