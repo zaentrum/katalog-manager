@@ -185,10 +185,14 @@ func (s *Store) ForgetFilmSeries(ctx context.Context, item string) error {
 // series stays until it does (MatchedToOther). A film without the note, as one
 // that was never read, is not told by it from any other.
 func (s *Store) NoteOtherFilm(ctx context.Context, item string) error {
-	if ok, err := filmSeriesReady(ctx, s.pool); err != nil || !ok {
+	return noteOtherFilm(ctx, s.pool, item)
+}
+
+func noteOtherFilm(ctx context.Context, q querier, item string) error {
+	if ok, err := filmSeriesReady(ctx, q); err != nil || !ok {
 		return err
 	}
-	_, err := s.pool.Exec(ctx, `INSERT INTO com_nalet_katalog_filmseriesreads (item_id, tmdbid, otherfilm)
+	_, err := q.Exec(ctx, `INSERT INTO com_nalet_katalog_filmseriesreads (item_id, tmdbid, otherfilm)
 		SELECT i.id, '', true FROM com_nalet_katalog_items i WHERE i.id = $1 AND EXISTS (SELECT 1
 			FROM com_nalet_katalog_itemexternalids e WHERE e.item_id = i.id AND e.source = $2)
 		ON CONFLICT (item_id) DO UPDATE SET otherfilm = true`, item, FilmSeriesSource)

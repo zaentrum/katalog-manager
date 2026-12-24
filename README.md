@@ -729,6 +729,7 @@ the base schema in the order of their numbers, and each is idempotent:
   whoever reads or writes them is not held up; where they are in use throughout
   it is left to the next start. Without it an identity handed over second is
   dropped, as before.
+
 ## Track languages
 
 A source's audio and subtitle streams are tagged with a language or not, and
@@ -3486,7 +3487,8 @@ catalog makes a collection of every series it holds two films of.
   or matched again and TMDB answers. Where TMDB answers that it knows no such film
   and OMDb does, it leaves within a minute, unless its IMDb id is the one of the
   film it was. A new match that finds nothing anywhere leaves the film in its
-  series.
+  series. A film [handed over](#a-file-a-scan-took-first) as another one than its
+  file's name matched is such a film too.
 - **Films matched before** the catalog kept their series are asked for by that
   pass, 30 a minute at most, one request each: 10,000 films take about 5.6
   hours. What was asked is kept, so a restart goes on where it was. Each

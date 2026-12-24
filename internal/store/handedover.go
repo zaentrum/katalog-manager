@@ -62,10 +62,11 @@ func byHand(ctx context.Context, q Querier, id string) error {
 type SetBy struct{ ID, By string }
 
 // ExternalIDsSetBy reads the reference ids of the item id with where each comes
-// from, by source. It needs migration 073.
+// from, by source. The id of a film's series of films is none of them: it names
+// no title. It needs migration 073.
 func ExternalIDsSetBy(ctx context.Context, q Querier, id string) (map[string]SetBy, error) {
 	rows, err := q.Query(ctx, `SELECT lower(btrim(source)), btrim(externalid), COALESCE(setby, '')
-		FROM com_nalet_katalog_itemexternalids WHERE item_id = $1 ORDER BY id`, id)
+		FROM com_nalet_katalog_itemexternalids WHERE item_id = $1 AND source <> $2 ORDER BY id`, id, FilmSeriesSource)
 	if err != nil {
 		return nil, err
 	}
@@ -96,6 +97,19 @@ func (s *Store) NameApart(ctx context.Context, q Querier, id, title, sortTitle s
 	_, err := q.Exec(ctx, `UPDATE `+beforeFilesTable+` SET title = $2, sorttitle = $3,
 		year = CASE WHEN $5 THEN $4 ELSE COALESCE($4, year) END WHERE item_id = $1`, id, title, sortTitle, year, drop)
 	return err
+}
+
+// DropFileMatch takes the ids its file's name was matched to from the item id,
+// in q, as it is handed over as another title. A film stays in its series of
+// films, and that this is the one of the film it was is noted (NoteOtherFilm):
+// the reference database has not said yet what the new one belongs to. It needs
+// migration 073.
+func DropFileMatch(ctx context.Context, q Querier, id string) error {
+	if _, err := q.Exec(ctx, `DELETE FROM com_nalet_katalog_itemexternalids WHERE item_id = $1 AND setby = 'file' AND source <> $2`,
+		id, FilmSeriesSource); err != nil {
+		return err
+	}
+	return noteOtherFilm(ctx, q, id)
 }
 
 // HandExternalIDs makes the ids given (each source to its id, as the catalog

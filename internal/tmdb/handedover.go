@@ -27,7 +27,9 @@ import (
 //     end, else it is looked up again (enrich).
 
 // setByOthers is, in SQL, whether the id row e is one enrichment leaves alone.
-const setByOthers = `COALESCE(to_jsonb(e)->>'setby', '') IN ('handover', 'person')`
+// The id of a film's series of films says who set the film's match, but names no
+// title: enrichment itself writes it.
+const setByOthers = `(COALESCE(to_jsonb(e)->>'setby', '') IN ('handover', 'person') AND e.source <> '` + store.FilmSeriesSource + `')`
 
 // standingSQL is, in SQL, what of the item i's identity an enrichment follows:
 // its place, its numbers and the ids handed over or set by a person.
@@ -151,10 +153,11 @@ func (s *Service) named(ctx context.Context, by string) context.Context {
 
 // dropNameIDs takes away the ids a lookup by the title's name left beside those
 // it was handed over with, and those of an episode that has another place than
-// its file's name gave it.
+// its file's name gave it. A film stays in its series of films until TMDB says
+// what it belongs to now.
 func (s *Service) dropNameIDs(ctx context.Context, id string) {
 	if _, err := s.pool.Exec(ctx, `DELETE FROM com_nalet_katalog_itemexternalids d WHERE d.item_id = $1
-		AND to_jsonb(d)->>'setby' = 'file'
+		AND to_jsonb(d)->>'setby' = 'file' AND d.source <> '`+store.FilmSeriesSource+`'
 		AND (EXISTS (SELECT 1 FROM com_nalet_katalog_itemexternalids e WHERE e.item_id = $1 AND `+setByOthers+`)
 			OR EXISTS (SELECT 1 FROM com_nalet_katalog_items i WHERE i.id = $1 AND i.type = 'episode' AND to_jsonb(i)->>'namedby' <> 'file'))`,
 		id); err != nil {
@@ -350,6 +353,9 @@ func (c *client) find(ctx context.Context, source, ext, kind string) (int64, err
 	of := n.Movies
 	if kind == "series" {
 		of = n.Series
+	}
+	if of == nil {
+		return 0, errors.New("tmdb: the answer does not say which titles have the id")
 	}
 	if len(of) == 0 {
 		return 0, nil

@@ -3,6 +3,7 @@ package store_test
 import (
 	"context"
 	"errors"
+	"strconv"
 	"testing"
 	"time"
 
@@ -21,9 +22,9 @@ func before073(t *testing.T) *store.Store {
 	return st
 }
 
-// waitsFor returns once a backend waits for a lock on table that the
+// waitsBehind returns once a backend waits for a lock on table that the
 // transaction tx holds.
-func waitsFor(t *testing.T, st *store.Store, tx pgx.Tx) {
+func waitsBehind(t *testing.T, st *store.Store, tx pgx.Tx) {
 	t.Helper()
 	var pid int
 	if err := tx.QueryRow(context.Background(), `SELECT pg_backend_pid()`).Scan(&pid); err != nil {
@@ -69,7 +70,7 @@ func TestTheHandedOverMigrationGivesWayToTheTitlesReaders(t *testing.T) {
 	held = hold()
 	applied := make(chan error, 1)
 	go func() { applied <- st.EnsureHandedOver(ctx) }()
-	waitsFor(t, st, held)
+	waitsBehind(t, st, held)
 	read, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	if _, err := st.Pool().Exec(read, `SELECT count(*) FROM com_nalet_katalog_items`); err != nil {
@@ -84,6 +85,70 @@ func TestTheHandedOverMigrationGivesWayToTheTitlesReaders(t *testing.T) {
 	}
 	if err := st.EnsureHandedOver(ctx); err != nil {
 		t.Errorf("once more: %v", err)
+	}
+}
+
+// On a catalog that keeps the series of its films already (migration 072), 073
+// changes nothing of them, and says of none where it comes from; a film handed
+// over then stays in its series.
+func TestTheHandedOverMigrationLeavesTheSeriesOfFilms(t *testing.T) {
+	st := before073(t)
+	ctx := context.Background()
+	for item, n := range map[string]int64{"a": 11, "b": 12} {
+		storetest.AddItem(t, st, item, "movie", "Film "+item, "")
+		storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_itemexternalids (id, item_id, source, externalid) VALUES ('t' || $1::text, $1, 'tmdb', $2)`,
+			item, strconv.FormatInt(n, 10))
+		if _, kept, err := st.KeepFilmSeries(ctx, item, n, "900", nil); err != nil || !kept {
+			t.Fatal(kept, err)
+		}
+	}
+	made, err := st.SettleFilmSeries(ctx, "900", &store.FilmSeriesDetails{Name: "The Nine"})
+	if err != nil || !made.Made {
+		t.Fatal(made, err)
+	}
+	if err := st.EnsureHandedOver(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if ready, err := store.HandedOverReady(ctx, st.Pool()); err != nil || !ready {
+		t.Fatal(ready, err)
+	}
+	if n := storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_itemexternalids e
+		JOIN com_nalet_katalog_filmseriesreads r ON r.item_id = e.item_id AND r.readat IS NOT NULL AND NOT r.otherfilm
+		WHERE e.source = 'tmdb-collection' AND e.externalid = '900' AND e.setby IS NULL`); n != 2 {
+		t.Errorf("%d films in their series, want 2", n)
+	}
+
+	storetest.Exec(t, st, `UPDATE com_nalet_katalog_itemexternalids SET setby = 'file' WHERE item_id = 'b'`)
+	if err := store.DropFileMatch(ctx, st.Pool(), "b"); err != nil {
+		t.Fatal(err)
+	}
+	if other, err := st.MatchedToOther(ctx, "b"); err != nil || !other {
+		t.Errorf("noted as another film: %v %v", other, err)
+	}
+	if n := storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_itemexternalids WHERE item_id = 'b' AND source = 'tmdb-collection'`); n != 1 {
+		t.Error("the film left its series")
+	}
+	if out, err := st.SettleFilmSeries(ctx, "900", nil); err != nil || out.Collection != made.Collection || out.Removed {
+		t.Errorf("the collection: %+v %v", out, err)
+	}
+}
+
+// Without migration 072 the ids of the file's name go all the same.
+func TestTheFilesMatchIsDroppedWithoutTheSeriesOfFilms(t *testing.T) {
+	st := storetest.Open(t)
+	ctx := context.Background()
+	storetest.Exec(t, st, `DROP TABLE com_nalet_katalog_filmseriesreads, com_nalet_katalog_filmseries`)
+	storetest.AddItem(t, st, "b", "movie", "Film", "")
+	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_itemexternalids (id, item_id, source, externalid, setby)
+		VALUES ('t', 'b', 'tmdb', '12', 'file'), ('s', 'b', 'tmdb-collection', '900', 'file')`)
+	if err := store.DropFileMatch(ctx, st.Pool(), "b"); err != nil {
+		t.Fatal(err)
+	}
+	if n := storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_itemexternalids WHERE source = 'tmdb-collection'`); n != 1 {
+		t.Error("the film left its series")
+	}
+	if n := storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_itemexternalids`); n != 1 {
+		t.Errorf("%d ids, want its series alone", n)
 	}
 }
 
@@ -105,7 +170,7 @@ func TestTheHandedOverMigrationTakesTheTitlesBeforeTheirIDs(t *testing.T) {
 	}
 	applied := make(chan error, 1)
 	go func() { applied <- st.EnsureHandedOver(ctx) }()
-	waitsFor(t, st, writer)
+	waitsBehind(t, st, writer)
 	if err := store.AddExternalIDs(ctx, writer, id, map[string]string{"tmdb": "1"}); err != nil {
 		t.Errorf("the ids of a title written: %v", err)
 	}
@@ -167,7 +232,7 @@ func TestAnEditNamesNoParentThatIsGone(t *testing.T) {
 			_, err := st.UpdateItem(context.Background(), id, edit)
 			done <- err
 		}()
-		waitsFor(t, st, tx)
+		waitsBehind(t, st, tx)
 		if err := tx.Commit(t.Context()); err != nil {
 			t.Fatal(err)
 		}

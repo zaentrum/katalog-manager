@@ -428,7 +428,7 @@ func takeIDs(ctx context.Context, tx pgx.Tx, it *heldTitle, given map[string]str
 	got.dropped = len(it.ids) > 0 && (!one || hadTMDB && given["tmdb"] != "" && tmdb.ID != given["tmdb"])
 	got.again = len(it.ids) == 0 || got.dropped || !hadTMDB && given["tmdb"] != ""
 	if got.dropped {
-		if _, err := tx.Exec(ctx, `DELETE FROM com_nalet_katalog_itemexternalids WHERE item_id = $1 AND setby = 'file'`, it.id); err != nil {
+		if err := store.DropFileMatch(ctx, tx, it.id); err != nil {
 			return got, err
 		}
 	}

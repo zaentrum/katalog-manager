@@ -35,7 +35,7 @@ func handOver(t *testing.T, st *store.Store, id string, ids ...string) {
 		if _, err := tx.Exec(ctx, `SELECT 1 FROM com_nalet_katalog_items WHERE id = $1 FOR NO KEY UPDATE`, id); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `DELETE FROM com_nalet_katalog_itemexternalids WHERE item_id = $1 AND setby = 'file'`, id); err != nil {
+		if err := store.DropFileMatch(ctx, tx, id); err != nil {
 			return err
 		}
 		given := map[string]string{}
