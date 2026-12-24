@@ -3402,7 +3402,10 @@ package is the only copy is logged, by id and name, before the package goes.
 
 With `deletePackages` the title's own handoffs go too: the one in the package
 store (`_inbox/<id>/`) and, with the `v2` layout, the one in the work folder
-(`.work/inbox/<id>/`), also of a title that has no folder in the library.
+(`.work/inbox/<id>/`), also of a title that has no folder in the library. A
+handoff that holds a file with no name a transcoder gives (see below), or a
+folder that cannot be read, stays whatever the removal was asked to delete,
+also an extra's: `removalPreview` says so in `kept`, the removal in `errors`.
 
 ### What a removal leaves behind
 
@@ -3424,28 +3427,59 @@ A folder a removal that was cut off left aside (`.<id>.removing`) counts as
 its id's. A folder of a title or an extra the catalog has is never listed.
 Each row names the title, when it was removed, the kind (`HANDOFF`,
 `PACKAGE`), the path, the size and a state; `detail` says more where there is
-more to say. Only a `REMOVABLE` folder is deleted:
+more to say. Only a `REMOVABLE` folder is deleted. The first state that holds,
+in this order, is the folder's:
 
 | `state` | the folder |
 |---|---|
-| `REMOVABLE` | is of a title or an extra the catalog removed, and nothing below holds |
-| `UNKNOWN` | is named by an id the catalog has no removal of: it may be another catalog's, or one the catalog forgot |
 | `LINK` | is a link, lies behind one, or has one in it |
 | `UNREADABLE` | could not be read whole |
+| `UNKNOWN` | is named by an id the catalog has no removal of (it may be another catalog's, or one the catalog forgot), or is a series' folder with an episode's in it that the catalog neither has nor removed |
 | `IN_USE` | holds a file a title of the catalog has, or one is named in it |
-| `ORIGINAL` | holds a file that may be an original |
+| `ORIGINAL` | holds a file with no name a worker or the catalog gives (below), which may be an original; `detail` names it |
+| `RESTORABLE` | holds an `item.json` or a `metadata.json` written after the removal, or an attached subtitle: it can be taken in again |
+| `KEPT` | is a package's, and it or something in it was not written after the removal: kept when its title was removed, by the removal's choice or because it could not delete it. Times within ten minutes of the removal count as before it: the storage's clock is not the database's |
 | `WRITTEN` | was written within the step's timeout, or another folder of the same id was: a worker may still be at it. A handoff waits the transcode's timeout, a package the package's (`KATALOG_STEP_TIMEOUTS`) |
+| `REMOVABLE` | is of a title or an extra the catalog removed, and nothing above holds |
+
+The names, from the workers' and the catalog's code:
+
+- a handoff: `prepared.mkv`, `v<n>.mkv`, `renditions.json`, each also
+  `.partial`, in the folder or in its `first/` or `again/`; `.transcoder-*`;
+- a package: `manifest.json`, `.complete`, `.failed`, `.packaging`,
+  `hls/master.m3u8`, a rendition's `hls/<v|a|s><n>/` (`init.mp4`,
+  `seg-<n>.m4s`, `seg-<n>.vtt`, the playlists), `subs/<n>.<ext>`,
+  `subs/fonts/`, `trickplay/`, and the same under `.next/`; an entry replaced
+  (`.old-<stamp>`) or being written (`.tmp`) counts as its name;
+- in the library's record: `item.json`, `metadata.json`, `metadata/`,
+  `events/`, a source's record and subtitle copies, a version's and an extra's
+  record and chain, and their packages. A version's folder holds only its
+  record and chain beside its package's folders, as a removal asks of it too.
+
+A file an operating system drops into a shared folder is left out. A worker
+that comes to write under another name keeps its folder until the name is
+listed (`internal/itemactions/workernames.go`).
+
+A package's folder that a removal left aside, cut off, holds what was written
+before the removal and is `KEPT`, as are the package folders a removal could not
+delete: those are removed by hand.
 
 The title's removal is told by the deletion log. An extra's is told by a list
 written in the same transaction as its title's removal (migration 077), so the
 folders of an extra whose title was removed before that migration are
 `UNKNOWN`. What `removeLeftovers` deletes, it deletes as a removal deletes a
-package folder: asked once more, file by file, whether something of the catalog
-reaches it, and without ever deleting what may be an original.
+package folder: asked once more whether something of the catalog reaches it,
+and only a folder whose every file has a name above. It looks only where the id
+can lie, and says in `unread` what it could not read there.
+
+The list's cost grows with the store: every page, also one of a single id's,
+lists the folders in the places above and walks each folder of the ids on the
+page; a title's id with no removal, and an episode's, also has every series'
+folder listed.
 
 ```graphql
 { leftovers(first: 50) { total unread rows { titleId title removedAt kind path sizeBytes state detail } } }
-mutation { removeLeftovers(titleId: "…") { removed bytes kept { path state detail } } }
+mutation { removeLeftovers(titleId: "…") { removed bytes unread kept { path state detail } } }
 ```
 
 From a terminal: `zae catalog leftovers` and `zae catalog leftovers remove <id>`.
