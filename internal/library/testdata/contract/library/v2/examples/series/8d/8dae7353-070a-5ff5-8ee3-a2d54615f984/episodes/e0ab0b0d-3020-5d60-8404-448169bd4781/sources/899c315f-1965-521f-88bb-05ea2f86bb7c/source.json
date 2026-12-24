@@ -73,8 +73,22 @@
       },
       "hdr": {
         "format": "hdr10",
-        "masteringDisplay": null,
-        "contentLightLevel": null,
+        "masteringDisplay": {
+          "red_x": "34000/50000",
+          "red_y": "16000/50000",
+          "green_x": "13250/50000",
+          "green_y": "34500/50000",
+          "blue_x": "7500/50000",
+          "blue_y": "3000/50000",
+          "white_point_x": "15635/50000",
+          "white_point_y": "16450/50000",
+          "min_luminance": "50/10000",
+          "max_luminance": "10000000/10000"
+        },
+        "contentLightLevel": {
+          "max_content": 1000,
+          "max_average": 400
+        },
         "dolbyVision": null
       },
       "stereo3d": null,
@@ -150,10 +164,10 @@
   },
   "probe": {
     "tool": "ffprobe",
-    "version": null,
+    "version": "ffprobe version 7.1",
     "at": "2026-09-18T09:05:00Z",
     "file": "sources/899c315f-1965-521f-88bb-05ea2f86bb7c/ffprobe.json",
-    "sha256": "sha256:3eb8665187979c51d605e614f3b9ac1aa34a33116bcdafd476385b773eb375f8",
+    "sha256": "sha256:50445ce231b148cf0fefa5c6a976a42965759586805d59984a249e8c0da7d573",
     "note": null
   }
 }

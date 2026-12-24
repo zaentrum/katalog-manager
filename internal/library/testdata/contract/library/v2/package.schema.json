@@ -21,6 +21,7 @@
     },
 
     "durationMs": { "type": "integer", "minimum": 0, "description": "v1 playback field: duration of this package." },
+    "sourceIds": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "defs.schema.json#/$defs/uuid" }, "description": "The originals the packager read to make this package, each by its sourceId, in the order they follow each other in it: what it read, never copied from the version's record. Left out by one that does not say. The deletion gate keeps the originals of a version of more than one unless these are the version's own (version.json sourceIds), all of them, in its order; and those of a version of one, where these are given and are not it." },
     "recipe": {
       "type": "object",
       "description": "How video, audio and subtitles were produced, so the same package can be made again.",
@@ -65,267 +66,84 @@
     },
     "scan": {
       "type": "object",
-      "description": "What the package's picture is as far as fields go, as the transcoder's contract says it and the packager's manifest keeps it (libv2_records.scan_block): what was done (done) and what the picture was found to be (found), in the words the transcoder says them in, and how it was judged and done, the examination's counts (idet) and what the read-through of the whole title found (verified). A word the record does not know is kept as it is. Left out where the manifest says nothing of it. Its essence carries done (scan). The deletion gate does not read done: no word of it lets an original in fields go. A scan keeps the original in fields unless its found is exactly progressive, its read-through (verified) is ok and complete with frames = packets - leading, and its done is progressive or none (libv2_records.scan_holds).",
-      "required": [
-        "found",
-        "done",
-        "judgedBy",
-        "fieldOrder",
-        "order",
-        "orderBy",
-        "frameRate",
-        "filter"
-      ],
+      "description": "What the package's picture is as far as fields go, as the transcoder's contract says it and the packager's manifest keeps it (libv2_records.scan_block): what was done (done) and what the picture was found to be (found), in the words the transcoder says them in, how it was judged and done, the counts of an examination of a sample (idet) and what the read-through of the whole title found (verified). A word the record does not know is kept as it is. Left out where the manifest says nothing of it. Its essence carries done (scan). No word of done lets an original in fields go. A scan keeps the original in fields unless its found is exactly progressive, its read-through (verified) is ok and complete with packets - leading <= frames <= packets, and its done is progressive or none (libv2_records.scan_holds). And it is what lets one go, the proof: an original goes only where a package of its title carries such a scan, every value of which is given and is what its description here says after \"The proof:\" (libv2_records.frames_proven, proof_values). One value that is missing, or a word that is null where one is meant, and there is no proof; another package's stands beside it. One that is given and says otherwise keeps the title's originals whatever another package proves, and so does a count that can't be read - null, a text, a number that is no whole one from 0 - and a word that is no text: the record of a manifest that gives such a one says it by verified.ok null (libv2_records.scan_block), as it can't keep the value itself. The values that say what was read are the exception: a wrong or an unreadable form, streamIndex, codec, sizeBytes, qh1 or frameRate, and packets too few or too many for the original, only mean no proof, as if they were missing: the scan is of something else, and says nothing against this original. Values described as no part of the proof may be left out.",
+      "required": ["found", "done", "judgedBy", "fieldOrder", "order", "orderBy", "frameRate", "filter"],
       "additionalProperties": false,
       "properties": {
-        "found": {
-          "type": "string",
-          "minLength": 1,
-          "pattern": "\\S",
-          "description": "What the picture was found to be: fields, film, telecine, mixed, progressive, unknown, field-pictures or unexamined, in the transcoder's words, or a word not known here, kept as it is; unknown where the manifest says what was done alone. Any word but progressive keeps the original by the deletion gate, as one in fields."
-        },
-        "done": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "minLength": 1,
-          "description": "What was done to the picture as far as fields go: inverse-telecine, progressive, deinterlaced-field, deinterlaced-frame, fields-kept, field-matched, fields-left, none or unexamined, or a word not known here, kept as it is; null where the manifest says what was found alone. Not read by the deletion gate."
-        },
-        "judgedBy": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "description": "What judged it: its pictures, its mark, its bitstream, or nothing read (failed)."
-        },
-        "fieldOrder": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "description": "The field order the source was marked with, as ffprobe says it."
-        },
-        "order": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "description": "The field order the filters took."
-        },
-        "orderBy": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "description": "What named that order."
-        },
-        "orderSeen": {
-          "type": [
-            "boolean",
-            "null"
-          ],
-          "description": "Whether the examination saw that order."
-        },
-        "frameRate": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "description": "The package's frame rate, as ffprobe gives a rate: '50/1', '24000/1001'."
-        },
-        "filter": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "description": "The filters it took."
-        },
+        "found": { "type": "string", "minLength": 1, "pattern": "\\S", "description": "What the picture was found to be: fields, film, telecine, mixed, progressive, unknown, field-pictures or unexamined, in the transcoder's words, or a word not known here, kept as it is; unknown where the manifest says what was done alone. Any word but progressive keeps the original by the deletion gate, as one in fields. The proof: progressive." },
+        "done": { "type": ["string", "null"], "minLength": 1, "description": "What was done to the picture as far as fields go: inverse-telecine, progressive, deinterlaced-field, deinterlaced-frame, fields-kept, field-matched, fields-left, none or unexamined, or a word not known here, kept as it is; null where the manifest says what was found alone. No word of it lets an original in fields go; any but none or progressive keeps the original by the deletion gate. The proof: none or progressive." },
+        "judgedBy": { "type": ["string", "null"], "description": "What judged the sample: pictures (idet over its frames), mark (the source's field order alone), bitstream (its parameter sets) or failed (nothing read). The proof: pictures." },
+        "fieldOrder": { "type": ["string", "null"], "description": "The field order the source was marked with, as ffprobe says it, null for none. The proof: progressive." },
+        "order": { "type": ["string", "null"], "description": "The field order the filters took, tff or bff; null where no filter that takes an order ran. The proof: null." },
+        "orderBy": { "type": ["string", "null"], "description": "What named that order, pictures or mark; null where none was named. The proof: null." },
+        "orderSeen": { "type": ["boolean", "null"], "description": "Whether the sample's pictures named that order: of its frames idet calls combed, ten at least and four fifths of them one way. The proof: false." },
+        "frameRate": { "type": ["string", "null"], "description": "The package's frame rate, as ffprobe gives a rate: '50/1', '24000/1001'. The proof: the original's, as its kept probe gives it, within one in 10,000: nothing was dropped or doubled. Another one is no proof." },
+        "filter": { "type": ["string", "null"], "description": "The filters the picture took because of its fields, null for none. The proof: null or 'setfield=prog', which marks whole frames as whole and changes none." },
         "idet": {
           "type": "object",
-          "description": "The counts of the examination of a sample, as the transcoder writes them: as the frames are, after fieldmatch, the 3:2 blocks, and its windows by what each saw. Each is left out where it gives none, and the whole where no examination read a frame.",
+          "description": "The counts of the examination of a sample, as the transcoder writes them: windows of 200 frames at 10, 30, 50, 70 and 90 % of the title, the middle of the picture (80 % of its width, 70 % of its height), each frame judged as it is and after a field matching, by the rule verified gives of a frame that combs. Each is left out where it gives none, and the whole where no examination read a frame. The proof: all of frames, tff, bff, progressive, undetermined, repeatedTop, repeatedBottom, matchedCombed and windows are given, frames is above 0 and the sum of tff, bff, progressive and undetermined; the frames of the sample are frames of the title, so what it counts beyond what the read-through (verified) counted of them all is at most 2 frames a window, its first and its last, which are judged without a neighbour; and whatever the read-through counted, no more than 45 comb, 45 comb after the field matching and 45 repeat a field, fewer than 10 in each of five windows: what the read-through may count grows with the length of the title, and the sample does not. Whole windows have fewer than 10 that comb by their own rule (windows.whole); a 3:2 pulldown repeats a field in 80 frames of a window, and the slowest, one field in every 12 frames, in 16.",
           "additionalProperties": false,
           "properties": {
-            "frames": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "tff": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "bff": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "progressive": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "undetermined": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "repeatedTop": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "repeatedBottom": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "matchedCombed": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "matchedDetermined": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "matchedRun": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "cadenceBlocks": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "otherBlocks": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "blindBlocks": {
-              "type": "integer",
-              "minimum": 0
-            },
+            "frames": { "type": "integer", "minimum": 0, "description": "Frames judged. The proof: 1 to 1000." },
+            "tff": { "type": "integer", "minimum": 0, "description": "Frames whose lines comb, as fields of two moments woven top field first do. The proof: tff + bff at most verified.combedOut + 2 x windows.whole, and at most 45." },
+            "bff": { "type": "integer", "minimum": 0, "description": "The same, bottom field first." },
+            "progressive": { "type": "integer", "minimum": 0, "description": "Frames judged whole." },
+            "undetermined": { "type": "integer", "minimum": 0, "description": "Frames idet could not judge: too little moves in them." },
+            "repeatedTop": { "type": "integer", "minimum": 0, "description": "Frames whose top field is the one before's again, as a pulldown repeats it. The proof: repeatedTop + repeatedBottom at most verified.repeats + 2 x windows.whole, and at most 45." },
+            "repeatedBottom": { "type": "integer", "minimum": 0, "description": "The same, of the bottom field." },
+            "matchedCombed": { "type": "integer", "minimum": 0, "description": "Frames of the sample that comb after a field matching. Every sample is field-matched, one of whole frames too, which stay whole through it; that some comb after it where few do as they are shows fields too faint to be seen. The proof: at most 45." },
+            "matchedDetermined": { "type": "integer", "minimum": 0, "description": "Frames idet could judge after it. No part of the proof." },
+            "matchedRun": { "type": "integer", "minimum": 0, "description": "The longest run of frames that comb after it. No part of the proof: matchedCombed counts them." },
+            "cadenceBlocks": { "type": "integer", "minimum": 0, "description": "Blocks of 5 frames whose repeated fields keep a 3:2 cadence: each has a frame that repeats one. No part of the proof, as repeatedTop and repeatedBottom say whether there are any; given, it is at most repeatedTop + repeatedBottom, or the sample contradicts itself and keeps the title." },
+            "otherBlocks": { "type": "integer", "minimum": 0, "description": "Blocks of 5 frames off one, every block of moving whole frames among them. No part of the proof." },
+            "blindBlocks": { "type": "integer", "minimum": 0, "description": "Blocks of 5 frames none of which idet could judge. No part of the proof." },
             "windows": {
               "type": "object",
+              "description": "How many of the sample's windows are of each kind; one of which fewer than 10 frames could be judged is of none.",
               "additionalProperties": false,
               "properties": {
-                "film": {
-                  "type": "integer",
-                  "minimum": 0
-                },
-                "video": {
-                  "type": "integer",
-                  "minimum": 0
-                },
-                "whole": {
-                  "type": "integer",
-                  "minimum": 0
-                },
-                "unsure": {
-                  "type": "integer",
-                  "minimum": 0
-                },
-                "detail": {
-                  "type": "integer",
-                  "minimum": 0
-                }
+                "film": { "type": "integer", "minimum": 0, "description": "Its frames comb and the field matching makes them whole: at most 5 % of those judged still comb after it, never 5 in a row. The proof: 0." },
+                "video": { "type": "integer", "minimum": 0, "description": "At least 70 % of its frames comb, at least 70 % of those judged still do after the field matching, and nothing in it looks like film. The proof: 0." },
+                "whole": { "type": "integer", "minimum": 0, "description": "Fewer than 5 % of the frames judged comb, or fewer than 10, as they are and after the field matching. The proof: 1 to 5." },
+                "unsure": { "type": "integer", "minimum": 0, "description": "Its frames comb, and neither film nor video says how. The proof: 0." },
+                "detail": { "type": "integer", "minimum": 0, "description": "Its frames comb both ways, under four fifths of them one way: the finest detail crawling by, or fields in both orders. The proof: 0." }
               }
             }
           }
         },
         "verified": {
           "type": "object",
-          "description": "What the read-through of the whole title found, left out where none ran: whether it bore the sample's word out (ok), whether it reached the end (complete), why not, what the sample said, and its counts.",
-          "required": [
-            "ok",
-            "complete",
-            "why",
-            "sampleDone",
-            "sampleFound"
-          ],
+          "description": "What the read-through of the whole title found, left out where none ran: every frame of the picture of the ORIGINAL, decoded from its first packet to its last before any filter, never the package and never a sample, each judged in the middle of the picture (80 % of its width, 70 % of its height) and, for seen and blindRun, over the whole of it too. A frame combs where ffmpeg's idet, at its own thresholds, calls it top or bottom field first by the frames before and after it, unless its own lines show it whole: an idet that never calls an order (intl_thres 1000000) calls it progressive, asked of the picture as it is for a frame called top field first, and of the picture upside down for one called bottom field first; but where that holds of 10 frames in a row called the same order (30 where a filter made them), they comb. A frame is judged where it combs or is whole, and not where idet leaves it undetermined. Slow video coded at a low rate can lose its combing to the coding, and pass for whole: interlacedFrames sees it where it is coded as fields, and nothing does where it is not. A count is of frames where nothing else is said. One that was not made is left out, never written as 0: a 0 says that it was counted and none was found. Of a read that did not come to its end the counts are of the frames read; where nothing was counted there are none.",
+          "required": ["ok", "complete", "why", "sampleDone", "sampleFound"],
           "additionalProperties": false,
           "properties": {
-            "leading": {
-              "type": "integer",
-              "minimum": 0,
-              "description": "The stream's own leading pictures: the packets before its first keyframe in decode order, and the first group's packets timed before it, counted apart from frames not decoded. Complete is frames = packets - leading, no other slack; a read-through without leading, from before that rule, is never complete for the gate."
-            },
-            "packets": {
-              "type": "integer",
-              "minimum": 0,
-              "description": "The stream's packets the read-through counted."
-            },
-            "ok": {
-              "type": [
-                "boolean",
-                "null"
-              ]
-            },
-            "complete": {
-              "type": [
-                "boolean",
-                "null"
-              ]
-            },
-            "why": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "sampleDone": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "sampleFound": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "frames": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "chunksInFields": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "otherOrder": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "offCadence": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "repeats": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "matchedUnsure": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "combedOut": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "combedOutRun": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "droppedDistinct": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "uncertainCycles": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "seen": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "blindRun": {
-              "type": "integer",
-              "minimum": 0
-            }
+            "form": { "type": "integer", "minimum": 1, "description": "The number of the meanings these values have, those written here being 1. A read-through that measures otherwise - other chunks, other limits, another judge - is of another form, and proves nothing to a reader of this one, nor against it by its number. The proof: 1." },
+            "streamIndex": { "type": "integer", "minimum": 0, "description": "The index of the stream that was read, as ffprobe numbers the original's streams. The proof: that of the film of the original's kept probe. Another one is no proof." },
+            "codec": { "type": "string", "minLength": 1, "description": "The codec of the stream that was read, ffprobe's codec_name. The proof: that of the film of the original's kept probe. Another one is no proof." },
+            "sizeBytes": { "type": "integer", "minimum": 0, "description": "The size of the file that was read, in bytes, taken from the open file before the first packet and again after the last. The proof: the original's own (its source record's file.sizeBytes). Another one is no proof. Left out where the writer names no file, as every one before 2026-12-23." },
+            "qh1": { "$ref": "defs.schema.json#/$defs/sha256", "description": "The qh1 of the file that was read, sha256(first 64 KiB || last 64 KiB || uint64be(size)), taken as sizeBytes is. The proof: the original's own (file.fixity.qh1). Another one is no proof." },
+            "sha256": { "$ref": "defs.schema.json#/$defs/sha256", "description": "The sha256 of every byte of the file that was read, from the same open file, before its size and qh1 are taken again: a change in the middle of a file, at the same size, has the same qh1. The proof: the one the scan of the original's packets gives (captionScan.sha256), and the original's own where its record gives one (file.fixity.sha256). Another one, or none, is no proof." },
+            "ok": { "type": ["boolean", "null"], "description": "Whether the whole title bears out what the sample said was to be done (sampleDone); null where the manifest gives a value of the scan that can't be read and that the record can't keep. The proof: true." },
+            "complete": { "type": ["boolean", "null"], "description": "Whether the read came to the end of the title without an error, all it should have read judged. Any error of the decoder, or a line of one on its stderr, makes it false: a decoder can swallow damaged packets, or put out a frame it made up, and the counts of frames and packets don't show it. The proof: true." },
+            "why": { "type": ["string", "null"], "description": "Why ok is false, in the transcoder's words; null where it is true. The proof: null." },
+            "sampleDone": { "type": ["string", "null"], "description": "What the sample alone said was to be done, in the words of done. The proof: the scan's done." },
+            "sampleFound": { "type": ["string", "null"], "description": "What the sample alone found the picture to be, in the words of found. The proof: progressive." },
+            "packets": { "type": "integer", "minimum": 0, "description": "The packets of the stream, counted in the original, none left out. The proof: as many at least as its container says it holds pictures, and at the frame rate as long as the original's picture, within one frame and 0.5 s, neither shorter nor longer. Too few or too many are no proof." },
+            "leading": { "type": "integer", "minimum": 0, "description": "The stream's own leading pictures, counted from its packets and never from what the decoder left out: the packets before its first keyframe in decode order, and the first group's packets timed before that keyframe. The proof: given, and at most 16." },
+            "frames": { "type": "integer", "minimum": 0, "description": "The frames the decoder gave, each judged once. The proof: packets - leading <= frames <= packets, the one range a caption read of the whole picture is held to as well: a decoder may give out the leading pictures or drop them, and nothing else may be missing." },
+            "determined": { "type": "integer", "minimum": 0, "description": "Of frames, those idet could judge (as combed or as whole), in the middle of the picture. The proof: half of frames at least: video of little motion, most of whose frames can't be judged, looks whole in the few that can." },
+            "interlacedFrames": { "type": "integer", "minimum": 0, "description": "Of frames, those the decoder itself marks as interlaced (the flag of the decoded frame, whatever its picture looks like). The proof: 0." },
+            "chunksInFields": { "type": "integer", "minimum": 0, "description": "Chunks of 200 frames in a row, the last one shorter, of which at least 5 % of the frames judged comb, and at least 10; one of which fewer than 10 could be judged is not counted here, and blindRun is there for it, nor is a part shorter than that, and seen is there for it. 0 says that they were counted and none is in fields. The proof: 0." },
+            "otherOrder": { "type": "integer", "minimum": 0, "description": "Of chunksInFields, those that comb the other way than order. The proof: 0." },
+            "matchedUnsure": { "type": "integer", "minimum": 0, "description": "Of chunksInFields, those a field matching did not make whole; all of them where none ran, as of whole frames. The proof: 0." },
+            "seen": { "type": "integer", "minimum": 0, "description": "Frames that comb one way in runs of 2 or more, in the middle of the picture and over the whole of it, added up, and every frame of a chunk in fields over the whole of it. Left out where they were not counted - of a word that needs no such count, or of a read refused before it came to this -, never 0. The proof: 0: fine detail misread comes alone, woven fields come in runs." },
+            "blindRun": { "type": "integer", "minimum": 0, "description": "The longest run of frames, none of them black, of which idet could judge none over the whole picture: a stretch nobody judged, still or of flat colour. A frame is black where at least 98 % of its pixels have a luma under 32, of 255 (ffmpeg's blackframe=amount=98:threshold=32): it holds no fields to see. Left out where it was not measured, as seen is, never 0. The proof: at most 49." },
+            "combedOut": { "type": "integer", "minimum": 0, "description": "Frames that comb of those handed to the encoder, after filter; of a copy, and of whole frames, those are the original's own. The proof: at most 2, or at most 0.2 % of determined where that is more." },
+            "combedOutRun": { "type": "integer", "minimum": 0, "description": "The longest run of those. The proof: at most 1, and 0 exactly where combedOut is 0." },
+            "repeats": { "type": "integer", "minimum": 0, "description": "Frames one of whose fields is the one before's again. The proof: at most 0.5 % of frames: a pulldown repeats one in every 5 or 12." },
+            "offCadence": { "type": "integer", "minimum": 0, "description": "Blocks of 5 frames off a 3:2 cadence: every block of moving whole frames is one. No part of the proof, as it says nothing of fields there; given, it is at most a fifth of frames." },
+            "droppedDistinct": { "type": "integer", "minimum": 0, "description": "Frames a decimation dropped that were no near-duplicate of the one before. 0 where nothing was decimated, as none was dropped then. The proof: 0." },
+            "uncertainCycles": { "type": "integer", "minimum": 0, "description": "Cycles of 5 frames whose dropped frame was no clear duplicate. 0 where nothing was decimated. The proof: 0." }
           }
         }
       }
@@ -358,7 +176,7 @@
         "droppedSourceStreams": { "type": "array", "items": { "type": "integer" } }
       }
     },
-    "essence": { "$ref": "defs.schema.json#/$defs/essence", "description": "What this package carries, in the same reduced terms as the source's, so the two can be compared. What the originals would cost to delete is not here but on the version, which can answer it whether or not anything has been packaged." },
+    "essence": { "$ref": "defs.schema.json#/$defs/essence", "description": "What this package carries, in the same reduced terms as the source's, so the two can be compared. What the originals would cost to delete is not here: the deletion gate computes it from the records, and takes no essence as stated (libv2_records.version_gate)." },
 
     "checksums": {
       "type": "object",
@@ -390,15 +208,17 @@
         "height": { "type": "integer" },
         "bitrateBps": { "type": "integer" },
         "hdr": { "type": "boolean" },
-        "frameRate": { "type": "string" },
+        "frameRate": { "type": "string", "description": "Its frames a second, a ratio ('24000/1001') or a decimal ('23.976'), as a probe of the rendition gives them. The deletion gate holds it to the original's, from below and from above, within one in 10,000; one that can't be read is lost." },
         "segments": { "type": "integer" },
         "targetDuration": { "type": "integer" },
         "dynamicRange": { "enum": ["sdr", "hdr10", "hdr10plus", "hlg", "dolby-vision", "unknown"] },
-        "sourceStreamIndex": { "type": ["integer", "null"], "description": "The original's stream this was made from." },
+        "durationMs": { "type": "integer", "minimum": 0, "description": "Where the rendition's last segment ends, in milliseconds after its first begins, as the packager measured it from the segments it wrote, never the original's length copied. The deletion gate needs it of the top rendition, as long as the original's picture; left out, the original is kept." },
+        "sampleAspectRatio": { "type": "string", "pattern": "^[1-9][0-9]{0,8}:[1-9][0-9]{0,8}$", "description": "How wide a sample of the rendition is beside its height, e.g. '64:45', and 1:1 where they are square; width is the coded width it belongs to then, not the width as shown. It may be left out only where the original's samples are square too: the deletion gate compares the widths as shown, and keeps an original whose samples are not square where the top rendition states no ratio, or is wider than its height allows (maxVideoWidth)." },
+        "sourceStreamIndex": { "type": ["integer", "null"], "description": "The original's stream this was made from. The deletion gate takes the top rendition only as made of the original's film: another stream, or none named, keeps the original (sources)." },
         "peakBitrateBps": { "type": "integer", "minimum": 0, "description": "The highest bitrate of any segment of the rendition, where bitrateBps is the average." },
-        "videoRange": { "enum": ["SDR", "PQ", "HLG"], "description": "The VIDEO-RANGE the master playlist gives the rendition." },
+        "videoRange": { "enum": ["SDR", "PQ", "HLG"], "description": "The VIDEO-RANGE the master playlist gives the rendition. The deletion gate compares the top rendition's with the original's; left out, it is lost." },
         "label": { "type": "string", "description": "The rung's name in the ladder, e.g. 'source', '1080p'." },
-        "encoder": { "type": "string", "description": "What made the rung: 'copy' when it is the original's own stream, otherwise the encoder." },
+        "encoder": { "type": "string", "description": "What made the rung: 'copy' when it is the original's own stream, otherwise the encoder. The deletion gate keeps the original of a top rendition whose encoder is not hevc_nvenc, h264_nvenc, libx265 or libx264 (libv2_records.ENCODERS): nothing proves a copy whole." },
         "hdr10Metadata": { "type": "boolean", "description": "True when the rendition's init segment carries the original's HDR10 static metadata — its mastering display colour volume, its content light level, or both (the sample entry's mdcv and clli boxes) — whatever its own bitstream carries; left out otherwise. Only a rendition in PQ carries it." },
         "closedCaptions": { "type": "boolean", "description": "True when the rendition's own stream carries closed captions — CEA-608/708 in its SEI, as a window of its frames shows them; left out otherwise." },
         "captionWindows": { "type": "array", "items": { "$ref": "defs.schema.json#/$defs/captionWindow" }, "description": "The windows the rendition was read in for closed captions, at the same presentation times as its source's (or, where its source keeps none, at the same fractions of the rendition's own presentation span), on the package's timeline: what its video shows, kept for a later day. The deletion gate does not use the package's captions: an original with closed captions, or with captions not known, is kept (ADR-0015)." },
@@ -420,7 +240,9 @@
         "bitrateBps": { "type": "integer" },
         "segments": { "type": "integer" },
         "visible": { "type": "boolean", "description": "As written into the playlist; see default." },
-        "sourceStreamIndex": { "type": ["integer", "null"] },
+        "durationMs": { "type": "integer", "minimum": 0, "description": "Where the rendition's last segment ends, as a video rendition's durationMs. The deletion gate needs it of every rendition of a sound of the original." },
+        "sourceStreamIndex": { "type": ["integer", "null"], "description": "The original's stream this was made from. A sound of the original no rendition names is lost to the deletion gate, one by one, whatever its language." },
+        "sourceIds": { "$ref": "#/$defs/ofSources" },
         "sourceChannels": { "type": ["integer", "null"], "description": "Channels of the original track, e.g. 6 when a 5.1 track was downmixed to stereo." },
         "purpose": { "$ref": "defs.schema.json#/$defs/audioPurpose" },
         "purposeFrom": { "$ref": "defs.schema.json#/$defs/purposeFrom" },
@@ -443,7 +265,8 @@
         "forced": { "type": "boolean", "description": "As written into the playlist. The content fact is purpose 'forced'." },
         "format": { "type": "string" },
         "visible": { "type": "boolean", "description": "As written into the playlist." },
-        "sourceStreamIndex": { "type": ["integer", "null"] },
+        "sourceStreamIndex": { "type": ["integer", "null"], "description": "The original's stream this was made from; left out of one that was made otherwise, which stands for no stream at the deletion gate." },
+        "sourceIds": { "$ref": "#/$defs/ofSources" },
         "purpose": { "$ref": "defs.schema.json#/$defs/subtitlePurpose" },
         "purposeFrom": { "$ref": "defs.schema.json#/$defs/purposeFrom" },
         "variant": { "type": ["string", "null"], "description": "Region or script, e.g. 'Latin American', 'Simplified'." },
@@ -456,12 +279,14 @@
           "description": "The subtitle as it was styled, kept beside its own file, which path names and every player can show (a WebVTT copy of a styled subtitle): the ASS or SSA script its stream or the file beside the original held, its text and styles as they were — a stream copy, never an encode — in a file of its own in subs/. The fonts it is drawn with are the package's fonts. Left out of a subtitle that had no styles.",
           "properties": {
             "path": { "$ref": "defs.schema.json#/$defs/relPath" },
-            "format": { "const": "ass", "description": "An ASS (v4+) or SSA (v4) script, as libass reads either; its [Script Info] says which. UTF-8." }
+            "format": { "const": "ass", "description": "An ASS (v4+) or SSA (v4) script, as libass reads either; its [Script Info] says which. UTF-8." },
+            "sourceIds": { "$ref": "#/$defs/ofSources" }
           }
         },
         "fromSidecar": { "$ref": "defs.schema.json#/$defs/relPath", "description": "The subtitle was made from a sidecar that sat beside the original, and this is the copy of it the source folder keeps: sources/<sourceId>/<name>, relative to the item folder — of a source this version was made from, and one its source.json lists among its sidecars. An extra has no source record, so no subtitle of an extra's package carries it." }
       }
     },
+    "ofSources": { "type": "array", "items": { "$ref": "defs.schema.json#/$defs/uuid" }, "minItems": 1, "uniqueItems": true, "description": "Of a package of several originals: those of them whose stream sourceStreamIndex this holds, by their sourceId. Two originals have a stream of the same index each, perhaps of another sound or another subtitle, and a rendition, a subtitle, a font or a script is of one of them unless it holds both, joined or the very same: without this the deletion gate takes it for neither's. Not needed of a package of one, and held to it where it is given." },
     "fontFile": {
       "type": "object",
       "required": ["path", "format", "names"],
@@ -470,7 +295,8 @@
         "path": { "$ref": "defs.schema.json#/$defs/relPath", "description": "The file, in subs/: its bytes are the attachment's, as the original carried them." },
         "format": { "enum": ["ttf", "otf", "ttc", "woff", "woff2", null], "description": "What its bytes are: TrueType, OpenType with CFF outlines, a collection of either, WOFF or WOFF2; null for bytes that are none of them, which the original called a font by its MIME type or its file name." },
         "names": { "type": "array", "items": { "type": "string", "minLength": 1 }, "uniqueItems": true, "description": "The names a style or an override tag asks for the font by: its family, full and PostScript names, as its name table gives them. Empty when its bytes give none." },
-        "sourceStreamIndex": { "type": ["integer", "null"], "description": "The original's attachment stream it was taken from." }
+        "sourceStreamIndex": { "type": ["integer", "null"], "description": "The original's attachment stream it was taken from." },
+        "sourceIds": { "$ref": "#/$defs/ofSources" }
       }
     },
     "trickplay": {

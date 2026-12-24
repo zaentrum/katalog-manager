@@ -16,7 +16,7 @@
       {
         "id": "v0",
         "dir": "hls/v0",
-        "codec": "hev1.1.6.L120.B0",
+        "codec": "hev1.2.4.L120.B0",
         "width": 3840,
         "height": 2160,
         "bitrateBps": 8000000,
@@ -25,7 +25,10 @@
         "segments": 10,
         "targetDuration": 6,
         "dynamicRange": "hdr10",
-        "sourceStreamIndex": 0
+        "sourceStreamIndex": 0,
+        "videoRange": "PQ",
+        "encoder": "hevc_nvenc",
+        "durationMs": 2700000
       }
     ],
     "audio": [
@@ -45,7 +48,8 @@
         "purpose": "main",
         "purposeFrom": "assumed",
         "variant": null,
-        "original": true
+        "original": true,
+        "durationMs": 2700000
       }
     ]
   },

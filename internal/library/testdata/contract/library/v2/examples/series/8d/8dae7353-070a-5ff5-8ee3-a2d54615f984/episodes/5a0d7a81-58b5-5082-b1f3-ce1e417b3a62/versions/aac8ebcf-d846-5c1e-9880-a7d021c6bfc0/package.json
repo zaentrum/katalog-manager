@@ -16,7 +16,7 @@
       {
         "id": "v0",
         "dir": "hls/v0",
-        "codec": "hev1.1.6.L120.B0",
+        "codec": "hev1.2.4.L120.B0",
         "width": 3840,
         "height": 2160,
         "bitrateBps": 8000000,
@@ -76,12 +76,13 @@
             "captions": true
           }
         ],
-        "timestampOffset": 0.0
+        "timestampOffset": 0.0,
+        "durationMs": 2700000
       },
       {
         "id": "v1",
         "dir": "hls/v1",
-        "codec": "hev1.1.6.L93.B0",
+        "codec": "hev1.2.4.L93.B0",
         "width": 2560,
         "height": 1440,
         "bitrateBps": 3000000,
@@ -141,7 +142,8 @@
             "captions": true
           }
         ],
-        "timestampOffset": 0.0
+        "timestampOffset": 0.0,
+        "durationMs": 2700000
       }
     ],
     "audio": [
@@ -163,7 +165,8 @@
         "variant": null,
         "original": true,
         "group": "audio",
-        "name": "English"
+        "name": "English",
+        "durationMs": 2700000
       }
     ],
     "audioSurround": [
@@ -185,7 +188,8 @@
         "variant": null,
         "original": true,
         "group": "audio-surround",
-        "name": "English 5.1"
+        "name": "English 5.1",
+        "durationMs": 2700000
       }
     ]
   },

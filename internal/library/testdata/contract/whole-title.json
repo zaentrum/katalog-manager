@@ -1,0 +1,587 @@
+{
+ "source": {
+  "schema": "zaentrum.library.source/2",
+  "sourceId": "5b0e4f0e-8d0b-5a53-9a4e-7f3f0d3a1c11",
+  "takenAt": "2026-12-23T08:00:00Z",
+  "takenBy": "tests",
+  "file": {
+   "name": "original.mkv",
+   "kind": "stream-container",
+   "sizeBytes": 4294967296,
+   "fixity": {
+    "qh1": "sha256:5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+   }
+  },
+  "labels": {
+   "quality": null,
+   "medium": null,
+   "resolution": null,
+   "edition": null,
+   "folderEdition": null
+  },
+  "container": {
+   "format": "matroska,webm",
+   "durationMs": 1000000,
+   "bitrate": null,
+   "title": null,
+   "muxingApp": null,
+   "writingApp": null,
+   "creationTime": null,
+   "tags": {}
+  },
+  "offList": [],
+  "fidelity": {
+   "class": "unknown",
+   "fingerprint": "h264/high/8bit/sdr/1920x800",
+   "evidence": []
+  },
+  "streams": [
+   {
+    "index": 0,
+    "codec": "h264",
+    "language": null,
+    "languageRaw": null,
+    "title": null,
+    "dispositions": {
+     "default": true,
+     "forced": false,
+     "original": false,
+     "dub": false,
+     "commentary": false,
+     "hearingImpaired": false,
+     "visualImpaired": false
+    },
+    "type": "video",
+    "profile": "High",
+    "level": null,
+    "bitDepth": 8,
+    "pixelFormat": "yuv420p",
+    "width": 1920,
+    "height": 800,
+    "sampleAspectRatio": "1:1",
+    "displayAspectRatio": null,
+    "frameRate": "25/1",
+    "fieldOrder": "progressive",
+    "bitrate": null,
+    "colour": {
+     "primaries": null,
+     "transfer": "bt709",
+     "matrix": null,
+     "range": null
+    },
+    "hdr": {
+     "format": "sdr",
+     "masteringDisplay": null,
+     "contentLightLevel": null,
+     "dolbyVision": null
+    },
+    "stereo3d": null,
+    "closedCaptions": false,
+    "encoder": null,
+    "captionWindows": [
+     {
+      "at": 0.0,
+      "start": 0.0,
+      "end": 1.92,
+      "frames": 48,
+      "captions": false,
+      "interlacedFrames": 0
+     },
+     {
+      "at": 0.1,
+      "start": 100.0,
+      "end": 101.92,
+      "frames": 48,
+      "captions": false,
+      "interlacedFrames": 0
+     },
+     {
+      "at": 0.3,
+      "start": 300.0,
+      "end": 301.92,
+      "frames": 48,
+      "captions": false,
+      "interlacedFrames": 0
+     },
+     {
+      "at": 0.5,
+      "start": 500.0,
+      "end": 501.92,
+      "frames": 48,
+      "captions": false,
+      "interlacedFrames": 0
+     },
+     {
+      "at": 0.7,
+      "start": 700.0,
+      "end": 701.92,
+      "frames": 48,
+      "captions": false,
+      "interlacedFrames": 0
+     },
+     {
+      "at": 0.9,
+      "start": 900.0,
+      "end": 901.92,
+      "frames": 48,
+      "captions": false,
+      "interlacedFrames": 0
+     }
+    ],
+    "captionSpan": {
+     "start": 0.0,
+     "end": 1000.0
+    },
+    "captionGop": 1.0,
+    "captionSizeBytes": 4294967296,
+    "captionQh1": "sha256:5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+    "captionSignature": false,
+    "captionScan": {
+     "form": 4,
+     "codec": "h264",
+     "complete": true,
+     "packets": 25000,
+     "span": {
+      "start": 0.0,
+      "end": 1000.0
+     },
+     "captions": false,
+     "hdr10plus": false,
+     "sizeBytes": 4294967296,
+     "qh1": "sha256:5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+     "sha256": "sha256:5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c",
+     "endsAt": 4294967296,
+     "chapters": 0,
+     "firstFrame": {
+      "primaries": null,
+      "transfer": "bt709",
+      "matrix": null,
+      "sideData": [
+       "H.26[45] User Data Unregistered SEI message"
+      ]
+     }
+    }
+   },
+   {
+    "index": 1,
+    "codec": "aac",
+    "language": "en",
+    "languageRaw": "eng",
+    "title": null,
+    "dispositions": {
+     "default": true,
+     "forced": false,
+     "original": false,
+     "dub": false,
+     "commentary": false,
+     "hearingImpaired": false,
+     "visualImpaired": false
+    },
+    "type": "audio",
+    "profile": "LC",
+    "channels": 2,
+    "channelLayout": null,
+    "sampleRate": null,
+    "bitDepth": null,
+    "bitrate": null,
+    "lossless": false,
+    "objectAudio": "none",
+    "titleClaim": null,
+    "encoder": null,
+    "purpose": "main",
+    "purposeFrom": "assumed",
+    "variant": null
+   },
+   {
+    "index": 2,
+    "codec": "subrip",
+    "language": "en",
+    "languageRaw": "eng",
+    "title": null,
+    "dispositions": {
+     "default": false,
+     "forced": false,
+     "original": false,
+     "dub": false,
+     "commentary": false,
+     "hearingImpaired": false,
+     "visualImpaired": false
+    },
+    "type": "subtitle",
+    "form": "text",
+    "styled": false,
+    "variant": null,
+    "events": null,
+    "purpose": "dialogue",
+    "purposeFrom": "assumed"
+   }
+  ],
+  "sidecars": [],
+  "covers": [],
+  "essence": {
+   "maxAudioChannels": 2,
+   "surround": false,
+   "losslessAudio": false,
+   "objectAudio": false,
+   "maxVideoHeight": 800,
+   "videoBitDepth": 8,
+   "hdr10Metadata": false,
+   "dolbyVision": false,
+   "stereo3d": false,
+   "interlaced": false,
+   "audioLanguages": [
+    "en"
+   ],
+   "subtitleLanguages": [
+    "en"
+   ],
+   "subtitleTracks": 1,
+   "imageSubtitles": false,
+   "styledSubtitles": false,
+   "fonts": false,
+   "chapters": false,
+   "commentaryTracks": 0,
+   "commentarySubtitles": 0,
+   "audioDescriptionTracks": 0,
+   "sdhSubtitleLanguages": [],
+   "forcedSubtitleLanguages": [],
+   "closedCaptions": false,
+   "closedCaptionsKnown": true
+  },
+  "probe": {
+   "tool": "ffprobe",
+   "version": "ffprobe version 7.1 Copyright (c) 2007-2024 the FFmpeg developers",
+   "at": "2026-12-23T08:00:00Z",
+   "file": "sources/5b0e4f0e-8d0b-5a53-9a4e-7f3f0d3a1c11/ffprobe.json",
+   "sha256": "sha256:9540cc25f2def3ed4c591fe71810c56529bdab211ef8826eeff29489a2388200",
+   "note": null
+  }
+ },
+ "probe": {
+  "format": {
+   "filename": "original.mkv",
+   "format_name": "matroska,webm",
+   "start_time": "0.000000",
+   "duration": "1000.000000",
+   "size": "4294967296",
+   "tags": {},
+   "nb_streams": 3,
+   "nb_programs": 0
+  },
+  "chapters": [],
+  "streams": [
+   {
+    "index": 0,
+    "codec_type": "video",
+    "codec_name": "h264",
+    "profile": "High",
+    "pix_fmt": "yuv420p",
+    "width": 1920,
+    "height": 800,
+    "sample_aspect_ratio": "1:1",
+    "color_transfer": "bt709",
+    "field_order": "progressive",
+    "start_time": "0.000000",
+    "avg_frame_rate": "25/1",
+    "r_frame_rate": "25/1",
+    "disposition": {
+     "default": 1
+    },
+    "tags": {}
+   },
+   {
+    "index": 1,
+    "codec_type": "audio",
+    "codec_name": "aac",
+    "profile": "LC",
+    "channels": 2,
+    "disposition": {
+     "default": 1
+    },
+    "tags": {
+     "language": "eng"
+    }
+   },
+   {
+    "index": 2,
+    "codec_type": "subtitle",
+    "codec_name": "subrip",
+    "disposition": {
+     "default": 0
+    },
+    "tags": {
+     "language": "eng"
+    }
+   }
+  ]
+ },
+ "package": {
+  "schema": "zaentrum.library.package/2",
+  "packageId": "0b5a4a55-0a8e-5c55-8f0e-3f6f2f1f7a11",
+  "createdAt": "2026-12-23T09:00:00Z",
+  "packagedBy": "tests",
+  "state": "complete",
+  "role": "canonical",
+  "durationMs": 1000000,
+  "renditions": {
+   "video": [
+    {
+     "id": "v0",
+     "dir": "hls/v0",
+     "codec": "hev1.1.6.L120.B0",
+     "width": 1920,
+     "height": 800,
+     "bitrateBps": 8000000,
+     "hdr": false,
+     "frameRate": "25/1",
+     "segments": 167,
+     "targetDuration": 6,
+     "sourceStreamIndex": 0,
+     "durationMs": 1000000,
+     "videoRange": "SDR",
+     "encoder": "hevc_nvenc"
+    }
+   ],
+   "audio": [
+    {
+     "id": "a0",
+     "dir": "hls/a0",
+     "codec": "mp4a.40.2",
+     "language": "eng",
+     "title": "",
+     "default": true,
+     "channels": 2,
+     "bitrateBps": 192000,
+     "segments": 167,
+     "visible": true,
+     "purpose": "main",
+     "purposeFrom": "assumed",
+     "variant": null,
+     "sourceStreamIndex": 1,
+     "sourceChannels": 2,
+     "durationMs": 1000000
+    }
+   ]
+  },
+  "subtitles": [
+   {
+    "id": "sub0",
+    "path": "subs/0.vtt",
+    "language": "eng",
+    "title": "",
+    "default": false,
+    "forced": false,
+    "format": "webvtt",
+    "visible": true,
+    "purpose": "dialogue",
+    "purposeFrom": "assumed",
+    "variant": null,
+    "sourceStreamIndex": 2
+   }
+  ],
+  "trickplay": null,
+  "scan": {
+   "found": "progressive",
+   "done": "none",
+   "judgedBy": "pictures",
+   "fieldOrder": "progressive",
+   "order": null,
+   "orderBy": null,
+   "frameRate": "25/1",
+   "filter": null,
+   "orderSeen": false,
+   "idet": {
+    "frames": 1000,
+    "tff": 1,
+    "bff": 0,
+    "progressive": 949,
+    "undetermined": 50,
+    "repeatedTop": 0,
+    "repeatedBottom": 1,
+    "matchedCombed": 1,
+    "matchedDetermined": 950,
+    "matchedRun": 1,
+    "cadenceBlocks": 0,
+    "otherBlocks": 199,
+    "blindBlocks": 1,
+    "windows": {
+     "film": 0,
+     "video": 0,
+     "whole": 5,
+     "unsure": 0,
+     "detail": 0
+    }
+   },
+   "verified": {
+    "ok": true,
+    "complete": true,
+    "why": null,
+    "sampleDone": "none",
+    "sampleFound": "progressive",
+    "frames": 25000,
+    "chunksInFields": 0,
+    "otherOrder": 0,
+    "offCadence": 5000,
+    "repeats": 2,
+    "matchedUnsure": 0,
+    "combedOut": 3,
+    "combedOutRun": 1,
+    "droppedDistinct": 0,
+    "uncertainCycles": 0,
+    "seen": 0,
+    "blindRun": 12,
+    "leading": 0,
+    "packets": 25000,
+    "sizeBytes": 4294967296,
+    "form": 1,
+    "streamIndex": 0,
+    "determined": 22500,
+    "interlacedFrames": 0,
+    "codec": "h264",
+    "qh1": "sha256:5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+    "sha256": "sha256:5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c"
+   }
+  },
+  "trailers": [],
+  "sizeBytes": 9,
+  "peakBandwidthBps": null,
+  "fidelity": {
+   "lossless": true,
+   "losses": [],
+   "droppedSourceStreams": []
+  },
+  "essence": {
+   "maxAudioChannels": 2,
+   "surround": false,
+   "losslessAudio": false,
+   "objectAudio": false,
+   "maxVideoHeight": 800,
+   "videoBitDepth": 8,
+   "hdr10Metadata": false,
+   "dolbyVision": false,
+   "stereo3d": false,
+   "interlaced": false,
+   "audioLanguages": [
+    "en"
+   ],
+   "subtitleLanguages": [
+    "en"
+   ],
+   "subtitleTracks": 1,
+   "imageSubtitles": false,
+   "styledSubtitles": false,
+   "fonts": false,
+   "chapters": false,
+   "commentaryTracks": 0,
+   "commentarySubtitles": 0,
+   "audioDescriptionTracks": 0,
+   "sdhSubtitleLanguages": [],
+   "forcedSubtitleLanguages": [],
+   "closedCaptions": false,
+   "scan": "none"
+  },
+  "checksums": {
+   "file": "checksums.sha256",
+   "algorithm": "sha256",
+   "sha256": "sha256:29c794f96b83c11a561acb6ee55b4f29554235f1248bb2047878e37950b9780b",
+   "files": 1,
+   "bytes": 9
+  }
+ },
+ "version": {
+  "sourceIds": [
+   "5b0e4f0e-8d0b-5a53-9a4e-7f3f0d3a1c11"
+  ],
+  "chapters": []
+ },
+ "read": {
+  "captionWindows": [
+   {
+    "at": 0.0,
+    "start": 0.0,
+    "end": 1.92,
+    "frames": 48,
+    "captions": false,
+    "interlacedFrames": 0
+   },
+   {
+    "at": 0.1,
+    "start": 100.0,
+    "end": 101.92,
+    "frames": 48,
+    "captions": false,
+    "interlacedFrames": 0
+   },
+   {
+    "at": 0.3,
+    "start": 300.0,
+    "end": 301.92,
+    "frames": 48,
+    "captions": false,
+    "interlacedFrames": 0
+   },
+   {
+    "at": 0.5,
+    "start": 500.0,
+    "end": 501.92,
+    "frames": 48,
+    "captions": false,
+    "interlacedFrames": 0
+   },
+   {
+    "at": 0.7,
+    "start": 700.0,
+    "end": 701.92,
+    "frames": 48,
+    "captions": false,
+    "interlacedFrames": 0
+   },
+   {
+    "at": 0.9,
+    "start": 900.0,
+    "end": 901.92,
+    "frames": 48,
+    "captions": false,
+    "interlacedFrames": 0
+   }
+  ],
+  "span": {
+   "start": 0.0,
+   "end": 1000.0
+  },
+  "gop": 1.0,
+  "duration": 1000.0,
+  "sizeBytes": 4294967296,
+  "qh1": "sha256:5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+  "scan": {
+   "form": 4,
+   "codec": "h264",
+   "complete": true,
+   "packets": 25000,
+   "span": {
+    "start": 0.0,
+    "end": 1000.0
+   },
+   "captions": false,
+   "hdr10plus": false,
+   "sizeBytes": 4294967296,
+   "qh1": "sha256:5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+   "sha256": "sha256:5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c",
+   "endsAt": 4294967296,
+   "chapters": 0,
+   "firstFrame": {
+    "primaries": null,
+    "transfer": "bt709",
+    "matrix": null,
+    "sideData": [
+     "H.26[45] User Data Unregistered SEI message"
+    ]
+   }
+  },
+  "scanOf": {
+   "container": "matroska,webm",
+   "stream": 0,
+   "streams": 3
+  }
+ }
+}

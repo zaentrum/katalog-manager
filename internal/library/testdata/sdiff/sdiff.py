@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The second differential: the gate's reading of a source record (library.sourceRecordTaken: its loader, the
 forms its writers write, the contract's schema and the validator's own rules, the folder it names) against the
-contract's validator, vendored and pinned in ../contract (tools/validate-library-v2.py at 71999959: its loader, its
+contract's validator, vendored and pinned in ../contract (tools/validate-library-v2.py: its loader, its
 schema with its own integer and its format checker, its rules of line breaks and of keys, the folder a record
 names). The review's harness of its third look (sdiff.py, abase.py) is its start, as it was, but for the paths
 and the summary it writes.

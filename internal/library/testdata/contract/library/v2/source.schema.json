@@ -135,7 +135,7 @@
       "description": "Episode item ids this one file contains, in order, when a single file holds several episodes. Such a file is never split — two episodes cut as one have no clean boundary between them — so it is packaged once and serves every episode it holds. The first id is the holder's: the episode whose folder keeps this source, the first episode the file covers, the one its versions belong to. Every episode after it, in episode order, is covered: it keeps its own item and projection — its own titles, overview and images — and no source or version of its own; its projection names the holder (library.coveredBy) and plays a version of the holder made from this source (library.primaryVersionId), and the holder's own projection numbers the last of them (library.numbering's episodeEnd). Empty for a file of one episode, as on every movie's source. Written once like the rest of this record: an episode the database no longer counts as covered stays listed here, and its own projection no longer names the holder.",
       "items": { "$ref": "defs.schema.json#/$defs/uuid" }
     },
-    "essence": { "$ref": "defs.schema.json#/$defs/essence", "description": "What this original carries that a package can fail to carry. The deletion gate compares it with the package's." },
+    "essence": { "$ref": "defs.schema.json#/$defs/essence", "description": "What this original carries that a package can fail to carry. The deletion gate computes it again from the streams and the kept probe, and does not take it as stated (libv2_records.version_gate)." },
     "probe": {
       "type": "object",
       "description": "The tool's output, kept in a file so any attribute the normalised fields do not model is still recoverable after the original is gone. It is verbatim but for two edits, which keep it from naming where the file came from: format.filename is the name the library gives the original (file.name), not the path the tool read, and format.tags holds no title tag, in any case. A probe written before 2026-10-08 is verbatim.",
@@ -143,7 +143,7 @@
       "additionalProperties": false,
       "properties": {
         "tool": { "const": "ffprobe" },
-        "version": { "type": ["string", "null"] },
+        "version": { "type": ["string", "null"], "description": "The ffprobe that wrote it: the first line of ffprobe -version. The deletion gate keeps the original of a probe that is not known to be of ffprobe 7.1 or later: an older one has no word for object sound or a second view, and lists neither." },
         "at": { "oneOf": [{ "$ref": "defs.schema.json#/$defs/timestamp" }, { "type": "null" }], "description": "When the probe ran; null when the original was never probed." },
         "file": { "oneOf": [{ "$ref": "defs.schema.json#/$defs/relPath" }, { "type": "null" }], "description": "sources/<sourceId>/ffprobe.json, relative to the item folder." },
         "sha256": { "oneOf": [{ "$ref": "defs.schema.json#/$defs/sha256" }, { "type": "null" }] },
@@ -209,7 +209,7 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "format": { "enum": ["sdr", "hdr10", "hdr10plus", "hlg", "dolby-vision"] },
+            "format": { "enum": ["sdr", "hdr10", "hdr10plus", "hlg", "dolby-vision"], "description": "dolby-vision where its container lists a configuration record, or its codec's tag alone says so (dvh1, dvhe, dva1, dvav, dav1): dolbyVision is null then." },
             "masteringDisplay": { "type": ["object", "null"] },
             "contentLightLevel": { "type": ["object", "null"] },
             "dolbyVision": {
@@ -222,13 +222,21 @@
             }
           }
         },
-        "stereo3d": { "type": ["string", "null"] },
-        "closedCaptions": { "type": "boolean", "description": "The video carries embedded closed captions (CEA-608/708), which a re-encode usually drops: a caption window or its caption signature shows them, or the probe said so. False says none were seen: where its caption windows do not tell them (captionWindows), not that there are none." },
-        "captionSignature": { "type": "boolean", "description": "Whether its packets, every one of them read, carry a closed-caption signature (libv2_records.caption_signature): of an MPEG-2 picture, user data with A53, DVD or SCTE-20 captions; of any other, A53 in an SEI, as H.264 and HEVC carry it. True: it carries closed captions, known, wherever its windows lay. False: none of them does, which tells nothing more of captions carried otherwise. Left out where it was not read." },
+        "stereo3d": { "type": ["string", "null"], "description": "How it holds two views, null for one: the type of its Stereo 3D side data, 'unknown' where that gives none; its stereo_mode tag; or 'multiview', where its codec lists more than one view." },
+        "closedCaptions": { "type": "boolean", "description": "The video carries embedded closed captions (CEA-608/708), which a re-encode usually drops: a caption window or its caption signature shows them, or the probe said so. False says none were seen, not that there are none: only its caption windows (captionWindows) and a scan of every packet (captionScan) together tell that." },
+        "captionSignature": { "type": "boolean", "description": "Whether its packets, every one of them read, carry a closed-caption signature of their codec's kind, as the plan names them (library/v2/caption-windows.json, scan.signatures). True: it carries closed captions, known, wherever its windows lay. False: none of them does - and the deletion gate takes that only from the scan that proves how much was read (captionScan): false alone, as records before record logic 12 have it, is not known. Left out where it was not read, or not to its end." },
+        "captionScan": {
+          "$ref": "defs.schema.json#/$defs/captionScan",
+          "description": "The scan of its packets, kept only where it is complete or found a signature. One that was cut short and found none says nothing: a record is written as if it had not been made, for a kept one would hold the original against every later read.",
+          "if": { "properties": { "complete": { "const": false } } },
+          "then": { "properties": { "captions": { "const": true, "description": "A scan that was cut short is kept for the signature it found alone." } } }
+        },
         "captionSpan": { "$ref": "defs.schema.json#/$defs/captionSpan" },
         "captionGop": { "$ref": "defs.schema.json#/$defs/captionGop" },
+        "captionSizeBytes": { "type": "integer", "minimum": 0, "description": "The size of the file its caption windows were read of, taken from the open file they were read of, before the first window and again after the last, never from its path. With captionQh1 it binds the windows to the file: the deletion gate takes them only where both are this record's own (file.sizeBytes, file.fixity.qh1), keeps the original where they are another file's, and reads windows that name no file, as every one before 2026-12-23, as none. Left out where the file was not the same before and after." },
+        "captionQh1": { "$ref": "defs.schema.json#/$defs/sha256", "description": "The qh1 of the file its caption windows were read of, sha256(first 64 KiB || last 64 KiB || uint64be(size)), taken as captionSizeBytes is." },
         "captionFfprobe": { "type": "string", "minLength": 1, "description": "The release of the ffprobe its caption windows were read with, as its -version line names it (libv2_records.ffprobe_release). Left out where it named none." },
-        "captionWindows": { "type": "array", "items": { "$ref": "defs.schema.json#/$defs/captionWindow" }, "description": "The windows its frames were read in for closed captions, by the plan of library/v2/caption-windows.json: the start and 10, 30, 50, 70 and 90 % of the span its stored probe gives, each but the start at most 30 s short of its end, or the whole picture read where those places lie closer than a window reaches (libv2_records.caption_windows), beside the span the read measured (captionSpan) and its gop (captionGop), on the file's own timeline: what the deletion gate reads of an original's captions, which keeps it when one shows them or when they don't tell them (a window that could not be read, frames 0, and none that shows them). Left out where they were not read, and closedCaptions then is what the probe said, which can't tell none from not seen." },
+        "captionWindows": { "type": "array", "items": { "$ref": "defs.schema.json#/$defs/captionWindow" }, "description": "The windows its frames were read in for closed captions, by the plan of library/v2/caption-windows.json: the start and 10, 30, 50, 70 and 90 % of the span its stored probe gives, each but the start at most 30 s short of its end, or the whole picture read where those places lie closer than a window reaches (libv2_records.caption_windows), beside the span the read measured (captionSpan) and its gop (captionGop), on the file's own timeline: what the deletion gate reads of an original's captions, which keeps it when one shows them or when they don't tell them (a window that could not be read, frames 0, and none that shows them). They are samples: a record that has them and no captionScan was read in windows alone, and none of them showing captions is not known to the gate. Left out where they were not read, and closedCaptions then is what the probe said, which can't tell none from not seen." },
         "encoder": { "type": ["string", "null"], "description": "Encoder tag, e.g. 'Lavc hevc_nvenc': the plainest evidence of a re-encode." }
       }
     },

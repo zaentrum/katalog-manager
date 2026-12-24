@@ -1,19 +1,23 @@
 #!/usr/bin/env python3
-"""The differential of katalog-manager's deletion gate against the record logic (the schemas'
-tools/libv2_records.py, vendored beside this file and pinned by its sha256): generates the cases, and compares
-what the Go test (TestTheGateHoldsWhatTheRecordLogicHolds) says its gate and its port of the record logic's gate
-(library.RecordLogicHolds) do with each against what the record logic says. Taken from the review's harness of
-katalog-manager#12; nothing reads a path outside this folder.
+"""The differential of katalog-manager's deletion gate against the contract's (the schemas' tools/libv2_records.py,
+vendored and pinned in internal/library/testdata/contract): generates the cases, each the files of a title and a read's
+report as text, and compares what the Go test (TestTheGateHoldsWhatTheRecordLogicHolds) says its gate does with each, and
+what the port in it answers, with what the record logic says. Nothing reads a path outside this repository.
 
 usage: differential.py gen <cases.jsonl> | differential.py cmp <cases.jsonl> <go.out> <summary.json>
 """
-import sys, os, json, math, copy, collections
+import sys, os, re, json, hashlib, math, copy, collections
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(HERE, "..", "..", "..", "library", "testdata", "contract", "tools"))
 import libv2_records as L  # noqa: E402
 
-NEVER = {"closedCaptions", "interlaced"}
+SUMS_TEXT = "0" * 64 + "  version.json\n"  # the checksums beside every package, which the test writes
+
+
+def sha(text):
+    return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
+
 
 
 # ---- the record logic's loader (validate-library-v2.py load_strict/readable), of a text ----
@@ -52,44 +56,31 @@ def readable(text):
 
 
 def truth(case):
-    """HOLD/GO of the record logic, the keys it holds, and why."""
-    src, probe = readable(case["source"]), readable(case["probe"])
-    pkgs = []
-    if case["package"] is not None:
-        pkgs.append(readable(case["package"]))
-    for o in case.get("others") or []:
-        if o.get("package") is not None:
-            pkgs.append(readable(o["package"]))
+    """What the record logic keeps of the original of a case, {key: why} - or the text of what it raises -, asked as the
+    validator asks it: a probe only where its bytes are those the record names, a package that stands by the marker and
+    the checksums beside it."""
+    src, probe, version = readable(case["source"]), readable(case["probe"]), readable(case["version"])
+    if case["probe"] is not None and L.gate_dict(L.gate_dict(src).get("probe")).get("sha256") != sha(case["probe"]):
+        probe = None
+    pkg = readable(case["package"])
+    pkgs = [pkg] if case["package"] is not None else []
+    pkgs += [readable(o["package"]) for o in case.get("others") or [] if o.get("package") is not None]
     reads = []
     if case.get("read") is not None:
         try:
             orig = load_strict(case["read"])
             r = {"windows": orig.get("captionWindows")} if isinstance(orig, dict) else None
             if r is not None:
-                for k in ("span", "gop"):
-                    if k in orig:
-                        r[k] = orig[k]
+                r.update({k: orig[k] for k in ("span", "gop", "sizeBytes", "qh1", "scan") if k in orig})
             reads = [r]
         except (ValueError, RecursionError):
             reads = [None]
     try:
-        plan, essences = None, []
-        if isinstance(src, dict):
-            c = src.get("container") if isinstance(src.get("container"), dict) else {}
-            plan = L.plan_of(probe, c.get("durationMs"))
-            if isinstance(src.get("essence"), dict):
-                essences = [L.essence_as_read(src["essence"], reads, plan)]
-        held = L.gate_holds([src], pkgs, [probe], reads)
-        if len(essences) < 1:
-            held.setdefault("closedCaptions", "a source record of it can't be read")
-            held.setdefault("interlaced", "a source record of it can't be read")
-        pkg = pkgs[0] if case["package"] is not None else None
-        gate = set(L.deletion_gate(essences, (pkg or {}).get("essence") or {}, held))
-        never = sorted(gate & NEVER)
-        why = "; ".join(f"{k}: {held.get(k, 'its essence')}" for k in never)
-        return ("HOLD" if never else "GO"), never, why
+        marker = None if case["package"] is None else sha(case["package"]) + "\n"
+        standing = L.package_standing(pkg, marker, marker and marker.strip(), sha(SUMS_TEXT))
+        return L.version_gate(version, [src], pkg, standing, pkgs, [probe], [reads])
     except Exception as e:  # the record logic can't tell: it holds
-        return "HOLD", ["raises"], f"raises {type(e).__name__}: {e}"
+        return f"raises {type(e).__name__}: {e}"
 
 
 # ---- writing a document with values no JSON library writes ----
@@ -141,55 +132,68 @@ def getp(doc, path):
     return d
 
 
-# ---- the plain case: a complete progressive H.264 title the Go gate lets go ----
-def essence():
-    return {"maxAudioChannels": 2, "surround": False, "losslessAudio": False, "objectAudio": False,
-            "maxVideoHeight": 1080, "videoBitDepth": 8, "hdr10Metadata": False, "dolbyVision": False,
-            "stereo3d": False, "interlaced": False, "audioLanguages": [], "subtitleLanguages": [],
-            "subtitleTracks": 0, "imageSubtitles": False, "styledSubtitles": False, "fonts": False,
-            "chapters": False, "commentaryTracks": 0, "commentarySubtitles": 0, "audioDescriptionTracks": 0,
-            "sdhSubtitleLanguages": [], "forcedSubtitleLanguages": [], "closedCaptions": False}
-
-
+# ---- the plain case: a complete progressive H.264 title the gate lets go, as the record logic writes its records ----
 # the source the gate is asked of, and another one, by the ids the schema takes (lower-case UUIDs); the test writes
 # a source's records into the folder its id names
 SOURCE = "a0a0a0a0-0000-4000-8000-0000000000a0"
 OTHER = "b0b0b0b0-0000-4000-8000-0000000000b0"
-
-
-def source(ms=600000):
-    """A source record the contract's schema takes (source.schema.json), of what the gate reads and what the record
-    logic writes beside it."""
-    return {"schema": "zaentrum.library.source/2", "sourceId": SOURCE, "takenAt": "2026-10-01T10:00:00Z",
-            "takenBy": "analyzer test",
-            "file": {"name": "original.mkv", "kind": "stream-container", "sizeBytes": 6, "mtime": "2026-10-01T09:00:00Z",
-                     "fixity": {"qh1": "sha256:" + "0" * 64}, "part": None},
-            "container": {"format": "matroska,webm", "durationMs": ms}, "essence": essence(),
-            "streams": [{"index": 0, "type": "video", "codec": "h264", "fieldOrder": "progressive", "height": 1080}],
-            "fidelity": {"class": "original", "fingerprint": None, "evidence": []},
-            "probe": {"tool": "ffprobe", "version": None, "at": "2026-10-01T10:00:00Z",
-                      "file": f"sources/{SOURCE}/ffprobe.json", "sha256": None, "note": None}}
+SIZE, QH1, WHOLE = 6, "sha256:" + "0" * 64, "sha256:" + "5c" * 32
+FFPROBE = "ffprobe version 7.1 Copyright (c) 2007-2024 the FFmpeg developers"
 
 
 def probe(seconds="600.000000", rate="24/1", start="0.000000"):
-    return {"format": {"format_name": "matroska,webm", "start_time": start, "duration": seconds},
-            "streams": [{"index": 0, "codec_type": "video", "codec_name": "h264", "field_order": "progressive",
-                         "avg_frame_rate": rate, "r_frame_rate": rate, "start_time": start, "height": 1080}]}
+    return {"format": {"format_name": "matroska,webm", "nb_streams": 1, "nb_programs": 0, "start_time": start, "duration": seconds,
+                       "size": str(SIZE)}, "chapters": [],
+            "streams": [{"index": 0, "codec_type": "video", "codec_name": "h264", "profile": "High", "pix_fmt": "yuv420p",
+                         "width": 1920, "height": 1080, "sample_aspect_ratio": "1:1", "color_transfer": "bt709",
+                         "field_order": "progressive", "avg_frame_rate": rate, "r_frame_rate": rate, "start_time": start}]}
 
 
-def scan():
-    return {"found": "progressive", "done": "progressive",
-            "verified": {"ok": True, "complete": True, "frames": 14400, "packets": 14400, "leading": 0}}
+def source(ms=600000, prb=None):
+    """The source record the record logic writes of the probe prb."""
+    rec, _ = L.source_record(SOURCE, "original.mkv", SIZE, taken_at="2026-10-01T10:00:00Z", taken_by="analyzer test",
+                             library_path="original.mkv", qh1=QH1, probe=copy.deepcopy(prb or probe()), probe_version=FFPROBE)
+    rec["container"]["durationMs"] = ms
+    return rec
 
 
-def package():
-    return {"schema": "zaentrum.library.package/2", "packageId": "p", "essence": essence(), "subtitles": [],
-            "renditions": {"video": [{"id": "v0", "encoder": "libx264", "codec": "avc1.640028", "height": 1080,
-                                      "videoRange": "SDR"}]}, "scan": scan()}
+def scan(packets=14400, rate="24/1", codec="h264", index=0):
+    """A package's scan that proves its original's picture has no fields (frames_proven)."""
+    return {"found": "progressive", "done": "none", "judgedBy": "pictures", "fieldOrder": "progressive", "order": None,
+            "orderBy": None, "orderSeen": False, "frameRate": rate, "filter": None,
+            "idet": {"frames": 1000, "tff": 1, "bff": 0, "progressive": 949, "undetermined": 50, "repeatedTop": 0,
+                     "repeatedBottom": 1, "matchedCombed": 1, "matchedDetermined": 950, "matchedRun": 1, "cadenceBlocks": 0,
+                     "otherBlocks": 199, "blindBlocks": 1, "windows": {"film": 0, "video": 0, "whole": 5, "unsure": 0, "detail": 0}},
+            "verified": {"form": 1, "streamIndex": index, "codec": codec, "ok": True, "complete": True, "why": None, "sampleDone": "none",
+                         "sampleFound": "progressive", "frames": packets, "packets": packets, "leading": 0,
+                         "determined": packets * 9 // 10, "interlacedFrames": 0, "chunksInFields": 0, "otherOrder": 0,
+                         "matchedUnsure": 0, "seen": 0, "blindRun": 12, "combedOut": min(3, packets // 1000), "combedOutRun": min(1, packets // 1000),
+                         "repeats": min(2, packets // 1000),
+                         "offCadence": packets // 5, "droppedDistinct": 0, "uncertainCycles": 0, "sizeBytes": SIZE, "qh1": QH1,
+                         "sha256": WHOLE}}
+
+
+PLAIN = {"start": 0.0, "end": 600.0, "step": 1 / 24}
+
+
+def packets_of(plan):
+    return math.ceil((plan["end"] - plan["start"]) / plan["step"])
+
+
+def package(plan=None, ms=600000, rate="24/1", codec="h264", index=0):
+    """The package record of a picture of the plan plan."""
+    video = {"id": "v0", "dir": "hls/v0", "codec": "avc1.640028", "width": 1920, "height": 1080, "bitrateBps": 8000000, "hdr": False,
+             "frameRate": rate, "segments": 100, "targetDuration": 6, "videoRange": "SDR", "encoder": "libx264",
+             "sourceStreamIndex": index, "durationMs": ms}
+    rec, _ = L.package_record("0b5a4a55-0a8e-5c55-8f0e-3f6f2f1f7a11", {
+        "packagedAt": "2026-10-01T10:00:00Z", "packager": "tests", "durationMs": ms, "scan": scan(packets_of(plan or PLAIN), rate, codec, index),
+        "renditions": {"video": [video], "audio": []}, "subtitles": [], "sourceIds": [SOURCE]}, [])
+    rec["checksums"]["sha256"] = sha(SUMS_TEXT)
+    return rec
 
 
 def version(ids=(SOURCE,), vid="v-a"):
-    return {"schema": "zaentrum.library.version/2", "versionId": vid, "sourceIds": list(ids)}
+    return {"schema": "zaentrum.library.version/2", "versionId": vid, "sourceIds": list(ids), "chapters": []}
 
 
 def window(at, start, frames=48, length=1.88, **more):
@@ -199,19 +203,25 @@ def window(at, start, frames=48, length=1.88, **more):
     return w
 
 
-def read_of(plan, gop=2.0, whole=None):
-    """A read by the plan: six windows at their places, or the whole picture where its places lie too close."""
+def read_of(plan, gop=2.0, whole=None, codec="h264"):
+    """A read by the plan: six windows at their places, or the whole picture where its places lie too close; and a scan
+    of every packet, which found no captions."""
     if plan is None:
-        plan = {"start": 0.0, "end": 600.0, "step": 1 / 24}
+        plan = PLAIN
     start, end, step = plan["start"], plan["end"], plan["step"]
-    r = {"span": {"start": start, "end": end}, "duration": end - start, "sizeBytes": 6, "ffprobe": "7.1.5"}
+    r = {"span": {"start": start, "end": end}, "duration": end - start, "sizeBytes": SIZE, "qh1": QH1, "ffprobe": "7.1.5",
+         "scan": {"form": L.CAPTION_SCAN["form"], "codec": codec, "complete": True, "packets": packets_of(plan),
+                  "span": {"start": start, "end": end}, "captions": False, "hdr10plus": False, "sizeBytes": SIZE, "qh1": QH1,
+                  "sha256": WHOLE, "endsAt": SIZE, "chapters": 0,
+                  "firstFrame": {"primaries": None, "transfer": None, "matrix": None, "sideData": []}},
+         "scanOf": {"container": "matroska,webm", "stream": 0, "streams": 1}}
     if gop is not MISSING:
         r["gop"] = gop
     g = gop if isinstance(gop, (int, float)) and not isinstance(gop, bool) else 0.0
     if whole is None:
         whole = L.plan_short(plan, g)
     if whole:
-        packets = math.ceil((end - start) / step)
+        packets = packets_of(plan)
         r["captionWindows"] = [{"at": 0, "start": start, "end": end, "frames": packets, "captions": False,
                                 "interlacedFrames": 0, "repeatFrames": 0, "whole": True, "packets": packets,
                                 "leading": 0}]
@@ -227,28 +237,41 @@ SEEN = set()
 
 def add(cid, src=None, prb=None, pkg=None, ver=None, others=None, read="plan", gop=2.0):
     """A case: the documents (a dict, Raw text, or MISSING: no file); read "plan": the read the record logic's plan
-    of them asks for; None: no read."""
+    of them asks for; None: no read. A package that is not given is one of the picture's length and rate; and a source
+    record names the bytes of the probe beside it."""
     if cid in SEEN:
         return
     SEEN.add(cid)
     src = source() if src is None else src
     prb = probe() if prb is None else prb
-    pkg = package() if pkg is None else pkg
     ver = version() if ver is None else ver
     text = lambda d: None if d is MISSING else (d.text if isinstance(d, Raw) else dumps(d))
-    case = {"id": cid, "source": text(src), "probe": text(prb), "package": text(pkg), "version": text(ver),
+    ptext = text(prb)
+    if ptext is not None and isinstance(src, dict) and isinstance(src.get("probe"), dict):
+        src["probe"]["sha256"] = sha(ptext)
+    s, p = readable(text(src)), readable(ptext)
+    plan, codec, rate, index, ms = None, "h264", "24/1", 0, 600000
+    try:
+        film = L.film_of(p) or {}
+        codec, rate, index = film.get("codec_name"), film.get("avg_frame_rate"), film.get("index")
+        rate = film.get("r_frame_rate") if rate == "0/0" else rate
+        if isinstance(s, dict):
+            c = s.get("container") if isinstance(s.get("container"), dict) else {}
+            plan = L.plan_of(p, c.get("durationMs"), s.get("file"))
+        # as long as the picture is, by the record's own count or the plan's
+        ms = round((plan["end"] - plan["start"]) * 1000)
+    except Exception:
+        plan = None
+    if pkg is None:
+        pkg = package(plan, ms, rate if isinstance(rate, str) else "24/1", codec if isinstance(codec, str) else "h264",
+                      index if type(index) is int else 0)
+    case = {"id": cid, "source": text(src), "probe": ptext, "package": text(pkg), "version": text(ver),
             "others": [{"id": o["id"], "package": text(o.get("package", MISSING)),
                         "version": text(o.get("version", MISSING))} for o in (others or [])]}
     if isinstance(read, str) and read == "plan":
-        s, p = readable(case["source"]), readable(case["probe"])
-        plan = None
-        try:
-            if isinstance(s, dict):
-                c = s.get("container") if isinstance(s.get("container"), dict) else {}
-                plan = L.plan_of(p, c.get("durationMs"))
-        except Exception:
-            plan = None
-        read = read_of(plan, gop)
+        read = read_of(plan, gop, codec=codec if isinstance(codec, str) else "h264")
+        read["scanOf"].update(stream=index, streams=len(p["streams"]) if isinstance(p, dict) and isinstance(p.get("streams"), list) else 0,
+                              container=L.gate_dict(L.gate_dict(p).get("format")).get("format_name"))
     case["read"] = None if read is None else (read.text if isinstance(read, Raw) else dumps(read))
     CASES.append(case)
 
@@ -349,19 +372,22 @@ def gen_plan():
 # ---- R: the read's thresholds ----
 def setups():
     out = {}
-    out["600s@24"] = (source(), probe())
-    out["7200s@23.976"] = (source(7200000), probe("7200.000000", "24000/1001"))
-    out["3600s@1"] = (source(3600000), probe("3600.000000", "1/1"))
-    out["600s@24,start12.5"] = (source(), probe("600.000000", "24/1", "12.500000"))
-    out["40s@24"] = (source(40000), probe("40.000000"))
+
+    def S(ms, secs, rate="24/1", start="0.000000"):
+        p = probe(secs, rate, start)
+        return source(ms, p), p
+    out["600s@24"] = S(600000, "600.000000")
+    out["7200s@23.976"] = S(7200000, "7200.000000", "24000/1001")
+    out["3600s@1"] = S(3600000, "3600.000000", "1/1")
+    out["600s@24,start12.5"] = S(600000, "600.000000", "24/1", "12.500000")
+    out["40s@24"] = S(40000, "40.000000")
     # long enough to be read in windows, short enough that the tail places the last (at 90 s, not 108 s)
-    out["120s@24"] = (source(120000), probe("120.000000"))
-    out["20000s@24"] = (source(20000000), probe("20000.000000"))
-    out["600s@25"] = (source(), probe("600.000000", "25/1"))
+    out["120s@24"] = S(120000, "120.000000")
+    out["20000s@24"] = S(20000000, "20000.000000")
+    out["600s@25"] = S(600000, "600.000000", "25/1")
     # the review's widened pictures: other rates (where a step is no binary fraction), starts that are none either
     # (where the compiler may fuse start + at x length into one multiply-add, which rounds once), a day, and a
     # picture whose average rate is not its real one, or none
-    S = lambda ms, secs, rate, start="0.000000": (source(ms), probe(secs, rate, start))
     out.update({
         "600s@29.97": S(600000, "600.000000", "30000/1001"),
         "5400s@59.94": S(5400000, "5400.000000", "60000/1001"),
@@ -380,10 +406,10 @@ def setups():
     })
     s, p = S(600000, "600.000000", "24000/1001")
     p["streams"][0]["r_frame_rate"] = "30000/1001"
-    out["600s@avg23.976,r29.97"] = (s, p)
+    out["600s@avg23.976,r29.97"] = (source(600000, p), p)
     s, p = S(600000, "600.000000", "0/0")
     p["streams"][0]["r_frame_rate"] = "30000/1001"
-    out["600s@avg0:0,r29.97"] = (s, p)
+    out["600s@avg0:0,r29.97"] = (source(600000, p), p)
     return out
 
 
@@ -394,7 +420,7 @@ WIDE = {"600s@29.97", "5400s@59.94", "600s@50,start0.08", "600s@30,start1.4", "6
 
 
 def plan_for(s, p):
-    return L.plan_of(readable(dumps(p)), s["container"]["durationMs"])
+    return L.plan_of(readable(dumps(p)), s["container"]["durationMs"], s["file"])
 
 
 def edges(x):
@@ -1289,44 +1315,94 @@ def generate(path):
     print(len(CASES), "cases", collections.Counter(c["id"].split("/")[0] for c in CASES))
 
 
+TOKEN = re.compile(r'"(?:[^"\\]|\\.)*"(?P<key>\s*:)?|(?P<number>-?[0-9][-+.eE0-9]*)', re.S)
+
+
+def in_no_form(text):
+    """Whether the JSON text is in no form the platform's writers write, so that the catalog's loader takes it for none
+    (readWritten in internal/library/written.go): a text of it escaped as they don't, a key with space about it, a
+    whole number past 64 bits or -0, a float they write otherwise, or one nested deeper than 64."""
+    depth = 0
+    for c in TOKEN.sub("", text):
+        depth += (c in "[{") - (c in "]}")
+        if depth > 64:
+            return True
+    for m in TOKEN.finditer(text):
+        n = m["number"]
+        if n is None:
+            raw = m[0][:m[0].rindex('"') + 1]
+            s = json.loads(raw)
+            if json.dumps(s, ensure_ascii=False) != raw or m["key"] is not None and s.strip() != s:
+                return True
+        elif set(n) & set(".eE"):
+            if repr(float(n)) != n:
+                return True
+        elif n == "-0" or not -2 ** 63 <= int(n[:40]) < 2 ** 63:
+            return True
+    return False
+
+
+def asked_with(case, note):
+    """The case as the catalog asks its port of it: without a read the PUT refused or kept as a failed one; without the
+    scan of a read that says of no whole number which stream it is of (scanOf), which no plan of a probe is held to; and
+    without a probe or a version its loader takes for none, though the record logic reads it (in_no_form)."""
+    less = {}
+    if note.startswith("PUT "):
+        less["read"] = None
+    elif case["read"] is not None and isinstance(read := readable(case["read"]), dict) and "scan" in read \
+            and "scanOf" in read and type(L.gate_dict(read["scanOf"]).get("stream")) is not int:
+        less["read"] = json.dumps({**read, "scan": None})
+    for name in ("probe", "version"):
+        if readable(case[name]) is not None and in_no_form(case[name]):
+            less[name] = "none that can be read"
+    return {**case, **less} if less else case
+
+
 def compare(cases_path, out_path, summary_path):
-    """Each case's verdict of the record logic (truth) against the gate's (GOES, KEPT or ERR) and the port's (HOLD
-    with the keys it holds, or GO): must lists the cases the gate lets go and the record logic holds (none may be),
-    port_must those where the port lets go a key the record logic holds - closedCaptions and interlaced apart, a
-    raise holding both - (none may be), lesser those the gate holds and the record logic lets go, by their family,
-    and port_lesser and port_held those where the port holds a key the record logic doesn't."""
+    """Each case's answer of the record logic (truth) against the gate's (GOES, KEPT or ERR) and the port's in it ({key: why}
+    as JSON, null where the gate kept it before it asked): must lists the cases the gate lets go and the record logic
+    keeps (none may be), port_loose those where the port lets go of a key the record logic keeps (none may be: where that
+    raises, both of the original's own keys), port_other those where it says something else, and lesser counts those the
+    gate keeps and the record logic lets go, by their family. The port is held to what the record logic says of what the
+    port was asked with (asked_with): a read the catalog refused is none to it, nor is a probe its loader does not take."""
     go = {}
     for line in open(out_path, encoding="utf-8"):
         cid, verdict, note, why, port = (line.rstrip("\n").split("\t") + ["", "", "", ""])[:5]
         go[cid] = (verdict, note, why, port)
-    must, port_must, lesser, port_lesser, port_held = [], [], collections.Counter(), collections.Counter(), []
+    must, loose, other, lesser, asked = [], [], [], collections.Counter(), 0
     agree, n = collections.Counter(), 0
     for line in open(cases_path, encoding="utf-8"):
         c = json.loads(line)
         n += 1
         verdict, note, why, port = go[c["id"]]
-        t, never, twhy = truth(c)
+        want = truth(c)
         family = "/".join(c["id"].split("/")[:2])
-        if verdict == "GOES" and t == "HOLD":
-            must.append([c["id"], ",".join(never), twhy[:200], note[:80]])
-        elif verdict != "GOES" and t == "GO":
+        if verdict == "GOES" and want:
+            must.append([c["id"], str(want)[:200], note[:80]])
+        elif verdict != "GOES" and not want:
             lesser[family] += 1
         else:
-            agree[f"{verdict}/{t}"] += 1
-        keys = set(never) if never != ["raises"] else set(NEVER)
-        ported = set(filter(None, port.partition(" ")[2].split(","))) if port.startswith("HOLD") else set()
-        if keys - ported:
-            port_must.append([c["id"], ",".join(sorted(keys - ported)), twhy[:200]])
-        if ported - keys:
-            port_lesser[family] += 1
-            port_held.append(c["id"])
-    summary = {"cases": n, "agree": dict(agree), "must": must, "lesser": dict(sorted(lesser.items())),
-               "port_must": port_must, "port_lesser": dict(sorted(port_lesser.items())), "port_held": port_held}
+            agree[f"{verdict}/{'HOLD' if want else 'GO'}"] += 1
+        said = json.loads(port)
+        if said is None:
+            continue
+        asked += 1
+        given = asked_with(c, note)
+        want = want if given is c else truth(given)
+        if isinstance(want, str):
+            if not {"closedCaptions", "interlaced"} <= set(said):
+                loose.append([c["id"], want[:200], str(said)[:200]])
+        elif set(want) - set(said):
+            loose.append([c["id"], str({k: v for k, v in want.items() if k not in said})[:200], str(said)[:200]])
+        elif {k: v or "" for k, v in want.items()} != said:
+            other.append([c["id"], str(want)[:300], str(said)[:300]])
+    summary = {"cases": n, "asked": asked, "agree": dict(agree), "must": must, "lesser": dict(sorted(lesser.items())),
+               "port_loose": loose, "port_other": other}
     with open(summary_path, "w", encoding="utf-8") as f:
         json.dump(summary, f, indent=1)
-    print(f"{n} cases; the gate lets go and the record logic holds: {len(must)}; the gate holds and the record logic "
-          f"lets go: {sum(lesser.values())}; the port lets go and the record logic holds: {len(port_must)}; the port "
-          f"holds and the record logic lets go: {sum(port_lesser.values())}")
+    print(f"{n} cases; the gate lets go and the record logic keeps: {len(must)}; the gate keeps and the record logic "
+          f"lets go: {sum(lesser.values())}; the port, asked of {asked}, lets go of what the record logic keeps: {len(loose)}, "
+          f"and says something else: {len(other)}")
 
 
 if __name__ == "__main__":
