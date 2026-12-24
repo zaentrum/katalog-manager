@@ -1126,6 +1126,12 @@ func (r *removal) removeSeriesDir(ctx context.Context, tx pgx.Tx, f *footprint) 
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", err
 	}
+	// where the episodes' folders are as they are looked at, the series' folder
+	// a link or not: one put above them after this is not followed (clear)
+	held := episodes
+	if real, err := filepath.EvalSymlinks(episodes); err == nil {
+		held = real
+	}
 	names := make([]string, len(inside))
 	for i, e := range inside {
 		names[i] = e.Name()
@@ -1143,7 +1149,7 @@ func (r *removal) removeSeriesDir(ctx context.Context, tx pgx.Tx, f *footprint) 
 		return why, err
 	}
 	for _, name := range names {
-		if why, err := r.clear(spot{path: filepath.Join(at.path, "episodes", name), real: filepath.Join(episodes, name)}); err != nil || why != "" {
+		if why, err := r.clear(spot{path: filepath.Join(at.path, "episodes", name), real: filepath.Join(held, name)}); err != nil || why != "" {
 			return why, err
 		}
 	}

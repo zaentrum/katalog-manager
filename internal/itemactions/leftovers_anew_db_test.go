@@ -453,6 +453,28 @@ func TestClearJudged(t *testing.T) {
 	allGone(t, "its place taken", filepath.Join(at.path, "file"))
 }
 
+// A series whose folder is a link all along is removed as before: the episodes'
+// folders behind it go.
+func TestASeriesFolderThatIsALinkGivesUpItsEpisodes(t *testing.T) {
+	for _, files := range []bool{false, true} {
+		r := newRemoving(t, "v2")
+		dir := r.p.SeriesDir(series)
+		behind := filepath.Join(r.p.Root, "behind") // in the library, as a removal asks
+		write(t, filepath.Join(dir, "episodes", lfNever), "metadata.json") // one no episode of the catalog's
+		if err := os.Rename(dir, behind); err != nil {
+			t.Fatal(err)
+		}
+		link(t, behind, dir)
+		res, err := r.svc.RemoveItem(context.Background(), series, files, true, "")
+		if err != nil || !res.Deleted || len(res.Errors) != 0 {
+			t.Errorf("files %v: %+v, %v", files, res, err)
+		}
+		if left, err := os.ReadDir(filepath.Join(behind, "episodes")); err == nil && len(left) != 0 {
+			t.Errorf("files %v: %d episodes' folders are left behind the link", files, len(left))
+		}
+	}
+}
+
 // A removal's own deletion of a package folder follows no folder above it that
 // became a link after the folder was looked up.
 func TestARemovalDeletesNoPackageThroughALink(t *testing.T) {
