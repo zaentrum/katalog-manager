@@ -1229,7 +1229,8 @@ enum LeftoverState {
   LINK
   # it could not be read whole
   UNREADABLE
-  # the catalog has no removal of its id
+  # the catalog has no removal of its id, or of an episode's in a series'
+  # folder
   UNKNOWN
   # a title of the catalog has a file in it, or one is named in it
   IN_USE
