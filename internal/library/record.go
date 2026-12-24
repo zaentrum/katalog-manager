@@ -384,17 +384,29 @@ func (c ctxReader) Read(p []byte) (int, error) {
 	return c.r.Read(p)
 }
 
-// MkdirAll makes dir and its parents, as the library's writers make folders.
-func MkdirAll(dir string) error { return os.MkdirAll(dir, DirMode) }
+// MkdirAll makes dir and its parents, as the library's writers make folders:
+// below the library's root only while the library is there (Guard), else it is
+// an Away.
+func MkdirAll(dir string) error {
+	if err := mayMake(dir); err != nil {
+		return err
+	}
+	return os.MkdirAll(dir, DirMode)
+}
 
 // WriteFile writes data to path as a reader never sees half of it: into a
 // temporary file in its folder, synced, then renamed into place; the folder
 // is made when it is missing.
 func WriteFile(path string, data []byte) error {
-	dir := filepath.Dir(path)
-	if err := MkdirAll(dir); err != nil {
+	if err := MkdirAll(filepath.Dir(path)); err != nil {
 		return err
 	}
+	return writeFile(path, data)
+}
+
+// writeFile is WriteFile into a folder that is there, never made.
+func writeFile(path string, data []byte) error {
+	dir := filepath.Dir(path)
 	tag := make([]byte, 4)
 	if _, err := rand.Read(tag); err != nil {
 		return err

@@ -16,6 +16,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/zaentrum/katalog-manager/internal/config"
@@ -71,6 +72,7 @@ type workVolume struct {
 	library string // the library's root
 	root    string // the library's too, or one the configuration sets
 	dirs    []string
+	fresh   []string // made only for a catalog that holds nothing yet
 }
 
 // workVolumes are the work folder's folders of cfg, by the root each is judged
@@ -100,18 +102,29 @@ func workVolumes(cfg config.Config) []workVolume {
 		}
 		out[i].dirs = append(out[i].dirs, d)
 	}
+	// Where no folder of the work folder lies in the library's root, nothing
+	// else would be there to tell a new catalog's library from an empty mount
+	// point when its first record is written (MkdirAll).
+	if filepath.IsAbs(r.Library) && !slices.ContainsFunc(dirs, func(d string) bool { return Within(r.Library, d) }) {
+		out = append(out, workVolume{library: r.Library, root: r.Library,
+			fresh: []string{filepath.Join(r.Library, MoviesDir)}})
+	}
 	return out
 }
 
 // ensure creates the volume's folders that are missing, and says why it could
 // not, folder by folder.
 func (v workVolume) ensure(inUse bool) (errs []error) {
-	for _, d := range v.dirs {
+	dirs := v.dirs
+	if !inUse {
+		dirs = append(slices.Clip(dirs), v.fresh...)
+	}
+	for _, d := range dirs {
 		if d == "" || !filepath.IsAbs(d) {
 			return []error{fmt.Errorf("the work folder %q is no absolute path", d)}
 		}
 	}
-	for _, d := range v.dirs {
+	for _, d := range dirs {
 		var err error
 		if inUse {
 			err = v.makeOnVolume(d)
@@ -245,12 +258,14 @@ func (s seen) still() error {
 // holdsAny is nil where the folder at path is there with something in it, and
 // else says why nothing may be made in it; where it is empty, with the folder
 // byHand, which a new empty volume needs made once. In the library's root
-// people/ alone is nothing, as in Projector.libraryThere.
+// people/ alone is nothing, as in Projector.libraryThere, and the folder to
+// make is movies/, which satisfies it too.
 func holdsAny(path, library, byHand string) error {
 	var some bool
 	var err error
 	if path == library {
 		some, err = holdsBesidePeople(path)
+		byHand = filepath.Join(path, MoviesDir)
 	} else {
 		some, err = HoldsSome(path)
 	}

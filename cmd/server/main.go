@@ -378,6 +378,8 @@ type service struct {
 // routes. Nothing runs before start. A test serves what wire builds, so the
 // wiring it tests is run's.
 func wire(ctx context.Context, cfg config.Config, st *store.Store) (*service, error) {
+	// No writer makes a folder in the mount point of a library that is away.
+	library.Guard(cfg)
 	steps := processing.New(st.Pool()).WithPolicy(cfg.RetryPolicy())
 
 	// Auth: bearer JWT (issuer-only MVP) + stream-token (artwork only).

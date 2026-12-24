@@ -70,9 +70,9 @@ func TestNothingIsMadeOfAVolumeThatIsAway(t *testing.T) {
 		put  string // what there is, under the test's folder
 		want func(lib string) string
 	}{
-		"empty": {"library", func(lib string) string { return emptied(lib, lib+"/.work") }},
-		// people/ is what a write into the empty mount point makes
-		"people alone": {"library/people/ab", func(lib string) string { return emptied(lib, lib+"/.work") }},
+		"empty": {"library", func(lib string) string { return emptied(lib, lib+"/movies") }},
+		// people/ is what a write into the empty mount point made
+		"people alone": {"library/people/ab", func(lib string) string { return emptied(lib, lib+"/movies") }},
 		// The folder above holds something: the root is not made all the same.
 		"missing": {"other", func(lib string) string { return missingOrEmpty(lib).Error() }},
 	} {
@@ -135,7 +135,7 @@ func TestEachVolumeOfTheWorkTreeOnItsOwn(t *testing.T) {
 		mkdirs(t, lib, dir+"/drop/kept", dir+"/spare") // spare: a mount point left empty
 		err := EnsureWorkTree(config.Config{LibraryRoot: lib, ArrivalsRoot: dir + "/drop/incoming",
 			ExtrasRoot: dir + "/spare/extras"}, true)
-		if err == nil || err.Error() != emptied(dir+"/spare", dir+"/spare/extras")+"\n"+emptied(lib, lib+"/.work") {
+		if err == nil || err.Error() != emptied(dir+"/spare", dir+"/spare/extras")+"\n"+emptied(lib, lib+"/movies") {
 			t.Errorf("the error: %v", err)
 		}
 		if got, want := sorted(t, dir), under("drop", "drop/incoming", "drop/kept", "library", "spare"); !slices.Equal(got, want) {
@@ -170,6 +170,41 @@ func TestEachVolumeOfTheWorkTreeOnItsOwn(t *testing.T) {
 			}
 		}
 	})
+}
+
+// A new installation whose work folder lies outside the library's root gets
+// movies/ in the library, so that its first record is written without a step by
+// hand. One in use gets nothing: there the step is that one.
+func TestANewLibraryBesideItsWorkFolderTakesItsFirstRecord(t *testing.T) {
+	dir := t.TempDir()
+	lib, work := dir+"/library", dir+"/work"
+	mkdirs(t, lib, work) // work: a mount point left empty
+	cfg := config.Config{LibraryRoot: lib, WorkRoot: work}
+	if err := EnsureWorkTree(cfg, true); err == nil {
+		t.Error("a work folder for a volume that is away")
+	}
+	if got := foldersIn(t, lib); len(got) != 0 {
+		t.Errorf("made in the library of a catalog in use: %v", got)
+	}
+	if err := EnsureWorkTree(cfg, false); err != nil {
+		t.Fatal(err)
+	}
+	Guard(cfg)
+	if err := MkdirAll(lib + "/movies/aa/one"); err != nil {
+		t.Errorf("the first record's folder: %v", err)
+	}
+
+	// the step is movies/ also where the folder that is missing is another
+	lib = dir + "/emptied"
+	mkdirs(t, lib)
+	err := EnsureWorkTree(config.Config{LibraryRoot: lib, WorkRoot: lib + "/.work"}, true)
+	if err == nil || err.Error() != emptied(lib, lib+"/movies") {
+		t.Errorf("the error: %v", err)
+	}
+	mkdirs(t, lib+"/movies")
+	if err := EnsureWorkTree(config.Config{LibraryRoot: lib, WorkRoot: lib + "/.work"}, true); err != nil {
+		t.Errorf("with movies/ made: %v", err)
+	}
 }
 
 // A folder the configuration sets is judged by itself, also below the
@@ -606,7 +641,7 @@ func TestAVolumeThatIsAwayIsSaidOnce(t *testing.T) {
 		}
 	}
 	got := said.lines("catalog: the library's work folder")
-	want := "could not be made on " + lib + ": " + emptied(lib, lib+"/.work") + "; it is tried again every 10ms"
+	want := "could not be made on " + lib + ": " + emptied(lib, lib+"/movies") + "; it is tried again every 10ms"
 	if len(got) != 1 || !strings.HasSuffix(got[0], want) {
 		t.Errorf("logged %q", got)
 	}
