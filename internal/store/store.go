@@ -32,6 +32,9 @@ type Store struct {
 	filmSeries atomic.Bool
 	// sidecars is set once migration 071 was seen in place (SidecarFilesReady).
 	sidecars atomic.Bool
+	// titleFields is set once migration 076 was seen in place
+	// (TitleFieldsReady).
+	titleFields atomic.Bool
 }
 
 // New opens a pool against the given DSN. The DSN may be a postgres:// URL or a

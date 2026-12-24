@@ -102,15 +102,32 @@ func (s *Store) SetMinAgeOverride(ctx context.Context, id string, age *int32, by
 	if len(by) > 255 {
 		by = by[:255]
 	}
-	tag, err := s.pool.Exec(ctx, `UPDATE com_nalet_katalog_items SET min_age_override = $2::smallint,
-		modifiedat = now(), modifiedby = $3 WHERE id = $1`, id, age, by)
+	// An age emptied by hand (migration 076) is given back by clearing it.
+	fields, err := s.TitleFieldsReady(ctx, s.pool)
+	if err != nil {
+		return false, err
+	}
+	found := false
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_items SET min_age_override = $2::smallint,
+			modifiedat = now(), modifiedby = $3 WHERE id = $1`, id, age, by)
+		if err != nil {
+			return err
+		}
+		found = tag.RowsAffected() > 0
+		if !fields {
+			return nil
+		}
+		_, err = tx.Exec(ctx, `DELETE FROM `+handFieldsTable+` WHERE item_id = $1 AND field = $2`, id, FieldMinAge)
+		return err
+	})
 	if undefinedColumn(err) {
 		return false, errors.New("the ratings migration (db/migrations/036_item_ratings.sql) is not applied")
 	}
 	if err != nil {
 		return false, err
 	}
-	return tag.RowsAffected() > 0, nil
+	return found, nil
 }
 
 // ViewerLimits are what holds a viewer to a part of the catalog: an age, some

@@ -505,6 +505,15 @@ func (h *Handlers) handed(ctx context.Context, tx pgx.Tx, it *heldTitle, req *in
 			file[details.Title], file[details.Year], file[details.Description], file[details.Rating]); err != nil {
 			return err
 		}
+		// They are no match's: an enrichment that finds the title replaces them.
+		given := map[string]bool{details.Title: true, store.HandSortTitle: true, details.Year: req.Year != nil,
+			details.Description: description != nil}
+		if file[details.Title] {
+			given[store.HandSortTitle] = false
+		}
+		if err := h.d.Store.NoteHandedOver(ctx, tx, it.id, given, file); err != nil {
+			return err
+		}
 		t.took("texts")
 		if len(file) > 0 {
 			t.why = append(t.why, fmt.Sprintf("the details file of %s %s gives its %s, which stays", it.typ, it.id,

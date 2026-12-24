@@ -109,6 +109,7 @@ const statusAgain = "again"
 // another identity once it is through than when it began is looked up again, by
 // that one, and what the first lookup wrote of it is replaced.
 func (s *Service) enrich(ctx context.Context, id, typ, title string, year *int, replace bool) (status, message string) {
+	s.settleSources(ctx, id)
 	for attempt := 0; ; attempt++ {
 		was, err := s.standingOf(ctx, id)
 		if err != nil {
@@ -166,11 +167,14 @@ func (s *Service) dropNameIDs(ctx context.Context, id string) {
 }
 
 // dropOldMatch drops what an old match left of a title that has no match now:
-// its ids, genres, credits, trailers, images, certification and language. Its
-// texts are those it was handed over with, and genres of its details file stay.
+// its ids, original title, genres, credits, trailers, images, certification and
+// language. Its other texts are those it was handed over with, and genres of its details file stay.
 func (s *Service) dropOldMatch(ctx context.Context, id string) {
 	s.dropNameIDs(ctx, id)
-	s.writeBeside(ctx, id, func(q writer, keep keeps) bool { return !keep.genres && replaceGenres(ctx, q, id, nil) })
+	s.writeBeside(ctx, id, func(q writer, keep keeps) bool {
+		writeTexts(ctx, q, id, keep, matchTexts{retitles: true})
+		return !keep.genres && replaceGenres(ctx, q, id, nil)
+	})
 	if _, err := s.pool.Exec(ctx, `UPDATE com_nalet_katalog_items SET certification = NULL, certification_country = NULL,
 			min_age = NULL, certification_fetched_at = NULL WHERE id = $1`, id); err != nil {
 		log.Printf("tmdb: the age rating of the old match of %s could not be dropped: %v", id, err)

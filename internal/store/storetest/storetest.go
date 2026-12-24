@@ -129,6 +129,9 @@ func OpenInTimeZone(t testing.TB, tz string) *store.Store {
 	if err := st.EnsureHandedOver(context.Background()); err != nil {
 		t.Fatalf("apply the handed over identity migration: %v", err)
 	}
+	if err := st.EnsureTitleFields(context.Background()); err != nil {
+		t.Fatalf("apply the title fields migration: %v", err)
+	}
 	return st
 }
 

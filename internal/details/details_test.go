@@ -241,8 +241,11 @@ func TestLC9MergingTheFilesOfAShow(t *testing.T) {
 	if got := want.Fields(); !reflect.DeepEqual(got, fields) {
 		t.Errorf("fields %v", got)
 	}
-	if got := (Gave{OriginalTitle: "o", IDs: map[string]string{"tmdb": "1"}}).Fields(); len(got) != 0 {
-		t.Errorf("an original title and ids are no field of the title yet: %v", got)
+	if got := (Gave{IDs: map[string]string{"tmdb": "1"}}).Fields(); len(got) != 0 {
+		t.Errorf("ids are no field of the title yet: %v", got)
+	}
+	if got := (Gave{OriginalTitle: "o"}).Fields(); !reflect.DeepEqual(got, map[string]bool{OriginalTitle: true}) {
+		t.Errorf("the fields of an original title: %v", got)
 	}
 }
 

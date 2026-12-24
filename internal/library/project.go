@@ -397,11 +397,11 @@ func (p *Projector) render(ctx context.Context, q Querier, id, asOf, by string) 
 }
 
 // itemSnapshot reads an item as the catalog's export holds one
-// (db/export/library-export.sql), in one statement, and the modifiedat it
-// reflects. Its timestamps are UTC without a zone, written as they are.
+// (db/export/library-export.sql), and its original title (migration 076), which
+// the export does not hold, in one statement, and the modifiedat it reflects. Its timestamps are UTC without a zone, written as they are.
 const itemSnapshot = `SELECT json_build_object(
 		'id', i.id, 'type', i.type, 'title', i.title, 'sortTitle', i.sorttitle, 'year', i.year,
-		'description', i.description, 'tagline', i.tagline, 'rating', i.rating,
+		'originalTitle', to_jsonb(i)->>'originaltitle', 'description', i.description, 'tagline', i.tagline, 'rating', i.rating,
 		'durationMs', i.durationms, 'parentId', i.parent_id,
 		'seasonNumber', i.seasonnumber, 'episodeNumber', i.episodenumber,
 		'metadataLocked', i.metadatalocked,

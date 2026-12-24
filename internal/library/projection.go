@@ -730,7 +730,11 @@ func MetadataDoc(row Doc, p ItemProjection) (Doc, []ImageFile, error) {
 			rating = n
 		}
 	}
-	doc = append(doc, Field{"titles", Doc{{"primary", textOr(row, "title")}, {"original", nil},
+	var original any
+	if t := text(row, "originalTitle"); t != nil && *t != "" {
+		original = *t
+	}
+	doc = append(doc, Field{"titles", Doc{{"primary", textOr(row, "title")}, {"original", original},
 		{"sort", ptrStr(text(row, "sortTitle"))}, {"qualifier", nil}, {"localized", localized}}},
 		Field{"releaseDate", release}, Field{"genres", sortedStrings(get(row, "genres"))},
 		Field{"tags", sortedStrings(get(row, "tags"))}, Field{"rating", rating}, Field{"contentRating", nil},
@@ -795,8 +799,8 @@ func MetadataDoc(row Doc, p ItemProjection) (Doc, []ImageFile, error) {
 		{"notes", nil}}})
 	origins := Doc{}
 	titles, _ := doc.Get("titles")
-	for _, f := range []Field{{"titles.primary", get(titles.(Doc), "primary")}, {"titles.sort", get(titles.(Doc), "sort")},
-		{"releaseDate", release}, {"genres", get(doc, "genres")}, {"tags", get(doc, "tags")}, {"rating", rating},
+	for _, f := range []Field{{"titles.primary", get(titles.(Doc), "primary")}, {"titles.original", original},
+		{"titles.sort", get(titles.(Doc), "sort")}, {"releaseDate", release}, {"genres", get(doc, "genres")}, {"tags", get(doc, "tags")}, {"rating", rating},
 		{"credits", get(doc, "credits")}, {"images", imgs}, {"videos", vids}} {
 		if truthy(f.Value) || isNonEmptyList(f.Value) {
 			origins = append(origins, Field{f.Key, "legacy-catalog"})

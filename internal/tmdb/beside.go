@@ -32,6 +32,8 @@ type sidecarStore interface {
 	FileNameOf(ctx context.Context, q store.Querier, item string) (store.FileName, error)
 	GenresGone(ctx context.Context, q store.Querier, item string) (bool, error)
 	ForgetGenresGone(ctx context.Context, q store.Querier, item string) error
+	TitleFieldsReady(ctx context.Context, q store.Querier) (bool, error)
+	SettleFieldSources(ctx context.Context, q store.Querier, item string) error
 }
 
 // writer is the pool, or a transaction on it, as enrichment writes a title's
@@ -45,10 +47,14 @@ type writer interface {
 // the item holds genres of a details file that gives them no more, or that is
 // no longer read: the match's replace them. names says that the catalog keeps
 // what titles are called apart from their files (migration 071), and that the
-// title was not handed over since the match was looked up (handedSince).
+// title was not handed over since the match was looked up (handedSince). fields
+// says that each field notes its source and a lock keeps the texts as fields set
+// by hand (migration 076); without it a locked title keeps all of its texts.
 type keeps struct {
 	title, sorttitle, year, description, rating, genres bool
+	tagline, original                                   bool
 	genresBack, names                                   bool
+	fields, locked                                      bool
 }
 
 // searchNameSQL reads the name and year of the items aliased i that enrichment
@@ -164,7 +170,14 @@ func (s *Service) writeBeside(ctx context.Context, itemID string, write func(q w
 		}
 		has := store.DetailsGive(files).Fields()
 		keep := keeps{title: hand[details.Title], year: hand[details.Year], description: hand[details.Description],
-			rating: hand[details.Rating], genres: hand[details.Genres]}
+			rating: hand[details.Rating], genres: hand[details.Genres], tagline: hand[store.FieldTagline],
+			original: hand[details.OriginalTitle] || on && !locked && has[details.OriginalTitle], locked: locked}
+		if keep.fields, err = s.sidecars.TitleFieldsReady(ctx, tx); err != nil {
+			return err
+		}
+		if err := s.sidecars.SettleFieldSources(ctx, tx, itemID); err != nil {
+			return err
+		}
 		if on {
 			keep.title = keep.title || has[details.Title]
 			keep.year = keep.year || has[details.Year]

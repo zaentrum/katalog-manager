@@ -741,6 +741,15 @@ the base schema in the order of their numbers, and each is idempotent:
   can make a scan last asked for work. See [Closed captions](#closed-captions). It changes no read.
   Applied at startup after 060 under the same lock when any of it is missing; without it the
   captions backfill hands out nothing.
+- `076_title_fields.sql` keeps where the value of each of a
+  [title's fields](#a-titles-fields) comes from (`fieldsources`) and its original title
+  (`originaltitle`), two columns of the titles that may be null. Two triggers write a locked
+  title's title, sort title, year, tagline and description to `com_nalet_katalog_handfields`
+  whenever a title is locked, whoever locks it, also a service from before the migration; the
+  titles locked already get those rows once. A title that is not locked gets the original title
+  its details file gave when it was read. No other value of a title changes. Applied at startup
+  after 071; it locks the titles until it is committed, waiting for them a few seconds at a
+  time. Without it no field says its source and no original title is kept.
 
 ## Track languages
 
@@ -2608,12 +2617,13 @@ format, and gives the title what it says. The catalog writes, moves and deletes 
   UTF-8 and UTF-16 are read, also a UTF-8 file whose first line says UTF-16.
 - **Fields**: `title`, `year` (`<year>`, else the year of `<premiered>`, an episode's
   `<aired>`), `plot` as the description (its first 10,000 characters), `genre` (20 at most,
-  replacing the title's) and `rating` (`<rating>`, else the default rating of `<ratings>`, on a
-  scale of 10; 0 is none). A value that breaks its rule is left out. `originaltitle` and the ids
+  replacing the title's), `originaltitle` and `rating` (`<rating>`, else the default rating of
+  `<ratings>`, on a scale of 10; 0 is none). A value that breaks its rule is left out. The ids
   (`uniqueid` of `tmdb`, `imdb`, `tvdb`) are kept with the file's record and not written to the
   title. No age rating, cast, season or episode number, or picture address is read.
-- **Who wins**: a locked title and a field an admin set (title, sort title, year, description,
-  rating, genres), then the file, then enrichment, then the file's name. Enrichment, a refresh
+- **Who wins**: a locked title and a field an admin set (title, sort title, year, tagline,
+  description, rating, genres), then the file, then enrichment, then the file's name
+  ([a title's fields](#a-titles-fields)). Enrichment, a refresh
   and a re-match leave an admin's field as it is. It stays the admin's until the title is locked
   and unlocked again, which gives it back and has the file read again.
 - **A file chooses no match.** While a title holds a file's title or year, enrichment searches
@@ -2642,6 +2652,38 @@ format, and gives the title what it says. The catalog writes, moves and deletes 
   no file is read, the fields keep their values, and enrichment may replace them at its next
   refresh: a matched title's genres by the match's.
 - `Item.sidecarFiles` answers what was read of a title.
+
+### A title's fields
+
+`Item.fieldSources` says of each field of a title where its value comes from:
+
+| source | the value |
+|---|---|
+| `MANUAL` | an admin set it, or emptied it |
+| `FILES` | a file beside the title gives it |
+| `ENRICHMENT` | the title's match, by TMDB or OMDb |
+| `FILE_NAME` | the scanner's reading of the file's name, or nobody knows |
+
+The fields are `title`, `sortTitle`, `originalTitle`, `year`, `tagline`, `description`,
+`genres`, `tags` and `minAge`. An empty field has no source, unless an admin emptied it. Each
+source gives way to those above it: a refresh leaves what an admin set or a file gives. Tags are
+always an admin's. The minimum age is an admin's where `setMinAgeOverride` set one, else
+enrichment's, of the title's certification.
+
+- **`FILE_NAME` promises nothing.** It is also said of what a title was handed over or created
+  with, and of a value an admin typed and gave back: any other source may replace it.
+- **A title from before migration 076** has no source noted. Until its next refresh, scan or
+  edit notes one, a field an admin holds is `MANUAL`; a value its details file gives is `FILES`;
+  any other is `ENRICHMENT` where the title is matched and `FILE_NAME` where it is not. A text
+  changed without a lock before migration 071, and a tagline changed without one since, left no
+  mark: it reads as the match's, and a refresh replaces it, as before.
+- **`metadataLocked`** makes the title, the sort title, the year, the tagline and the description
+  `MANUAL`, and keeps the rating, the runtime and the credits as they are. `updateItem` marks the
+  fields it changes, locked or not; unlocking gives back all but the tags.
+- **`originalTitle`** is the title as the work was first released, where that is not the title
+  itself: a details file's, else TMDB's. OMDb and episodes have none. Titles matched before
+  migration 076 get theirs at their next refresh. The title's record says it as
+  `titles.original`.
 
 ### Scans by themselves
 
@@ -3377,15 +3419,14 @@ more, and deletes the one a file it meets has.
 [the console's chapter](https://github.com/zaentrum/zaentrum/blob/main/spec/catalog/console.md)
 sets out; `items`, the newest first from an offset, stays beside it.
 
-- **Filters**: `search`, held by the title or the sort title whatever its case
+- **Filters**: `search`, held by the title, the sort title or the original title whatever its case
   (the two lowercase sigmas of Greek are one), every character taken as it is;
   `type`, `genre`, `year`, `hasOriginal` and `missing` as `items` takes them;
   `library`, a library's id; `match`, `MATCHED` (the title has TMDB's id),
   `NOT_MATCHED` or `BY_HAND` (nothing records that yet, so no title has it). An
   episode's match is its series'. `missing` reads a title's own file: a series
   and a season have none, so an episode whose file is gone is picked and its
-  series is not. No search reads an original title, which the catalog doesn't
-  keep.
+  series is not.
 - **Orders**: `ADDED` (the default), `TITLE` (the sort title, else the title,
   in ICU's root collation, whatever the database's), `YEAR`, `ORIGINAL_SIZE`,
   `PACKAGE_SIZE`; `descending` left out puts the newest, the largest and A

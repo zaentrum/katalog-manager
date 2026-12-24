@@ -24,8 +24,16 @@ type Item {
   seasonNumber: Int
   episodeNumber: Int
   tagline: String
+  # the title as the work was first released, where that is not the title
+  # itself; null for none, and on a catalog older than migration 076
+  originalTitle: String
+  # where the value of each of its fields comes from (see ItemFieldSources);
+  # null on a catalog older than migration 076
+  fieldSources: ItemFieldSources
   # true after a manual metadata edit: the enricher then leaves title / year /
   # description / tagline untouched (unlock to let enrichment refresh them).
+  # A locked title's title, sortTitle, year, tagline and description are
+  # MANUAL in fieldSources; the lock keeps its rating, runtime and credits too.
   metadataLocked: Boolean!
   createdAt: Time
   modifiedAt: Time
@@ -1258,8 +1266,8 @@ type Query {
   items(type: String, genre: String, year: Int, search: String, hasOriginal: Boolean, missing: Boolean, ids: [ID!], limit: Int, offset: Int): [Item!]!
   # A page of the catalog's items, for the list of titles: filtered, sorted and
   # read after a cursor, with how many the filters match in all. search is held
-  # by the title or the sort title, whatever its case, every character taken as
-  # it is; type, genre, year, hasOriginal and missing as items takes them;
+  # by the title, the sort title or the original title, whatever its case, every
+  # character taken as it is; type, genre, year, hasOriginal and missing as items takes them;
   # library, a library's id; match as Item.match (none is BY_HAND yet). A
   # filter left out, or empty, picks all. sort: ADDED, when it was first
   # listed, the default; TITLE, its sort title, else its title; YEAR;
@@ -2659,6 +2667,28 @@ enum SidecarRole {
   POSTER
   BACKDROP
   LOGO
+}
+
+# Where a field's value comes from, the highest first: what an admin set by
+# hand, a file beside the title, enrichment, the file's name. FILE_NAME is also
+# said of a value nothing else says the source of, as one the title was handed
+# over with: any other source may replace it.
+enum FieldSource { MANUAL FILES ENRICHMENT FILE_NAME }
+
+# The source of each field of a title. null: the field is empty and nobody
+# emptied it by hand; an empty field that is MANUAL was emptied by hand.
+# minAge is MANUAL for an age set with setMinAgeOverride, else ENRICHMENT for
+# the title's certification.
+type ItemFieldSources {
+  title: FieldSource
+  sortTitle: FieldSource
+  originalTitle: FieldSource
+  year: FieldSource
+  tagline: FieldSource
+  description: FieldSource
+  genres: FieldSource
+  tags: FieldSource
+  minAge: FieldSource
 }
 
 # A file beside a title, as a scan read it. reason says why it can't be read,

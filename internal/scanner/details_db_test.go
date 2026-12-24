@@ -484,7 +484,7 @@ func TestLC9AFileThatComesChangesAndGoes(t *testing.T) {
 	if got := says(t, f.st, id); got != movieSays {
 		t.Fatalf("says %q, want %q", got, movieSays)
 	}
-	f.put(t, harborNFO, nfo("movie", `<title>Changed Title</title><genre>Western</genre><year>2005</year>
+	f.put(t, harborNFO, nfo("movie", `<title>Changed Title</title><originaltitle>Un Autre</originaltitle><genre>Western</genre><year>2005</year>
 		<plot>A made-up keeper counts ships.</plot><rating>7.4</rating>`))
 	f.scan(t)
 	const changed = "Changed Title|changed title|2005|A made-up keeper counts ships.|7.4|Western"
@@ -512,6 +512,9 @@ func TestLC9AFileThatComesChangesAndGoes(t *testing.T) {
 	f.scan(t)
 	if got := f.asked(asked); got != id+" genres" {
 		t.Errorf("enrichment asked %q, want %q", got, id+" genres")
+	}
+	if got, err := f.st.OriginalTitleOf(context.Background(), id); err != nil || got != "" {
+		t.Errorf("K.C6: an original title the file gives no more stays: %q, %v", got, err)
 	}
 
 	f.remove(t, harborNFO)

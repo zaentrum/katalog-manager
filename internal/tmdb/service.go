@@ -221,6 +221,7 @@ func (s *Service) IdentifyOne(ctx context.Context, id, titleOverride string, tmd
 	if typed != "" {
 		title = typed
 	}
+	s.settleSources(ctx, id)
 	if ctx, err = s.identifying(ctx, id, tmdbID); err != nil {
 		return "", "", fmt.Errorf("match item %s: %w", id, err)
 	}
@@ -692,17 +693,11 @@ func (s *Service) applyOMDb(ctx context.Context, itemID string, res *omdbResult,
 		title, sort = &t, &l
 	}
 	s.writeBeside(ctx, itemID, func(q writer, keep keeps) bool {
-		q.Exec(ctx, `UPDATE com_nalet_katalog_items SET
-			title = CASE WHEN $7::boolean THEN title ELSE COALESCE($1, title) END,
-			sorttitle = CASE WHEN $11::boolean THEN sorttitle ELSE COALESCE($2, sorttitle) END,
-			description = CASE WHEN NOT $8::boolean AND (description IS NULL OR description = '') THEN COALESCE($3, description) ELSE description END,
-			rating = CASE WHEN $9::boolean THEN rating ELSE COALESCE(rating, $4) END,
-			year = CASE WHEN $10::boolean THEN year ELSE COALESCE(year, $5) END,
-			modifiedat = now()
-			WHERE id = $6 AND NOT metadatalocked`+asNamed(ctx),
-			title, sort, desc, rating, year, itemID, keep.title, keep.description, keep.rating, keep.year, keep.sorttitle)
+		// OMDb names no original title: a re-match to it leaves none.
+		writeTexts(ctx, q, itemID, keep, matchTexts{title: title, sorttitle: sort, description: desc, rating: rating, year: year,
+			fill: true, retitles: replace && !fillOnly})
 		keepMatchName(ctx, q, itemID, keep, title, sort, year)
-		return !keep.genres && setGenres(ctx, q, itemID, res.Genres, !fillOnly && (replace || keep.genresBack))
+		return matchGenres(ctx, q, itemID, keep, res.Genres, !fillOnly && (replace || keep.genresBack))
 	})
 }
 
@@ -724,19 +719,9 @@ func (s *Service) applyMovie(ctx context.Context, itemID string, m *tmdbMovie, r
 		title, sort = &t, &l
 	}
 	s.writeBeside(ctx, itemID, func(q writer, keep keeps) bool {
-		q.Exec(ctx, `UPDATE com_nalet_katalog_items SET
-			title = CASE WHEN $9::boolean THEN title ELSE COALESCE($1, title) END,
-			sorttitle = CASE WHEN $13::boolean THEN sorttitle ELSE COALESCE($2, sorttitle) END,
-			description = CASE WHEN $10::boolean THEN description ELSE COALESCE($3, description) END,
-			rating = CASE WHEN $11::boolean THEN rating ELSE COALESCE($4, rating) END,
-			durationms = COALESCE($5, durationms),
-			year = CASE WHEN $12::boolean THEN year ELSE COALESCE($6, year) END,
-			tagline = $7,
-			modifiedat = now()
-			WHERE id = $8 AND NOT metadatalocked`+asNamed(ctx),
-			title, sort, nullStr(m.Overview), rating, dur, year, nullStr(m.Tagline), itemID,
-			keep.title, keep.description, keep.rating, keep.year, keep.sorttitle)
-		return !keep.genres && setGenres(ctx, q, itemID, m.Genres, replace || keep.genresBack)
+		writeTexts(ctx, q, itemID, keep, matchTexts{title: title, sorttitle: sort, description: nullStr(m.Overview), rating: rating,
+			duration: dur, year: year, taglines: true, tagline: nullStr(m.Tagline), retitles: true, original: m.OriginalTitle})
+		return matchGenres(ctx, q, itemID, keep, m.Genres, replace || keep.genresBack)
 	})
 	language := originalLanguageOf(m.OriginalLanguage)
 	s.setOriginalLanguage(ctx, itemID, &language)
@@ -764,20 +749,10 @@ func (s *Service) applyTv(ctx context.Context, itemID string, t *tmdbTv, replace
 		title, sort = &n, &l
 	}
 	s.writeBeside(ctx, itemID, func(q writer, keep keeps) bool {
-		q.Exec(ctx, `UPDATE com_nalet_katalog_items SET
-			title = CASE WHEN $9::boolean THEN title ELSE COALESCE($1, title) END,
-			sorttitle = CASE WHEN $13::boolean THEN sorttitle ELSE COALESCE($2, sorttitle) END,
-			description = CASE WHEN $10::boolean THEN description ELSE COALESCE($3, description) END,
-			rating = CASE WHEN $11::boolean THEN rating ELSE COALESCE($4, rating) END,
-			durationms = COALESCE($5, durationms),
-			year = CASE WHEN $12::boolean THEN year ELSE COALESCE($6, year) END,
-			tagline = $7,
-			modifiedat = now()
-			WHERE id = $8 AND NOT metadatalocked`+asNamed(ctx),
-			title, sort, nullStr(t.Overview), rating, dur, year, nullStr(t.Tagline), itemID,
-			keep.title, keep.description, keep.rating, keep.year, keep.sorttitle)
+		writeTexts(ctx, q, itemID, keep, matchTexts{title: title, sorttitle: sort, description: nullStr(t.Overview), rating: rating,
+			duration: dur, year: year, taglines: true, tagline: nullStr(t.Tagline), retitles: true, original: t.OriginalName})
 		keepMatchName(ctx, q, itemID, keep, title, sort, year)
-		return !keep.genres && setGenres(ctx, q, itemID, t.Genres, replace || keep.genresBack)
+		return matchGenres(ctx, q, itemID, keep, t.Genres, replace || keep.genresBack)
 	})
 	language := originalLanguageOf(t.OriginalLanguage)
 	s.setOriginalLanguage(ctx, itemID, &language)
@@ -801,17 +776,8 @@ func (s *Service) applyEpisode(ctx context.Context, itemID string, ep *tmdbEpiso
 		title, sort = &n, &l
 	}
 	s.writeBeside(ctx, itemID, func(q writer, keep keeps) bool {
-		q.Exec(ctx, `UPDATE com_nalet_katalog_items SET
-			title = CASE WHEN $8::boolean THEN title ELSE COALESCE($1, title) END,
-			sorttitle = CASE WHEN $12::boolean THEN sorttitle ELSE COALESCE($2, sorttitle) END,
-			description = CASE WHEN $9::boolean THEN description ELSE COALESCE($3, description) END,
-			rating = CASE WHEN $10::boolean THEN rating ELSE COALESCE($4, rating) END,
-			durationms = COALESCE($5, durationms),
-			year = CASE WHEN $11::boolean THEN year ELSE COALESCE($6, year) END,
-			modifiedat = now()
-			WHERE id = $7 AND NOT metadatalocked`+asNamed(ctx),
-			title, sort, nullStr(ep.Overview), rating, dur, year, itemID,
-			keep.title, keep.description, keep.rating, keep.year, keep.sorttitle)
+		writeTexts(ctx, q, itemID, keep, matchTexts{title: title, sorttitle: sort, description: nullStr(ep.Overview), rating: rating,
+			duration: dur, year: year})
 		// An episode's match has no genres: those a file gave go with it.
 		return !keep.genres && keep.genresBack && setGenres(ctx, q, itemID, nil, true)
 	})

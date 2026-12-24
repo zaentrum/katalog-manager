@@ -279,6 +279,11 @@ func run() error {
 	if err := st.EnsureHandedOver(bgCtx); err != nil {
 		log.Printf("catalog: migration db/migrations/073_handed_over_identity.sql is missing and could not be applied: %v; a file a scan took first keeps the identity its name gave it until it is", err)
 	}
+	// Where the values of a title's fields come from, and its original title
+	// (migration 076).
+	if err := st.EnsureTitleFields(bgCtx); err != nil {
+		log.Printf("catalog: migration db/migrations/076_title_fields.sql is missing and could not be applied: %v; no title's field says its source, and a lock keeps all of a title's texts, until it is", err)
+	}
 	// Which deletion check held a superseded original (migration 074).
 	if err := st.EnsureSupersededHoldCheck(bgCtx); err != nil {
 		log.Printf("catalog: migration db/migrations/074_superseded_hold_check.sql is missing and could not be applied: %v; the retire job retires no superseded original until it is", err)

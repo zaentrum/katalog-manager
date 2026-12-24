@@ -237,9 +237,9 @@ func (s *Store) updateItem(ctx context.Context, id string, w ItemWrite) (*model.
 	}
 	var was itemTexts
 	if sidecars {
-		err = tx.QueryRow(ctx, `SELECT title, sorttitle, year, description, rating, COALESCE(metadatalocked, false)
+		err = tx.QueryRow(ctx, `SELECT title, sorttitle, year, description, tagline, rating, COALESCE(metadatalocked, false)
 			FROM com_nalet_katalog_items WHERE id = $1 FOR UPDATE`, id).
-			Scan(&was.title, &was.sorttitle, &was.year, &was.description, &was.rating, &was.locked)
+			Scan(&was.title, &was.sorttitle, &was.year, &was.description, &was.tagline, &was.rating, &was.locked)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, nil
 		}
@@ -272,16 +272,37 @@ func (s *Store) updateItem(ctx context.Context, id string, w ItemWrite) (*model.
 		return nil, err
 	}
 	if sidecars {
+		fields, err := s.TitleFieldsReady(ctx, tx)
+		if err != nil {
+			return nil, err
+		}
 		// A title given back: its files are read again and give their values.
+		// Its tags and an age emptied by hand stay an admin's, as nothing
+		// else gives them.
 		if was.locked && w.MetadataLocked != nil && !*w.MetadataLocked {
-			if _, err := tx.Exec(ctx, `DELETE FROM `+handFieldsTable+` WHERE item_id = $1`, id); err != nil {
+			if err := s.SettleFieldSources(ctx, tx, id); err != nil {
+				return nil, err
+			}
+			if _, err := tx.Exec(ctx, `DELETE FROM `+handFieldsTable+` WHERE item_id = $1 AND field NOT IN ('`+FieldTags+`', '`+FieldMinAge+`')`,
+				id); err != nil {
 				return nil, err
 			}
 			if err := s.ReadSidecarsAgain(ctx, tx, id); err != nil {
 				return nil, err
 			}
 		}
-		if err := setHandFields(ctx, tx, id, was.changedBy(w)); err != nil {
+		changed := was.changedBy(w)
+		if fields {
+			// What was typed is no source's any more, also once it is given back.
+			if err := NoteFieldSources(ctx, tx, id, allFrom(SourceFileName, changed...)); err != nil {
+				return nil, err
+			}
+			// Locked again, a title keeps what was given back since.
+			if w.MetadataLocked != nil && *w.MetadataLocked {
+				changed = append(changed, lockKeeps...)
+			}
+		}
+		if err := setHandFields(ctx, tx, id, changed); err != nil {
 			return nil, err
 		}
 	}
@@ -291,13 +312,14 @@ func (s *Store) updateItem(ctx context.Context, id string, w ItemWrite) (*model.
 	return &i, nil
 }
 
-// itemTexts is what an item holds of the fields a details file can give, and its
-// sort title, which a file's title brings along, as it was before a write.
+// itemTexts is what an item holds of the fields a details file can give, its
+// sort title, which a file's title brings along, and its tagline, as it was
+// before a write.
 type itemTexts struct {
-	title, sorttitle, description *string
-	year                          *int32
-	rating                        *float64
-	locked                        bool
+	title, sorttitle, description, tagline *string
+	year                                   *int32
+	rating                                 *float64
+	locked                                 bool
 }
 
 // changedBy are the fields w gives another value than the item had: what an
@@ -315,6 +337,9 @@ func (t itemTexts) changedBy(w ItemWrite) []string {
 	}
 	if w.Description != nil && *w.Description != derefOr(t.description, "") {
 		out = append(out, details.Description)
+	}
+	if w.Tagline != nil && *w.Tagline != derefOr(t.tagline, "") {
+		out = append(out, FieldTagline)
 	}
 	if w.Rating != nil && (t.rating == nil || math.Abs(*w.Rating-*t.rating) >= 0.05) {
 		out = append(out, details.Rating)
@@ -575,6 +600,13 @@ func (s *Store) SetItemGenres(ctx context.Context, id string, names []string) er
 			if err := forgetGenresGone(ctx, tx, id); err != nil {
 				return err
 			}
+			if ready, err := s.TitleFieldsReady(ctx, tx); err != nil {
+				return err
+			} else if ready {
+				if err := NoteFieldSources(ctx, tx, id, allFrom(SourceFileName, details.Genres)); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM com_nalet_katalog_itemgenres WHERE item_id = $1`, id); err != nil {
@@ -602,7 +634,8 @@ func (s *Store) SetItemGenres(ctx context.Context, id string, names []string) er
 	return tx.Commit(ctx)
 }
 
-// SetItemTags replaces the item's tags.
+// SetItemTags replaces the item's tags. Tags that change are set by hand, also
+// where none is left.
 func (s *Store) SetItemTags(ctx context.Context, id string, tags []string) error {
 	if err := s.ByHand(ctx, id); err != nil {
 		return err
@@ -612,6 +645,25 @@ func (s *Store) SetItemTags(ctx context.Context, id string, tags []string) error
 		return err
 	}
 	defer tx.Rollback(ctx)
+	if ready, err := s.TitleFieldsReady(ctx, tx); err != nil {
+		return err
+	} else if ready {
+		var is int
+		err := tx.QueryRow(ctx, `SELECT 1 FROM com_nalet_katalog_items WHERE id = $1 FOR UPDATE`, id).Scan(&is)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		have, readErr := tagsOf(ctx, tx, id)
+		if readErr != nil {
+			return readErr
+		}
+		given := slices.DeleteFunc(slices.Clone(tags), func(t string) bool { return t == "" })
+		if err == nil && !sameNames(have, given) {
+			if err := setHandFields(ctx, tx, id, []string{FieldTags}); err != nil {
+				return err
+			}
+		}
+	}
 	if _, err := tx.Exec(ctx, `DELETE FROM com_nalet_katalog_itemtags WHERE item_id = $1`, id); err != nil {
 		return err
 	}
@@ -625,6 +677,14 @@ func (s *Store) SetItemTags(ctx context.Context, id string, tags []string) error
 		}
 	}
 	return tx.Commit(ctx)
+}
+
+func tagsOf(ctx context.Context, q querier, itemID string) ([]string, error) {
+	rows, err := q.Query(ctx, `SELECT tag FROM com_nalet_katalog_itemtags WHERE item_id = $1`, itemID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
 func derefOr(s *string, none string) string {

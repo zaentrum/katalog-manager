@@ -68,6 +68,7 @@ type tmdbMovie struct {
 	OriginalLanguage string // ISO 639-1, TMDB's "cn" and "xx"
 	ID               int64
 	Title            string
+	OriginalTitle    string // in the language the film was made in
 	Tagline          string
 	Overview         string
 	ReleaseDate      string
@@ -84,6 +85,7 @@ type tmdbTv struct {
 	OriginalLanguage string // ISO 639-1, TMDB's "cn" and "xx"
 	ID               int64
 	Name             string
+	OriginalName     string // in the language the series was made in
 	Tagline          string
 	Overview         string
 	FirstAirDate     string
@@ -337,6 +339,7 @@ func (c *client) getMovie(ctx context.Context, id int64) (*tmdbMovie, bool) {
 	var n struct {
 		ID               int64   `json:"id"`
 		Title            *string `json:"title"`
+		OriginalTitle    *string `json:"original_title"`
 		Tagline          *string `json:"tagline"`
 		Overview         *string `json:"overview"`
 		ReleaseDate      *string `json:"release_date"`
@@ -359,6 +362,7 @@ func (c *client) getMovie(ctx context.Context, id int64) (*tmdbMovie, bool) {
 		OriginalLanguage: n.OriginalLanguage,
 		ID:               n.ID,
 		Title:            deref(n.Title),
+		OriginalTitle:    deref(n.OriginalTitle),
 		Tagline:          deref(n.Tagline),
 		Overview:         deref(n.Overview),
 		ReleaseDate:      deref(n.ReleaseDate),
@@ -389,6 +393,7 @@ func (c *client) getTv(ctx context.Context, id int64) (*tmdbTv, *tmdbCredits, bo
 	var n struct {
 		ID             int64   `json:"id"`
 		Name           *string `json:"name"`
+		OriginalName   *string `json:"original_name"`
 		Tagline        *string `json:"tagline"`
 		Overview       *string `json:"overview"`
 		FirstAirDate   *string `json:"first_air_date"`
@@ -426,6 +431,7 @@ func (c *client) getTv(ctx context.Context, id int64) (*tmdbTv, *tmdbCredits, bo
 		OriginalLanguage: n.OriginalLanguage,
 		ID:               n.ID,
 		Name:             deref(n.Name),
+		OriginalName:     deref(n.OriginalName),
 		Tagline:          deref(n.Tagline),
 		Overview:         deref(n.Overview),
 		FirstAirDate:     deref(n.FirstAirDate),

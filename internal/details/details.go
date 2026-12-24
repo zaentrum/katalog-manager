@@ -67,11 +67,12 @@ func RootOf(typ string) string {
 
 // The fields of a title a file can give, as Gave.Fields names them.
 const (
-	Title       = "title"
-	Year        = "year"
-	Description = "description"
-	Genres      = "genres"
-	Rating      = "rating"
+	Title         = "title"
+	OriginalTitle = "originaltitle"
+	Year          = "year"
+	Description   = "description"
+	Genres        = "genres"
+	Rating        = "rating"
 )
 
 // Gave is what a details file gave: the values that kept to their rules. It is
@@ -93,6 +94,9 @@ func (g Gave) Fields() map[string]bool {
 	out := map[string]bool{}
 	if g.Title != "" {
 		out[Title] = true
+	}
+	if g.OriginalTitle != "" {
+		out[OriginalTitle] = true
 	}
 	if g.Year != nil {
 		out[Year] = true

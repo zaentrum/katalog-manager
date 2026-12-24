@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -57,7 +58,8 @@ const TitleCollation = `pg_catalog."und-x-icu"`
 // cursor holds the filter it was made for (its JSON): a field added here has
 // to be omitted when empty, or every cursor made before is refused.
 type TitleFilter struct {
-	// Search is held by the title or the sort title, whatever the case.
+	// Search is held by the title, the sort title or the original title,
+	// whatever the case.
 	Search string `json:"q,omitempty"`
 	Type   string `json:"t,omitempty"`
 	Genre  string `json:"g,omitempty"` // a genre's name
@@ -111,8 +113,8 @@ func searchForm(expr string) string {
 	return "translate(lower(" + expr + " COLLATE " + TitleCollation + "), 'ς', 'σ')"
 }
 
-// titleSearchColumns are what a search reads. The catalog keeps no original
-// title yet (K.C6): its column joins these.
+// titleSearchColumns are what a search reads; with migration 076 the original
+// title joins them.
 var titleSearchColumns = []string{"i.title", "i.sorttitle"}
 
 // titleSortKey is what a sort orders by: its SQL over the item i, the type a
@@ -280,8 +282,14 @@ func (s *Store) titleQueryOf(ctx context.Context, f TitleFilter, o TitleOrder) (
 	if f.Search != "" {
 		// strpos, not LIKE: every character is taken as it is.
 		p := q.arg(f.Search)
-		held := make([]string, len(titleSearchColumns))
-		for i, col := range titleSearchColumns {
+		columns := titleSearchColumns
+		if ready, err := s.TitleFieldsReady(ctx, s.pool); err != nil {
+			return nil, err
+		} else if ready {
+			columns = append(slices.Clone(columns), "i.originaltitle")
+		}
+		held := make([]string, len(columns))
+		for i, col := range columns {
 			held[i] = "strpos(" + searchForm(col) + ", " + searchForm(p+"::text") + ") > 0"
 		}
 		q.where = append(q.where, "("+strings.Join(held, " OR ")+")")

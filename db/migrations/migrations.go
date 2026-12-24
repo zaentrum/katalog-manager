@@ -22,8 +22,8 @@
 // store.EnsureSourceFolders, store.EnsureLibraryScans,
 // store.EnsureLibraryWatches, store.EnsureCollections,
 // store.EnsureSidecarFiles, store.EnsureHandedOver,
-// store.EnsureSupersededHoldCheck and store.EnsureCaptionScans, which applies
-// 075 after 060).
+// store.EnsureSupersededHoldCheck, store.EnsureCaptionScans, which applies 075
+// after 060, and store.EnsureTitleFields, which applies 076 after 071).
 // It applies 035, which drops what is left of a retired integration, at every
 // start when any of that is there (store.DropRetiredJobTables), and 049, the
 // catalog search, in the background after startup, one statement at a time:

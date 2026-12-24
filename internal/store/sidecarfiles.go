@@ -180,6 +180,18 @@ func (s *Store) putDetails(ctx context.Context, itemID string, put []SidecarFile
 		return nil, err
 	}
 	before := DetailsGive(had).Fields()
+	hand, err := handFieldsOf(ctx, tx, itemID)
+	if err != nil {
+		return nil, err
+	}
+	// A lock keeps the title's texts as fields set by hand each (migration 076):
+	// one given back since is the file's again, and the lock keeps the rest.
+	fields, err := s.TitleFieldsReady(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	partly := locked && fields && !lockKeepsAll(hand)
+	locked = locked && !partly
 	if len(drop) > 0 && !locked {
 		if _, err := tx.Exec(ctx, `DELETE FROM `+sidecarFilesTable+` WHERE item_id = $1 AND role = $2 AND path = ANY($3)`,
 			itemID, SidecarDetails, drop); err != nil {
@@ -206,10 +218,6 @@ func (s *Store) putDetails(ctx context.Context, itemID string, put []SidecarFile
 		return nil, err
 	}
 	gave := DetailsGive(has)
-	hand, err := handFieldsOf(ctx, tx, itemID)
-	if err != nil {
-		return nil, err
-	}
 	// The genres that are the item's are noted as a file's that is gone, also
 	// of a locked title, whose file may be put right before it is given back.
 	switch {
@@ -223,6 +231,9 @@ func (s *Store) putDetails(ctx context.Context, itemID string, put []SidecarFile
 	}
 	if locked {
 		return nil, tx.Commit(ctx)
+	}
+	if partly {
+		hand[details.Genres], hand[details.Rating], hand[details.OriginalTitle] = true, true, true
 	}
 	// A show is found again by the name it was made under: one without keeps
 	// the name it has as that, before a file renames it.
@@ -238,6 +249,11 @@ func (s *Store) putDetails(ctx context.Context, itemID string, put []SidecarFile
 	if err != nil {
 		return nil, err
 	}
+	if fields {
+		if err := noteFiles(ctx, tx, itemID, gave, hand); err != nil {
+			return nil, err
+		}
+	}
 	after := gave.Fields()
 	for field := range before {
 		if !after[field] && !hand[field] {
@@ -246,6 +262,39 @@ func (s *Store) putDetails(ctx context.Context, itemID string, put []SidecarFile
 	}
 	slices.Sort(lost)
 	return slices.Compact(lost), tx.Commit(ctx)
+}
+
+// noteFiles gives the item, in tx, the original title gave gives, and notes that
+// the fields it gives and no admin set are the files' (migration 076). An
+// original title the files gave and give no more goes, and a name or a year that
+// did is noted as nobody's: writeDetails and nameAgain wrote the item before.
+func noteFiles(ctx context.Context, tx pgx.Tx, itemID string, gave details.Gave, hand map[string]bool) error {
+	if !hand[details.OriginalTitle] {
+		if _, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_items SET originaltitle = NULLIF($2::text, ''), modifiedat = now()
+			WHERE id = $1 AND COALESCE(originaltitle, '') <> $2::text AND ($2::text <> '' OR fieldsources->>'originaltitle' = 'FILES')`,
+			itemID, gave.OriginalTitle); err != nil {
+			return err
+		}
+	}
+	given := gave.Fields()
+	given[HandSortTitle] = given[details.Title]
+	now, gone := map[string]FieldSource{}, []string{}
+	for _, f := range notedFields {
+		switch {
+		case hand[f] || f == HandSortTitle && hand[details.Title]:
+		case given[f]:
+			now[f] = SourceFiles
+		case f != details.Description && f != details.Genres:
+			gone = append(gone, f)
+		}
+	}
+	if _, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_items i SET fieldsources = i.fieldsources - ARRAY(
+			SELECT n.key FROM jsonb_each_text(i.fieldsources) n WHERE n.key = ANY($2) AND n.value = 'FILES')
+		WHERE i.id = $1 AND EXISTS (SELECT 1 FROM jsonb_each_text(i.fieldsources) n WHERE n.key = ANY($2) AND n.value = 'FILES')`,
+		itemID, gone); err != nil {
+		return err
+	}
+	return NoteFieldSources(ctx, tx, itemID, now)
 }
 
 // keepScanTitle keeps, in tx, the sort title of a series without a scan title
