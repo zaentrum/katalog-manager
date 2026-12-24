@@ -30,6 +30,11 @@ type v2Library struct {
 	svc *Service
 }
 
+// packagerFiles are a package's files by the names the packager gives.
+var packagerFiles = map[string]string{"hls/master.m3u8": "#EXTM3U\n", "hls/v0/playlist.m3u8": "#EXTM3U\n", "hls/v0/init.mp4": "init",
+	"hls/v0/seg-00001.m4s": "a segment of the picture", "hls/a0/playlist.m3u8": "#EXTM3U\n", "hls/a0/seg-00001.m4s": "a segment of the sound",
+	"subs/0.vtt": "WEBVTT\n", "trickplay/sprite-0001.jpg": "a sprite"}
+
 func newV2Library(t *testing.T) *v2Library {
 	t.Helper()
 	st := storetest.Open(t)
@@ -65,11 +70,21 @@ func (l *v2Library) title(t *testing.T, id, typ, parent string, packaged bool) (
 	}
 	vid := "9" + id[1:]
 	dir := library.VersionDir(l.p.ItemDir(pl), vid)
-	librarytest.WriteVersion(t, dir, librarytest.Version{VersionID: vid, PackageID: library.NewID(),
+	librarytest.WriteVersion(t, dir, librarytest.Version{VersionID: vid, PackageID: library.NewID(), Files: packagerFiles,
 		SourceIDs: []string{"s-" + id[:8]}, CreatedAt: "2026-10-06T10:00:00Z"})
 	storetest.Exec(t, l.st, `INSERT INTO com_nalet_katalog_itemversions (id, item_id, sourceids, state, dir, completedat)
 		VALUES ($1, $2, ARRAY['s-' || left($2::varchar, 8)], 'complete', $3, now())`, vid, id, dir)
+	record(t, l.p.ItemDir(pl))
 	return original, dir
+}
+
+// record writes a title's record into its folder dir, the files the catalog
+// writes for it (library.EnsureItemRecord).
+func record(t *testing.T, dir string) {
+	t.Helper()
+	if err := library.WriteCovered(dir, map[string][]byte{library.ItemFile: []byte("{}\n")}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // retire has the title's original deleted after packaging, as the retire
@@ -216,7 +231,7 @@ func TestRemoveItemWithTheV2Layout(t *testing.T) {
 	storetest.AddItem(t, l.st, series, "series", "A Series", "")
 	_, ep := l.title(t, episode1, "episode", series, true)
 	seriesDir := l.p.SeriesDir(series)
-	librarytest.Write(t, filepath.Join(seriesDir, library.ItemFile), []byte("{}\n"))
+	record(t, seriesDir)
 	res, err = l.svc.RemoveItem(ctx, series, false, true, "")
 	if err != nil || res.ItemsRemoved != 2 || res.FilesRemoved != 0 {
 		t.Fatalf("RemoveItem(series): %+v, %v", res, err)
@@ -340,7 +355,7 @@ func TestARemovalKeepsAnOriginalWhoseHandoverWasLost(t *testing.T) {
 	vdir := library.VersionDir(l.p.ItemDir(pl), vid)
 	storetest.Exec(t, l.st, `INSERT INTO com_nalet_katalog_itemversions (id, item_id, sourceids, state)
 		VALUES ($1, $2, ARRAY['s-' || left($2::varchar, 8)], 'building')`, vid, v2Film)
-	librarytest.WriteVersion(t, vdir, librarytest.Version{VersionID: vid, PackageID: library.NewID(),
+	librarytest.WriteVersion(t, vdir, librarytest.Version{VersionID: vid, PackageID: library.NewID(), Files: packagerFiles,
 		SourceIDs: []string{"s-" + v2Film[:8]}, CreatedAt: "2026-10-08T10:00:00Z"})
 	if err := os.Rename(original, filepath.Join(vdir, "original.mkv")); err != nil {
 		t.Fatal(err)

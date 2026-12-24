@@ -3,6 +3,7 @@ package itemactions
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -252,6 +253,20 @@ func TestNothingIsPutBackOverWhatTookAFoldersPlace(t *testing.T) {
 	})
 }
 
+// A folder in the way of the place aside keeps the one about to go, and is named
+// by its own path.
+func TestAFolderInTheWayOfThePlaceAsideIsNamed(t *testing.T) {
+	l := newLeftLibrary(t, "v2")
+	dir := l.leftover(t, leftPackage)
+	seams(t, func() { write(t, asideOf(dir), "manifest.json") }, func(string) {})
+	res := l.removeLeft(t, lfGone)
+	keptOne(t, "in the way", res, dir, leftInUse)
+	if len(res.Kept) == 1 && !strings.Contains(derefTest(res.Kept[0].Detail), asideOf(dir)+", which a removal left, is in the way") {
+		t.Errorf("the detail does not name what is in the way: %s", derefTest(res.Kept[0].Detail))
+	}
+	kept(t, "in the way", dir, filepath.Join(asideOf(dir), "manifest.json"))
+}
+
 // An id the catalog takes in again while its folders go keeps them.
 func TestAnIdTakenInAsItsFoldersGoKeepsThem(t *testing.T) {
 	both(t, func(t *testing.T, layout string) {
@@ -454,23 +469,80 @@ func TestClearJudged(t *testing.T) {
 }
 
 // A series whose folder is a link all along is removed as before: the episodes'
-// folders behind it go.
+// folders behind it go, and the folder and the link with them. The folder of an
+// episode the catalog does not have keeps both, as in a folder of its own, and
+// nothing goes behind a link that leads to another id's folder.
 func TestASeriesFolderThatIsALinkGivesUpItsEpisodes(t *testing.T) {
+	ctx := context.Background()
 	for _, files := range []bool{false, true} {
+		for _, c := range []struct {
+			behind  string
+			unknown bool
+		}{{"behind", false}, {"behind", true}, {filepath.Join("series", lfGone[:2], lfGone), false}} {
+			when := fmt.Sprintf("files %v, %+v", files, c)
+			r := newRemoving(t, "v2")
+			dir, behind := r.p.SeriesDir(series), filepath.Join(r.p.Root, c.behind) // in the library, as a removal asks
+			never := filepath.Join("episodes", lfNever)
+			if c.unknown {
+				write(t, filepath.Join(dir, never), "metadata.json", "original.mkv")
+			}
+			if err := os.MkdirAll(filepath.Dir(behind), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(dir, behind); err != nil {
+				t.Fatal(err)
+			}
+			link(t, behind, dir)
+			stays := c.unknown || c.behind != "behind"
+			plan, err := r.svc.PreviewRemoval(ctx, series)
+			if err != nil || says(plan.Kept, dir) != stays {
+				t.Errorf("%s: PreviewRemoval: %+v, %v", when, plan, err)
+			}
+			res, err := r.svc.RemoveItem(ctx, series, files, true, "")
+			if err != nil || !res.Deleted || says(res.Errors, dir) != stays || !stays && len(res.Errors) != 0 {
+				t.Errorf("%s: %+v, %v", when, res, err)
+			}
+			if exists(behind) != stays || exists(dir) != stays {
+				t.Errorf("%s: the folder is there: %v, the link: %v", when, exists(behind), exists(dir))
+			}
+			for _, id := range rmEpisodes {
+				if exists(filepath.Join(behind, "episodes", id)) {
+					t.Errorf("%s: the folder of %s is left behind the link", when, id)
+				}
+			}
+			if c.unknown {
+				if !says(plan.Kept, filepath.Join(dir, never)) || !says(res.Errors, filepath.Join(dir, never)) {
+					t.Errorf("%s: the unknown episode is not named: %q, %q", when, plan.Kept, res.Errors)
+				}
+				kept(t, when, filepath.Join(behind, never, "original.mkv"), filepath.Join(behind, never, "metadata.json"))
+			}
+		}
+	}
+}
+
+// A series' folder that a removal cut off left aside goes when the removal is
+// asked again, and back to its place when that one keeps the packages.
+func TestASeriesFolderLeftAsideIsFoundAgain(t *testing.T) {
+	ctx := context.Background()
+	for _, packages := range []bool{true, false} {
 		r := newRemoving(t, "v2")
+		for _, id := range rmEpisodes { // which went before it
+			if _, err := r.svc.RemoveItem(ctx, id, true, true, ""); err != nil {
+				t.Fatal(err)
+			}
+		}
 		dir := r.p.SeriesDir(series)
-		behind := filepath.Join(r.p.Root, "behind") // in the library, as a removal asks
-		write(t, filepath.Join(dir, "episodes", lfNever), "metadata.json") // one no episode of the catalog's
-		if err := os.Rename(dir, behind); err != nil {
+		write(t, dir, "item.json")
+		if err := os.Rename(dir, asideOf(dir)); err != nil {
 			t.Fatal(err)
 		}
-		link(t, behind, dir)
-		res, err := r.svc.RemoveItem(context.Background(), series, files, true, "")
-		if err != nil || !res.Deleted || len(res.Errors) != 0 {
-			t.Errorf("files %v: %+v, %v", files, res, err)
+		plan, err := r.svc.PreviewRemoval(ctx, series)
+		if err != nil || plan.Packages != 1 || len(plan.Kept) != 0 {
+			t.Errorf("PreviewRemoval: %+v, %v", plan, err)
 		}
-		if left, err := os.ReadDir(filepath.Join(behind, "episodes")); err == nil && len(left) != 0 {
-			t.Errorf("files %v: %d episodes' folders are left behind the link", files, len(left))
+		res, err := r.svc.RemoveItem(ctx, series, true, packages, "")
+		if err != nil || !res.Deleted || says(res.Errors, dir) == packages || exists(dir) == packages || exists(asideOf(dir)) {
+			t.Errorf("packages %v: %+v, %v; in its place: %v, aside: %v", packages, res, err, exists(dir), exists(asideOf(dir)))
 		}
 	}
 }
@@ -486,9 +558,9 @@ func TestARemovalDeletesNoPackageThroughALink(t *testing.T) {
 				t.Fatal(err)
 			}
 			link(t, away, above)
-			why, err := (&removal{v2: v2, deleteFiles: files}).clear(at)
-			if !strings.Contains(why, "link") || err != nil {
-				t.Errorf("v2 %v, files %v: %q, %v", v2, files, why, err)
+			stays, err := (&removal{v2: v2, deleteFiles: files}).clear(context.Background(), nil, at, owned{known: map[string]bool{"file": true}})
+			if len(stays) != 1 || !strings.Contains(stays[0].text, "link") || err != nil {
+				t.Errorf("v2 %v, files %v: %+v, %v", v2, files, stays, err)
 			}
 			kept(t, "behind a link", filepath.Join(away, "folder", "file"))
 		}

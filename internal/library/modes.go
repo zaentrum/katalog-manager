@@ -190,29 +190,38 @@ func (p Paths) StagedOriginal(ctx context.Context, q Querier, s *Source, arrival
 		if !ValidID(v.ID) || !Within(p.Root, staging) {
 			continue
 		}
-		names, err := MayBeOriginals(filepath.Join(staging, StagedVersion))
-		if err != nil {
-			return "", err
+		if found, err := StagedOriginalIn(staging, staging, s, arrival); err != nil || found != "" {
+			return found, err
 		}
-		var note struct{ From, To string }
-		if b, err := os.ReadFile(filepath.Join(staging, originalNote)); err == nil {
-			_ = json.Unmarshal(b, &note) // one that cannot be read says nothing
+	}
+	return "", nil
+}
+
+// StagedOriginalIn is StagedOriginal of the one staging folder whose place is
+// place, looked at in dir, where it is.
+func StagedOriginalIn(dir, place string, s *Source, arrival string) (string, error) {
+	names, err := MayBeOriginals(filepath.Join(dir, StagedVersion))
+	if err != nil {
+		return "", err
+	}
+	var note struct{ From, To string }
+	if b, err := os.ReadFile(filepath.Join(dir, originalNote)); err == nil {
+		_ = json.Unmarshal(b, &note) // one that cannot be read says nothing
+	}
+	for _, n := range names {
+		path := filepath.Join(dir, StagedVersion, n)
+		fi, err := os.Lstat(path)
+		if err != nil || !fi.Mode().IsRegular() {
+			continue
 		}
-		for _, n := range names {
-			path := filepath.Join(staging, StagedVersion, n)
-			fi, err := os.Lstat(path)
-			if err != nil || !fi.Mode().IsRegular() {
-				continue
-			}
-			if note.To == path && note.From != "" && filepath.Clean(note.From) == filepath.Clean(arrival) {
-				return path, nil
-			}
-			if s.QH1 == nil || fi.Size() != s.SizeBytes {
-				continue
-			}
-			if _, qh1, err := QH1(path); err == nil && qh1 == *s.QH1 {
-				return path, nil
-			}
+		if note.To == filepath.Join(place, StagedVersion, n) && note.From != "" && filepath.Clean(note.From) == filepath.Clean(arrival) {
+			return path, nil
+		}
+		if s.QH1 == nil || fi.Size() != s.SizeBytes {
+			continue
+		}
+		if _, qh1, err := QH1(path); err == nil && qh1 == *s.QH1 {
+			return path, nil
 		}
 	}
 	return "", nil

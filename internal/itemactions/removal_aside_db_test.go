@@ -225,8 +225,10 @@ func TestAFolderLeftAsideIsSaid(t *testing.T) {
 				only, files, packages := 0, int32(0), int32(1)
 				if original == "" {
 					only = 1
-				} else {
+				} else if c.known {
 					files = 1
+				} else {
+					packages = 0 // it stays with a file the catalog does not know
 				}
 				if c.name == "the staging, with its original" {
 					packages = 2 // and the title's folder
@@ -244,7 +246,7 @@ func TestAFolderLeftAsideIsSaid(t *testing.T) {
 					t.Fatalf("%+v: %+v, %v; it is aside: %v", tick, res, err, there(asideOf(dir)))
 				}
 				said := strings.Join(res.Errors, "\n")
-				stays := !tick.packages || !tick.files && original != "" && !c.known
+				stays := !tick.packages || original != "" && !c.known
 				if there(dir) != stays || strings.Contains(said, dir) != stays || !stays && said != "" {
 					t.Errorf("%+v: the folder is there: %v, want %v; said %q", tick, there(dir), stays, said)
 				}
@@ -254,7 +256,7 @@ func TestAFolderLeftAsideIsSaid(t *testing.T) {
 				if original == "" {
 					return
 				}
-				goes := tick.files && (c.known || tick.packages)
+				goes := tick.files && c.known
 				if want := map[bool]int32{true: 1}[goes]; res.FilesRemoved != want {
 					t.Errorf("%+v: %d files removed, want %d", tick, res.FilesRemoved, want)
 				}
@@ -271,12 +273,11 @@ func TestAFolderLeftAsideIsSaid(t *testing.T) {
 func TestAFolderPutBackIsSaidWhenTheRemovalIsTriedAgain(t *testing.T) {
 	for _, all := range []bool{false, true} {
 		r := newRemoving(t, "v2")
-		dir := r.itemDir(rmRetired)
-		stray := filepath.Join(dir, "versions", "77777777-0000-4000-8000-000000000077", "original.mkv")
-		librarytest.Write(t, stray, []byte("a stray"))
+		dir := r.itemDir(rmSeasonal)
+		inFolders["its version's"](t, r)
 		setAside(t, dir)
-		r.deadlocksAt(t, rmRetired, 1, false)
-		res, err := r.svc.RemoveItem(context.Background(), rmRetired, all, all, "")
+		r.deadlocksAt(t, rmSeasonal, 1, false)
+		res, err := r.svc.RemoveItem(context.Background(), rmSeasonal, all, all, "")
 		if err != nil || !res.Deleted || there(dir) == all || (len(res.Errors) == 1) == all {
 			t.Errorf("all %v: %+v, %v; the folder is there: %v", all, res, err, there(dir))
 		}
@@ -309,9 +310,9 @@ func TestAFolderLeftAsideWhosePlaceIsTakenStays(t *testing.T) {
 	}
 }
 
-// A folder of no item, left aside among a series' episodes, goes with the
-// series' folder: a file in it that may be an original is counted with the
-// files, and kept without them. Without the packages it is said.
+// A folder of no item, left aside among a series' episodes, is back in its place
+// and stays with the series' folder, whatever is asked to go: the preview counts
+// nothing of it, and names it.
 func TestAFolderLeftAsideInASeriesIsSaid(t *testing.T) {
 	ctx := context.Background()
 	for _, tick := range []struct{ files, packages bool }{{false, false}, {true, false}, {false, true}, {true, true}} {
@@ -321,18 +322,17 @@ func TestAFolderLeftAsideInASeriesIsSaid(t *testing.T) {
 		librarytest.Write(t, at, []byte("a stray"))
 		setAside(t, dir)
 		plan, err := r.svc.PreviewRemoval(ctx, series)
-		if err != nil || plan.Files != 3 || plan.Packages != 5 {
-			t.Errorf("PreviewRemoval: %+v, %v; want 3 files and 5 packages", plan, err)
+		if err != nil || plan.Files != 2 || plan.Packages != 4 || !says(plan.Kept, asideOf(dir)) {
+			t.Errorf("PreviewRemoval: %+v, %v; want 2 files and 4 packages, and it named", plan, err)
 		}
 		res, err := r.svc.RemoveItem(ctx, series, tick.files, tick.packages, "")
 		if err != nil || res.ItemsRemoved != 6 || there(asideOf(dir)) {
 			t.Fatalf("%+v: %+v, %v; it is aside: %v", tick, res, err, there(asideOf(dir)))
 		}
-		gone := tick.files && tick.packages
-		if there(at) == gone || strings.Contains(strings.Join(res.Errors, "\n"), dir) == gone {
+		if !there(at) || !says(res.Errors, dir) {
 			t.Errorf("%+v: the original is there: %v; said %q", tick, there(at), res.Errors)
 		}
-		if want := map[bool]int32{true: 2}[tick.files] + map[bool]int32{true: 1}[gone]; res.FilesRemoved != want {
+		if want := map[bool]int32{true: 2}[tick.files]; res.FilesRemoved != want {
 			t.Errorf("%+v: %d files removed, want %d", tick, res.FilesRemoved, want)
 		}
 	}

@@ -244,8 +244,8 @@ func stuck(t *testing.T, dir string) func() {
 	if os.Geteuid() == 0 {
 		t.Skip("root may write anywhere")
 	}
-	locked := filepath.Join(dir, "locked")
-	librarytest.Write(t, filepath.Join(locked, "seg.m4s"), []byte("x"))
+	locked := filepath.Join(dir, "hls", "v9")
+	librarytest.Write(t, filepath.Join(locked, "seg-00001.m4s"), []byte("x"))
 	if err := os.Chmod(locked, 0o555); err != nil {
 		t.Fatal(err)
 	}

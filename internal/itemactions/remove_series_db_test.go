@@ -127,7 +127,7 @@ func newRemoving(t *testing.T, layout string) *removing {
 		storetest.Exec(t, r.st, `UPDATE com_nalet_katalog_items SET seasonnumber = 1, episodenumber = $2 WHERE id = $1`, e.id, i+1)
 	}
 	if layout == "v2" {
-		librarytest.Write(t, filepath.Join(r.p.SeriesDir(series), library.ItemFile), []byte("{}\n"))
+		record(t, r.p.SeriesDir(series))
 	}
 	return r
 }
@@ -430,13 +430,13 @@ func TestASeriesFolderStaysWithTheFilesOfAnItemThatIsKept(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			r := newRemoving(t, "v2")
 			keep(t, r)
-			kept, gone := rmSeasonalRetired, []string{rmDirect, rmRetired, rmSeasonal}
+			kept, gone, errs := rmSeasonalRetired, []string{rmDirect, rmRetired, rmSeasonal}, 1
 			if name != "an episode left over" {
-				kept, gone = rmElsewhere, rmEpisodes
+				kept, gone, errs = rmElsewhere, rmEpisodes, 2 // and its files, by no name they have in a series' folder
 			}
 			res, err := r.svc.RemoveItem(context.Background(), series, true, true, "")
-			if err != nil || !res.Deleted || int(res.ItemsRemoved) != len(gone)+2 || len(res.Errors) != 1 ||
-				!strings.Contains(res.Errors[0], "holds files of item "+kept+": ") {
+			if err != nil || !res.Deleted || int(res.ItemsRemoved) != len(gone)+2 || len(res.Errors) != errs ||
+				!says(res.Errors, "holds files of item "+kept+": ") {
 				t.Fatalf("RemoveItem: %+v, %v", res, err)
 			}
 			r.untouched(t, "kept", kept)

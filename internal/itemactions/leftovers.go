@@ -667,7 +667,7 @@ func (s *Service) RemoveLeftovers(ctx context.Context, titleID string) (graph.Le
 			// what the deletion itself found: a file that may be an original,
 			// or one a title has
 			l.State, l.Detail = leftInUse, ptrStr(r.notes[len(r.notes)-1].text)
-			if r.handoffKeeps(at) != "" || strays(at.real, at.path) != "" {
+			if o := r.ownedIn(f, at); o.layout == handoffLayout && !o.strangersIn(at.real, nil).none() || strays(at.real, at.path) != "" {
 				l.State = leftOriginal
 			}
 		default:
@@ -680,7 +680,7 @@ func (s *Service) RemoveLeftovers(ctx context.Context, titleID string) (graph.Le
 		aside := asideOf(path)
 		if info, e := os.Lstat(aside); e == nil && os.SameFile(was[i], info) {
 			l.Path = aside
-		} else if l.Detail != nil {
+		} else if l.Detail != nil && notThere(e) { // else another lies there, in the way
 			l.Detail = ptrStr(strings.ReplaceAll(*l.Detail, aside, path))
 		}
 		out.Kept = append(out.Kept, l)

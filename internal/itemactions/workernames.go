@@ -1,8 +1,6 @@
 package itemactions
 
 import (
-	"fmt"
-	"io/fs"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -16,13 +14,15 @@ import (
 // may be an original, however it is named: what a worker comes to write under
 // another name keeps its folder until it is listed here.
 
-// folderLayout says which of the three a folder is.
+// folderLayout says which of them a folder is.
 type folderLayout int
 
 const (
 	handoffLayout folderLayout = iota // a transcoder's handoff
 	storeLayout                       // a package in the package store
 	recordLayout                      // a title's folder in the record
+	extraLayout                       // an extra's folder in the record
+	stagingLayout                     // the folder the packager builds a version or an extra in
 )
 
 var (
@@ -40,7 +40,7 @@ var (
 		`|trickplay/(sprite-[0-9]{4}\.jpg|thumbnails\.vtt))$`)
 
 	// A title's folder in the record, beside its versions and extras.
-	titleFile = regexp.MustCompile(`^(item\.json|metadata\.json|metadata/[0-9a-f]{64}\.(jpg|png|webp)` +
+	titleFile = regexp.MustCompile(`^(item\.json|checksums\.sha256|metadata\.json|metadata/[0-9a-f]{64}\.(jpg|png|webp)` +
 		`|events/[^/]+/(event\.json|checksums\.sha256)` +
 		`|sources/[^/]+/(source\.json|ffprobe\.json|checksums\.sha256|subtitle-[0-9]+(\.[a-z0-9-]+)*\.(srt|vtt|ass|ssa)|\.copy(-[0-9]+)?))$`)
 	// A subtitle file a source's record holds a copy of, which no worker makes
@@ -50,6 +50,11 @@ var (
 	versionFile = regexp.MustCompile(`^versions/[^/]+/(.+)$`)
 	extraFile   = regexp.MustCompile(`^extras/[^/]+/(.+)$`)
 	episodeFile = regexp.MustCompile(`^episodes/[^/]+/(.+)$`)
+
+	// The packager's notes of its run beside what it builds, and the folders it
+	// builds: each becomes a folder of the title's in the record.
+	stagingFile   = regexp.MustCompile(`^\.(packaging|original)$`)
+	stagingFolder = regexp.MustCompile(`^(version|extra|source)/`)
 
 	// An entry of a package the packager replaced keeps for a while, and what
 	// is being written: the packager's, the catalog's.
@@ -85,8 +90,13 @@ func notAWorkers(l folderLayout, rel string) bool {
 		parts[last] = strings.TrimSuffix(parts[last], ".tmp")
 	}
 	rel = strings.Join(parts, "/")
-	if l == storeLayout {
+	switch l {
+	case storeLayout:
 		return !inPackage(rel)
+	case extraLayout:
+		return !inTitle("extras/x/" + rel)
+	case stagingLayout:
+		return !stagingFile.MatchString(rel) && !(stagingFolder.MatchString(rel) && inTitle(stagingFolder.ReplaceAllString(rel, "${1}s/x/")))
 	}
 	if m := episodeFile.FindStringSubmatch(rel); m != nil {
 		rel = m[1]
@@ -126,41 +136,18 @@ func (s *Service) isHandoff(dir string) bool {
 		in == filepath.Join(library.PathsOf(s.cfg).Work, library.WorkInbox)
 }
 
-// handoffKeeps says why the handoff dir stays: a file in it may be an original,
-// or it cannot be read whole. "" for one that goes, and for a folder that is no
-// handoff.
-func (r *removal) handoffKeeps(dir spot) string {
-	if !r.s.isHandoff(dir.path) {
-		return ""
+// layoutOf is what the folder dir of a title is, by where it lies.
+func (s *Service) layoutOf(dir string) folderLayout {
+	p := library.PathsOf(s.cfg)
+	switch in := filepath.Dir(dir); {
+	case s.isHandoff(dir):
+		return handoffLayout
+	case in == filepath.Join(p.Work, library.WorkStaging):
+		return stagingLayout
+	case inRecord(p, dir) && filepath.Base(in) == "extras":
+		return extraLayout
+	case inRecord(p, dir):
+		return recordLayout
 	}
-	said := func(real string) string { return dir.path + strings.TrimPrefix(real, dir.real) }
-	switch file, unread := firstForeign(dir.real); {
-	case file != "":
-		return fmt.Sprintf("the file %s may be an original: %s stays", said(file), dir.path)
-	case unread != "":
-		return fmt.Sprintf("%s could not be read, and may hold an original: %s stays", said(unread), dir.path)
-	}
-	return ""
-}
-
-// firstForeign is the first file in the handoff dir that may be an original,
-// and unread the first path there that cannot be read; "" for none. No link is
-// followed, and one is no file.
-func firstForeign(dir string) (file, unread string) {
-	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			if !notThere(err) && unread == "" {
-				unread = path
-			}
-			return nil
-		}
-		if !d.Type().IsRegular() || file != "" {
-			return nil
-		}
-		if rel, err := filepath.Rel(dir, path); err != nil || notAWorkers(handoffLayout, filepath.ToSlash(rel)) {
-			file = path
-		}
-		return nil
-	})
-	return file, unread
+	return storeLayout
 }

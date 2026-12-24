@@ -287,19 +287,22 @@ func TestAFolderIsLookedAtAgainOutOfItsPlace(t *testing.T) {
 	at, aside := spot{path: dir, real: dir}, asideOf(dir)
 	placed := filepath.Join(dir, "versions", "77777777-0000-4000-8000-000000000077", "original.mkv")
 	librarytest.Write(t, placed, []byte("an original"))
-	if why, err := rm.clear(at); err != nil || !strings.Contains(why, filepath.Dir(placed)+" holds original.mkv") || !there(placed) || there(aside) {
-		t.Errorf("clear with an original placed: %q, %v; it is there: %v", why, err, there(placed))
+	clear := func() ([]note, error) {
+		return rm.clear(context.Background(), r.st.Pool(), at, rm.ownedIn(&footprint{}, at))
+	}
+	if stays, err := clear(); err != nil || len(stays) != 1 || !strings.Contains(stays[0].text, placed) || !there(placed) || there(aside) {
+		t.Errorf("clear with an original placed: %+v, %v; it is there: %v", stays, err, there(placed))
 	}
 	if err := os.Remove(placed); err != nil {
 		t.Fatal(err)
 	}
 	free := stuck(t, r.pkg[rmSeasonal])
-	if why, err := rm.clear(at); err == nil || why != "" || !there(r.pkg[rmSeasonal]) || there(aside) {
-		t.Errorf("clear of what cannot be deleted: %q, %v; the rest is in its place: %v", why, err, there(r.pkg[rmSeasonal]))
+	if stays, err := clear(); err == nil || len(stays) != 0 || !there(r.pkg[rmSeasonal]) || there(aside) {
+		t.Errorf("clear of what cannot be deleted: %+v, %v; the rest is in its place: %v", stays, err, there(r.pkg[rmSeasonal]))
 	}
 	free()
-	if why, err := rm.clear(at); err != nil || why != "" || there(dir) || there(aside) {
-		t.Errorf("clear: %q, %v; the folder is there: %v, or aside: %v", why, err, there(dir), there(aside))
+	if stays, err := clear(); err != nil || len(stays) != 0 || there(dir) || there(aside) {
+		t.Errorf("clear: %+v, %v; the folder is there: %v, or aside: %v", stays, err, there(dir), there(aside))
 	}
 }
 

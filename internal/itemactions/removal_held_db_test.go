@@ -136,8 +136,8 @@ func TestAFileALaterEpisodeMayHaveStaysUntilThatIsGone(t *testing.T) {
 }
 
 // A file that may be an original, which the catalog does not know, keeps the
-// folder it lies in while it cannot be told whether another title has it.
-func TestAnUnknownOriginalInAFolderThatGoesIsAskedFor(t *testing.T) {
+// folder it lies in, also while it cannot be told whether another title has it.
+func TestAnUnknownOriginalInAFolderThatGoesKeepsIt(t *testing.T) {
 	r := newRemoving(t, "v2")
 	at := filepath.Join(r.pkg[rmRetired], "original.mkv")
 	librarytest.Write(t, at, []byte("the only copy of another film"))
@@ -149,8 +149,8 @@ func TestAnUnknownOriginalInAFolderThatGoesIsAskedFor(t *testing.T) {
 	if !there(at) {
 		t.Fatalf("the file is gone: %+v, %v", res, err)
 	}
-	if err == nil && !strings.Contains(strings.Join(res.Errors, "\n"), "cannot be told") {
-		t.Errorf("RemoveItem: %+v", res)
+	if err != nil || !says(res.Errors, at) {
+		t.Errorf("RemoveItem: %+v, %v", res, err)
 	}
 }
 
@@ -170,10 +170,11 @@ func TestAFolderKeptForAnotherEpisodeGoesWithIt(t *testing.T) {
 				storetest.Exec(t, r.st, `UPDATE com_nalet_katalog_playbackassets SET item_id = $1 WHERE item_id = $2 AND isprimary`,
 					rmSeasonalRetired, rmElsewhere)
 				res, err := r.svc.RemoveItem(context.Background(), target, true, true, "")
-				if err != nil || len(res.Errors) != 0 {
+				linked := r.pkg[rmSeasonal] + " linked" // a link in the folder, which stays with it
+				if err != nil || there(linked) != says(res.Errors, linked) || !there(linked) && len(res.Errors) != 0 {
 					t.Errorf("RemoveItem: %+v, %v", res, err)
 				}
-				if folder := filepath.Dir(filepath.Dir(r.pkg[rmSeasonal])); there(at) || there(folder) {
+				if folder := filepath.Dir(filepath.Dir(r.pkg[rmSeasonal])); there(at) || there(folder) != there(linked) {
 					t.Errorf("the file is there: %v; the folder: %v", there(at), there(folder))
 				}
 			})

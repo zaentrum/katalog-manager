@@ -323,7 +323,7 @@ func TestAPathThatLeadsOutOfItsRootDeletesNothing(t *testing.T) {
 	}
 	link(t, elsewhere, episodes)
 	res, err = r.svc.RemoveItem(ctx, rmOther, false, true, "")
-	if err != nil || res.PackagesRemoved != 0 || !strings.Contains(strings.Join(res.Errors, "\n"), "is no folder of its own") ||
+	if err != nil || res.PackagesRemoved != 0 || !strings.Contains(strings.Join(res.Errors, "\n"), "no link is followed or deleted: "+episodes) ||
 		!there(filepath.Join(elsewhere, rmElsewhere)) {
 		t.Errorf("RemoveItem of a series whose episodes lie elsewhere: %+v, %v; they are there: %v", res, err,
 			there(filepath.Join(elsewhere, rmElsewhere)))

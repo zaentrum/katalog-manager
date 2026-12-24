@@ -3444,12 +3444,13 @@ arrived, leads through a linked folder into what the library, the packager or
 the package store keeps, and a package's folder in which a kept file lies so
 stays too, with either layout. An original a service that ended left under
 `<name>.removing` in its folder is counted and removed, or put back, as the
-original it is. Before such a folder is
-deleted it is renamed `.<name>.removing` beside its place and looked at once
-more. One left so by a service that ended is counted by `removalPreview` as the
-package it is, an original in it as a file; the next removal deletes it, and one
-without `deletePackages` puts it back in its place and says so. A title whose
-package is the only copy is logged, by id and name, before the package goes.
+original it is. Before any package's or title's folder is deleted, with either
+layout, it is renamed `.<name>.removing` beside its place and looked at once
+more; what came into it since keeps it. One left so by a service that ended is
+counted by `removalPreview` as the package it is, an original of the title in it
+as a file; the next removal deletes it, and one without
+`deletePackages` puts it back in its place and says so. A title whose package is
+the only copy is logged, by id and name, before the package goes.
 
 With `deletePackages` the title's own handoffs go too: the one in the package
 store (`_inbox/<id>/`) and, with the `v2` layout, the one in the work folder
@@ -3457,6 +3458,25 @@ store (`_inbox/<id>/`) and, with the `v2` layout, the one in the work folder
 handoff that holds a file with no name a transcoder gives (see below), or a
 folder that cannot be read, stays whatever the removal was asked to delete,
 also an extra's: `removalPreview` says so in `kept`, the removal in `errors`.
+
+In a title's folder only what is the title's goes: the files the catalog has of
+it, and those with a name a worker or the catalog gives there (see below).
+Anything else keeps the folder whole, whatever the removal was asked to delete:
+
+- in a series' folder the folder of an episode the removal does not take: one
+  the catalog does not have, never read in or removed before with its package
+  kept, or one of another item;
+- the folder of another id in a film's or an episode's folder;
+- a file by any other name, an original the catalog does not know among them;
+- a link, which is not followed either; only a series' folder that is itself a
+  link to a folder of the library, and to no other id's, goes with what lies there;
+- what cannot be read.
+
+`removalPreview` names each in `kept` before anything is deleted, every folder
+of such an episode by itself, and the removal in `errors`. It refuses nothing
+and stops nothing: the titles go from the catalog, and are not to be removed
+again. A series' folder that stays keeps the series' record beside the unknown
+episode, which says whose it was, and is `UNKNOWN` in the list below.
 
 ### What a removal leaves behind
 
@@ -3502,9 +3522,11 @@ The names, from the workers' and the catalog's code:
   `seg-<n>.m4s`, `seg-<n>.vtt`, the playlists), `subs/<n>.<ext>`,
   `subs/fonts/`, `trickplay/`, and the same under `.next/`; an entry replaced
   (`.old-<stamp>`) or being written (`.tmp`) counts as its name;
-- in the library's record: `item.json`, `metadata.json`, `metadata/`,
-  `events/`, a source's record and subtitle copies, a version's and an extra's
-  record and chain, and their packages. A version's folder holds only its
+- in the library's record: `item.json` and its `checksums.sha256`,
+  `metadata.json`, `metadata/`, `events/`, a source's record and subtitle
+  copies, a version's and an extra's record and chain, and their packages; in the packager's staging folder, which a
+  removal deletes and the list leaves out, the same under `version/`, `extra/` and
+  `source/`, beside `.packaging` and `.original`. A version's folder holds only its
   record and chain beside its package's folders, as a removal asks of it too.
 
 A file an operating system drops into a shared folder is left out. A worker

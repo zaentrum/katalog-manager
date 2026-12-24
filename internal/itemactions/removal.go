@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net/http"
 	"os"
 	"slices"
@@ -204,7 +205,12 @@ type laterPackage struct {
 }
 
 // note says why what lies at path was kept.
-type note struct{ path, text string }
+type note struct {
+	path, text string
+	// stranger says that it is not of the titles the removal takes, as far as
+	// the catalog knows: a preview names every such.
+	stranger bool
+}
 
 // RemoveItem implements graph.Remover: delete an item from the catalog (a
 // series with its seasons and every episode, under it or under a season of it;
@@ -629,24 +635,36 @@ func (r *removal) check(ctx context.Context) (graph.RemovalPreview, *graph.Extra
 		}
 	}
 	plan.Files = int32(len(files))
+	// what is asked for by itself: the files, and the episodes' folders in a series'
+	asked := maps.Clone(files)
+	for _, p := range held {
+		asked[p.real] = true
+	}
+	var staying []spot
 	for _, dir := range found.packages {
-		why := staysWith(dir, held)
-		if why == "" {
-			why = r.handoffKeeps(dir)
+		why := staysWith(dir.spot, held)
+		if i := slices.IndexFunc(staying, func(in spot) bool { return underRoot(dir.real, in.real) }); why == "" && i >= 0 {
+			why = fmt.Sprintf("the folder %s, which stays, lies in it: %s stays", staying[i].path, dir.path)
 		}
 		if why != "" {
-			found.kept = append(found.kept, note{dir.path, "package: " + why})
-			continue
+			found.kept = append(found.kept, note{path: dir.path, text: "package: " + why})
 		}
-		plan.Packages++
-	}
-	for i, n := range found.kept {
-		if i == namedAtMost {
-			plan.Kept = append(plan.Kept, fmt.Sprintf("and %d more", len(found.kept)-i))
-			break
+		var others []note
+		if !r.alone { // a removal looks as each goes
+			var err error
+			if others, err = dir.owned.strangersIn(dir.lies.real, asked).notes(ctx, r.conn, dir.path, dir.lies.path, ""); err != nil {
+				return plan, nil, err
+			}
 		}
-		plan.Kept = append(plan.Kept, n.text)
+		found.kept = append(found.kept, others...)
+		if why == "" && len(others) == 0 {
+			plan.Packages++
+		} else {
+			staying = append(staying, dir.lies)
+		}
+		asked[dir.lies.real] = true
 	}
+	plan.Kept = named(found.kept)
 	unlinked, err := r.uncovered(ctx)
 	if err != nil {
 		return plan, nil, err
@@ -746,13 +764,39 @@ func (r *removal) uncovered(ctx context.Context) ([]string, error) {
 	return out, err
 }
 
+// named are the texts of kept: every stranger's, first, then the first few of the
+// others', and how many more there are.
+func named(kept []note) []string {
+	var out, others []string
+	for _, n := range kept {
+		if n.stranger {
+			out = append(out, n.text)
+		} else {
+			others = append(others, n.text)
+		}
+	}
+	if more := len(others) - namedAtMost; more > 0 {
+		others = append(others[:namedAtMost], fmt.Sprintf("and %d more", more))
+	}
+	return append(out, others...)
+}
+
+// foundPackage is a package folder a check found: what in it is the title's,
+// and where it lies now, which is beside its place for one left aside.
+type foundPackage struct {
+	spot
+	owned owned
+	lies  spot
+}
+
 // findings are what a check finds of its items: why one is in work, the files
 // and the package folders that are there, the folder with files of one that is
 // not (away), and what stays on disk though it was asked to go.
 type findings struct {
-	why, away       map[string]string
-	media, packages []spot
-	kept            []note
+	why, away map[string]string
+	media     []spot
+	packages  []foundPackage
+	kept      []note
 }
 
 // checkSome is check of the items some, in one transaction.
@@ -803,9 +847,15 @@ func (r *removal) checkSome(ctx context.Context, some []removedItem, found *find
 			f.packages = append(f.packages, *f.seriesDir)
 		}
 		for _, dir := range f.packages {
-			if dir.there() || slices.ContainsFunc(f.asides, func(a leftAside) bool { return a.at.real == dir.real }) {
-				found.packages = append(found.packages, dir)
+			p := foundPackage{spot: dir, owned: r.ownedIn(f, dir), lies: dir}
+			if !dir.there() {
+				i := slices.IndexFunc(f.asides, func(a leftAside) bool { return a.at.real == dir.real })
+				if i < 0 {
+					continue
+				}
+				p.lies = spot{path: asideOf(dir.path), real: f.asides[i].waits}
 			}
+			found.packages = append(found.packages, p)
 		}
 		if f.onlyCopy != "" {
 			plan.OnlyCopies = append(plan.OnlyCopies, r.titles[it.id])
@@ -1027,18 +1077,18 @@ func (r *removal) settle(ctx context.Context) {
 	pool := r.s.st.Pool()
 	for _, p := range r.again {
 		if err := r.removeFile(ctx, pool, p, nil); err != nil {
-			r.notes = append(r.notes, note{p.path, fmt.Sprintf("media: %s stays: %v", p.path, err)})
+			r.notes = append(r.notes, note{path: p.path, text: fmt.Sprintf("media: %s stays: %v", p.path, err)})
 		}
 	}
 	later := r.later
 	r.again, r.later = nil, nil
 	for _, l := range later {
 		if err := r.removePackage(ctx, pool, l.f, l.dir); err != nil {
-			r.notes = append(r.notes, note{l.dir.path, fmt.Sprintf("%v: %s stays", err, l.dir.path)})
+			r.notes = append(r.notes, note{path: l.dir.path, text: fmt.Sprintf("%v: %s stays", err, l.dir.path)})
 		}
 	}
 	for _, l := range r.later { // of a removal that stopped before that item
-		r.notes = append(r.notes, note{l.dir.path, "package: " + l.why})
+		r.notes = append(r.notes, note{path: l.dir.path, text: "package: " + l.why})
 	}
 	r.later = nil
 	for _, n := range r.notes {

@@ -1201,7 +1201,9 @@ type DeleteItemResult {
 # Item.covers). kept says what would stay on disk though it was asked to go,
 # and why, as far as it is known before (a path that leads out of its root by a
 # linked folder, a file another title has too): the first few, then how many
-# more. refused is why deleteItem would refuse it, asked with both, null when it
+# more. Before them it names all that lies in the folders and is not known to be
+# of the titles that go, which stays with its folder: an episode's folder the
+# catalog does not know, a file that may be an original. refused is why deleteItem would refuse it, asked with both, null when it
 # would not.
 type RemovalPreview {
   items: Int!
@@ -1715,9 +1717,10 @@ type Mutation {
   # artifacts (regenerable while the original is there; once it was retired,
   # the package is the only copy: onlyCopies). Either omitted is false. A file
   # another title of the catalog reaches too, by whatever path, stays (errors,
-  # which name it), and so does a package folder it lies in. Every item
-  # removed is recorded in the deletion log with the caller and the optional
-  # reason.
+  # which name it), and so does a package folder it lies in, and one with
+  # anything in it that is not known to be of the titles removed (errors), as the
+  # folder of an episode the catalog does not have. Every item removed is
+  # recorded in the deletion log with the caller and the optional reason.
   # Refused, nothing deleted: ITEM_BUSY, naming each item whose transcode,
   # package or take-in runs, or an extra's of it, or whose original is being
   # retired, and while another removal has the item or, with deleteFiles, when

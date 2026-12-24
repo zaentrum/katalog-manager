@@ -2,6 +2,7 @@ package itemactions
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -67,11 +68,6 @@ func TestAPackageItsRemovalKeptStays(t *testing.T) {
 		l := &leftLibrary{st: v.st, cfg: v.cfg, p: v.p, svc: v.svc, layout: "v2"}
 		_, version := v.title(t, v2Retired, "movie", "", true)
 		v.retire(t, v2Retired)
-		for _, r := range []string{"v0", "a0"} { // as the packager names a segment
-			if err := os.Rename(filepath.Join(version, "hls", r, "seg0.m4s"), filepath.Join(version, "hls", r, "seg-00001.m4s")); err != nil {
-				t.Fatal(err)
-			}
-		}
 		dir := l.p.MovieDir(v2Retired)
 		age(t, longAgo, dir)
 		res, err := l.svc.RemoveItem(context.Background(), v2Retired, files, false, "")
@@ -157,6 +153,27 @@ func TestAFolderThatCanBeTakenInAgainStays(t *testing.T) {
 	write(t, pack, "item.json", "metadata.json")
 	age(t, 30*24*time.Hour, pack)
 	l.stays(t, "a record older than the removal", lfGone, pack, leftKept, "")
+}
+
+// The checksums the catalog writes beside a title's item.json are no file that may
+// be an original: the folder is judged by its record as without them, taken in
+// again when it was written after the removal and kept when before.
+func TestALeftoversChecksumsChangeNothing(t *testing.T) {
+	for _, sums := range []bool{false, true} {
+		for state, removed := range map[string]time.Duration{leftRestorable: 200 * 24 * time.Hour, leftKept: 72 * time.Hour} {
+			l := newLeftLibrary(t, "v2")
+			l.movie(t, lfGone, "A Film")
+			l.remove(t, lfGone)
+			l.removedEarlier(t, removed)
+			pack := l.packageFiles(t, lfGone)
+			write(t, pack, library.ItemFile)
+			if sums {
+				write(t, pack, library.SumsFile)
+			}
+			age(t, 30*24*time.Hour, pack)
+			l.stays(t, fmt.Sprintf("checksums %v", sums), lfGone, pack, state, "", filepath.Join(pack, library.ItemFile))
+		}
+	}
 }
 
 // A removed series' folder that holds an episode the catalog never removed is
