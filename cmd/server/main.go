@@ -237,6 +237,11 @@ func run() error {
 	if err := st.EnsureCaptionsSpan(bgCtx); err != nil {
 		log.Printf("catalog: migration db/migrations/060_captions_read_span.sql is missing and could not be applied: %v; the captions backfill hands out nothing until it is", err)
 	}
+	// How the scan of every packet of each original stands, which the
+	// captions backfill asks for (migration 075, after 060).
+	if err := st.EnsureCaptionScans(bgCtx); err != nil {
+		log.Printf("catalog: migration db/migrations/075_caption_scans.sql is missing and could not be applied: %v; the captions backfill hands out nothing until it is", err)
+	}
 	// The catalog's libraries (migration 061), the first ones of a catalog
 	// that holds titles, with every title in the one of its kind (062), and
 	// the rules of a title moved between them (063).

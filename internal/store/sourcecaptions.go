@@ -101,6 +101,35 @@ func (s *Store) EnsureCaptionsSpan(ctx context.Context) error {
 	return s.applyLocked(ctx, captionsSpanReady, migrations.CaptionsSpan)
 }
 
+// CaptionScannersTable is the table 075 keeps in when each worker that can
+// make a scan of every packet last asked the captions backfill for work.
+const CaptionScannersTable = "com_nalet_katalog_captionscanners"
+
+// captionScansIndex is the index db/migrations/075_caption_scans.sql creates
+// last, which says it is in place.
+const captionScansIndex = "idx_sourcecaptions_scanning"
+
+// CaptionScansReady reports whether migration 075 is in place.
+func (s *Store) CaptionScansReady(ctx context.Context) (bool, error) {
+	return captionScansReady(ctx, s.pool)
+}
+
+func captionScansReady(ctx context.Context, q querier) (bool, error) {
+	var ok bool
+	err := q.QueryRow(ctx, `SELECT to_regclass($1::text) IS NOT NULL`, captionScansIndex).Scan(&ok)
+	return ok, err
+}
+
+// EnsureCaptionScans applies db/migrations/075_caption_scans.sql, after 060
+// (EnsureCaptionsSpan), when it is missing, under the migrations' lock.
+// Without it the captions backfill hands nothing out.
+func (s *Store) EnsureCaptionScans(ctx context.Context) error {
+	if err := s.EnsureCaptionsSpan(ctx); err != nil {
+		return err
+	}
+	return s.applyLocked(ctx, captionScansReady, migrations.CaptionScans)
+}
+
 // EnsureSourceCaptions applies db/migrations/058_source_captions.sql when any
 // of it is missing, under the migrations' lock. Without it the captions
 // backfill hands nothing out, and the deletion gate keeps every original

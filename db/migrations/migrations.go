@@ -21,8 +21,9 @@
 // store.EnsureLibraries, which applies 061, then 062, then 063,
 // store.EnsureSourceFolders, store.EnsureLibraryScans,
 // store.EnsureLibraryWatches, store.EnsureCollections,
-// store.EnsureSidecarFiles, store.EnsureHandedOver and
-// store.EnsureSupersededHoldCheck).
+// store.EnsureSidecarFiles, store.EnsureHandedOver,
+// store.EnsureSupersededHoldCheck and store.EnsureCaptionScans, which applies
+// 075 after 060).
 // It applies 035, which drops what is left of a retired integration, at every
 // start when any of that is there (store.DropRetiredJobTables), and 049, the
 // catalog search, in the background after startup, one statement at a time:
@@ -240,6 +241,12 @@ var CaptionsWaiting string
 //
 //go:embed 060_captions_read_span.sql
 var CaptionsSpan string
+
+// CaptionScans is 075_caption_scans.sql: how the scan of every packet of each
+// original stands, which the captions backfill asks for.
+//
+//go:embed 075_caption_scans.sql
+var CaptionScans string
 
 // Libraries is 061_libraries.sql: the catalog's libraries and their folders,
 // each title's library, and the trigger that gives a title made its own.
