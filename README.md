@@ -4119,7 +4119,8 @@ is none to the port, and keeps the original. They need `python3`.
 To follow a later record logic: run `testdata/contract/vendor.py <a checkout of
 the schemas>`, which copies the files, asks the schemas' tests for their
 questions again and writes `SHA256SUMS`; pin its sha256
-(`contractSumsSHA256`); bring each function that changed to the one of its
+(`contractSumsSHA256`) and the record logic's (`recordLogicSHA256` of
+`internal/captions/differential_test.go`); bring each function that changed to the one of its
 name; and raise `RecordLogic`.
 
 The check's arithmetic rounds as Python's does: a product is rounded before it
