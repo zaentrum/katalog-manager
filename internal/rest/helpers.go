@@ -3,10 +3,27 @@ package rest
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
+
+	"github.com/zaentrum/katalog-manager/internal/library"
 )
+
+// libraryAway answers 503 where err says that the library is away
+// (library.Away), and reports whether it did: nothing is wrong with what was
+// asked, and the caller asks again, as for any storage that does not answer.
+func libraryAway(w http.ResponseWriter, what string, err error) bool {
+	var away *library.Away
+	if !errors.As(err, &away) {
+		return false
+	}
+	log.Printf("%s: %v", what, err)
+	writeError(w, http.StatusServiceUnavailable, "the library is not there: its volume is not mounted, it seems")
+	return true
+}
 
 // reqCtx returns the request context (handlers carry no per-request deadline of
 // their own; the server's timeouts govern). Centralised so swapping in a

@@ -210,6 +210,9 @@ func (h *Handlers) packagingCompleteV2(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	answer, err := h.takeVersion(ctx, itemID, in)
+	if libraryAway(w, "packagingComplete: "+itemID+" version "+in.VersionID, err) {
+		return
+	}
 	var no *refused
 	switch {
 	case errors.As(err, &no):
@@ -314,6 +317,11 @@ func (h *Handlers) takeVersion(ctx context.Context, itemID string, in v2Payload)
 	want := library.VersionDir(itemDir, in.VersionID)
 	if filepath.Clean(in.VersionDir) != want {
 		return nil, stale("versionDir is %s, and the version's folder is %s", in.VersionDir, want)
+	}
+	// A volume that is away holds none of what is read from here on, which
+	// says nothing of the package.
+	if err := p.Present(); err != nil {
+		return nil, err
 	}
 	if in.TakenIn {
 		return h.takeIn(ctx, itemID, itemDir, want, v, in)
@@ -1063,6 +1071,9 @@ func (h *Handlers) extraPackagingCompleteV2(w http.ResponseWriter, r *http.Reque
 		}
 	}
 	done, pkg, err := h.takeExtra(ctx, x, in)
+	if libraryAway(w, "extraPackagingComplete: "+x.ID, err) {
+		return
+	}
 	var no *refused
 	switch {
 	case errors.As(err, &no):
@@ -1110,6 +1121,9 @@ func (h *Handlers) takeExtra(ctx context.Context, x *model.Extra, in v2Payload) 
 	want := library.ExtraDir(h.paths().ItemDir(pl), x.ID)
 	if filepath.Clean(in.ExtraDir) != want {
 		return nil, nil, stale("extraDir is %s, and the extra's folder is %s", in.ExtraDir, want)
+	}
+	if err := h.paths().Present(); err != nil { // as in takeVersion
+		return nil, nil, err
 	}
 	var recorded bool
 	var packageID *string

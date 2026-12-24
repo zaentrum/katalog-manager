@@ -150,6 +150,8 @@ func (h *Handlers) getAnalyzeExtra(w http.ResponseWriter, r *http.Request) {
 		if rec.Library, err = h.extraLibraryOf(reqCtx(r), x.ID, x.ItemID); errors.Is(err, library.ErrNoItem) {
 			writeError(w, http.StatusNotFound, "no such extra: "+id) // removed with its title since it was read
 			return
+		} else if libraryAway(w, "getAnalyzeExtra: the library of "+id, err) {
+			return
 		} else if err != nil {
 			log.Printf("getAnalyzeExtra: the library of %s: %v", id, err)
 			writeError(w, http.StatusInternalServerError, "extra lookup failed")

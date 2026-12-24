@@ -229,7 +229,7 @@ type attachRequest struct {
 // is for the same file of the same language and flags; 400 for a body that
 // does not say what the subtitle is, 409 for a title with no version to
 // attach to (neither packaged nor taken in), 413 for one too large, 422 for
-// content that is no subtitle.
+// content that is no subtitle, 503 while the library is away.
 func (h *Handlers) attachSubtitle(w http.ResponseWriter, r *http.Request) {
 	id, _, ok := h.attachedItem(w, r)
 	if !ok {
@@ -279,6 +279,9 @@ func (h *Handlers) attachSubtitle(w http.ResponseWriter, r *http.Request) {
 	var no *library.NotAttachable
 	if errors.As(err, &no) {
 		writeError(w, http.StatusConflict, no.Reason)
+		return
+	}
+	if libraryAway(w, "attachSubtitle: "+id, err) {
 		return
 	}
 	if err != nil {
