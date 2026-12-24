@@ -13,6 +13,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -57,84 +58,141 @@ const (
 // makeOnVolume. Its error says of each such volume why; the folders of the
 // others are made.
 func EnsureWorkTree(cfg config.Config, inUse bool) error {
+	var errs []error
+	for _, v := range workVolumes(cfg) {
+		errs = append(errs, v.ensure(inUse)...)
+	}
+	return joinOnce(errs)
+}
+
+// workVolume is the folders of the work folder that are judged by one root, as
+// they lie on one volume.
+type workVolume struct {
+	library string // the library's root
+	root    string // the library's too, or one the configuration sets
+	dirs    []string
+}
+
+// workVolumes are the work folder's folders of cfg, by the root each is judged
+// by. A folder the configuration sets (WORK_ROOT, ARRIVALS_ROOT, EXTRAS_ROOT)
+// may be a volume of its own, also below the library's root; one it leaves to
+// its default goes with the folder above it.
+func workVolumes(cfg config.Config) []workVolume {
 	r := cfg.Roots(true)
 	dirs := []string{r.Arrivals, r.Extras}
 	for _, d := range []string{WorkReplace, WorkInbox, WorkStaging, WorkTrash, WorkQuarantine, WorkMigration, WorkLegacy} {
 		dirs = append(dirs, filepath.Join(r.Work, d))
 	}
+	var out []workVolume
+	of := map[string]int{}
 	for _, d := range dirs {
+		root := r.Library
+		switch {
+		case cfg.ArrivalsRoot != "" && d == r.Arrivals, cfg.ExtrasRoot != "" && d == r.Extras:
+			root = d
+		case cfg.WorkRoot != "" && Within(r.Work, d):
+			root = r.Work
+		}
+		i, known := of[root]
+		if !known {
+			i, of[root] = len(out), len(out)
+			out = append(out, workVolume{library: r.Library, root: root})
+		}
+		out[i].dirs = append(out[i].dirs, d)
+	}
+	return out
+}
+
+// ensure creates the volume's folders that are missing, and says why it could
+// not, folder by folder.
+func (v workVolume) ensure(inUse bool) (errs []error) {
+	for _, d := range v.dirs {
 		if d == "" || !filepath.IsAbs(d) {
-			return fmt.Errorf("the work folder %q is no absolute path", d)
+			return []error{fmt.Errorf("the work folder %q is no absolute path", d)}
 		}
 	}
-	var errs []error
-	said := map[string]bool{}
-	for _, d := range dirs {
+	for _, d := range v.dirs {
 		var err error
 		if inUse {
-			// The volume d lies on is the library's, unless the
-			// configuration puts the work folder, or d itself, outside the
-			// library's root: that may be a volume of its own.
-			top := r.Library
-			switch {
-			case d == r.Library || Within(r.Library, d):
-			case Within(r.Work, d):
-				top = r.Work
-			default:
-				top = d
-			}
-			err = makeOnVolume(top, d, top != r.Library)
+			err = v.makeOnVolume(d)
 		} else {
 			err = os.MkdirAll(d, DirMode)
 		}
-		if err != nil && !said[err.Error()] {
-			said[err.Error()] = true
+		if err != nil {
 			errs = append(errs, err)
 		}
 	}
-	return errors.Join(errs...)
+	return errs
 }
 
-// makeOnVolume creates the folder d of a catalog in use where it is missing;
-// d is top, or lies under it, and top is the root of the volume it lies on.
-// Folders are made below a top that is there and holds something, one level at
-// a time. The library's root is never made. One of its own (own, outside the
-// library's root) is made where the folder above it is there and holds
-// something, as the transcoder and the packager make their stores.
-func makeOnVolume(top, d string, own bool) error {
+// joinOnce joins errs, each said once.
+func joinOnce(errs []error) error {
+	var out []error
+	said := map[string]bool{}
+	for _, err := range errs {
+		if !said[err.Error()] {
+			said[err.Error()] = true
+			out = append(out, err)
+		}
+	}
+	return errors.Join(out...)
+}
+
+// makeOnVolume creates the folder d of a catalog in use where it is missing; d
+// is the volume's root, or lies under it. Folders are made below a root that
+// is there and holds something, one level at a time, each only while the root
+// is still the folder that was looked at: a volume that goes meanwhile leaves
+// its empty mount point in its place. The library's root is never made.
+// Another is made where the folder above it is there and holds something, as
+// the transcoder and the packager make their stores.
+func (v workVolume) makeOnVolume(d string) error {
 	if there, err := folderAt(d); there || err != nil {
 		return err
 	}
-	there, err := folderAt(top)
+	there, err := folderAt(v.root)
 	switch {
 	case err != nil:
 		return err
-	case !there && !own:
-		return missingOrEmpty(top)
+	case !there && v.root == v.library:
+		return missingOrEmpty(v.root)
 	case !there:
-		if err := holdsAny(filepath.Dir(top)); err != nil {
+		above, err := see(filepath.Dir(v.root))
+		if err != nil {
 			return err
 		}
-		if err := makeFolder(top); err != nil {
+		if err := holdsAny(above.path, v.library, v.root); err != nil {
+			return err
+		}
+		if err := makeFolder(v.root, above); err != nil {
 			return err
 		}
 	}
-	if d == top {
+	if d == v.root {
 		return nil
 	}
-	if there { // one just made holds nothing yet
-		if err := holdsAny(top); err != nil {
-			return err
-		}
-	}
-	below, err := filepath.Rel(top, d)
+	root, err := see(v.root)
 	if err != nil {
 		return err
 	}
-	at := top
+	if there { // one just made holds nothing yet
+		// the first folder below the root, of the volume's first folder
+		first, err := filepath.Rel(v.root, v.dirs[0])
+		if err != nil {
+			return err
+		}
+		first, _, _ = strings.Cut(first, string(filepath.Separator))
+		if err := holdsAny(v.root, v.library, filepath.Join(v.root, first)); err != nil {
+			return err
+		}
+	}
+	below, err := filepath.Rel(v.root, d)
+	if err != nil {
+		return err
+	}
+	at := v.root
 	for _, name := range strings.Split(below, string(filepath.Separator)) {
 		at = filepath.Join(at, name)
-		if err := makeFolder(at); err != nil {
+		if err := makeFolder(at, root); err != nil {
 			return err
 		}
 	}
@@ -156,26 +214,94 @@ func folderAt(path string) (bool, error) {
 	return true, nil
 }
 
-// holdsAny is nil where the folder at path is there with something in it, and
-// else says why nothing may be made in it.
-func holdsAny(path string) error {
-	some, err := HoldsSome(path)
+// seen is a folder as it was when it was looked at.
+type seen struct {
+	path string
+	info os.FileInfo
+}
+
+// see looks at the folder at path.
+func see(path string) (seen, error) {
+	info, err := os.Stat(path)
 	switch {
-	case NotThere(err), err == nil && !some:
+	case NotThere(err):
+		return seen{}, missingOrEmpty(path)
+	case err != nil:
+		return seen{}, notReady(path, err)
+	}
+	return seen{path, info}, nil
+}
+
+// still is nil while the folder at the path is the one that was seen: not where
+// its volume has gone and left its mount point, or nothing.
+func (s seen) still() error {
+	now, err := see(s.path)
+	if err == nil && !os.SameFile(s.info, now.info) {
+		err = missingOrEmpty(s.path)
+	}
+	return err
+}
+
+// holdsAny is nil where the folder at path is there with something in it, and
+// else says why nothing may be made in it; where it is empty, with the folder
+// byHand, which a new empty volume needs made once. In the library's root
+// people/ alone is nothing, as in Projector.libraryThere.
+func holdsAny(path, library, byHand string) error {
+	var some bool
+	var err error
+	if path == library {
+		some, err = holdsBesidePeople(path)
+	} else {
+		some, err = HoldsSome(path)
+	}
+	switch {
+	case NotThere(err):
 		return missingOrEmpty(path)
 	case err != nil:
 		return notReady(path, err)
+	case !some:
+		away := missingOrEmpty(path)
+		away.Why += "; a new empty volume needs " + byHand + " made once"
+		return away
 	}
 	return nil
+}
+
+// holdsBesidePeople reports whether the folder at path holds anything but
+// people/.
+func holdsBesidePeople(path string) (bool, error) {
+	dir, err := os.Open(path)
+	if err != nil {
+		return false, err
+	}
+	defer dir.Close()
+	for {
+		names, err := dir.Readdirnames(2)
+		for _, name := range names {
+			if name != PeopleDir {
+				return true, nil
+			}
+		}
+		if errors.Is(err, io.EOF) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+	}
 }
 
 // making is called before a folder of a catalog in use is made, for a test
 // that has its volume go just then.
 var making = func(string) {}
 
-// makeFolder creates the one folder at path, never one above it.
-func makeFolder(path string) error {
+// makeFolder creates the one folder at path, never one above it, while the
+// folder under, above it, is the one that was seen.
+func makeFolder(path string, under seen) error {
 	making(path)
+	if err := under.still(); err != nil {
+		return err
+	}
 	err := os.Mkdir(path, DirMode)
 	if !errors.Is(err, os.ErrExist) {
 		return err
