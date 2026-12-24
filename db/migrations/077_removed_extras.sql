@@ -12,3 +12,12 @@ CREATE TABLE IF NOT EXISTS com_nalet_katalog_removedextras (
   item_id VARCHAR(36) NOT NULL,
   removedat TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- The titles and extras whose removal asked for their packages to go too. A
+-- handoff written before the removal is a leftover to remove for one of these
+-- alone: any other removal kept it, or what it was asked is not known. A row
+-- is written, or an old one dropped, in the transaction of every delete.
+--   id         the title's or the extra's
+CREATE TABLE IF NOT EXISTS com_nalet_katalog_removedpackages (
+  id VARCHAR(36) PRIMARY KEY
+);

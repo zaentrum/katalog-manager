@@ -469,6 +469,9 @@ func DeleteItemsIn(ctx context.Context, tx pgx.Tx, ids []string, d Deletion) (in
 	if err := deleteFontsOf(ctx, tx, ids); err != nil {
 		return 0, nil, err
 	}
+	if err := notePackagesAsked(ctx, tx, ids, d.Packages); err != nil { // while the extras are there
+		return 0, nil, err
+	}
 	if err := deleteExtrasOf(ctx, tx, ids); err != nil {
 		return 0, nil, err
 	}

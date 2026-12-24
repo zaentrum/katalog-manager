@@ -27,6 +27,9 @@ type Deletion struct {
 	By string
 	// Reason is optional free text for whoever reads the log.
 	Reason string
+	// Packages says that the removal was asked to delete the packages too,
+	// which tells a handoff it left behind (RemovedIDs).
+	Packages bool
 }
 
 // values returns what the log stores for d: who, and why (nil when no reason

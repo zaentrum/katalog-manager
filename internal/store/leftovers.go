@@ -14,14 +14,41 @@ import (
 // told by the deletion log, an extra's, which left with its title, by the list
 // of migration 077.
 
-// RemovedExtrasTable is the table db/migrations/077_removed_extras.sql creates.
-const RemovedExtrasTable = "com_nalet_katalog_removedextras"
+// The tables db/migrations/077_removed_extras.sql creates.
+const (
+	RemovedExtrasTable   = "com_nalet_katalog_removedextras"
+	RemovedPackagesTable = "com_nalet_katalog_removedpackages"
+)
 
 // RemovedExtrasReady reports whether migration 077 is in place.
 func RemovedExtrasReady(ctx context.Context, q Querier) (bool, error) {
 	var ok bool
-	err := q.QueryRow(ctx, `SELECT to_regclass($1::text) IS NOT NULL`, RemovedExtrasTable).Scan(&ok)
+	err := q.QueryRow(ctx, `SELECT to_regclass($1::text) IS NOT NULL AND to_regclass($2::text) IS NOT NULL`,
+		RemovedExtrasTable, RemovedPackagesTable).Scan(&ok)
 	return ok, err
+}
+
+// notePackagesAsked keeps, in tx, for the items of ids, which are about to be
+// deleted, and their extras, whether their removal asked for the packages to go
+// too: an earlier removal's answer goes either way. Nothing without migration
+// 077.
+func notePackagesAsked(ctx context.Context, tx pgx.Tx, ids []string, asked bool) error {
+	if ok, err := RemovedExtrasReady(ctx, tx); err != nil || !ok {
+		return err
+	}
+	all := `SELECT unnest($1::text[])`
+	var extras bool
+	if err := tx.QueryRow(ctx, `SELECT to_regclass($1::text) IS NOT NULL`, extrasTable).Scan(&extras); err != nil {
+		return err
+	}
+	if extras {
+		all += ` UNION SELECT id FROM ` + extrasTable + ` WHERE item_id = ANY($1)`
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM `+RemovedPackagesTable+` WHERE id IN (`+all+`)`, ids); err != nil || !asked {
+		return err
+	}
+	_, err := tx.Exec(ctx, `INSERT INTO `+RemovedPackagesTable+` (id) `+all+` ON CONFLICT (id) DO NOTHING`, ids)
+	return err
 }
 
 // EnsureRemovedExtras applies db/migrations/077_removed_extras.sql when its
@@ -49,10 +76,12 @@ func noteRemovedExtras(ctx context.Context, tx pgx.Tx, ids []string) error {
 
 // Removed is a title or an extra the catalog removed: the title's name, its
 // own or that of the title the extra was of ("" when the log has none), its
-// type ("extra" for an extra), and when.
+// type ("extra" for an extra), when, and whether the removal asked for its
+// packages to go (false also when that is not known).
 type Removed struct {
 	Title, Type string
 	At          *time.Time
+	Packages    bool
 }
 
 // PresentIDs are those of ids that are an item's or an extra's of the catalog,
@@ -87,10 +116,13 @@ func RemovedIDs(ctx context.Context, q Querier, ids []string) (map[string]Remove
 	if err != nil {
 		return nil, err
 	}
+	asked := `false`
 	if ready {
 		sql += ` UNION ALL SELECT x.id, COALESCE(d.title, ''), 'extra', x.removedat FROM ` + RemovedExtrasTable + ` x
 			LEFT JOIN com_nalet_katalog_deleteditems d ON d.id = x.item_id WHERE x.id = ANY($1)`
+		asked = `EXISTS (SELECT 1 FROM ` + RemovedPackagesTable + ` p WHERE p.id = r.id)`
 	}
+	sql = `SELECT r.*, ` + asked + ` FROM (` + sql + `) r`
 	rows, err := q.Query(ctx, sql, ids)
 	if err != nil {
 		return nil, err
@@ -100,7 +132,7 @@ func RemovedIDs(ctx context.Context, q Querier, ids []string) (map[string]Remove
 	for rows.Next() {
 		var id string
 		var r Removed
-		if err := rows.Scan(&id, &r.Title, &r.Type, &r.At); err != nil {
+		if err := rows.Scan(&id, &r.Title, &r.Type, &r.At, &r.Packages); err != nil {
 			return nil, err
 		}
 		out[id] = r
