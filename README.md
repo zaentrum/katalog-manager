@@ -729,6 +729,11 @@ the base schema in the order of their numbers, and each is idempotent:
   whoever reads or writes them is not held up; where they are in use throughout
   it is left to the next start. Without it an identity handed over second is
   dropped, as before.
+- `074_superseded_hold_check.sql` keeps, of a superseded original the retire job holds, the number
+  of the deletion check that held it (`supersededholdcheck`, null of a hold from before it): held
+  by another one, it is looked at again. It adds a column that may be null and has no default, so
+  it writes no row. Applied at startup after 057 under the same lock when it is missing; without
+  it the retire job retires no superseded original.
 
 ## Track languages
 
@@ -2216,7 +2221,10 @@ refuse it like Infinity) or a whole number of more digits than Python reads
 (4300) can't be read. The span is the picture's own: a
 picture that starts late, or ends before its file does, is read where it is.
 The catalog takes it from the records as the record logic's `plan_of`
-(schemas, `libv2_records.py`) does, without opening the file: the picture is
+(schemas, `libv2_records.py`) does, without opening the file, but for a
+Matroska picture whose own tag ends it before its sound: its span here ends
+with the file still, so a read of it stays unknown and the original is kept
+([The contract's deletion check](#the-library)). The picture is
 the stored probe's one video stream that is no cover by the closed lists'
 rule (below), wherever a cover lies - where none is, or two could each be
 it, there is no plan; the start its `start_time`, else the probe's format's;
@@ -3781,8 +3789,10 @@ original's, or holds fewer channels than a 5.1 of it would (a 7.1 original's
 5.1 is enough, a 5.1 original's stereo is not), the original is kept, its
 source saying why, and its retire step waits — failed, with no retry of its
 own, its error "its package has no 5.1 of the source's surround; re-encode it
-first", its details `held for version <versionId>` — until another version
-of the title is complete, or an admin retries the step. The essences alone
+first", its details `held for version <versionId>, check <number>` — until
+another version of the title is complete, an admin retries the step, or the
+deletion check has another number (below: one an older check held is asked
+again). The essences alone
 decide: an original whose only surround tracks the packager makes no 5.1 of
 (commentaries, audio descriptions) is kept too, though the compliance check
 finds its package lacks nothing processing again would make. `{"held": true}` queues these titles to be encoded again
@@ -3846,9 +3856,10 @@ or `found` anything but exactly `progressive` (`fields`, `film`,
 know, a blank, another type, none), or did something to the picture or
 doesn't say (a `done` other than `progressive` or `none`, or none), or did
 not verify it whole (`verified.ok` and `verified.complete` true, and its
-read-through decoded every packet but its leading pictures: `frames` =
-`packets` - `leading`, each a whole number from 0; one without `leading`,
-from before that rule, is never complete), or found
+read-through decoded every packet, or all but its leading pictures:
+`packets` - `leading` ≤ `frames` ≤ `packets`, each a whole number from 0,
+`leading` 16 at most; one without `leading`, from before that rule, is never
+complete), or found
 `progressive` and its own counts say otherwise (its read-through counted
 chunks in fields, `verified.chunksInFields` above 0, or its examination,
 `idet`, more `tff` and `bff` pictures together than `progressive` ones; a
@@ -3919,9 +3930,9 @@ several originals keeps them (a track says its stream, not of which
 original); a superseded original is held against its master, made of
 another file, by the essences and its tracks counted so. Such
 an original is held: the retire job holds it before it claims it, its retire step
-failed saying "its package lacks what the master spec keeps: …; it is kept
-until the title is packaged again", its details `held for version
-<versionId>`, looked at again once another version is complete (the re-encode
+failed saying "not in the package: …; kept until: the title is packaged
+again", its details `held for version <versionId>, check <number>`, looked at
+again once another version is complete (the re-encode
 queue's `held` takes only those held for their surround), and a list's dry
 run skips it, saying the same. What a package can't show keeps it too, until
 it is known: an original whose chapters the catalog lacks (the view
@@ -4012,42 +4023,117 @@ the original is read again; one that found captions or frames in fields is
 of the file, whichever record. An extra's original the gate lets go is
 checked against its record again right before it is moved or unlinked.
 
-The contract's deletion gate runs beside the gate's own rules, and keeps
-what it keeps: the record logic's gate block (the schemas'
-`tools/libv2_records.py`, which the validator and the rebuild run as the
-same text), ported function for function in `internal/library/contract.go`
-(`RecordLogicHolds`). It reads what the record logic reads: the source
-record, the stored probe as it lies, the package record of every version of
-the title, and the catalog's read of the original as the analyzer sent it
-(the report a read keeps, `readreport`; a clean read kept before it, without
-one, is read again, and until then holds). Where the record logic would
-raise it holds both; where its reading is hard to follow exactly (a time
-written as Python's `float()` alone reads it) it reads less, which holds
-more. What it keeps of the closed captions sets the gate's unknown ("the
-contract's deletion gate keeps it for its closed captions: ..."), of the
-fields its `interlaced`. A test (`TestTheGateHoldsWhatTheRecordLogicHolds`,
-`internal/captions`) holds the two to each other input by input: the
-schemas' record logic, vendored and pinned by its sha256, says what the
-contract does with each of some 65,000 inputs a generator makes (every edge
-the contract draws, varied, of pictures at 25 rates and starts, a day long
-among them), and any input the gate lets go where the record logic holds
-fails it, as does any where its port, key by key, lets go a key the record
-logic holds; the generator is pinned too, and the test wants at least the
-inputs it makes; it needs `python3`. The gate's arithmetic rounds as
-Python's does: a product is rounded before it is added (`float64(a*b) +
-c`), as the compiler may otherwise fuse the two into one multiply-add,
-which rounds once (arm64 does; amd64 built for x86-64-v3 does from Go 1.25
-on), and a window at the edge of its slack would lie on the other side.
-Every original-deleted event a retirement writes carries the read the gate
-decided on (`captionsRead`: its windows as the record logic keeps them, its
-span, its gop, the release of the ffprobe that read it, when it was read),
-as the validator judges a deletion by the reads events carry; a test runs
-the schemas' validator, vendored and pinned, on a library a retirement
-wrote in (it needs `python3` with `jsonschema` and `referencing`).
+**The contract's deletion check** runs beside the gate's own rules, and the gate
+keeps whatever it keeps. It is the schemas' record logic (its
+`tools/libv2_records.py`, the block "the deletion gate, shared", which the
+validator and the rebuild run as the same text), record logic 18, ported
+function for function under the same names (`internal/library/contract*.go`;
+`contract.go` says which file holds what). Its one answer is `VersionGate`:
+why the originals of a version stay, by key, or nothing. It computes what an
+original and its package carry from their own records, and believes neither
+record's word for it. So an original goes only where, among the rest,
+
+- a scan of every packet of its picture found no closed captions: of the scan
+  form 4, of that very file by its size, its `qh1` and its `sha256`, ending
+  where the file ends, beside a read of the plan's windows that names the
+  file and counted no fields. No scan, one cut short, of another form or of
+  another file: the original stays. A Matroska picture whose own tag ends it
+  before its sound is held to that end only beside such a scan; the catalog's
+  own rule of reads (above) holds a read to the file's length still, and so
+  keeps every one that ends more than a frame and half a second early;
+- a package's `scan` proves every frame of that very file whole, its
+  read-through of the same `sha256` as the scan;
+- the stored probe is one of ffprobe 7.1 or later that lists every stream,
+  and the source record says what the probe says, stream by stream;
+- the package is as long as the original, and so are its picture and each
+  sound, to a frame and half a second;
+- every sound, subtitle, attachment and data stream has its rendition by its
+  stream's index, every chapter its mark, and the picture its rate, its range,
+  its width, its shape and its height, none of it only assumed;
+- nothing of the picture is left unsaid that would be lost: HDR10 and HDR10+
+  metadata, Dolby Vision, a second view, alpha, a crop or other side data
+  nobody listed, a second programme;
+- the package stands: it is complete, its checksums are its own, it says which
+  originals it was made of, and its picture was encoded, not copied.
+
+A record of an older worker, a field nobody knows, a scan of a form to come,
+a value that is missing, null or of another type: kept. Where the record
+logic would raise, the port keeps the original for its captions and its
+fields both. No one accepts a loss of the captions, the fields, the package,
+the records, the length, a copied picture or unnamed sources
+(`NeverAccepted`); the other keys are losses the master spec drops by design
+or keeps, as above — lossless sound only where the record says that it is,
+not where nobody can tell what a sound is. A title's master made of another
+original is asked what no version stands for (`ContractAlone`) and what the
+master has less of (`contractAgainstMaster`); and while the folder of the
+version made of the original is still there, that version's own check has to
+let it go too, since the original's `original-deleted` event names it.
+
+A verdict counts for the number of the check that gave it alone. A hold an
+older check wrote is looked at again (its details name no number, or another
+one), a superseded original's by `supersededholdcheck` (migration 074), and a
+list's review of a dry run an older check made is none (its digest begins
+with the number). An original whose event an older check recorded, its file
+still there, is asked again before it goes: kept, its event taken back, where
+the check keeps it now or would accept other losses than the event names. An
+event accepts every loss the check names and no other, as the validator asks.
+
+Right before the file goes — the original of a version, a superseded one, one
+resumed from its event — the file at the path has to be the very one the check
+was asked of, by its device, its inode, its size and its times, the time of its
+last change among them. What the contract asks of the disk then, the original
+and the package read whole once more (the record logic's `deletion_problems`),
+is not asked yet.
+
+What the console and the command line show of a loss is in words
+(`LossWords`, `internal/library/gate_words.go`): "audio track 2", "picture
+metadata"; the contract's own reasons go to the service's log.
+
+Tests hold the port to the record logic, which is vendored with its schemas,
+its validator and its example library in `internal/library/testdata/contract`,
+every file by its sha256 (`SHA256SUMS`, itself pinned):
+
+- `TestThePortIsTheContracts`: the vendored record logic has the port's number,
+  its scan the port's form, its lists the port's words. A record logic of
+  another number fails here until the port follows it;
+- `TestThePortAnswersTheContractsOwnVectors`: every question the schemas' own
+  tests ask of the check, with the record logic's answer;
+- `TestThePortAnswersAsTheContract`: the titles of those questions with every
+  place of every record changed, one at a time and two at a time;
+- `TestEveryConditionOfTheCheckKeepsByItsName`: each condition alone;
+- `TestNoPackageShorterThanItsOriginalLetsItGo`: the lengths, half as long, at
+  either side of the tolerance, not said by the package or by the original, and
+  a probe that is short itself;
+- `TestTheGateHoldsWhatTheRecordLogicHolds` (`internal/captions`): the whole
+  gate, over inputs a generator makes at every edge the contract draws, of
+  pictures at 25 rates and starts. It lets go nothing the record logic keeps.
+
+The questions of the check want the same keys with the same reasons, word for
+word; where the record logic raises, the port's hold of both keys; and one
+difference: a time of a probe written with `_` between its digits, or in the
+digits of another script, which no probe writes and Python's `float()` reads,
+is none to the port, and keeps the original. They need `python3`.
+
+To follow a later record logic: run `testdata/contract/vendor.py <a checkout of
+the schemas>`, which copies the files, asks the schemas' tests for their
+questions again and writes `SHA256SUMS`; pin its sha256
+(`contractSumsSHA256`); bring each function that changed to the one of its
+name; and raise `RecordLogic`.
+
+The check's arithmetic rounds as Python's does: a product is rounded before it
+is added (`float64(a*b) + c`), as the compiler may otherwise fuse the two into
+one multiply-add, which rounds once (arm64 does; amd64 built for x86-64-v3
+does from Go 1.25 on), and a window at the edge of its slack would lie on the
+other side. Every original-deleted event a retirement writes carries the read
+the gate decided on (`captionsRead`: its windows as the record logic keeps
+them, its span, its gop, the file it names, its scan, the release of the
+ffprobe that read it, when it was read), as the validator judges a deletion by
+the reads events carry; a test runs the schemas' validator on a library a
+retirement wrote in (it needs `python3` with `jsonschema` and `referencing`).
 
 A source record the contract's validator takes for none keeps its original
 ("its source record is none the contract takes: ..."): one its schema
-(`library/v2/source.schema.json`, vendored at 71999959) refuses, or whose
+(`library/v2/source.schema.json`, vendored beside it) refuses, or whose
 `sourceId` doesn't name its folder. The gate reads the vendored schema with
 `github.com/santhosh-tekuri/jsonschema/v6` (draft 2020-12, its formats
 asserted) as the validator reads it: a number Python's json reads as no int
@@ -4145,8 +4231,8 @@ essence lacks as nothing (of the original: nothing to lose; of the package:
 nothing kept), and it reads the package's essence alone, which its writer
 derives from the subtitles its record lists. So an original is held as for
 its surround — before it is claimed, its retire step failed saying why, its
-details `held for version <versionId>`, looked at again once another version
-is complete — when its record lists no stream and its essence says nothing of
+details `held for version <versionId>, check <number>`, looked at again once
+another version is complete — when its record lists no stream and its essence says nothing of
 its subtitles (it was never probed), or lists subtitle streams its essence
 says nothing of; and, for an original with subtitles (its essence says it has
 some, or its record lists a subtitle stream), when its package's
