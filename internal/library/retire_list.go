@@ -899,10 +899,21 @@ func (l *RetireList) title(ctx context.Context, conn *pgxpool.Conn, run *running
 		}
 		// present again: its retirement was called off meanwhile; checked anew
 	}
-	f, why, err := l.check(ctx, it.itemID, rv, set)
+	type checked struct {
+		found
+		why string
+	}
+	said, err := within(ctx, l.r, "check:"+it.itemID, l.r.patience(), func(ctx context.Context) (checked, error) {
+		f, why, err := l.check(ctx, it.itemID, rv, set)
+		return checked{f, why}, err
+	})
+	if later := new(unanswered); errors.As(err, &later) {
+		return outcome{result: ListFailed, reason: later.msg}, nil
+	}
 	if err != nil {
 		return outcome{}, err
 	}
+	f, why := said.found, said.why
 	var o outcome
 	if f.src != nil {
 		o.source, o.bytes = &f.src.ID, &f.src.SizeBytes
@@ -952,6 +963,9 @@ func (l *RetireList) retire(ctx context.Context, auth Authority, set Settings, s
 		why := rt.why
 		if why == "" {
 			why = err.Error()
+		}
+		if refused.waits {
+			return outcome{result: ListFailed, reason: why, source: &src}, nil
 		}
 		if recorded, _, _ := l.r.eventOf(rt); recorded != "" {
 			why = "its original-deleted event is recorded, and the rest of its retirement failed: " + why +

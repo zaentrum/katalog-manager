@@ -316,6 +316,9 @@ type Look struct {
 	// Tries how often it does so, letting them write between.
 	Wait  time.Duration
 	Tries int
+	// Idle is how long a deletion holds them back while it asks a disk that does
+	// not answer (0: without end): the file stays then.
+	Idle time.Duration
 	// Looking is called around each look at files not seen before, "to look" and
 	// "looked"; nil outside the tests.
 	Looking func(stage string)
@@ -488,6 +491,9 @@ func (l *Look) deleteNow(ctx context.Context, q Beginner, g Going, n name, fi os
 		return unread(err), nil
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if err := endIdle(ctx, tx, l.Idle); err != nil {
+		return unread(err), nil
+	}
 	if g.First != nil {
 		if err := l.waitAtMost(ctx, tx); err != nil {
 			return unread(err), nil

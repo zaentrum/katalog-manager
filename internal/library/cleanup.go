@@ -81,7 +81,12 @@ func (r *Retirer) removeVersions(ctx context.Context, p Paths, set Settings, now
 		if ctx.Err() != nil || done+failed >= n {
 			break
 		}
-		if err := r.removeVersion(ctx, p, now, v); errors.Is(err, errHoldsOriginal) {
+		if r.hangs("version:" + v.ID) {
+			continue // its folder goes still, or its disk hangs
+		}
+		if _, err := within(ctx, r, "version:"+v.ID, r.patience(), func(ctx context.Context) (any, error) {
+			return nil, r.removeVersion(ctx, p, now, v)
+		}); errors.Is(err, errHoldsOriginal) {
 			r.say("version:"+v.ID, fmt.Sprintf("superseded version %s of item %s is kept: %v", v.ID, v.ItemID, err))
 			continue
 		} else if err != nil {

@@ -1,6 +1,7 @@
 package library
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -61,6 +62,7 @@ func TestAnOriginalWhoseDiskIsAwayIsNotNotedDeleted(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newRetireFixture(t)
+			f.r.limits.rest = 0 // asked again at once
 			f.recordedBefore(t, "maxAudioChannels")
 			back := c.away(t, f)
 			for range 2 {
@@ -92,6 +94,7 @@ func TestAnOriginalWhoseDiskIsAwayIsNotNotedDeleted(t *testing.T) {
 // moved it.
 func TestAnOriginalThatIsCertainlyGoneIsNotedDeleted(t *testing.T) {
 	f := newRetireFixture(t)
+	f.r.limits.rest = 0
 	f.recordedBefore(t, "maxAudioChannels")
 	if err := os.Remove(f.original); err != nil {
 		t.Fatal(err)
@@ -150,6 +153,7 @@ func TestAFileOfAnotherSizeInTheTrashIsNotTheOriginal(t *testing.T) {
 // recorded: the source stays retiring, and its event is not lost.
 func TestAnEventWhoseDiskIsAwayIsNotLost(t *testing.T) {
 	f := newRetireFixture(t)
+	f.r.limits.rest = 0
 	f.recordedBefore(t, "maxAudioChannels")
 	event := deref(f.source(t, rtSource).RetireEventID)
 	back := setAside(t, f.itemDir)
@@ -169,10 +173,52 @@ func TestAnEventWhoseDiskIsAwayIsNotLost(t *testing.T) {
 	}
 }
 
+// The folder of a title's events may be left empty, by the one event taken back:
+// that is no disk that is away, and a claim with no event is called off.
+func TestAnEmptyFolderOfEventsIsNoDiskThatIsAway(t *testing.T) {
+	f := newRetireFixture(t)
+	s := f.claimed(t).src
+	events := filepath.Dir(EventDir(f.itemDir, *s.RetireEventAt, *s.RetireEventID, EventOriginalDeleted))
+	if err := os.MkdirAll(events, 0o775); err != nil {
+		t.Fatal(err)
+	}
+	if some, err := HoldsSome(events); some || err != nil {
+		t.Fatalf("the folder of events holds some: %v, %v", some, err)
+	}
+	f.execSQL(t, `UPDATE com_nalet_katalog_items SET retirehold = true WHERE id = $1`, rtFilm)
+	if rep := f.pass(t); rep.Originals != 0 || rep.Failed != 0 {
+		t.Errorf("the pass: %+v", rep)
+	}
+	f.kept(t)
+}
+
+// Nothing is told of an original whose folder can't be read, or that is there
+// again, by whoever asks whether it left its place.
+func TestAnOriginalThatCannotBeLookedAtHasNotLeft(t *testing.T) {
+	f := newRetireFixture(t)
+	rt := f.claimed(t)
+	want := func(says string) {
+		t.Helper()
+		later := new(unanswered)
+		if err := f.r.left(t.Context(), f.p, rt); !errors.As(err, &later) || !strings.Contains(later.msg, says) {
+			t.Errorf("it says %v; want %q", err, says)
+		}
+	}
+	want("there again")
+	if os.Geteuid() != 0 { // root reads every folder
+		if err := os.Chmod(f.folder, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(f.folder, 0o775) })
+		want("not ready")
+	}
+}
+
 // A superseded original with no record has no event, and is noted as deleted only
 // where it certainly left its place.
 func TestASupersededOriginalWithoutARecordWhoseDiskIsAway(t *testing.T) {
 	f := newRetireFixture(t)
+	f.r.limits.rest = 0
 	f.supersede(t, true, withFiveOne)
 	f.execSQL(t, `UPDATE com_nalet_katalog_itemsources SET recordedat = NULL, state = 'retiring', retireeventid = $2,
 		retireeventat = date_trunc('second', now()) WHERE id = $1`, rtSource, NewID())

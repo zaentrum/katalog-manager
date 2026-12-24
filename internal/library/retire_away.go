@@ -32,11 +32,8 @@ func notReady(path string, err error) error {
 // mayBeEmpty ("" for none). Else its disk may be away, as that of a mount point
 // left empty, and nothing is told by it.
 func surelyNot(root, path, mayBeEmpty string) error {
-	some, err := HoldsSome(root)
-	if err == nil && !some {
-		err = &Away{Why: "missing or empty"}
-	}
-	if err == nil {
+	_, err := HoldsSome(root)
+	if err == nil { // an empty root is the last folder on the way
 		_, err = EndOf(path, func(fi os.FileInfo) bool {
 			empty, err := os.Stat(mayBeEmpty)
 			return err == nil && os.SameFile(fi, empty)
@@ -110,8 +107,8 @@ func (r *Retirer) failed(ctx context.Context, rt *retirement, err error) error {
 }
 
 // wait leaves the retirement of rt as it stands, to be gone on with later: its
-// original stays where it is, and nothing says that it went. It asks no disk.
-// Once ctx ended it says nothing, as fail.
+// original stays where it is, and nothing says that it went. It asks no disk, and
+// the job leaves it alone for a while (rests). Once ctx ended it says nothing, as fail.
 func (r *Retirer) wait(ctx context.Context, rt *retirement, msg string) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -129,6 +126,7 @@ func (r *Retirer) wait(ctx context.Context, rt *retirement, msg string) error {
 			log.Printf("library: that the retire step of item %s waits could not be noted: %v", s.ItemID, err)
 		}
 	}
+	r.rests(s.ID)
 	r.say("source:"+s.ID, fmt.Sprintf("original %s of item %s is not deleted: %s", s.ID, s.ItemID, msg))
 	return &retireFailed{msg: fmt.Sprintf("original %s of item %s: %s", s.ID, s.ItemID, msg), waits: true}
 }

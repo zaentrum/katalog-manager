@@ -132,12 +132,12 @@ func (r *Retirer) supersededOriginals(ctx context.Context, p Paths, set Settings
 			if rt.noRecord {
 				kind = KeptNoRecord
 			}
-			r.kept = append(r.kept, Kept{SourceID: s.ID, ItemID: s.ItemID, Why: rt.why, For: kind})
+			r.keep(Kept{SourceID: s.ID, ItemID: s.ItemID, Why: rt.why, For: kind})
 		case err != nil:
 			failed++
 			errs = append(errs, err)
 			if rt.unknown {
-				r.kept = append(r.kept, Kept{SourceID: s.ID, ItemID: s.ItemID, Why: rt.why, For: KeptSuperseded})
+				r.keep(Kept{SourceID: s.ID, ItemID: s.ItemID, Why: rt.why, For: KeptSuperseded})
 			}
 		case deleted:
 			done++
@@ -174,8 +174,9 @@ func (r *Retirer) supersededDue(ctx context.Context, set Settings, now time.Time
 		  AND v.completedat + make_interval(secs => $1::float8) <= $2::timestamptz
 		  AND (s.error IS NULL OR s.modifiedat + make_interval(secs => $5::float8) <= $2::timestamptz)
 		  AND `+originalStepsOver("s.item_id", "$3")+`
+		  AND NOT (s.id = ANY($6))
 		ORDER BY s.error IS NOT NULL, s.supersededat, s.id
-		LIMIT $4`, set.SupersededDelay.Seconds(), now, processing.OriginalSteps, n, supersededRetry.Seconds())
+		LIMIT $4`, set.SupersededDelay.Seconds(), now, processing.OriginalSteps, n, supersededRetry.Seconds(), r.waits())
 	if isUndefinedColumn(err) {
 		return nil, nil
 	}
@@ -455,7 +456,7 @@ func (r *Retirer) prepareSuperseded(ctx context.Context, p Paths, set Settings, 
 			return r.fail(ctx, rt, fmt.Sprintf("the source's record does not verify: %v; the original is kept", err))
 		}
 	}
-	level, err := r.verify(ctx, set, now, master)
+	level, err := r.verify(ctx, set, now, master, rt.clock)
 	if err != nil {
 		return r.fail(ctx, rt, fmt.Sprintf("the title's master, version %s, does not verify (%s): %v; the original is kept",
 			master.ID, level, err))

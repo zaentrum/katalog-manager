@@ -234,7 +234,14 @@ func TestASupersededDeletionIsCalledOffUntilItsFileIsMoved(t *testing.T) {
 			if rep := f.pass(t); rep.Originals+rep.Superseded != 0 || rep.Failed != 0 {
 				t.Errorf("the pass: %+v", rep)
 			}
+			says := "the title holds its originals (retirehold): the superseded original is kept"
+			if c.name == "another master" {
+				says = "the title's master changed meanwhile, to version "
+			}
 			f.superseded(t, c.name)
+			if said := f.r.said["source:"+rtSource]; !strings.Contains(said, says) {
+				t.Errorf("the log says %q; want %q", said, says)
+			}
 			if step := f.step(t, rtFilm); step != "none" {
 				t.Errorf("the title's retire step: %s; want it left alone", step)
 			}

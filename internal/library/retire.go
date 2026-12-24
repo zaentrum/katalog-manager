@@ -268,13 +268,20 @@ type Retirer struct {
 	legacyAt time.Time
 	legacyID string
 	// said is what say logged last of each subject, under its lock saying:
-	// two runs of a list may ask the check of a title at once.
+	// two runs of a list may ask the check of a title at once, and work a disk
+	// did not answer goes on beside the next (within).
 	saying sync.Mutex
 	said   map[string]string
-	// kept are the originals a pass names as kept (Report.Kept), and
-	// lastKept what the last pass that did nothing else said of them.
+	// kept are the originals a pass names as kept (Report.Kept), under saying,
+	// and lastKept what the last pass that did nothing else said of them.
 	kept     []Kept
 	lastKept string
+	// limits are how long a disk may take (retire_wait.go), and resting, under
+	// saying, until when an original whose disk did not answer is left alone.
+	limits  limits
+	resting map[string]time.Time
+	// running is the pass Sweep started that has not ended yet, nil for none.
+	running chan passed
 	// extraGate is the deletion gate of an extra's original (ExtraGate; a
 	// test's own when set).
 	extraGate func(dir string) (Gate, error)
@@ -284,7 +291,13 @@ type Retirer struct {
 // configures, reporting the retire step through steps.
 func NewRetirer(pool *pgxpool.Pool, cfg config.Config, steps *processing.Steps) *Retirer {
 	return &Retirer{pool: pool, cfg: cfg, steps: steps, now: time.Now, every: time.Minute, lockWait: 10 * time.Second,
-		said: map[string]string{}}
+		said: map[string]string{}, limits: theLimits, resting: map[string]time.Time{}}
+}
+
+// passed is what a pass did.
+type passed struct {
+	rep Report
+	err error
 }
 
 // Report is what a pass did.
@@ -372,15 +385,33 @@ func (r Report) String() string {
 	return strings.Join(out, ", ")
 }
 
-// Sweep runs a pass when the last one began a minute ago or longer: the
-// retry sweep calls it on each of its rounds. It says what the pass did.
+// Sweep runs a pass when the last one began a minute ago or longer and is over:
+// the retry sweep calls it on each of its rounds. It waits a moment for the pass
+// (limits.sweep) and leaves one that takes longer to go on by itself, so that the
+// sweep's other work waits for no disk. It says what the pass that ended did.
 func (r *Retirer) Sweep(ctx context.Context) (string, error) {
-	now := r.now()
-	if !r.last.IsZero() && now.Sub(r.last) < r.every {
+	var wait time.Duration
+	if r.running == nil {
+		now := r.now()
+		if !r.last.IsZero() && now.Sub(r.last) < r.every {
+			return "", nil
+		}
+		r.last, wait = now, r.limits.sweep
+		running := make(chan passed, 1)
+		r.running = running
+		go func() {
+			rep, err := r.Pass(ctx)
+			running <- passed{rep, err}
+		}()
+	}
+	var did passed
+	select {
+	case did = <-r.running:
+		r.running = nil
+	case <-time.After(wait):
 		return "", nil
 	}
-	r.last = now
-	rep, err := r.Pass(ctx)
+	rep, err := did.rep, did.err
 	said := rep.String()
 	// what it keeps, and nothing else, it says once until that changes
 	if kept := (Report{Kept: rep.Kept}); said == kept.String() && said != "" {
@@ -413,8 +444,8 @@ func (r *Retirer) Pass(ctx context.Context) (Report, error) {
 		}
 	}
 	r.say("setting:"+SettingSupersededAccept, problem)
-	r.kept = nil
-	defer func() { r.kept = nil }()
+	r.named()
+	defer r.named()
 	conn, err := r.pool.Acquire(ctx)
 	if err != nil {
 		return rep, err
@@ -445,12 +476,26 @@ func (r *Retirer) Pass(ctx context.Context) (Report, error) {
 	n, failed, err = r.removeVersions(ctx, p, set, now, set.RetireRate)
 	rep.Versions, rep.Failed = n, rep.Failed+failed
 	errs = append(errs, err)
-	rep.Legacy, err = r.legacyPackages(ctx, p, set, now)
+	rep.Legacy, err = r.cleaned(ctx, "the legacy package folders", func(ctx context.Context) (int, error) {
+		return r.legacyPackages(ctx, p, set, now)
+	})
 	errs = append(errs, err)
-	rep.Purged, err = r.purge(p, set, now)
+	rep.Purged, err = r.cleaned(ctx, "the trash", func(context.Context) (int, error) { return r.purge(p, set, now) })
 	errs = append(errs, err)
-	rep.Kept = r.kept
+	rep.Kept = r.named()
 	return rep, errors.Join(errs...)
+}
+
+// cleaned has clean, which cleans up what of names, ask the disk within its time.
+// One that takes longer goes on by itself, said once.
+func (r *Retirer) cleaned(ctx context.Context, what string, clean func(context.Context) (int, error)) (int, error) {
+	n, err := within(ctx, r, what, r.patience(), clean)
+	msg := ""
+	if later := new(unanswered); errors.As(err, &later) {
+		msg, err = "the clean-up of "+what+" goes on: "+later.msg, nil
+	}
+	r.say(what, msg)
+	return n, err
 }
 
 // say logs msg of the subject key once, until it says something else.
@@ -491,7 +536,7 @@ func (r *Retirer) sayReasons(s *Source, against map[string]Gate) {
 // how many failed.
 func (r *Retirer) originals(ctx context.Context, p Paths, set Settings, now time.Time, budget int) (done, held, failed int, err error) {
 	todo, err := querySources(ctx, r.pool, `SELECT `+sourceCols+` FROM com_nalet_katalog_itemsources
-		WHERE state = 'retiring' ORDER BY retireeventat, id LIMIT $1`, budget)
+		WHERE state = 'retiring' AND NOT (id = ANY($2)) ORDER BY retireeventat, id LIMIT $1`, budget, r.waits())
 	if err != nil {
 		return 0, 0, 0, fmt.Errorf("the originals being retired: %w", err)
 	}
@@ -500,7 +545,7 @@ func (r *Retirer) originals(ctx context.Context, p Paths, set Settings, now time
 		if err != nil {
 			return 0, 0, 0, fmt.Errorf("the originals that wait for what their package can't show: %w", err)
 		}
-		r.kept = append(r.kept, waiting...)
+		r.keep(waiting...)
 		if err := unshownNotWaiting(ctx, r.pool); err != nil {
 			return 0, 0, 0, fmt.Errorf("the originals that wait on their captions alone: %w", err)
 		}
@@ -568,8 +613,9 @@ func (r *Retirer) dueSources(ctx context.Context, set Settings, now time.Time, n
 	rows, err := r.pool.Query(ctx, `SELECT s.id FROM com_nalet_katalog_itemsources s `+dueFrom+`
 		  AND `+chaptersSettled("s.item_id", "s.id")+`
 		  AND `+pictureAreaSettled("s.item_id", "s.id")+`
+		  AND NOT (s.id = ANY($5))
 		ORDER BY v.completedat, s.id
-		LIMIT $4`, set.RetireDelay.Seconds(), now, processing.OriginalSteps, n)
+		LIMIT $4`, set.RetireDelay.Seconds(), now, processing.OriginalSteps, n, r.waits())
 	if err != nil {
 		return nil, err
 	}
@@ -675,6 +721,8 @@ type retirement struct {
 	seen   os.FileInfo
 	stands *Version
 	stood  standing
+	// clock is how long its disk may take still (nil: no limit)
+	clock *patience
 }
 
 // back is the state the source of rt is in again when its retirement is
@@ -711,18 +759,41 @@ func (r *Retirer) retire(ctx context.Context, p Paths, set Settings, now time.Ti
 // authority's word: the one path the retire job and an admin's list both
 // retire an original by. It answers whether the original is deleted now (and
 // rt.why why not, when that is no failure); an error when it is not and
-// should be: the step and the row say why.
+// should be: the step and the row say why. One whose disk does not answer in
+// time (within) is left as it stands, and asked again later.
 func (r *Retirer) retireOf(ctx context.Context, p Paths, set Settings, now time.Time, rt *retirement) (bool, error) {
-	s := rt.src
 	// A superseded original's retirement, resumed, is told by the source
 	// that took its place.
-	if rt.superseded == "" && s.State == SourceRetiring {
-		by, err := SupersededBy(ctx, r.pool, s.ID)
+	if rt.superseded == "" && rt.src.State == SourceRetiring {
+		by, err := SupersededBy(ctx, r.pool, rt.src.ID)
 		if err != nil {
 			return false, err
 		}
 		rt.superseded = by
 	}
+	type ended struct {
+		rt      retirement
+		deleted bool
+	}
+	its := *rt // what is left at a disk writes nothing its caller reads
+	its.clock = r.patience()
+	out, err := within(ctx, r, rt.src.ID, its.clock, func(ctx context.Context) (*ended, error) {
+		deleted, err := r.retireNow(ctx, p, set, now, &its)
+		return &ended{its, deleted}, err
+	})
+	if later := new(unanswered); errors.As(err, &later) {
+		return false, r.wait(ctx, rt, later.msg)
+	}
+	if out == nil {
+		return false, err // ctx ended first
+	}
+	*rt = out.rt
+	return out.deleted, err
+}
+
+// retireNow is retireOf, for as long as the disk takes.
+func (r *Retirer) retireNow(ctx context.Context, p Paths, set Settings, now time.Time, rt *retirement) (bool, error) {
+	s := rt.src
 	if rt.superseded != "" {
 		return r.retireSuperseded(ctx, p, set, now, rt)
 	}
@@ -982,12 +1053,11 @@ func (r *Retirer) prepare(ctx context.Context, p Paths, set Settings, now time.T
 			}
 			if len(g.Labels) > 0 {
 				// that an admin sees what to correct, if a label is right
-				r.kept = append(r.kept, Kept{SourceID: s.ID, ItemID: s.ItemID, For: KeptLabel,
-					Why: strings.Join(g.Labels, "; ")})
+				r.keep(Kept{SourceID: s.ID, ItemID: s.ItemID, For: KeptLabel, Why: strings.Join(g.Labels, "; ")})
 			}
 			if strings.HasPrefix(why, CaptionsUnknown) {
 				// a read of them, the captions backfill's, releases it
-				r.kept = append(r.kept, Kept{SourceID: s.ID, ItemID: s.ItemID, For: KeptCaptions, Why: why})
+				r.keep(Kept{SourceID: s.ID, ItemID: s.ItemID, For: KeptCaptions, Why: why})
 			}
 			rt.src = nil
 			return errHeld
@@ -1038,7 +1108,7 @@ func (r *Retirer) prepare(ctx context.Context, p Paths, set Settings, now time.T
 	if rt.sidecars, err = r.sidecarsOf(ctx, rt, true); err != nil {
 		return r.fail(ctx, rt, err.Error())
 	}
-	level, err := r.verify(ctx, set, now, rt.ver)
+	level, err := r.verify(ctx, set, now, rt.ver, rt.clock)
 	if err != nil {
 		return r.fail(ctx, rt, fmt.Sprintf("version %s does not verify (%s): %v; the original is kept", rt.ver.ID, level, err))
 	}
@@ -1186,6 +1256,9 @@ func (r *Retirer) hold(ctx context.Context, rt *retirement, why string) error {
 	if err := LockItem(ctx, tx, s.ItemID); err != nil {
 		return err
 	}
+	if err := endIdle(ctx, tx, r.limits.idle); err != nil {
+		return err
+	}
 	if strings.HasPrefix(why, CaptionsUnknown) {
 		// a read of them may have landed since the gate was read, its
 		// release finding no hold to let go: read them again, under the
@@ -1281,8 +1354,9 @@ func (r *Retirer) claim(ctx context.Context, p Paths, now time.Time, rt *retirem
 
 // verify checks the version's chain at the level the settings ask for, and
 // notes it: full, unless a full verification within library.verify.maxAge
-// did that (the migration hashed every byte), when the chain does.
-func (r *Retirer) verify(ctx context.Context, set Settings, now time.Time, v *Version) (string, error) {
+// did that (the migration hashed every byte), when the chain does. clock gives it
+// the time its package takes.
+func (r *Retirer) verify(ctx context.Context, set Settings, now time.Time, v *Version, clock *patience) (string, error) {
 	level := set.Verify
 	if level == VerifyFull && v.VerifiedLevel != nil && *v.VerifiedLevel == VerifyFull && v.VerifiedAt != nil &&
 		!v.VerifiedAt.Before(now.Add(-set.VerifyMaxAge)) {
@@ -1292,7 +1366,11 @@ func (r *Retirer) verify(ctx context.Context, set Settings, now time.Time, v *Ve
 	if dir == "" {
 		return level, errors.New("the catalog does not say where its folder is")
 	}
-	c, err := VerifyVersion(dir, level == VerifyFull)
+	if level == VerifyFull {
+		clock.reads(bytesOf(dir))
+	}
+	c, err := verifyVersion(ctx, dir, level == VerifyFull)
+	clock.reads(0)
 	if err != nil {
 		return level, err
 	}
@@ -1309,6 +1387,9 @@ func (r *Retirer) verify(ctx context.Context, set Settings, now time.Time, v *Ve
 		v.ID, now, level, set.VerifyMaxAge.Seconds())
 	return level, err
 }
+
+// verifyVersion is VerifyVersionContext (a test's own, of a slow disk).
+var verifyVersion = VerifyVersionContext
 
 // isRecordedOriginal checks that the file at path is the original as it
 // was recorded: its size and its quick hash.
@@ -1479,14 +1560,18 @@ func (r *Retirer) sidecarsOf(ctx context.Context, rt *retirement, strict bool) (
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	// all of them before any file is read: a disk that hangs holds no connection
+	type subtitle struct{ id, path string }
+	subtitles, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (s subtitle, err error) {
+		return s, row.Scan(&s.id, &s.path)
+	})
+	if err != nil {
+		return nil, err
+	}
 	var out []sidecar
 	seen := map[string]bool{}
-	for rows.Next() {
-		var id, path string
-		if err := rows.Scan(&id, &path); err != nil {
-			return nil, err
-		}
+	for _, sub := range subtitles {
+		id, path := sub.id, sub.path
 		m, isMapped := mapped[id]
 		beside := original != "" && besideOriginal(original, path)
 		var kept string // the record's copy of a file the package did not map
@@ -1524,10 +1609,6 @@ func (r *Retirer) sidecarsOf(ctx context.Context, rt *retirement, strict bool) (
 		seen[filepath.Clean(path)] = true
 		out = append(out, sc)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	rows.Close()
 	if original != "" {
 		for _, c := range copies {
 			if c.originalName == "" || strings.ContainsAny(c.originalName, `/\`) {
@@ -1662,10 +1743,14 @@ func (r *Retirer) lookFor(ctx context.Context, rt *retirement) (*Look, error) {
 // lookOf is a look at the catalog's files (LookOf).
 func (r *Retirer) lookOf(ctx context.Context) (*Look, error) {
 	l, err := LookOf(ctx, r.pool, r.cfg)
-	if err == nil && r.fileWait > 0 {
+	if err != nil {
+		return nil, err
+	}
+	l.Idle = r.limits.idle
+	if r.fileWait > 0 {
 		l.Wait = r.fileWait
 	}
-	return l, err
+	return l, nil
 }
 
 // owns tells the rows that name the original of rt, at path, as its own: its
@@ -1973,7 +2058,9 @@ func (r *Retirer) mayGo(ctx context.Context, set Settings, rt *retirement) error
 	if err != nil {
 		return &kept{fmt.Sprintf("the original %s stays: the package record of its version can't be read: %v", original, err)}
 	}
+	rt.clock.reads(rt.src.SizeBytes + stood.bytes)
 	found := askDisk(ctx, original, contractBytes(rt.itemDir, rt.src.ID, facts), dir, pkg)
+	rt.clock.reads(0)
 	if err := ctx.Err(); err != nil {
 		return err
 	}

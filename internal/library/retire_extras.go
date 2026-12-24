@@ -112,13 +112,16 @@ func (r *Retirer) extras(ctx context.Context, p Paths, set Settings, now time.Ti
 		g, err := gate(x.dir)
 		if err == nil {
 			if why := extraKept(g); why != "" {
-				r.kept = append(r.kept, Kept{SourceID: x.id, ItemID: x.itemID, Why: why, For: KeptExtra})
+				r.keep(Kept{SourceID: x.id, ItemID: x.itemID, Why: why, For: KeptExtra})
 				kept[why]++
 				continue
 			}
 		}
 		if err == nil {
-			err = r.retireExtra(ctx, p, set, now, x)
+			clock := r.patience()
+			_, err = within(ctx, r, "extra:"+x.id, clock, func(ctx context.Context) (any, error) {
+				return nil, r.retireExtra(ctx, p, set, now, x, clock)
+			})
 		}
 		if err != nil {
 			failed++
@@ -142,11 +145,12 @@ func (r *Retirer) extras(ctx context.Context, p Paths, set Settings, now time.Ti
 // service.
 var beforeExtraMove func()
 
-func (r *Retirer) retireExtra(ctx context.Context, p Paths, set Settings, now time.Time, x pendingExtra) error {
+func (r *Retirer) retireExtra(ctx context.Context, p Paths, set Settings, now time.Time, x pendingExtra, clock *patience) error {
 	root, err := r.rootOf(p, x.path)
 	if err != nil {
 		return err
 	}
+	clock.reads(bytesOf(x.dir))
 	_, statErr := os.Lstat(x.path)
 	switch {
 	case NotThere(statErr):
