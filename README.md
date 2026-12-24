@@ -809,8 +809,9 @@ not always rightly: a film without dialogue tagged `und`, English tagged
   away, and while it or the record cannot be read, the packager is answered
   503, so that its run waits (500 where this service may not read it), with the
   file's name. The `package` or `takein` step it waits in says
-  `waits_for=storage subtitle_file=<name>` (`waits_for=permission` for the 500)
-  until the record is handed out with the file.
+  `waits_for=storage subtitle_file=<name>` (`waits_for=permission` for the 500,
+  `record=<name>` where it is the source's record that cannot be read) until the
+  record is handed out with the file.
 
   A disk may be away when a library's volume is not mounted, when a configured
   folder (the media root, the arrivals, the record's folders, a library's) is
