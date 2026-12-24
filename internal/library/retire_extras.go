@@ -168,7 +168,7 @@ func (r *Retirer) retireExtra(ctx context.Context, p Paths, set Settings, now ti
 		} else if in != "" {
 			return fmt.Errorf("its original lies in the trash: %s", in)
 		}
-		if err := surelyNot(root, x.path, ""); err != nil {
+		if err := r.goneFrom(ctx, root, x.path); err != nil {
 			return err
 		}
 		if _, err := VerifyExtra(x.dir, set.Verify == VerifyFull); err != nil {

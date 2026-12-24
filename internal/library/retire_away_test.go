@@ -44,8 +44,10 @@ func TestAnOriginalWhoseDiskIsAwayIsNotNotedDeleted(t *testing.T) {
 	}{
 		{"the arrivals away", func(t *testing.T, f *retireFixture) func() { return setAside(t, f.p.Arrivals) }},
 		{"the arrivals empty", func(t *testing.T, f *retireFixture) func() { return emptied(t, f.p.Arrivals) }},
-		{"the title's folder empty", func(t *testing.T, f *retireFixture) func() {
+		{"the title's folder empty, another file of the catalog in it", func(t *testing.T, f *retireFixture) func() {
 			librarytest.Write(t, filepath.Join(f.p.Arrivals, "Another Film (2021)", "Another Film.mkv"), []byte("another"))
+			f.execSQL(t, `INSERT INTO com_nalet_katalog_itemsources (id, item_id, filename, arrivalpath, sizebytes, state)
+				VALUES ('another', $1, 'Another Cut.mkv', $2, 1, 'present')`, rtFilm, filepath.Join(f.folder, "Another Cut.mkv"))
 			return emptied(t, f.folder)
 		}},
 		{"the title's folder can't be read", func(t *testing.T, f *retireFixture) func() {

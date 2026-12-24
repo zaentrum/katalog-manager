@@ -633,6 +633,40 @@ func (r *Retirer) finish(p Paths, set Settings, rt *retirement) {
 	}
 }
 
+// goneFrom is surelyNot of a file the catalog had at path, under root: the last
+// folder there is on the way, root aside, may be empty, as the file that went left
+// it so, unless the catalog has another file there, which is not there either then.
+func (r *Retirer) goneFrom(ctx context.Context, root, path string) error {
+	last := filepath.Dir(filepath.Clean(path))
+	for last != filepath.Dir(last) {
+		if _, err := os.Lstat(last); !NotThere(err) {
+			break
+		}
+		last = filepath.Dir(last)
+	}
+	if last == filepath.Clean(root) || !Within(root, last) {
+		return surelyNot(root, path, "")
+	}
+	sql := `SELECT arrivalpath AS path FROM com_nalet_katalog_itemsources WHERE state IN ('present', 'retiring', 'superseded')
+		UNION ALL SELECT path FROM com_nalet_katalog_playbackassets`
+	var extras bool
+	if err := r.pool.QueryRow(ctx, `SELECT to_regclass('com_nalet_katalog_itemextras') IS NOT NULL`).Scan(&extras); err != nil {
+		return err
+	}
+	if extras {
+		sql += ` UNION ALL SELECT sourcepath FROM com_nalet_katalog_itemextras WHERE removedat IS NULL`
+	}
+	var others bool
+	if err := r.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM (`+sql+`) f
+		WHERE left(f.path, length($1::text) + 1) = $1::text || '/' AND f.path <> $2::text)`, last, path).Scan(&others); err != nil {
+		return err
+	}
+	if others {
+		last = ""
+	}
+	return surelyNot(root, path, last)
+}
+
 // strays puts back the files in the trash of originals that are not retired: one
 // moved by a call that ended after its retirement was called off, whoever made it
 // having stopped, and an extra's, which nothing claims while it goes. It answers

@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/zaentrum/katalog-manager/internal/processing"
 )
@@ -54,10 +55,23 @@ func trashOf(p Paths, rt *retirement) string {
 	return p.TrashDir(*rt.src.RetireEventAt, rt.src.ID)
 }
 
+// tellWait is how long a retirement waits for word of an original that is nowhere.
+const tellWait = 24 * time.Hour
+
 // left is nil where the original of rt, which is neither where it was nor in the
 // trash, is certainly gone, and nobody may have moved it elsewhere. An unanswered
-// where that can't be told: its disk is away, or its title is at work.
+// where that can't be told: its disk is away, or its title is at work; tellWait
+// after it was claimed, a kept: no title stays retiring for ever.
 func (r *Retirer) left(ctx context.Context, p Paths, rt *retirement) error {
+	err := r.wentBefore(ctx, p, rt)
+	later := new(unanswered)
+	if at := rt.src.RetireEventAt; errors.As(err, &later) && at != nil && r.now().Sub(*at) > tellWait {
+		return &kept{fmt.Sprintf("%s; not told within %s: the original is kept in the catalog", later.msg, tellWait)}
+	}
+	return err
+}
+
+func (r *Retirer) wentBefore(ctx context.Context, p Paths, rt *retirement) error {
 	s := rt.src
 	path := deref(s.ArrivalPath)
 	if path == "" {
@@ -77,7 +91,7 @@ func (r *Retirer) left(ctx context.Context, p Paths, rt *retirement) error {
 	if err != nil {
 		return &kept{err.Error()}
 	}
-	if err := surelyNot(root, path, ""); err != nil {
+	if err := r.goneFrom(ctx, root, path); err != nil {
 		return err
 	}
 	// a packager moves an original into the folder of the version it makes, and

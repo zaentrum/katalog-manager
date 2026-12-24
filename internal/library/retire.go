@@ -951,7 +951,7 @@ func (r *Retirer) fromEvent(ctx context.Context, rt *retirement, dir string) err
 		return err
 	}
 	if rt.ver == nil {
-		return fmt.Errorf("the event %s names version %s, which the catalog does not hold", dir, id)
+		return &kept{fmt.Sprintf("the event %s names version %s, which the catalog does not hold", dir, id)}
 	}
 	acc, _ := ev.Get("accepted")
 	rt.accepted = stringsOf(acc)

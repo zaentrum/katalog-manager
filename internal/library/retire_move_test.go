@@ -754,6 +754,52 @@ func TestAnOriginalMovedLateHasItsWholeGrace(t *testing.T) {
 	}
 }
 
+// An original that is gone, its folder left empty or pruned, is noted as deleted; one
+// of which that can't be told, the arrivals empty, is kept in the catalog a day after
+// its claim, saying why. No title is retiring for ever.
+func TestNoTitleIsRetiringForEver(t *testing.T) {
+	gone := func(t *testing.T, f *retireFixture) {
+		for _, path := range []string{f.original, f.en, f.de, f.nfo} {
+			well(t, os.Remove(path))
+		}
+	}
+	for _, c := range []struct {
+		name  string
+		other bool // another title in the arrivals
+		do    func(t *testing.T, f *retireFixture)
+		state string // at once, and a day on
+		later string
+	}{
+		{"its folder empty", true, gone, SourceDeleted, SourceDeleted},
+		{"its folder empty, alone in the arrivals", false, gone, SourceDeleted, SourceDeleted},
+		{"its folder pruned", true, func(t *testing.T, f *retireFixture) { well(t, os.RemoveAll(f.folder)) }, SourceDeleted, SourceDeleted},
+		{"the arrivals empty", false, func(t *testing.T, f *retireFixture) { well(t, os.RemoveAll(f.folder)) }, SourceRetiring, SourcePresent},
+		{"its version not in the catalog", true, func(t *testing.T, f *retireFixture) {
+			f.execSQL(t, `UPDATE com_nalet_katalog_itemversions SET id = 'another' WHERE id = $1`, rtVersion)
+		}, SourcePresent, SourcePresent},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newRetireFixture(t)
+			f.r.limits.rest = 0
+			if c.other {
+				librarytest.Write(t, filepath.Join(f.p.Arrivals, "Another Film (2021)", "Another Film.mkv"), []byte("another"))
+			}
+			f.recordedBefore(t, "maxAudioChannels")
+			c.do(t, f)
+			f.passKeeping(t)
+			if s := f.source(t, rtSource); s.State != c.state {
+				t.Errorf("at once: %s, %q; want %s", s.State, deref(s.Error), c.state)
+			}
+			f.r.now = func() time.Time { return time.Now().Add(25 * time.Hour) }
+			f.passKeeping(t)
+			s := f.source(t, rtSource)
+			if s.State != c.later || c.later == SourcePresent && (s.Error == nil || f.events(t) != 0) {
+				t.Errorf("a day on: %s, %q, events %d; want %s", s.State, deref(s.Error), f.events(t), c.later)
+			}
+		})
+	}
+}
+
 // goingExtra is a fixture whose one extra's original the gate lets go, and the file.
 func goingExtra(t *testing.T) (*retireFixture, string) {
 	t.Helper()
@@ -894,7 +940,8 @@ func TestADeathAtEachStepOfAnExtrasMove(t *testing.T) {
 	}
 }
 
-// The transaction that notes an extra's original as deleted asks once more.
+// The transaction that notes an extra's original as deleted asks once more, and one
+// that is gone, its folder left empty, is noted.
 func TestAnExtrasDeletionIsAskedForAgainAsItIsNoted(t *testing.T) {
 	for name, do := range map[string]func(t *testing.T, f *retireFixture){
 		"held": func(t *testing.T, f *retireFixture) { f.hold(t, true) },
@@ -911,5 +958,11 @@ func TestAnExtrasDeletionIsAskedForAgainAsItIsNoted(t *testing.T) {
 		if rep, err := f.r.Pass(context.Background()); err == nil || rep.Extras != 0 || !exists(src) || f.extraNoted(t) || len(f.trashed(t)) != 0 {
 			t.Errorf("%s: the pass: %+v, %v; the original there %v", name, rep, err, exists(src))
 		}
+	}
+
+	g, src := goingExtra(t)
+	well(t, os.Remove(src))
+	if rep := g.pass(t); rep.Extras != 1 || !g.extraNoted(t) {
+		t.Errorf("one that is gone: %+v", rep)
 	}
 }
