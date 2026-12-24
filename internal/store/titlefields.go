@@ -104,11 +104,13 @@ type titleFields struct {
 }
 
 // matchedSQL is, in SQL, whether the item i was matched: enrichment is through
-// with it, or it holds an id nobody handed over.
+// with it, or it holds an id that nobody handed over and no details file
+// gave.
 const matchedSQL = `(EXISTS (SELECT 1 FROM com_nalet_katalog_itemprocessingsteps p
 		WHERE p.item_id = i.id AND p.step = 'tmdb' AND p.status = 'done')
 	OR EXISTS (SELECT 1 FROM com_nalet_katalog_itemexternalids e WHERE e.item_id = i.id
-		AND e.source IN ('tmdb', 'tmdb-episode', 'imdb') AND COALESCE(to_jsonb(e)->>'setby', '') <> 'handover'))`
+		AND e.source IN ('tmdb', 'tmdb-episode', 'imdb')
+		AND COALESCE(to_jsonb(e)->>'setby', '') NOT IN ('handover', 'details', 'details-unknown')))`
 
 // titleFieldsOf reads the item's fields through q, holding its row when hold;
 // nil when there is no such item. The columns of migration 036 are read by

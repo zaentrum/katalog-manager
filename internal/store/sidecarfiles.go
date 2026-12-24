@@ -149,7 +149,10 @@ func DetailsGive(records []SidecarFile) details.Gave {
 // answers the fields the files gave before and give no more, and that nothing
 // else holds: those are enrichment's again, a title and a year after they have
 // what they are called apart from the files. Genres the files give no more are
-// noted (GenresGone).
+// noted (GenresGone). The ids the files give become the title's
+// (FollowFileIDs), and where a movie or a series that was looked up already
+// is to be looked up by them, its tmdb step waits again and the answer names
+// AskIDs.
 func (s *Store) PutDetails(ctx context.Context, itemID string, put []SidecarFile, drop []string) (lost []string, err error) {
 	err = Again(func() error {
 		lost, err = s.putDetails(ctx, itemID, put, drop)
@@ -174,6 +177,9 @@ func (s *Store) putDetails(ctx context.Context, itemID string, put []SidecarFile
 	if err != nil {
 		return nil, err
 	}
+	// A locked title takes no id of a file, also where fields of it were given
+	// back.
+	takesIDs := !locked
 	of := `WHERE item_id = $1 AND role = $2`
 	had, err := sidecarRows(ctx, tx, of, itemID, SidecarDetails)
 	if err != nil {
@@ -269,8 +275,36 @@ func (s *Store) putDetails(ctx context.Context, itemID string, put []SidecarFile
 			lost = append(lost, field)
 		}
 	}
+	if takesIDs {
+		ask, err := s.lookUpByIDs(ctx, tx, itemID, typ, gave.IDs)
+		if err != nil {
+			return nil, err
+		}
+		if ask {
+			lost = append(lost, AskIDs)
+		}
+	}
 	slices.Sort(lost)
 	return slices.Compact(lost), tx.Commit(ctx)
+}
+
+// lookUpByIDs gives the item the ids gave of its files, in tx, and reports
+// whether it is to be looked up again by them: a movie or a series that was
+// looked up, whose ids changed or name what only TMDB can tell. Its tmdb step
+// waits again, so that a look-up that does not happen now is not lost. One not
+// looked up yet is looked up by them when it is.
+func (s *Store) lookUpByIDs(ctx context.Context, tx pgx.Tx, itemID, typ string, gave map[string]string) (bool, error) {
+	did, err := s.FollowFileIDs(ctx, tx, itemID, typ, gave)
+	if err != nil || typ == "episode" || !did.Changed && !did.Ask {
+		return false, err
+	}
+	tag, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_itemprocessingsteps SET status = 'pending', startedat = NULL,
+			finishedat = NULL, error = NULL, modifiedat = now()
+		WHERE item_id = $1 AND step = 'tmdb' AND status IN ('done', 'skipped', 'failed')`, itemID)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
 }
 
 // noteFiles gives the item, in tx, the original title gave gives, and notes that

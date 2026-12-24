@@ -165,9 +165,11 @@ const (
 		LEFT JOIN com_nalet_katalog_items mg ON mg.id = mp.parent_id`
 	matchOwner = `(CASE i.type WHEN 'movie' THEN i.id WHEN 'series' THEN i.id WHEN 'episode' THEN
 		CASE WHEN mp.type = 'series' THEN mp.id WHEN mp.type = 'season' AND mg.type = 'series' THEN mg.id END END)`
-	// hasMetadataID is that the owner has the metadata service's id.
+	// hasMetadataID is that the owner has the metadata service's id, and not
+	// one of its details file the service knows no title of (change L.C11).
 	hasMetadataID = `EXISTS (SELECT 1 FROM com_nalet_katalog_itemexternalids x
-		WHERE x.item_id = ` + matchOwner + ` AND x.source = 'tmdb')`
+		WHERE x.item_id = ` + matchOwner + ` AND x.source = 'tmdb'
+		AND COALESCE(to_jsonb(x)->>'setby', '') <> '` + ByDetailsUnknown + `')`
 	// matchValue is the match of i, null where it has none. K.C8 answers
 	// MatchByHand here, after MATCHED and before NOT_MATCHED, and in the
 	// filter below.

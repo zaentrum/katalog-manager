@@ -12,6 +12,10 @@ const (
 	ByFile     = "file"     // the file's name, and what enrichment matched by it
 	ByHandOver = "handover" // POST /api/ingest named it
 	ByPerson   = "person"   // someone set it
+	// An id a title's details file gave (change L.C11, fileids.go), and one
+	// that TMDB answered it knows no title of.
+	ByDetails        = "details"
+	ByDetailsUnknown = "details-unknown"
 )
 
 // HandedOverReady reports whether migration 073 is in place in the catalog q
