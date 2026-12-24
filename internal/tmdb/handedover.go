@@ -501,8 +501,11 @@ func (s *Service) identified(ctx context.Context, id string) {
 	if !s.handedReady(ctx) {
 		return
 	}
-	if _, err := s.pool.Exec(ctx, `UPDATE com_nalet_katalog_itemexternalids SET setby = 'person'
-		WHERE item_id = $1 AND (source = 'tmdb' AND setby IS DISTINCT FROM 'handover' OR setby = 'file')`, id); err != nil {
+	if err := store.Again(func() error {
+		_, err := s.pool.Exec(ctx, `UPDATE com_nalet_katalog_itemexternalids SET setby = 'person'
+			WHERE item_id = $1 AND (source = 'tmdb' AND setby IS DISTINCT FROM 'handover' OR setby = 'file')`, id)
+		return err
+	}); err != nil {
 		log.Printf("tmdb: that %s was matched by hand could not be kept: %v", id, err)
 	}
 }

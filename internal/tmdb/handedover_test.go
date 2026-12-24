@@ -642,6 +642,18 @@ func TestAPersonsMatchWinsOverAHandOverMeanwhile(t *testing.T) {
 			t.Errorf("%v, its ids %s", err, idsBy(t, st, id))
 		}
 	})
+	t.Run("the database gives it up as a deadlock", func(t *testing.T) {
+		st, _, s := setup(t)
+		storetest.Exec(t, st, `DELETE FROM com_nalet_katalog_itemexternalids WHERE item_id = $1`, id)
+		storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_itemexternalids (id, item_id, source, externalid, setby) VALUES ('found', $1, 'tmdb', '99', 'file')`, id)
+		storetest.Deadlocks(t, st, 0)
+		storetest.Exec(t, st, `CREATE TRIGGER deadlock BEFORE UPDATE ON com_nalet_katalog_itemexternalids
+			FOR EACH STATEMENT EXECUTE FUNCTION deadlock(2)`)
+		s.identified(ctx, id)
+		if got := idsBy(t, st, id); got != "tmdb 99 person" {
+			t.Errorf("it has the ids %s", got)
+		}
+	})
 	t.Run("the match as it is written", func(t *testing.T) {
 		st, _, s := setup(t)
 		pinned := int64(99)
