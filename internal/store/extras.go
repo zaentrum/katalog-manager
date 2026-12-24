@@ -836,6 +836,10 @@ func deleteExtrasOf(ctx context.Context, tx pgx.Tx, ids []string) error {
 	if !exists {
 		return nil
 	}
+	// listed, so that what a worker writes of one later is told to be left over
+	if err := noteRemovedExtras(ctx, tx, ids); err != nil {
+		return err
+	}
 	_, err := tx.Exec(ctx, `DELETE FROM `+extrasTable+` WHERE item_id = ANY($1)`, ids)
 	return err
 }
