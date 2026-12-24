@@ -2475,7 +2475,8 @@ type CaptionReadProgress {
   # awaitingScan. retryCaptionScans has them wait again.
   scansFailed: Int!
   # Originals no scan is asked for, as the deletion check keeps them whatever
-  # one finds (HEVC); none of awaitingScan.
+  # one finds; none of awaitingScan. 0 while the check takes the scans of
+  # HEVC pictures, as it does.
   scansHeld: Int!
   # Why scans are missing, the commonest reasons first, 20 at most.
   scanProblems: [CaptionScanProblem!]!

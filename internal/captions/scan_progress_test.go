@@ -16,9 +16,8 @@ import (
 // Progress says how many originals wait for a scan, why none is handed out
 // (the setting off, no worker that can, a scan running, nothing left), and how
 // many came to an end and why. An HEVC original waits for a scan, not for its
-// record, once the deletion check takes one.
+// record.
 func TestTheProgressSaysWhatWaitsForAScan(t *testing.T) {
-	takesUnscanned(t)
 	ctx := context.Background()
 	c := newScanCatalog(t)
 	fs := []*scanFilm{c.film(t, "f1", "hevc", true), c.film(t, "f2", "h264", true), c.film(t, "f3", "h264", true),
@@ -109,17 +108,17 @@ func TestTheAnalyzersReportsOfAScan(t *testing.T) {
 		qh1   = "sha256:11c73e36067d3e6b2b193b5ee435080db1467ec94972b2bccbde8425d9480bfc"
 		sha   = "sha256:e8671610daa5dc152578d9bfe8e25346aa73fa600f908b235f55bf51d0eb5a05"
 		of    = `, "scanOf": {"container": "matroska,webm", "stream": 0, "streams": 1}`
-		tail  = `, "chapters": 0, "firstFrame": {"primaries": "bt709", "transfer": "bt709", "matrix": "bt709", "sideData": []}}`
+		tail  = `, "chapters": 0, "subtitles": [], "starts": [{"index": 0, "at": 0.0, "priming": 0.0}], "firstFrame": {"primaries": "bt709", "transfer": "bt709", "matrix": "bt709", "sideData": []}}`
 		file  = `, "hdr10plus": false, "sizeBytes": 300000000, "qh1": "` + qh1 + `", "sha256": "` + sha + `", "endsAt": `
-		none  = `"scan": {"form": 4, "codec": "h264", "complete": true, "captions": false, "packets": 15000, "span": {"start": 0.0, "end": 600.0}` + file + `300000000` + tail + of
-		short = `"scan": {"form": 4, "codec": "h264", "complete": true, "captions": false, "packets": 14000, "span": {"start": 0.0, "end": 560.0}` + file + `300000000` + tail + of
-		more  = `"scan": {"form": 4, "codec": "h264", "complete": true, "captions": false, "packets": 15000, "span": {"start": 0.0, "end": 600.0}` + file + `299995904` + tail + of
+		none  = `"scan": {"form": 5, "codec": "h264", "complete": true, "captions": false, "packets": 15000, "span": {"start": 0.0, "end": 600.0}` + file + `300000000` + tail + of
+		short = `"scan": {"form": 5, "codec": "h264", "complete": true, "captions": false, "packets": 14000, "span": {"start": 0.0, "end": 560.0}` + file + `300000000` + tail + of
+		more  = `"scan": {"form": 5, "codec": "h264", "complete": true, "captions": false, "packets": 15000, "span": {"start": 0.0, "end": 600.0}` + file + `299995904` + tail + of
 	)
 	for name, tc := range map[string]struct{ sent, state, reason string }{
 		"scan-none": {none, library.ScanNone, ""},
-		"scan-captions": {`"scan": {"form": 4, "codec": "h264", "complete": false, "captions": true}` + of,
+		"scan-captions": {`"scan": {"form": 5, "codec": "h264", "complete": false, "captions": true}` + of,
 			library.ScanCaptions, ""},
-		"scan-failed": {`"scan": {"form": 4, "codec": "h264", "complete": false, "captions": false}` + of +
+		"scan-failed": {`"scan": {"form": 5, "codec": "h264", "complete": false, "captions": false}` + of +
 			`, "scanError": "ffmpeg said: [h264 @ 0x1] error while decoding MB 12 7, bytestream -5"`, library.ScanFailed,
 			"ffmpeg said: [h264 @ 0x1] error while decoding MB 12 7, bytestream -5"},
 		"scan-failed-no-record": {`"scanError": "ffprobe can't read its file: Invalid data found"`, library.ScanFailed,

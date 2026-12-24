@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/store/storetest"
 )
 
@@ -36,12 +37,19 @@ func TestCaptionReadsSaysHowTheScansStand(t *testing.T) {
 			t.Errorf("%s:\n%s %v\nwant\n%s", c.query, resp.Data, resp.Errors, c.want)
 		}
 	}
+	// one the check kept whatever a scan finds waits for one, now that the check takes it (library.ScanTellsUnscanned)
 	storetest.Exec(t, st, `UPDATE com_nalet_katalog_sourcecaptions SET scanstate = 'held', scanrecordedat = '2026-11-01'`)
-	const held = `{"captionReads":{"awaitingScan":0,"scansHeld":1,"scanProblems":[{"state":"HELD",` +
-		`"reason":"codec of the picture: the deletion check takes no scan of it","originals":1}]}}`
-	if resp := schema.Exec(as(admin), `{ captionReads { awaitingScan scansHeld scanProblems { state reason originals } } }`, "",
-		nil); len(resp.Errors) > 0 || string(resp.Data) != held {
-		t.Errorf("one held:\n%s %v\nwant\n%s", resp.Data, resp.Errors, held)
+	t.Cleanup(func() { library.ScanTellsUnscanned = true })
+	for takes, want := range map[bool]string{
+		true: `{"captionReads":{"awaitingScan":1,"scansHeld":0,"scanProblems":[]}}`,
+		false: `{"captionReads":{"awaitingScan":0,"scansHeld":1,"scanProblems":[{"state":"HELD",` +
+			`"reason":"codec of the picture: the deletion check takes no scan of it","originals":1}]}}`,
+	} {
+		library.ScanTellsUnscanned = takes
+		if resp := schema.Exec(as(admin), `{ captionReads { awaitingScan scansHeld scanProblems { state reason originals } } }`, "",
+			nil); len(resp.Errors) > 0 || string(resp.Data) != want {
+			t.Errorf("one held, the check takes its scan %v:\n%s %v\nwant\n%s", takes, resp.Data, resp.Errors, want)
+		}
 	}
 }
 

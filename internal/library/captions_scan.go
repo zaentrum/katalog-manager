@@ -25,11 +25,11 @@ const (
 
 // ScanTellsUnscanned says whether the deletion check takes a scan of every
 // packet for what a read of windows can't tell of a picture (unscanned: HEVC).
-// It doesn't: it asks the source record for the picture's captionSignature,
-// and keeps the original though a complete scan lies in its read. This is the
-// one place to switch: once unscanned takes the scan, true has the captions
-// backfill ask for the scans of those originals, the ones it set aside too.
-var ScanTellsUnscanned = false
+// It does (scanTellsNone), and the captions backfill asks for the scans of
+// those originals, the ones it had set aside too. This is the one place to
+// switch: false has the check ask the source record alone, for the picture's
+// captionSignature, and none of those scans is made.
+var ScanTellsUnscanned = true
 
 // ScanHeldWhy is why no scan is made of an original the deletion check keeps
 // whatever a scan finds.
@@ -37,7 +37,8 @@ const ScanHeldWhy = "codec of the picture: the deletion check takes no scan of i
 
 // ScanHeldBy reports whether the deletion check keeps the original of the
 // source folder dir whatever a scan of it finds, by the check's own rule
-// (unscanned). An error is of records that can't be read now.
+// (unscanned): of none while it takes the scan (ScanTellsUnscanned). An error
+// is of records that can't be read now.
 func ScanHeldBy(dir string) (bool, error) {
 	if ScanTellsUnscanned {
 		return false, nil

@@ -801,9 +801,9 @@ const FindingNoPlan = "noPlan"
 // FindingUnscanned is the finding of a read that says the captions of its
 // picture can't be told by windows (UnscannedReason: an HEVC picture whose
 // packets were not read whole for a caption signature): the hold of
-// CaptionsUnscanned, final for that file and that record, which a record
-// written again with the picture's captionSignature lets go (its original
-// is read again).
+// CaptionsUnscanned, final for that file and that record, which a scan of
+// every packet that found none lets go, or a record written again with the
+// picture's captionSignature (its original is read again).
 const FindingUnscanned = "unscanned"
 
 // UnscannedReason begins the reason of a read that says its picture's
@@ -1135,17 +1135,19 @@ func percents(ats []float64) string {
 // frames found (f.Captions; f.CaptionsFailed why the last read was not
 // taken), whatever its package carries: carried says it carries them, which
 // keeps it for good - a window of the read shows them (one the read
-// reported otherwise malformed too: the worst a read says is kept), the read
+// reported otherwise malformed too: the worst a read says is kept), a scan of
+// every packet found them, the read
 // found a stream of closed captions of its own (its windows, or a read that
 // failed once it had listed the file's streams: f.CaptionsFinds), or its
 // record says it has them (its essence's closedCaptions, its picture's
-// closedCaptions or caption signature, an EIA-608 stream, one tagged c608 or
-// c708, of the record or of the probe, or the probe's closed_captions of its
-// picture); unknown says why it can't be told, which a read may let go of.
-// It fails closed: off the closing rule's lists (a codec, a container, a
+// closedCaptions, caption signature or scan, an EIA-608 stream, one tagged
+// c608 or c708, of the record or of the probe, or the probe's closed_captions
+// of its picture); unknown says why it can't be told, which a read may let go
+// of. It fails closed: off the closing rule's lists (a codec, a container, a
 // stream, more than one film, a picture the reads were not made for, in the
 // records or as a read said it), a picture whose codec no record states or
-// whose captions windows alone don't tell (unscanned), a record that says no
+// whose captions windows alone don't tell (unscanned) and no scan of every
+// packet does (scanTellsNone), a record that says no
 // length (PictureSpan), no read, a read not taken, a read whose windows say
 // nothing of the picture (ReadRefused, of the span its records give) and a
 // window that decoded no frame keep it as not known. It is asked of one
@@ -1194,6 +1196,9 @@ func captionsRule(records, probes []Doc, f GateFacts) (carried, unknown string) 
 			if contractWindowsShow(pyGet(film, "captionWindows")) {
 				recordSays = "a caption window its record keeps of its picture shows them"
 			}
+			if contractScanShows(pyGet(film, "captionScan")) {
+				recordSays = "a scan of every packet of its picture, which its record keeps, found them"
+			}
 		}
 		if probe != nil {
 			for _, film := range filmsOf(probe, true, nil) {
@@ -1234,6 +1239,9 @@ func captionsRule(records, probes []Doc, f GateFacts) (carried, unknown string) 
 	case len(captioned) > 0:
 		sort.Float64s(captioned)
 		return CaptionsCarried + " at " + percents(captioned) + "; " + captionsCarriedNote, ""
+	case contractScanShows(scanOfRead(r, nil)):
+		// enough however far it came, whatever else the read says
+		return CaptionsCarried + " (a scan of every packet of its picture found them); " + captionsCarriedNote, ""
 	case (r != nil && r.CaptionStreams != nil && *r.CaptionStreams > 0) ||
 		(f.CaptionsFinds != nil && f.CaptionsFinds.CaptionStreams != nil && *f.CaptionsFinds.CaptionStreams > 0):
 		return CaptionsCarried + " (a read found a stream of them of its own); " + captionsCarriedNote, ""
@@ -1260,7 +1268,7 @@ func captionsRule(records, probes []Doc, f GateFacts) (carried, unknown string) 
 	if why := coverMarkWhy(records, probes); why != "" {
 		return "", why
 	}
-	if why := unscanned(records, probes); why != "" {
+	if why := unscanned(records, probes); why != "" && !(ScanTellsUnscanned && scanTellsNone(records[0], probe, r)) {
 		return "", why
 	}
 	if _, ok := RecordedLengthMs(records[0]); !ok {
@@ -1349,10 +1357,39 @@ func probeCaptions(film Doc) int {
 	return probeCaptionsUnclear
 }
 
+// scanOfRead is the scan of every packet the report of the read r holds, as
+// the deletion check takes it (contractRead) beside the stored probe probe;
+// nil of none.
+func scanOfRead(r *CaptionsRead, probe any) any {
+	if r == nil {
+		return nil
+	}
+	return pyGet(pyDict(contractRead(r.Report, probe)), "scan")
+}
+
+// scanTellsNone reports whether a scan of every packet of the picture of an
+// original, its record's or that of the read r, tells that it has no closed
+// captions, by the deletion check's own function (contractScanTellsNone).
+// Records it can't read tell nothing.
+func scanTellsNone(record, probe Doc, r *CaptionsRead) (none bool) {
+	defer func() {
+		if x := recover(); x != nil {
+			if _, ok := x.(raised); !ok {
+				panic(x)
+			}
+			none = false
+		}
+	}()
+	plan := contractPlanOfRecord(record, probe)
+	return contractScanTellsNone(pyGet(contractPictureOf(pyGet(record, "streams")), "captionScan"), plan) ||
+		contractScanTellsNone(scanOfRead(r, probe), plan)
+}
+
 // CaptionsUnscanned begins why the gate keeps an original of a codec whose
 // captions windows alone don't tell (ScannedCodecs), or whose picture's
 // codec no record states: only a read of every packet of its picture does,
-// its record's captionSignature false; no read of windows lets it go.
+// its record's captionSignature false, or a scan that tells none
+// (scanTellsNone, while ScanTellsUnscanned); no read of windows lets it go.
 const CaptionsUnscanned = "its closed captions can't be told by windows alone"
 
 // unscanned says why the captions of the original of the records records
@@ -1398,7 +1435,7 @@ func unscanned(records, probes []Doc) string {
 			}
 			if !read {
 				return CaptionsUnscanned + ": " + c + " carries them where a read of windows may not see them, and " +
-					"its record says of no read of every packet of its picture that it found none (captionSignature)"
+					"neither its record (captionSignature) nor a scan of every packet of its picture says that it has none"
 			}
 		}
 	}
@@ -1584,9 +1621,9 @@ func sameAt(at, planned float64) bool { return math.Abs(at-planned) < atSlack }
 // readReleases are the beginnings of the whys a read of an original's
 // frames may let go of: its closed captions not known, its fields not told
 // by its frames, and its captions not told by windows alone (a hold of an
-// HEVC original, which its record's captionSignature, once a rewritten
-// record carries it, lets go: the record rewritten has its original read
-// again).
+// HEVC original, which a scan of every packet that found none lets go, or its
+// record's captionSignature, once a rewritten record carries it: the record
+// rewritten has its original read again).
 var readReleases = []string{CaptionsUnknown, FramesUnknown, CaptionsUnscanned, ClosedCaptionsUntold}
 
 // FramesUnknown begins why the gate keeps an original a read of whose frames

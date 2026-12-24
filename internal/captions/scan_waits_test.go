@@ -12,13 +12,16 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/store/storetest"
 )
 
-// takesUnscanned has the deletion check's switch say that it takes a scan for
-// what windows can't tell of a picture, for the length of a test.
-func takesUnscanned(t *testing.T) {
+// takesNoUnscanned has the deletion check's switch say that it takes no scan
+// for what windows can't tell of a picture, for the length of a test; the
+// function it answers has it say again what it did.
+func takesNoUnscanned(t *testing.T) (back func()) {
 	t.Helper()
 	was := library.ScanTellsUnscanned
-	library.ScanTellsUnscanned = true
-	t.Cleanup(func() { library.ScanTellsUnscanned = was })
+	library.ScanTellsUnscanned = false
+	back = func() { library.ScanTellsUnscanned = was }
+	t.Cleanup(back)
+	return back
 }
 
 // gone takes the film's file away from its place; back puts it there again.
@@ -85,16 +88,20 @@ func TestOriginalsAwayHoldUpNoOther(t *testing.T) {
 	}
 }
 
-// No scan is asked for of an original the deletion check keeps whatever one
-// finds (HEVC), by its read's finding or by its records; it is counted on its
-// own, and scanned once the check takes the scan.
+// While the deletion check takes no scan of an HEVC picture, none is asked for
+// of its original, by its read's finding or by its records; it is counted on
+// its own, and scanned once the check takes the scan, as it does now.
 func TestNoScanOfAnOriginalTheCheckKeepsAnyhow(t *testing.T) {
+	if !library.ScanTellsUnscanned {
+		t.Error("the check takes no scan of an HEVC picture")
+	}
 	ctx := context.Background()
 	for name, kv := range map[string][]any{
 		"by its read's finding": nil,
 		"by its records":        {"captionsKnown", true, "reason", nil},
 	} {
 		t.Run(name, func(t *testing.T) {
+			takesIt := takesNoUnscanned(t)
 			c := newScanCatalog(t)
 			c.set(t, SettingScan, "on")
 			f, other := c.film(t, "f1", "hevc", true), c.film(t, "f2", "h264", true)
@@ -119,7 +126,7 @@ func TestNoScanOfAnOriginalTheCheckKeepsAnyhow(t *testing.T) {
 			if goes(f.kept(t)) {
 				t.Error("the original goes")
 			}
-			takesUnscanned(t)
+			takesIt()
 			if p, err := c.svc.Progress(ctx); err != nil || p.ScansHeld != 0 || p.AwaitingScan != 1 || len(p.ScanProblems) != 0 {
 				t.Errorf("the progress once the check takes the scan: %+v %v; want one waiting", p, err)
 			}
@@ -128,6 +135,9 @@ func TestNoScanOfAnOriginalTheCheckKeepsAnyhow(t *testing.T) {
 			}
 			if r := f.row(t); r.State != library.ScanNone {
 				t.Errorf("the scan: %+v", r)
+			}
+			if g := f.kept(t); !goes(g) {
+				t.Errorf("the original is kept: %q %v; want it let go by its scan", g.Unknown, g.Beyond())
 			}
 		})
 	}

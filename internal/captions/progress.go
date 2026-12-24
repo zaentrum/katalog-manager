@@ -25,8 +25,7 @@ type Progress struct {
 	// (it says no length, or its records give no plan of its picture), kept
 	// until the record is written again, which hands them out again, none of
 	// Read nor of ToRead; ToRead the rest. Read counts those too whose
-	// windows were read and can't tell the captions of their picture (HEVC,
-	// ScansHeld).
+	// windows were read and can't tell the captions of their picture (HEVC).
 	Originals, Read, WithCaptions, LengthMismatch, AwaitingRecord, ToRead int
 	LengthMismatches                                                      []string
 	// Failed are those whose last read failed or had a window that
@@ -47,8 +46,9 @@ type Progress struct {
 	// have one that tells, ScansInconclusive how many one that tells nothing,
 	// and ScansFailed how many no more are asked for (MaxScanFailures), none
 	// of AwaitingScan. ScansHeld is how many are not asked for, as the
-	// deletion check keeps the original whatever a scan finds (HEVC), none of
-	// AwaitingScan. ScanProblems are the reasons, of those that wait too.
+	// deletion check keeps the original whatever a scan finds (none, while
+	// library.ScanTellsUnscanned), none of AwaitingScan. ScanProblems are the
+	// reasons, of those that wait too.
 	AwaitingScan, Scanned, ScansInconclusive, ScansFailed, ScansHeld int
 	ScanProblems                                                     []ScanProblem
 	// Scanning is how many scans run now, ScansLastDay how many were handed
