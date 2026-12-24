@@ -3692,9 +3692,9 @@ The library's settings are read on every use, as `extras.scan` is:
   until the retire job verifies one.
 - `library.retire.delay` (`10m`), `library.retire.rate` (`30` a minute),
   `library.verify` (`full` or `chain`), `library.verify.maxAge` (`30d`),
-  `library.superseded.grace` (`24h`), `library.trash.grace` (`24h`; `0`
-  deletes a retired original at once). A duration is a Go duration or days
-  (`30d`).
+  `library.superseded.grace` (`24h`), `library.trash.grace` (`24h`, from its
+  move on; `0` deletes a retired original once its deletion is noted). A
+  duration is a Go duration or days (`30d`).
 - `library.reencode.rate`, `library.reencode.inflight`,
   `library.reencode.window`: how the sweep sends the re-encode queue (see
   [The re-encode queue](#the-re-encode-queue)), in either layout.
@@ -3758,7 +3758,7 @@ With `delete-after-package` it deletes a title's original once a complete
 version of it is as old as the delay, the title is not held, and every step
 that reads the original is over: claimed (the step `retire` runs), the
 original checked against its size and quick hash (and again right before
-it is moved or unlinked, on every path: a retirement resumed from its event,
+it is moved, on every path: a retirement resumed from its event,
 a superseded original's), the version verified (in
 full, unless a full verification — the migration's stage, the fill run of
 its checksums or the verifier — is within `library.verify.maxAge`, when its
@@ -3783,7 +3783,33 @@ is. An original kept once its event is recorded is what it was before: its
 source present (or superseded) again, saying why, and its event taken back, so that the
 record does not say that it was deleted.
 
-What changes about the title counts until its original is moved, its event
+No original is unlinked at its place, whatever `library.trash.grace` is. It is
+renamed into its folder of the trash (`moving-<8 hex>/` in it, then the folder
+itself), or, where the trash is on another filesystem, into
+`.<sourceId>.trash/` beside it, which the folder in the trash names (`.beside`).
+A call that moves a file may end long after it was made, the database having
+ended its transaction meanwhile: so the same transaction is asked again once the
+file lies there, and once more the one that notes the deletion. Where it ended, or
+the title may not go any more, the original and what went with it are put back,
+over nothing: by a hard link, or a rename where the share has none. Where another
+file lies at its place by then, the original stays in the trash, its source
+`retiring` or what it was, its row and the log saying where both lie, until a
+person takes one of them away. Only once `deleted` is committed is a file
+unlinked, with a grace of `0`, or left to its grace. What a stop leaves, the next
+pass tells by where the file lies:
+
+| The job stopped | On the disk | In the catalog | The next pass |
+|---|---|---|---|
+| before the move | at its place | `retiring`, its event recorded | asks everything again, and goes on or calls it off |
+| after the move, before its deletion is noted | in the trash | `retiring`, its event recorded | asks everything again, the file read where it lies: noted `deleted`, or put back |
+| once its deletion is noted | in the trash | `deleted` | the trash's grace, then purged |
+| while it is put back | at its place, and in the trash (one file, two names) | `retiring` | the name in the trash goes, and as in the first row |
+| its retirement called off by another instance, the move ending after | in the trash | `present`, `superseded` | put back |
+
+An extra's original goes the same way; nothing claims it, so what a stop leaves of
+it in the trash is put back, and it is looked at from the start.
+
+What changes about the title counts until its deletion is noted, its event
 recorded or not. Right before the move, under the title's lock, the job asks
 once more whether the title is held, the policy deletes originals still (of a
 retirement on its word: one an admin's list recorded goes on), the title's
@@ -3796,12 +3822,14 @@ taken back, its retire step waits, saying why, and it is judged anew, by the
 version complete then. A version is taken while its original is being retired,
 as at any other time.
 
-An original that is not where it was is noted as deleted only where it is
-certain that it is gone: it lies in the trash, or its root and the last folder
-there is on its way can be read and hold something, and no step of the title is
-at work. A share that is away, an empty mount point or a folder that can't be
-read tells nothing: the retirement waits as it stands (`disk of …: not ready`)
-and is gone on with once the share is there. Nor is a share that hangs waited
+An original that is neither where it was nor in the trash is noted as deleted
+only where it is certain that it is gone: its root and the last folder there is on
+its way can be read and hold something, and no step of the title is at work. The
+title's own folder may be empty, unless the catalog has another file in it. A
+share that is away, an empty mount point or a folder that can't be read tells
+nothing: the retirement waits as it stands (`disk of …: not ready`) and is gone on
+with once the share is there. After 24 hours without word it is called off: the
+source is present again, saying why, and no title stays `retiring` for ever. Nor is a share that hangs waited
 for: a title has the larger of ten minutes and three times as long as what it
 has to read takes at 50 MB/s, and then is left (`disk: no answer within …`),
 its original where it is, for the next one; it is asked again ten minutes later,
@@ -4048,7 +4076,7 @@ verified. A read that found nothing is held to the record it was made
 under: once the record is written again, the gate takes it no more until
 the original is read again; one that found captions or frames in fields is
 of the file, whichever record. An extra's original the gate lets go is
-checked against its record again right before it is moved or unlinked.
+checked against its record again right before it is moved.
 
 **The contract's deletion check** runs beside the gate's own rules, and the gate
 keeps whatever it keeps. It is the schemas' record logic (its
@@ -4355,13 +4383,13 @@ word (the setting's, an admin's too) —, else its row recording its deletion
 (an original replaced before any version was made of it has no record);
 moved into the trash alone, the subtitle files beside it staying the
 title's where they are; its source `deleted`, by the retire job, the title's
-retire step left alone. Called off before its file is moved — the title
+retire step left alone. Called off before its deletion is noted — the title
 held, its pipeline reading an original again, its master changed meanwhile,
 the rules no longer letting it go —, its event taken back where it is
 recorded, or failed before its event, it is superseded again, never present,
 its source saying why, and looked at again an hour later (one the rules
-hold, at its next turn); one whose file certainly left its place, as above, is
-finished by the next pass. Each counts against
+hold, at its next turn); one a stop left in the trash is asked again by the next
+pass, and finished or put back, and one there without an event is put back. Each counts against
 `library.retire.rate`. The version made of it, superseded, is removed after
 its grace once its folder holds no original, and versions whose folders
 hold one take no other's turn of that.
@@ -4389,7 +4417,9 @@ deleted) once its
 folder holds no original (one there is retired first, against the newest
 package of its source), moves a package folder of the store before the
 library a version replaced to `.work/legacy/`, and empties the trash's and
-the legacy folder's days after their grace. retryStep of `retire` has it
+the legacy folder's days after their grace. Of the trash it deletes only a folder
+whose original the catalog has as `deleted`, its grace counted from the last move
+into it; every other one stays, said in the log. retryStep of `retire` has it
 wait for the job's next pass. A removal that keeps the title's files puts an
 original in its version's folder back where it arrived before the folder
 goes, where the catalog still knows that place (a source recorded before it
@@ -4693,7 +4723,7 @@ claim (the step `retire` runs), the original checked against its size and
 quick hash, the source's record and the version verified, its
 `original-deleted` event recorded with what the package does not carry of
 it, the original and its sidecars moved into `.work/trash/<day>/<sourceId>/`
-(unlinked at once with `library.trash.grace` `0`), the source deleted and the
+(unlinked there with `library.trash.grace` `0`, once noted), the source deleted and the
 catalog's rows repointed, the step done — on the word of the admin who
 asked: the event's `by` and the source's `deletedBy` say `katalog-manager
 (retireOriginals, by <subject>)`, its reason that an admin listed it. A dry
@@ -4725,8 +4755,8 @@ when, in this order:
   its picture area is measured;
 - its original is a file of its own (no link) where the catalog says, under
   a root the retire path deletes under, of the size it recorded, and the
-  trash is on its filesystem (a rename across filesystems would fail once its
-  event is recorded), unless `library.trash.grace` is `0`;
+  trash is on its filesystem (else it would wait for its grace beside its place),
+  unless `library.trash.grace` is `0`;
 - its version's checksums are not pending (nothing would prove its package
   yet), the source's record verifies, no file beside the original would
   be lost with it (a subtitle paired after packaging), and the records tell
