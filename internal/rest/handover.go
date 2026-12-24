@@ -405,11 +405,17 @@ func takeIDs(ctx context.Context, tx pgx.Tx, it *heldTitle, given map[string]str
 		return got, nil
 	}
 	given = copied(given)
-	one, _ := shares(it.ids, given)
-	if settled(it.ids) {
+	// An id a details file gave stands in the way of a hand-over's id of its own
+	// source alone (change L.C11): the others it names are taken beside it.
+	held := maps.Clone(it.ids)
+	maps.DeleteFunc(held, func(src string, v store.SetBy) bool {
+		return (v.By == store.ByDetails || v.By == store.ByDetailsUnknown) && given[src] == ""
+	})
+	one, _ := shares(held, given)
+	if settled(held) {
 		missing := false
 		for src, id := range given {
-			have, ok := it.ids[src]
+			have, ok := held[src]
 			if ok && have.ID != id && have.By != store.ByFile {
 				// Either contradiction refuses the hand-over for it, or the
 				// answer says it.
@@ -422,16 +428,16 @@ func takeIDs(ctx context.Context, tx pgx.Tx, it *heldTitle, given map[string]str
 			t.why = append(t.why, fmt.Sprintf("%s %s has ids already, none of a source the hand-over names, and they stay", it.typ, it.id))
 			return got, nil
 		}
-		if mine := slices.ContainsFunc(keys(it.ids), func(src string) bool { return it.ids[src].By == store.ByFile }); !mine {
+		if mine := slices.ContainsFunc(keys(held), func(src string) bool { return held[src].By == store.ByFile }); !mine {
 			if missing {
 				t.why = append(t.why, fmt.Sprintf("%s %s has its ids already, and gets no more", it.typ, it.id))
 			}
 			return got, nil
 		}
 	}
-	tmdb, hadTMDB := it.ids["tmdb"]
-	got.dropped = len(it.ids) > 0 && (!one || hadTMDB && given["tmdb"] != "" && tmdb.ID != given["tmdb"])
-	got.again = len(it.ids) == 0 || got.dropped || !hadTMDB && given["tmdb"] != ""
+	tmdb, hadTMDB := held["tmdb"]
+	got.dropped = len(held) > 0 && (!one || hadTMDB && given["tmdb"] != "" && tmdb.ID != given["tmdb"])
+	got.again = len(held) == 0 || got.dropped || !hadTMDB && given["tmdb"] != ""
 	if got.dropped {
 		if err := store.DropFileMatch(ctx, tx, it.id); err != nil {
 			return got, err

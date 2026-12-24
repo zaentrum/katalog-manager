@@ -2,8 +2,9 @@ package store
 
 import (
 	"context"
+	"errors"
 	"maps"
-	"strconv"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -12,37 +13,78 @@ import (
 // are the title's ids, marked ByDetails, and settle its match: enrichment
 // takes a TMDB id as the match, asks TMDB which title has an IMDb or TheTVDB
 // id, and never searches by name for such a title. An id that differs from the
-// title's match replaces it, and what the old match left is replaced
-// (items.rematch). Nothing is moved that an admin matched by hand, nor, of a
-// movie or a series, a match of which the catalog does not know who made it,
-// as one from before the mark (migration 073). It needs that migration.
+// title's match replaces it only once TMDB has answered for it: until then
+// nothing of the old match goes, and then its ids, its age rating, its film's
+// series and its texts change together (ReplaceFileIDs, items.rematch). An id
+// another title of the same type has is never written to a second one. Nothing
+// is moved that an admin matched by hand, nor, of a movie or a series, a TMDB
+// match of which the catalog does not know who made it, as one from before the
+// mark (migration 073). It needs that migration.
 
 // AskIDs is what PutDetails names, beside the fields lost, where the ids of
 // the files ask for the title to be looked up again.
 const AskIDs = "ids"
 
-// FileIDs is what the ids of a title's details files did to it.
-type FileIDs struct {
-	// Changed says that ids of the title were written or removed.
-	Changed bool
-	// Ask says that only TMDB can tell whether the files' IMDb or TheTVDB id
-	// names the title's match (AnsweredFileIDs).
-	Ask bool
-	// Held says that the ids are left out: the title was matched by hand, or
-	// nobody knows by whom.
+// FileIDPlan says what the ids of a movie's or a series' details files ask of
+// it.
+type FileIDPlan struct {
+	// Held says that the title was matched by hand, or nobody knows by whom:
+	// the ids are left out.
 	Held bool
+	// Ask says that only TMDB can tell what the ids name, before anything of
+	// the title changes.
+	Ask bool
+	// Match is the title's TMDB id, "" for none and for one TMDB knows no
+	// title of.
+	Match string
+	// Matched says that the title has a match, by a TMDB id or by an IMDb id
+	// alone.
+	Matched bool
 }
 
-// heldIDs reports whether the files' ids are left out of a title of the type
-// typ that holds the ids have. An episode is matched through its series, so
-// an id of unknown origin holds no match there.
-func heldIDs(typ string, have map[string]SetBy) bool {
+// PlanFileIDs reads what the ids gave of its files ask of the movie or series
+// itemID, of the type typ.
+func PlanFileIDs(ctx context.Context, q Querier, itemID, typ string, gave map[string]string) (FileIDPlan, error) {
+	var p FileIDPlan
+	have, err := ExternalIDsSetBy(ctx, q, itemID)
+	if err != nil {
+		return p, err
+	}
+	if heldIDs(have) {
+		p.Held = true
+		return p, nil
+	}
+	if m, ok := have["tmdb"]; ok && m.By != ByDetailsUnknown {
+		p.Match = m.ID
+	}
+	imdb, ok := have["imdb"]
+	p.Matched = p.Match != "" || ok && imdb.By != ByDetailsUnknown
+	all := true
+	for src, id := range gave {
+		all = all && have[src].ID == id
+	}
+	switch {
+	case all: // the title has them already
+	case p.Match == "":
+		p.Ask = true
+	default:
+		p.Ask = gave["tmdb"] != p.Match && !(gave["tmdb"] == "" && confirmedBy(have, gave))
+	}
+	return p, nil
+}
+
+// heldIDs reports whether the files' ids are left out of a title that holds
+// the ids have: one a person set, or a TMDB id nobody noted the maker of, as of
+// a match from before the mark. An episode's TMDB id has another source and is
+// no match of its own: its series' is.
+func heldIDs(have map[string]SetBy) bool {
 	for _, src := range []string{"tmdb", EpisodeSource("tmdb"), "imdb", "tvdb"} {
-		if v, ok := have[src]; ok && (v.By == ByPerson || v.By == "" && typ != "episode") {
+		if have[src].By == ByPerson {
 			return true
 		}
 	}
-	return false
+	match, ok := have["tmdb"]
+	return ok && match.By == ""
 }
 
 func ofDetails(by string) bool { return by == ByDetails || by == ByDetailsUnknown }
@@ -70,120 +112,89 @@ func confirmedBy(have map[string]SetBy, gave map[string]string) bool {
 	return same
 }
 
-// FollowFileIDs gives the item of the type typ, in tx, the ids gave that its
-// details files give. The caller holds the item's row, and leaves a locked
-// title alone: it takes nothing from a file.
-func (s *Store) FollowFileIDs(ctx context.Context, tx pgx.Tx, itemID, typ string, gave map[string]string) (FileIDs, error) {
-	var out FileIDs
-	if len(gave) == 0 || typ != "movie" && typ != "series" && typ != "episode" {
-		return out, nil
+// TakenID is an id of a title's details files that another title of its type,
+// Item, has.
+type TakenID struct{ Source, ID, Item string }
+
+// TakenByOther answers a title of the type typ, other than itemID, that has
+// the id ext of the source; "" for none.
+func TakenByOther(ctx context.Context, q Querier, typ, itemID, source, ext string) (other string, err error) {
+	err = q.QueryRow(ctx, `SELECT i.id FROM com_nalet_katalog_itemexternalids e
+		JOIN com_nalet_katalog_items i ON i.id = e.item_id
+		WHERE i.type = $1 AND i.id <> $2 AND e.source = $3 AND btrim(e.externalid) = $4
+		ORDER BY i.createdat NULLS LAST, i.id LIMIT 1`, typ, itemID, source, ext).Scan(&other)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
 	}
+	return other, err
+}
+
+// GiveFileIDs writes the ids gave of its files as those of a title without a
+// match, or of an episode, in tx: each the files give takes the place of the
+// one the title holds, and what the files gave before and give no more goes.
+// It answers those another title has, which are not written. The caller holds
+// the title's row, and leaves a locked title alone: it takes nothing from a
+// file.
+func (s *Store) GiveFileIDs(ctx context.Context, tx pgx.Tx, itemID, typ string, gave map[string]string) ([]TakenID, error) {
 	if ok, err := HandedOverReady(ctx, tx); err != nil || !ok {
-		return out, err
+		return nil, err
 	}
 	have, err := ExternalIDsSetBy(ctx, tx, itemID)
-	if err != nil {
-		return out, err
+	if err != nil || heldIDs(have) {
+		return nil, err
 	}
-	if heldIDs(typ, have) {
-		out.Held = true
-		return out, nil
-	}
+	own := "tmdb"
+	given := maps.Clone(gave)
 	if typ == "episode" {
-		// Its own ids, its TMDB id under the source the catalog keeps an
-		// episode's under.
-		given := maps.Clone(gave)
-		if t, ok := given["tmdb"]; ok {
+		// Its TMDB id under the source the catalog keeps an episode's under.
+		own = EpisodeSource("tmdb")
+		if id, ok := given["tmdb"]; ok {
 			delete(given, "tmdb")
-			given[EpisodeSource("tmdb")] = t
+			given[own] = id
 		}
-		out.Changed, err = giveFileIDs(ctx, tx, itemID, have, given, EpisodeSource("tmdb"), "imdb", "tvdb")
-		return out, err
 	}
-	match, matched := have["tmdb"]
-	switch {
-	case matched && gave["tmdb"] != "" && match.ID != gave["tmdb"], !matched && otherID(have, gave, "imdb"):
-		out.Changed = true
-		return out, s.replaceByFileIDs(ctx, tx, itemID, typ, gave)
-	case matched && gave["tmdb"] == "" && !confirmedBy(have, gave):
-		out.Ask = true
-		return out, nil
-	}
-	given := maps.Clone(gave)
-	if matched && given["tmdb"] == "" {
-		given["tmdb"] = match.ID // the match the files' ids name
-	}
-	out.Changed, err = giveFileIDs(ctx, tx, itemID, have, given, "imdb", "tvdb")
-	return out, err
+	return giveFileIDs(ctx, tx, itemID, typ, have, given, own, "imdb", "tvdb")
 }
 
-// AnsweredFileIDs is FollowFileIDs of a movie or a series once TMDB said
-// which title of its kind has the IMDb or TheTVDB id of its files: tmdbID, 0
-// when it knows none. Then the title's match goes only where the files name
-// another IMDb id than it holds; else nothing tells that it is another's.
-func (s *Store) AnsweredFileIDs(ctx context.Context, tx pgx.Tx, itemID, typ string, gave map[string]string, tmdbID int64) error {
+// KeepFileIDs keeps the match of a movie or a series the ids of its files
+// name, in tx: an id the title has is noted as the files', one of a source it
+// has none of is added, and another id than it has stays out. It answers those
+// another title has, which are not added.
+func (s *Store) KeepFileIDs(ctx context.Context, tx pgx.Tx, itemID, typ string, gave map[string]string) ([]TakenID, error) {
 	have, err := ExternalIDsSetBy(ctx, tx, itemID)
-	if err != nil || heldIDs(typ, have) {
-		return err
+	if err != nil || heldIDs(have) {
+		return nil, err
 	}
-	match, matched := have["tmdb"]
 	given := maps.Clone(gave)
-	if tmdbID != 0 {
-		given["tmdb"] = strconv.FormatInt(tmdbID, 10)
-	}
-	switch {
-	case tmdbID != 0 && matched && match.ID != given["tmdb"], tmdbID == 0 && otherID(have, gave, "imdb"):
-		return s.replaceByFileIDs(ctx, tx, itemID, typ, given)
-	case tmdbID != 0:
-		_, err = giveFileIDs(ctx, tx, itemID, have, given, "imdb", "tvdb")
-	}
-	return err
-}
-
-// giveFileIDs writes the ids given as the title's, marked as the files', and
-// removes those of the sources drop that the files gave before and give no
-// more. It reports whether an id was written or removed.
-func giveFileIDs(ctx context.Context, tx pgx.Tx, itemID string, have map[string]SetBy, given map[string]string,
-	drop ...string) (changed bool, err error) {
-	for src, ext := range given {
-		h, ok := have[src]
-		switch {
-		case ok && h.ID == ext && ofDetails(h.By):
-		case ok && h.ID == ext:
-			if _, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_itemexternalids SET setby = $3
-				WHERE item_id = $1 AND lower(btrim(source)) = $2`, itemID, src, ByDetails); err != nil {
-				return changed, err
-			}
-		default:
-			changed = true
-			if err := dropID(ctx, tx, itemID, src); err != nil {
-				return changed, err
-			}
-			if err := insertFileID(ctx, tx, itemID, src, ext); err != nil {
-				return changed, err
-			}
+	for src := range gave {
+		if otherID(have, gave, src) {
+			delete(given, src)
 		}
 	}
-	for _, src := range drop {
-		if _, gives := given[src]; !gives && ofDetails(have[src].By) {
-			changed = true
-			if err := dropID(ctx, tx, itemID, src); err != nil {
-				return changed, err
-			}
-		}
+	// The match the files' ids name is theirs too: a hand-over moves it no
+	// more than one they name by its TMDB id. An id TMDB knows none of names
+	// none.
+	names := false
+	for src := range given {
+		names = names || have[src].By != ByDetailsUnknown
 	}
-	return changed, nil
+	if m, ok := have["tmdb"]; ok && m.By != ByDetailsUnknown && names {
+		given["tmdb"] = m.ID
+	}
+	return giveFileIDs(ctx, tx, itemID, typ, have, given)
 }
 
-// replaceByFileIDs makes given the title's ids in place of those of its old
-// match, whose texts, genres, trailers and pictures the next look-up replaces.
-// Its age rating goes at once: it was another title's.
-func (s *Store) replaceByFileIDs(ctx context.Context, tx pgx.Tx, itemID, typ string, given map[string]string) error {
+// ReplaceFileIDs makes ids, those of its files TMDB answered for, the title's
+// in place of those of its old match, in tx. The next look-up, or the one that
+// is writing, replaces what the old match left: the title is noted as matched
+// again (items.rematch), its age rating goes at once, it was another title's,
+// and a film's series of films is that of the film it was.
+func (s *Store) ReplaceFileIDs(ctx context.Context, tx pgx.Tx, itemID, typ string, ids map[string]string) error {
 	for _, src := range []string{"tmdb", "imdb", "tvdb"} {
 		if err := dropID(ctx, tx, itemID, src); err != nil {
 			return err
 		}
-		if ext := given[src]; ext != "" {
+		if ext := ids[src]; ext != "" {
 			if err := insertFileID(ctx, tx, itemID, src, ext); err != nil {
 				return err
 			}
@@ -202,6 +213,48 @@ func (s *Store) replaceByFileIDs(ctx context.Context, tx pgx.Tx, itemID, typ str
 	return noteOtherFilm(ctx, tx, itemID)
 }
 
+// giveFileIDs writes the ids given as the title's, marked as the files', and
+// removes those of the sources drop that the files gave before and give no
+// more. It answers those another title of the type has: they are not written.
+func giveFileIDs(ctx context.Context, tx pgx.Tx, itemID, typ string, have map[string]SetBy, given map[string]string,
+	drop ...string) (taken []TakenID, err error) {
+	for _, src := range slices.Sorted(maps.Keys(given)) {
+		ext := given[src]
+		h, ok := have[src]
+		switch {
+		case ok && h.ID == ext && ofDetails(h.By):
+		case ok && h.ID == ext:
+			if _, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_itemexternalids SET setby = $3
+				WHERE item_id = $1 AND lower(btrim(source)) = $2`, itemID, src, ByDetails); err != nil {
+				return taken, err
+			}
+		default:
+			other, err := TakenByOther(ctx, tx, typ, itemID, src, ext)
+			if err != nil {
+				return taken, err
+			}
+			if other != "" {
+				taken = append(taken, TakenID{Source: src, ID: ext, Item: other})
+				continue
+			}
+			if err := dropID(ctx, tx, itemID, src); err != nil {
+				return taken, err
+			}
+			if err := insertFileID(ctx, tx, itemID, src, ext); err != nil {
+				return taken, err
+			}
+		}
+	}
+	for _, src := range drop {
+		if _, gives := given[src]; !gives && ofDetails(have[src].By) {
+			if err := dropID(ctx, tx, itemID, src); err != nil {
+				return taken, err
+			}
+		}
+	}
+	return taken, nil
+}
+
 func dropID(ctx context.Context, tx pgx.Tx, itemID, source string) error {
 	_, err := tx.Exec(ctx, `DELETE FROM com_nalet_katalog_itemexternalids WHERE item_id = $1 AND lower(btrim(source)) = $2`,
 		itemID, source)
@@ -212,4 +265,50 @@ func insertFileID(ctx context.Context, tx pgx.Tx, itemID, source, ext string) er
 	_, err := tx.Exec(ctx, `INSERT INTO com_nalet_katalog_itemexternalids (id, item_id, source, externalid, setby)
 		VALUES (gen_random_uuid()::varchar, $1, $2, $3, $4)`, itemID, source, ext, ByDetails)
 	return err
+}
+
+// lookUpByIDs takes the ids gave of its files for the item, in tx, as far as
+// the catalog itself can tell what they are: an episode's are its own, and of
+// a match they name they are noted as the files'. Where TMDB has to be asked,
+// nothing of a movie or a series changes here: where one was looked up
+// already, its tmdb step waits again, as one that was sent again, so that a
+// look-up that does not happen now is taken for failed and tried again, and
+// the answer says so. One not looked up yet is looked up by them when it is.
+func (s *Store) lookUpByIDs(ctx context.Context, tx pgx.Tx, itemID, typ string, gave map[string]string) (bool, error) {
+	if len(gave) == 0 || typ != "movie" && typ != "series" && typ != "episode" {
+		return false, nil
+	}
+	if ok, err := HandedOverReady(ctx, tx); err != nil || !ok {
+		return false, err
+	}
+	if typ == "episode" {
+		_, err := s.GiveFileIDs(ctx, tx, itemID, typ, gave)
+		return false, err
+	}
+	plan, err := PlanFileIDs(ctx, tx, itemID, typ, gave)
+	if err != nil || plan.Held {
+		return false, err
+	}
+	if !plan.Ask {
+		if plan.Matched {
+			_, err = s.KeepFileIDs(ctx, tx, itemID, typ, gave)
+		}
+		return false, err
+	}
+	// Without migration 033 nothing reaps a step, and it only waits.
+	retries, err := s.StepRetriesReady(ctx)
+	if err != nil {
+		return false, err
+	}
+	sent := ""
+	if retries {
+		sent = ", dispatchedat = now()"
+	}
+	tag, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_itemprocessingsteps SET status = 'pending', startedat = NULL,
+			finishedat = NULL, error = NULL, modifiedat = now()`+sent+`
+		WHERE item_id = $1 AND step = 'tmdb' AND status IN ('done', 'skipped', 'failed')`, itemID)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
 }

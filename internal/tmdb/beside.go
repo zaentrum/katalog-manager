@@ -35,8 +35,9 @@ type sidecarStore interface {
 	TitleFieldsReady(ctx context.Context, q store.Querier) (bool, error)
 	SettleFieldSources(ctx context.Context, q store.Querier, item string) error
 	BackOfLocked(ctx context.Context, q store.Querier, item string) (map[string]bool, error)
-	FollowFileIDs(ctx context.Context, tx pgx.Tx, item, typ string, gave map[string]string) (store.FileIDs, error)
-	AnsweredFileIDs(ctx context.Context, tx pgx.Tx, item, typ string, gave map[string]string, tmdbID int64) error
+	GiveFileIDs(ctx context.Context, tx pgx.Tx, item, typ string, gave map[string]string) ([]store.TakenID, error)
+	KeepFileIDs(ctx context.Context, tx pgx.Tx, item, typ string, gave map[string]string) ([]store.TakenID, error)
+	ReplaceFileIDs(ctx context.Context, tx pgx.Tx, item, typ string, ids map[string]string) error
 }
 
 // writer is the pool, or a transaction on it, as enrichment writes a title's
@@ -121,11 +122,12 @@ var yearAtEndRE = regexp.MustCompile(`\s*\((\d{4})\)$`)
 // With scan.sidecars off the files keep nothing, the fields set by hand stay
 // kept, and the item's files are read again once it is on, since enrichment may
 // replace their values meanwhile. Nothing is written where what is kept cannot
-// be told. write answers whether it replaced the item's genres.
-func (s *Service) writeBeside(ctx context.Context, itemID string, write func(q writer, keep keeps) (replaced bool)) {
+// be told. write answers whether it replaced the item's genres. writeBeside
+// reports whether what write wrote stands.
+func (s *Service) writeBeside(ctx context.Context, itemID string, write func(q writer, keep keeps) (replaced bool)) (wrote bool) {
 	if s.sidecars == nil {
 		write(s.pool, keeps{})
-		return
+		return true
 	}
 	err := func() error {
 		ready, err := s.sidecars.SidecarFilesReady(ctx, s.pool)
@@ -211,6 +213,7 @@ func (s *Service) writeBeside(ctx context.Context, itemID string, write func(q w
 	if err != nil {
 		log.Printf("tmdb: the texts of %s could not be written beside what an admin set and its details file gives: %v", itemID, err)
 	}
+	return err == nil
 }
 
 // keepMatchName keeps a series' match's name and year, through q, as what it
@@ -228,8 +231,15 @@ func keepMatchName(ctx context.Context, q writer, itemID string, keep keeps, tit
 }
 
 // EnrichAfterFile enriches a title again whose details file went or no longer
-// gives a field, as a refresh does.
+// gives a field, or whose files' ids ask for it, as a refresh does; one at a
+// time over the whole catalog, so that many files put right at once ask TMDB no
+// faster than one.
 func (s *Service) EnrichAfterFile(ctx context.Context, id string) {
+	s.afterFile.Lock()
+	defer s.afterFile.Unlock()
+	if ctx.Err() != nil {
+		return
+	}
 	if status, message, err := s.EnrichOne(ctx, id); err != nil {
 		log.Printf("tmdb: %s, whose details file changed, could not be enriched again: %v", id, err)
 	} else if status == statusFailed {

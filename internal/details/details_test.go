@@ -229,6 +229,29 @@ func TestLC9TheLargestFileIsReadInAMoment(t *testing.T) {
 	}
 }
 
+// Zeros alone and what is no number are no ids, and a number is written without
+// leading zeros (change L.C11 of the specification): in a file that is read, and
+// in a record that was read before.
+func TestLC11AnIDAsItIsWritten(t *testing.T) {
+	for _, c := range []struct{ source, in, want string }{
+		{"tmdb", "010", "10"}, {"tvdb", " 7 ", "7"}, {"imdb", "tt0000042", "tt0000042"},
+		{"tmdb", "0", ""}, {"tmdb", "000", ""}, {"tvdb", "x7", ""}, {"tmdb", "tt42", ""},
+		{"imdb", "tt0000000", ""}, {"imdb", "42", ""},
+	} {
+		got, ok := ID(c.source, c.in)
+		if !ok {
+			got = ""
+		}
+		if got != c.want {
+			t.Errorf("%s %q is the id %q, want %q", c.source, c.in, got, c.want)
+		}
+	}
+	got := Merge(Gave{IDs: map[string]string{"tmdb": "0", "tvdb": "07"}}, Gave{IDs: map[string]string{"tmdb": "010", "imdb": "tt0"}})
+	if want := map[string]string{"tmdb": "10", "tvdb": "7"}; !reflect.DeepEqual(got.IDs, want) {
+		t.Errorf("of records read before: %v, want %v", got.IDs, want)
+	}
+}
+
 func TestLC9MergingTheFilesOfAShow(t *testing.T) {
 	a := Gave{Title: "A", Year: ptr(int32(2001)), IDs: map[string]string{"tmdb": "1"}}
 	b := Gave{Title: "B", Description: "b", Genres: []string{"G"}, Rating: ptr(5.0), IDs: map[string]string{"tmdb": "2", "imdb": "tt2"}}

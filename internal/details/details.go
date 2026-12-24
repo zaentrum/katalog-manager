@@ -136,8 +136,11 @@ func Merge(files ...Gave) Gave {
 		if out.Rating == nil {
 			out.Rating = g.Rating
 		}
-		for source, id := range g.IDs {
-			if _, ok := out.IDs[source]; ok {
+		for source, kept := range g.IDs {
+			// A record read before an id was written as this package writes it
+			// now may hold one that is none.
+			id, ok := ID(source, kept)
+			if _, have := out.IDs[source]; have || !ok {
 				continue
 			}
 			if out.IDs == nil {
@@ -485,21 +488,31 @@ func number(s string) (float64, bool) {
 	return n, err == nil
 }
 
+// ID is v as the id of the reference database source (tmdb, imdb or tvdb) is
+// written, and whether it is one: an IMDb id is "tt" and digits, the others are
+// a number, without its leading zeros. An id of zeros alone is none.
+func ID(source, v string) (string, bool) {
+	v = strings.TrimSpace(v)
+	if source == "imdb" {
+		return v, imdbID.MatchString(v) && strings.Trim(v[2:], "0") != ""
+	}
+	if !digits.MatchString(v) {
+		return "", false
+	}
+	v = strings.TrimLeft(v, "0")
+	return v, v != ""
+}
+
 // ids are the reference databases' ids: each <uniqueid> of a type tmdb, imdb or
 // tvdb; else <tmdbid>, <imdbid>, <tvdbid>, and <id> when it is an IMDb id.
 func (x values) ids() map[string]string {
 	out := map[string]string{}
 	set := func(source, v string) {
-		v = strings.TrimSpace(v)
 		if _, ok := out[source]; ok {
 			return
 		}
-		rule := digits
-		if source == "imdb" {
-			rule = imdbID
-		}
-		if rule.MatchString(v) {
-			out[source] = v
+		if id, ok := ID(source, v); ok {
+			out[source] = id
 		}
 	}
 	for _, u := range x.unique {

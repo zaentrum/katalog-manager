@@ -402,7 +402,9 @@ func TestATitleIsLookedUpByTheIDItWasHandedOverWith(t *testing.T) {
 	}
 
 	handOver(t, st, id, "imdb", "tt0000012")
-	if status, _, _ := s.EnrichOne(ctx, id); status != statusDone || idsBy(t, st, id) != "imdb tt0000012 handover | tmdb 12" ||
+	// The match found by it is noted as the hand-over's, as whose it is decides
+	// whether a details file may move it (L.C11).
+	if status, _, _ := s.EnrichOne(ctx, id); status != statusDone || idsBy(t, st, id) != "imdb tt0000012 handover | tmdb 12 handover" ||
 		textsOf(t, st, id) != "The Film|About The Film" {
 		t.Errorf("by its IMDb id: %s, ids %s, %s", status, idsBy(t, st, id), textsOf(t, st, id))
 	}
@@ -410,7 +412,7 @@ func TestATitleIsLookedUpByTheIDItWasHandedOverWith(t *testing.T) {
 	const series = "5e500000-0000-4000-8000-000000000001"
 	aScanned(t, st, series, "series", "A Show", "")
 	handOver(t, st, series, "tvdb", "7")
-	if status, _, _ := s.EnrichOne(ctx, series); status != statusDone || idsBy(t, st, series) != "tmdb 20 | tvdb 7 handover" {
+	if status, _, _ := s.EnrichOne(ctx, series); status != statusDone || idsBy(t, st, series) != "tmdb 20 handover | tvdb 7 handover" {
 		t.Errorf("a series by its TheTVDB id: %s, ids %s", status, idsBy(t, st, series))
 	}
 	if asked := f.calls("/3/search/"); len(asked) > 0 {

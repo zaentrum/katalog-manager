@@ -2669,19 +2669,30 @@ format, and gives the title what it says. The catalog writes, moves and deletes 
   `<ratings>`, on a scale of 10; 0 is none). A value that breaks its rule is left out. The ids
   (`uniqueid` of `tmdb`, `imdb`, `tvdb`) become the title's ids (below). No age rating, cast,
   season or episode number, or picture address is read.
-- **Ids settle the match.** The ids a file gives are written as the title's ids (marked
-  `details` in the database; an episode's TMDB id under `tmdb-episode`). Enrichment takes a
-  `tmdb` id as the match, asks TMDB which title of the kind has an `imdb` or `tvdb` id, and
-  never searches by name for such a title. Where TMDB knows none, the title keeps the file's
-  details, its tmdb step is `skipped` and its match is “not matched”; without an answer the
-  step is `failed` and asked again. An id that differs from the title's match replaces it and
-  the title is matched again, its old match's genres, credits, trailers, pictures and age
-  rating replaced. **Left out** are the ids of a title matched by hand, of a movie or series
-  whose ids nothing says the maker of (all of those from before migration 073), and of a
-  locked title. An id of the other kind (a film's beside a show) leaves the match; so does
-  a TheTVDB id, or an IMDb id of a title that holds none, that TMDB knows nothing of. A file
-  that breaks or goes keeps the ids it gave. Two titles may hold one id: nothing is merged.
-  A scan that changes the ids of a title looked up before asks enrichment for it.
+- **Ids settle the match.** A number of zeros alone and what is not a number are no ids; a
+  number is taken without leading zeros. A scan writes no id of a movie or a series: its
+  look-up does, once TMDB has answered (ids are marked `details` in the database). Enrichment
+  asks TMDB which title of the kind has an `imdb` or `tvdb` id, takes a `tmdb` id by the
+  title's kind, and never searches by name for such a title. An `imdb` or `tvdb` id counts
+  for more than a `tmdb` id that disagrees; where one id of the file names the title's match,
+  the match stays. An episode's ids are written by the scan, an episode's TMDB id under
+  `tmdb-episode`.
+- **A match gives way only to an answer.** Another id than the match's replaces it once TMDB
+  has answered for it and for its title: ids, texts, age rating and series of films change
+  together, and the old match's genres, credits, trailers and pictures are replaced after.
+  Until then nothing of the old match goes, and a look-up without an answer (a 404 of the
+  look-up by id included) leaves the step `failed`, which is retried. A match by an IMDb id
+  alone that gets a TMDB id is looked up anew.
+- **Where an id changes nothing**, the title's tmdb step says which id of which file: one
+  TMDB knows nothing of on a title that has a match, one of the other kind (a film's beside a
+  show), and one another title of the same type has, which also names that title and is never
+  given to a second one. A title without a match keeps the file's details where TMDB knows
+  none of its ids: its step is `skipped`, its match “not matched”.
+- **Whose ids are left out**: a title matched by hand, a locked title, and a movie or series
+  whose TMDB match nothing says the maker of, as of every match from before migration 073.
+  Matches made since note their maker, a hand-over's too. To move such a title, match it by
+  hand. A file that breaks or goes keeps the ids it gave. A hand-over's ids are kept out by a
+  file's id of the same source alone.
 - **Who wins**: a locked title and a field an admin set (title, sort title, year, tagline,
   description, rating, genres), then the file, then enrichment, then the file's name
   ([a title's fields](#a-titles-fields)). Enrichment, a refresh
@@ -2710,8 +2721,11 @@ format, and gives the title what it says. The catalog writes, moves and deletes 
   of it. A link is followed, as a video's is.
 - **`scan.sidecars`** (a setting) turns it on and off. A new installation has it on; where the
   catalog held titles when migration 071 ran, it is `off` until an admin sets it to `on`. Off,
-  no file is read, the fields keep their values, and enrichment may replace them at its next
-  refresh: a matched title's genres by the match's.
+  no file is read, the fields keep their values, no file's id is followed, and enrichment may
+  replace the values at its next refresh: a matched title's genres by the match's. Turned on
+  for a catalog that has titles, the next scan reads every details file: the titles get their
+  files' fields, and those whose files give ids are looked up by them, one at a time, a match
+  giving way as [above](#details-beside-the-files).
 - `Item.sidecarFiles` answers what was read of a title.
 
 ### A title's fields

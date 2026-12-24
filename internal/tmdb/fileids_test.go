@@ -2,15 +2,28 @@ package tmdb
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/zaentrum/katalog-manager/internal/config"
 	"github.com/zaentrum/katalog-manager/internal/details"
+	"github.com/zaentrum/katalog-manager/internal/events"
+	"github.com/zaentrum/katalog-manager/internal/processing"
+	"github.com/zaentrum/katalog-manager/internal/retry"
 	"github.com/zaentrum/katalog-manager/internal/store"
 	"github.com/zaentrum/katalog-manager/internal/store/storetest"
 )
+
+// kept is an event bus that takes every event.
+type kept struct{}
+
+func (kept) Enabled() bool { return true }
+
+func (kept) Publish(_ context.Context, msgs []events.Message) []error {
+	return make([]error, len(msgs))
+}
 
 // Change L.C11 of the specification, through the scanner and enrichment as they
 // run together: the ids of a details file and a made-up reference database.
@@ -40,6 +53,23 @@ func (h *household) searched() int { return len(h.db.calls("/3/search/")) }
 func (h *household) step(t *testing.T, id string) string {
 	t.Helper()
 	return column(t, h.st, `SELECT status FROM com_nalet_katalog_itemprocessingsteps WHERE item_id = $1 AND step = 'tmdb'`, id)
+}
+
+// said is what the title's tmdb step says, "-" for nothing.
+func (h *household) said(t *testing.T, id string) string {
+	t.Helper()
+	return column(t, h.st, `SELECT COALESCE(error, '-') FROM com_nalet_katalog_itemprocessingsteps WHERE item_id = $1 AND step = 'tmdb'`, id)
+}
+
+// says fails unless what the title's step says has each of the parts in it.
+func (h *household) says(t *testing.T, id string, parts ...string) {
+	t.Helper()
+	got := h.said(t, id)
+	for _, part := range parts {
+		if !strings.Contains(got, part) {
+			t.Errorf("its step says %q, want %q in it", got, part)
+		}
+	}
 }
 
 func (h *household) match(t *testing.T, id string) string {
@@ -75,10 +105,10 @@ func TestLC11ATMDBIDIsTheMatch(t *testing.T) {
 	h.put(t, cellarNFO, nfo(tmdbID("11")))
 	h.scanAll(t)
 	id := h.item(t, cellarMKV)
-	if got, want := idsBy(t, h.st, id), "tmdb 11 details"; got != want {
-		t.Errorf("after the scan: %q, want %q", got, want)
+	// A scan writes no id: the look-up does, once TMDB answered for it.
+	if got := idsBy(t, h.st, id); got != "" {
+		t.Errorf("after the scan: %q, want none", got)
 	}
-	// An id is no match yet: nothing of the title is enrichment's.
 	sources, err := h.st.FieldSourcesOf(context.Background(), id)
 	if err != nil || sources[details.Title] != store.SourceFileName {
 		t.Errorf("before its match its title reads %q (%v), want %q", sources[details.Title], err, store.SourceFileName)
@@ -86,6 +116,9 @@ func TestLC11ATMDBIDIsTheMatch(t *testing.T) {
 	h.enrich(t, id)
 	if got, want := h.is(t, id), "Happy Meadow|happy meadow|2020|11|0 / Matched"; got != want {
 		t.Errorf("is %q, want %q", got, want)
+	}
+	if got, want := idsBy(t, h.st, id), "tmdb 11 details"; got != want {
+		t.Errorf("its ids %q, want %q", got, want)
 	}
 	if n := h.searched(); n != 0 {
 		t.Errorf("searched by its name %d times", n)
@@ -225,32 +258,103 @@ func TestLC11AnIDThatDiffersReplacesTheMatch(t *testing.T) {
 	}
 }
 
-// Where the database knows nothing of the other id, the old match goes all the
-// same: the title keeps the file's details and counts as not found.
-func TestLC11AnUnknownIDThatDiffersLeavesNothingOfTheOldMatch(t *testing.T) {
-	for name, file := range map[string]string{"tmdb": tmdbID("404"), "imdb": imdbID11("tt0000404")} {
+// Where the database knows nothing of the other id, nothing of the match
+// changes, and the title's step says which id of which file was not found.
+func TestLC11AnUnknownIDThatDiffersChangesNothing(t *testing.T) {
+	for name, c := range map[string]struct{ file, said string }{
+		"tmdb": {tmdbID("404"), "the TMDB id 404 of "},
+		"imdb": {imdbID11("tt0000404"), "the IMDb id tt0000404 of "},
+		"tvdb": {tvdbID11("404"), "the TheTVDB id 404 of "},
+	} {
 		t.Run(name, func(t *testing.T) {
 			h, id := filmFound(t)
-			h.put(t, cellarNFO, "<movie><title>The Cellar</title>"+file+"</movie>")
+			h.put(t, cellarNFO, "<movie><title>The Cellar</title>"+c.file+"</movie>")
 			h.scanAll(t)
 			h.enrichAsked(t, 1)
-			if got, want := textsOf(t, h.st, id), "The Cellar|-"; got != want {
+			if got, want := textsOf(t, h.st, id), "The Cellar|About Dark Cellar"; got != want {
 				t.Errorf("its texts %q, want %q", got, want)
 			}
-			if got := h.match(t, id); got != store.MatchNotMatched || h.step(t, id) != "skipped" {
+			if got := h.match(t, id); got != store.MatchMatched || h.step(t, id) != "done" {
 				t.Errorf("its match %q, its step %q", got, h.step(t, id))
 			}
-			if got := column(t, h.st, `SELECT concat_ws('|', COALESCE(rating::text, '-'), COALESCE(min_age::text, '-'))
-				FROM com_nalet_katalog_items WHERE id = $1`, id); got != "-|-" {
-				t.Errorf("its rating and age: %q", got)
+			if got, want := idsBy(t, h.st, id), "imdb tt0000010 file | tmdb 10 file"; got != want {
+				t.Errorf("its ids %q, want %q", got, want)
 			}
-			if got := genresOf(t, h.st, id); got != "" {
+			if got := column(t, h.st, `SELECT COALESCE(min_age::text, '-') FROM com_nalet_katalog_items WHERE id = $1`, id); got != "18" {
+				t.Errorf("its age: %q", got)
+			}
+			if got := genresOf(t, h.st, id); got != "Cellars" {
 				t.Errorf("its genres: %q", got)
 			}
 			if n := h.searched(); n != 0 {
 				t.Errorf("searched by its name %d times", n)
 			}
+			h.says(t, id, c.said+filepath.Join(h.root, cellarNFO), "the match stays")
 		})
+	}
+}
+
+// An id the database answers for takes the old match's place with the texts of
+// what it names: until then nothing of the old one goes.
+func TestLC11NothingGoesBeforeTheAnswer(t *testing.T) {
+	const old = "Dark Cellar|dark cellar|2020|10|18 / Cellars"
+	for name, path := range map[string]string{"the look-up by the id": "/3/find/tt0000011", "the match read": "/3/movie/11"} {
+		t.Run(name, func(t *testing.T) {
+			h, id := filmFound(t)
+			h.db.found["movie imdb_id tt0000011"] = 11
+			h.db.failing(path, 500)
+			h.put(t, cellarNFO, nfo(imdbID11("tt0000011")))
+			h.scanAll(t)
+			h.enrichAsked(t, 1)
+			if got, want := idsBy(t, h.st, id), "imdb tt0000010 file | tmdb 10 file"; got != want || h.step(t, id) != "failed" {
+				t.Errorf("without an answer: %q %q, want %q failed", got, h.step(t, id), want)
+			}
+			if got := h.is(t, id); got != old {
+				t.Errorf("without an answer is %q, want %q", got, old)
+			}
+			delete(h.db.fail, path)
+			h.enrich(t, id)
+			if got, want := h.is(t, id), "Happy Meadow|happy meadow|2020|11|0 / Meadows"; got != want {
+				t.Errorf("answered: %q, want %q", got, want)
+			}
+			if got, want := column(t, h.st, `SELECT concat_ws('|', rematch::text, description) FROM com_nalet_katalog_items WHERE id = $1`, id),
+				"false|About Happy Meadow"; got != want {
+				t.Errorf("answered: %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// Stopped between the scan and the answer, the step is one the ordinary retry
+// takes up: it waits as one that was sent again, and the sweep takes it for
+// failed once nothing was heard of it.
+func TestLC11AStepLeftByAStopIsRetried(t *testing.T) {
+	h, id := filmFound(t)
+	h.put(t, cellarNFO, nfo(tmdbID("11")))
+	h.scanAll(t)
+	<-h.asked // the service stops before it looks the title up
+	if got, want := idsBy(t, h.st, id), "imdb tt0000010 file | tmdb 10 file"; got != want {
+		t.Errorf("its ids %q, want %q", got, want)
+	}
+	storetest.Exec(t, h.st, `UPDATE com_nalet_katalog_itemprocessingsteps SET dispatchedat = dispatchedat - interval '1 day'
+		WHERE item_id = $1 AND step = 'tmdb' AND status = 'pending'`, id)
+	sweep := retry.New(h.st, processing.DefaultPolicy(), kept{}, time.Minute)
+	if _, _, err := sweep.Sweep(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := h.step(t, id), "failed"; got != want {
+		t.Fatalf("its step %q, want %q", got, want)
+	}
+	storetest.Exec(t, h.st, `UPDATE com_nalet_katalog_itemprocessingsteps SET nextretryat = now() - interval '1 second'
+		WHERE item_id = $1 AND step = 'tmdb'`, id)
+	if _, sent, err := sweep.Sweep(context.Background()); err != nil || sent != 1 {
+		t.Fatalf("sent %d again: %v", sent, err)
+	}
+	if status, _, err := h.s.EnrichDiscovered(context.Background(), id, "retry"); err != nil || status != statusDone {
+		t.Fatalf("the retry: %q %v", status, err)
+	}
+	if got, want := h.is(t, id), "Happy Meadow|happy meadow|2020|11|0 / Meadows"; got != want {
+		t.Errorf("is %q, want %q", got, want)
 	}
 }
 
@@ -444,6 +548,10 @@ func TestLC11ALockedTitleTakesNoID(t *testing.T) {
 			if got, want := idsBy(t, h.st, id), "imdb tt0000010 file | tmdb 10 file"; got != want {
 				t.Errorf("its ids %q, want %q", got, want)
 			}
+			// Nothing is asked about an id it does not take.
+			if asked := h.db.calls("/3/movie/11?"); len(asked) != 0 || h.step(t, id) == "failed" {
+				t.Errorf("asked %v, step %q", asked, h.step(t, id))
+			}
 		})
 	}
 }
@@ -507,7 +615,7 @@ func TestLC11TurnedOffTheFilesIDsAreLeft(t *testing.T) {
 func TestLC11AFileThatBreaksOrGoesKeepsItsID(t *testing.T) {
 	for name, c := range map[string]struct{ file, ids string }{
 		"known":   {tmdbID("11"), "tmdb 11 details"},
-		"unknown": {imdbID11("tt0000404"), "imdb tt0000404 details"},
+		"unknown": {imdbID11("tt0000404"), "imdb tt0000404 details-unknown"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newHousehold(t, config.Config{})
@@ -531,16 +639,22 @@ func TestLC11AFileThatBreaksOrGoesKeepsItsID(t *testing.T) {
 	}
 }
 
-// Without a key nothing can be asked: the ids are the title's, and its step
+// Without a key nothing can be asked: the match stays as it is, and the step
 // waits for the look-up.
 func TestLC11WithoutAKeyTheStepWaits(t *testing.T) {
 	h, id := filmFound(t)
+	key := h.s.tmdb.key
 	h.s.tmdb.key = func() string { return "" }
 	h.put(t, cellarNFO, nfo(tmdbID("11")))
 	h.scanAll(t)
 	h.enrichAsked(t, 1)
-	if got, want := idsBy(t, h.st, id), "tmdb 11 details"; got != want || h.step(t, id) != "pending" {
+	if got, want := idsBy(t, h.st, id), "imdb tt0000010 file | tmdb 10 file"; got != want || h.step(t, id) != "pending" {
 		t.Errorf("its ids %q, its step %q, want %q pending", got, h.step(t, id), want)
+	}
+	h.s.tmdb.key = key
+	h.enrich(t, id)
+	if got, want := h.is(t, id), "Happy Meadow|happy meadow|2020|11|0 / Meadows"; got != want {
+		t.Errorf("with a key: %q, want %q", got, want)
 	}
 }
 
@@ -551,7 +665,7 @@ func TestLC11AnIDReadWhileTheTitleIsSearchedSettlesIt(t *testing.T) {
 		"searched":       {"/3/search/movie", "tt0000011", "imdb tt0000011 details | tmdb 11 details"},
 		"its match read": {"/3/movie/10", "tt0000011", "imdb tt0000011 details | tmdb 11 details"},
 		// The name's answer is not taken beside an id nobody knows.
-		"searched, an id nobody knows": {"/3/search/movie", "tt0000404", "imdb tt0000404 details"},
+		"searched, an id nobody knows": {"/3/search/movie", "tt0000404", "imdb tt0000404 details-unknown"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newHousehold(t, config.Config{})
@@ -623,8 +737,9 @@ func TestLC11AnIDOfAnotherKindChangesNothing(t *testing.T) {
 	if got, want := idsBy(t, h.st, a), "tmdb 20 file"; got != want {
 		t.Errorf("the matched show: %q, want %q", got, want)
 	}
+	h.says(t, a, "the IMDb id tt0000011 of ", "is a film's, not a series'")
 	h.enrich(t, b)
-	if got := idsBy(t, h.st, b); got != "imdb tt0000011 details" || h.step(t, b) != "skipped" || h.searched() != 0 {
+	if got := idsBy(t, h.st, b); got != "" || h.step(t, b) != "skipped" || h.searched() != 0 {
 		t.Errorf("the other show: %q, %q, %d searches", got, h.step(t, b), h.searched())
 	}
 }
@@ -636,9 +751,11 @@ func TestLC11AShowsIDTwiceMakesNoShowsOne(t *testing.T) {
 	h.put(t, court+"tvshow.nfo", "<tvshow>"+tmdbID("20")+"</tvshow>")
 	h.scanAll(t)
 	h.enrichAsked(t, 1)
-	if got, want := idsBy(t, h.st, b), "tmdb 20 details"; got != want {
+	// The id another show has is never a second one's.
+	if got, want := idsBy(t, h.st, b), "tmdb 21 file"; got != want {
 		t.Errorf("the show with the file: %q, want %q", got, want)
 	}
+	h.says(t, b, "the TMDB id 20 of ", "is item "+a+"'s", "the match stays")
 	h.put(t, lane+"Season 1/Amber Lane S01E02.mkv", "c")
 	h.put(t, court+"Season 1/Birch Court S01E02.mkv", "d")
 	h.scanAll(t)
@@ -666,6 +783,19 @@ func TestLC11AnEpisodesIDsAreItsOwn(t *testing.T) {
 	}
 	if got, want := idsBy(t, h.st, a), "tmdb 20 file"; got != want {
 		t.Errorf("the series: %q, want %q", got, want)
+	}
+	// An episode is never looked up by its file's ids, and another's id is not
+	// its own.
+	h.put(t, e1+".nfo", "<episodedetails>"+tmdbID("555")+imdbID11("tt0000556")+"</episodedetails>")
+	const e2 = court + "Season 1/Birch Court S01E01"
+	h.put(t, e2+".nfo", "<episodedetails>"+tmdbID("555")+"</episodedetails>")
+	h.scanAll(t)
+	h.noAsk(t)
+	if got, want := idsBy(t, h.st, e), "imdb tt0000556 details | tmdb-episode 555 details"; got != want {
+		t.Errorf("the episode's new id: %q, want %q", got, want)
+	}
+	if got := idsBy(t, h.st, h.item(t, e2+".mkv")); got != "" {
+		t.Errorf("another episode's id: %q", got)
 	}
 }
 
@@ -706,6 +836,7 @@ func TestLC11AFieldGivenBackAsksByTheFilesID(t *testing.T) {
 	h.put(t, cellarNFO, nfo(imdbID11("tt0000011")))
 	h.scanAll(t)
 	id := h.item(t, cellarMKV)
+	h.enrich(t, id)
 	m, err := h.s.EnrichedFields(context.Background(), id, []string{details.Description})
 	if err != nil || m.Description != "" {
 		t.Errorf("unknown: %q %v", m.Description, err)

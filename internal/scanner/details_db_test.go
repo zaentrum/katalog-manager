@@ -187,9 +187,8 @@ func TestLC9AMovieTakesItsDetailsFile(t *testing.T) {
 		t.Errorf("records %q, want %q", got, want)
 	}
 	id := f.itemOf(t, harborMKV)
-	if n := storetest.Count(t, f.st, `SELECT count(*) FROM com_nalet_katalog_itemexternalids WHERE item_id = $1
-		AND setby = 'details' AND (source = 'tmdb' AND externalid = '42' OR source = 'imdb' AND externalid = 'tt0000042')`, id); n != 2 {
-		t.Errorf("%d of the file's ids are the title's, want 2 (L.C11)", n)
+	if n := storetest.Count(t, f.st, `SELECT count(*) FROM com_nalet_katalog_itemexternalids WHERE item_id = $1`, id); n != 0 {
+		t.Errorf("%d ids written by a scan: the look-up writes a file's ids, once the database answered (L.C11)", n)
 	}
 	if n := storetest.Count(t, f.st, `SELECT count(*) FROM com_nalet_katalog_sidecarfiles WHERE item_id = $1
 		AND gave->>'originalTitle' = 'Le Port de Verre' AND gave->'ids'->>'tmdb' = '42' AND gave->'ids'->>'imdb' = 'tt0000042'`, id); n != 1 {

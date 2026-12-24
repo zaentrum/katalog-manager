@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -55,6 +56,9 @@ type Service struct {
 	// sidecars knows what a title's details file gives (beside.go); nil: no
 	// file beside a title gives anything.
 	sidecars sidecarStore
+	// afterFile has the look-ups a scan asks for, over the whole catalog, go
+	// one at a time (EnrichAfterFile).
+	afterFile sync.Mutex
 	// films keeps the series films belong to and makes the collections of them
 	// (filmseries.go); nil: none is kept.
 	films filmSeriesStore
@@ -487,7 +491,9 @@ func (s *Service) enrichMovie(ctx context.Context, id, title string, year *int, 
 	}
 
 	m, err := s.tmdb.movie(ctx, tmdbID)
-	if isNotFound(err) && s.fileIDUnknown(ctx, id) {
+	// The match of the files' ids in place of another was answered for: no
+	// answer now changes nothing of the old one.
+	if isNotFound(err) && swapOf(ctx) == nil && s.fileIDUnknown(ctx, id) {
 		s.markStatus(ctx, id, "not_found", nil)
 		return statusNotFound, ""
 	}
@@ -497,7 +503,9 @@ func (s *Service) enrichMovie(ctx context.Context, id, title string, year *int, 
 		return statusFailed, msg
 	}
 	s.fileIDKnown(ctx, id)
-	s.applyMovie(ctx, id, m, replace)
+	if !s.applyMovie(ctx, id, m, replace) {
+		return statusAgain, ""
+	}
 	s.rateEnriched(ctx, id, "movie", tmdbID)
 
 	if c, ok := s.tmdb.getCredits(ctx, tmdbID); ok {
@@ -546,7 +554,7 @@ func (s *Service) enrichSeries(ctx context.Context, id, title string, year *int,
 	}
 
 	t, credits, err := s.tmdb.tv(ctx, tmdbID) // its credits and creators come with it
-	if isNotFound(err) && s.fileIDUnknown(ctx, id) {
+	if isNotFound(err) && swapOf(ctx) == nil && s.fileIDUnknown(ctx, id) {
 		s.markStatus(ctx, id, "not_found", nil)
 		return statusNotFound, ""
 	}
@@ -556,7 +564,9 @@ func (s *Service) enrichSeries(ctx context.Context, id, title string, year *int,
 		return statusFailed, msg
 	}
 	s.fileIDKnown(ctx, id)
-	s.applyTv(ctx, id, t, replace)
+	if !s.applyTv(ctx, id, t, replace) {
+		return statusAgain, ""
+	}
 	s.rateEnriched(ctx, id, "series", tmdbID)
 
 	if credits != nil {
@@ -712,7 +722,11 @@ func (s *Service) applyOMDb(ctx context.Context, itemID string, res *omdbResult,
 	})
 }
 
-func (s *Service) applyMovie(ctx context.Context, itemID string, m *tmdbMovie, replace bool) {
+// applyMovie writes TMDB's movie to the title. Where it is the match of the
+// title's details file in place of another (swap), its ids, age rating and
+// series of films change in the transaction that writes its texts; false says
+// that they could not, and nothing of it is written.
+func (s *Service) applyMovie(ctx context.Context, itemID string, m *tmdbMovie, replace bool) bool {
 	year := parseYear(m.ReleaseDate)
 	var dur *int64
 	if m.Runtime > 0 {
@@ -729,20 +743,32 @@ func (s *Service) applyMovie(ctx context.Context, itemID string, m *tmdbMovie, r
 		l := strings.ToLower(t)
 		title, sort = &t, &l
 	}
-	s.writeBeside(ctx, itemID, func(q writer, keep keeps) bool {
+	sw := swapOf(ctx)
+	wrote := s.writeBeside(ctx, itemID, func(q writer, keep keeps) bool {
+		if sw != nil && !s.putSwap(ctx, q, itemID, "movie", sw, keep.locked) {
+			return false
+		}
 		writeTexts(ctx, q, itemID, keep, matchTexts{title: title, sorttitle: sort, description: nullStr(m.Overview), rating: rating,
 			duration: dur, year: year, taglines: true, tagline: nullStr(m.Tagline), retitles: true, original: m.OriginalTitle})
 		return matchGenres(ctx, q, itemID, keep, m.Genres, replace || keep.genresBack)
 	})
+	if sw != nil {
+		sw.done = sw.done && wrote
+		if !sw.done {
+			return false
+		}
+	}
 	language := originalLanguageOf(m.OriginalLanguage)
 	s.setOriginalLanguage(ctx, itemID, &language)
 
 	if strings.TrimSpace(m.ImdbID) != "" {
 		s.upsertExternalID(ctx, itemID, "imdb", m.ImdbID)
 	}
+	return true
 }
 
-func (s *Service) applyTv(ctx context.Context, itemID string, t *tmdbTv, replace bool) {
+// applyTv is applyMovie of a series.
+func (s *Service) applyTv(ctx context.Context, itemID string, t *tmdbTv, replace bool) bool {
 	year := parseYear(t.FirstAirDate)
 	var dur *int64
 	if t.EpisodeRunTime > 0 {
@@ -759,14 +785,25 @@ func (s *Service) applyTv(ctx context.Context, itemID string, t *tmdbTv, replace
 		l := strings.ToLower(n)
 		title, sort = &n, &l
 	}
-	s.writeBeside(ctx, itemID, func(q writer, keep keeps) bool {
+	sw := swapOf(ctx)
+	wrote := s.writeBeside(ctx, itemID, func(q writer, keep keeps) bool {
+		if sw != nil && !s.putSwap(ctx, q, itemID, "series", sw, keep.locked) {
+			return false
+		}
 		writeTexts(ctx, q, itemID, keep, matchTexts{title: title, sorttitle: sort, description: nullStr(t.Overview), rating: rating,
 			duration: dur, year: year, taglines: true, tagline: nullStr(t.Tagline), retitles: true, original: t.OriginalName})
 		keepMatchName(ctx, q, itemID, keep, title, sort, year)
 		return matchGenres(ctx, q, itemID, keep, t.Genres, replace || keep.genresBack)
 	})
+	if sw != nil {
+		sw.done = sw.done && wrote
+		if !sw.done {
+			return false
+		}
+	}
 	language := originalLanguageOf(t.OriginalLanguage)
 	s.setOriginalLanguage(ctx, itemID, &language)
+	return true
 }
 
 func (s *Service) applyEpisode(ctx context.Context, itemID string, ep *tmdbEpisode, replace bool) {
