@@ -108,6 +108,7 @@ func TestARevertSaysOfAnOriginalWhatItKnows(t *testing.T) {
 			return nil
 		}, "is in no trash: it was not there any more when its deletion was noted", true},
 		{"purged", false, func(t *testing.T, f *migrationFixture) func() {
+			f.ages(t, 9)
 			well(t, os.RemoveAll(filepath.Join(f.p.Work, WorkTrash)))
 			well(t, os.MkdirAll(filepath.Join(f.p.Work, WorkTrash, "20261008", "another"), 0o775))
 			return nil

@@ -313,7 +313,7 @@ func TestARevertThatCannotEndIsNotBegun(t *testing.T) {
 			well(t, os.Rename(in, aside))
 			right := put(old("media/Film (2020)/Film.mkv"))(t, f)
 			return func() { right(); well(t, os.MkdirAll(filepath.Dir(in), 0o775)); well(t, os.Rename(aside, in)) }
-		}, []string{"its original", "was deleted for good"}},
+		}, []string{"its original", "found: no; deleted: "}},
 		{"something where its folder was staged", false, func(t *testing.T, f *migrationFixture) func() {
 			librarytest.Write(t, filepath.Join(f.stagedDir(mgFilm), "in the way"), []byte("x"))
 			return func() { well(t, os.RemoveAll(f.stagedDir(mgFilm))) }

@@ -4893,6 +4893,7 @@ before the next is written.
 | of a retired original only other files of its name in the trash | their paths |
 | no quick hash recorded, and several files of its name and size in the trash | their paths |
 | an original that is nowhere, or whose disk is away | which of it can be told |
+| an extra's retired original not in the trash, the trash's grace not over | the extra, the folder of the trash, when it was deleted, when the grace ends |
 | a file that came with an original not found, the trash away | why it can't be told |
 
 | Reverted, and named in the answer (`reason`) and the journal | |
@@ -4900,10 +4901,14 @@ before the next is written.
 | an original with no quick hash recorded | told by its name and size alone |
 | a file that came with an original, its record having no copy of it | told by its name alone; not put back where several are of that name |
 | a file that came with an original and is nowhere | not put back |
+| the same, another file at its old place | the folder of the trash it went to, the path |
 | any file of the title's that stays in the trash; a trash that can't be read, all files being back | its path; why it can't |
 | events and records written into the title's folder since it went back to staging | kept in the run's `since/<itemId>/<n>/` |
-| an extra's original that is deleted for good | not put back; its row has it deleted still |
+| an extra's original not in the trash, the trash's grace over | not put back; its row has it deleted still |
 | the package of an extra an admin removed, its folder deleted | not put back |
+
+The trash's grace is over for a revert when it is for the purge: `library.trash.grace`
+after the end of the day (UTC) the original went into the trash; at once with `0`.
 
 The moves of an adoption and of a revert overwrite nothing:
 

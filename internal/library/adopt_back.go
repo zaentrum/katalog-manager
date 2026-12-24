@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Where the files of an adoption lie when it is reverted. A revert may have stopped at
@@ -52,6 +53,7 @@ type goingBack struct {
 	gone    map[string]bool // the extras whose original is nowhere, by id: whether its deletion is noted
 	notes   []string        // what its answer names
 	said    map[string]bool // the files in the trash one of the notes names
+	back    map[string]bool // where files lay, or lie, that a try before this one put back
 	// again: the item's folder is in the library once more since it went back to staging;
 	// since is where what was written into it is kept, "" where that is nothing.
 	again bool
@@ -84,6 +86,16 @@ func (g *goingBack) names(paths ...string) {
 	}
 }
 
+// isBack notes the places of a file that a try before this one put back.
+func (g *goingBack) isBack(paths ...string) {
+	if g.back == nil {
+		g.back = map[string]bool{}
+	}
+	for _, path := range paths {
+		g.back[path] = true
+	}
+}
+
 // leaves has g name each file of o in the trash that the revert does not put back: once
 // it is over nothing tells whose they are. So that nobody looked, the trash being away.
 func (m *Migration) leaves(g *goingBack, o wasOriginal) {
@@ -93,7 +105,7 @@ func (m *Migration) leaves(g *goingBack, o wasOriginal) {
 		return
 	}
 	if len(files) == 0 && o.deleted {
-		if why, looked := m.noTrash("a file of "+o.what, o.aside, o.lay); !looked {
+		if why, looked := m.noTrash("a file of "+o.what, o); !looked {
 			g.note("%s", why)
 		}
 	}
@@ -124,8 +136,22 @@ type wasOriginal struct {
 	deleted bool // its deletion is noted
 	lay     bool // in the trash then
 	aside   aside
-	record  string // the folder of its record, "" for none
+	record  string     // the folder of its record, "" for none
+	at      *time.Time // when its deletion was noted, nil where that is not recorded
+	until   time.Time  // the end of the trash's grace, where at is known
+	over    bool       // the grace is over, for certain
 }
+
+// graceOf has o deleted at noted, moved into the trash at moved, and says whether the
+// trash's grace is over by now. A clock set back before either has it run on.
+func (o *wasOriginal) graceOf(moved, noted time.Time, grace time.Duration, now time.Time) {
+	o.at, o.until = &noted, trashGrace(moved, noted, grace)
+	o.over = !now.Before(o.until)
+}
+
+// waited reports whether o is an extra's original that lies in the trash still, for all
+// that is known: a trash without it is not the one it went to, or a person took it out.
+func (o wasOriginal) waited() bool { return o.extra != "" && o.deleted && o.lay && !o.over }
 
 // is tells the original from another file, by its size and quick hash; by its size
 // alone where no quick hash is recorded, which is not sure.
@@ -170,7 +196,8 @@ func oneFile(a, b string) bool {
 // original looks for the original o, which the adoption moved from old to where place is
 // now ("" for one it did not move), and has g put it back from the trash, or says why it
 // can't be: nothing but the file recorded is taken for one that was deleted. An extra's
-// that is nowhere stops no revert (goingBack.gone).
+// that is nowhere stops no revert (goingBack.gone) once the trash's grace is over; until
+// then its file may only be out of reach (waited).
 func (m *Migration) original(g *goingBack, o wasOriginal, place, old string) error {
 	is, sure := o.is()
 	placed, err := lies(place)
@@ -211,7 +238,7 @@ func (m *Migration) original(g *goingBack, o wasOriginal, place, old string) err
 	case placed && in != "" && !itsPlace && !oneFile(place, in):
 		g.refuse("%s lies in the trash: %s; at its place: another file: %s; take that one away, then revert again", o.what, in, place)
 	case placed && o.deleted && !itsPlace:
-		why, _ := m.noTrash(o.what, o.aside, o.lay)
+		why, _ := m.noTrash(o.what, o)
 		g.refuse("at the place of %s: another file: %s; %s", o.what, place, why)
 	case !sure && in != "" && o.deleted && placed && !oneFile(place, in):
 		g.refuse("%s: no quick hash recorded, and two files of its size, which is it cannot be told: %s, %s; "+
@@ -248,6 +275,12 @@ func (m *Migration) original(g *goingBack, o wasOriginal, place, old string) err
 			g.note("%s, which was removed since, is neither at its place nor in the trash", o.what)
 			g.without(o.extra, false)
 			return nil
+		case o.waited():
+			why, _ := m.noTrash(o.what, o)
+			if len(others) > 0 {
+				why += "; of its name there: not the file recorded: " + strings.Join(others, ", ")
+			}
+			g.refuse("%s", why)
 		case len(others) > 0 && o.extra != "" && o.deleted:
 			g.note("%s: of its name in the trash: %s: not the file recorded (its size, its quick hash)", o.what, strings.Join(others, ", "))
 			g.names(others...)
@@ -256,7 +289,7 @@ func (m *Migration) original(g *goingBack, o wasOriginal, place, old string) err
 		case len(others) > 0:
 			g.refuse("%s: of its name in the trash: %s: not the file recorded (its size, its quick hash)", o.what, strings.Join(others, ", "))
 		case o.deleted:
-			why, looked := m.noTrash(o.what, o.aside, o.lay)
+			why, looked := m.noTrash(o.what, o)
 			if o.extra == "" || !looked {
 				g.refuse("%s", why)
 				return nil
@@ -365,14 +398,24 @@ func (m *Migration) beside(g *goingBack, of []wasOriginal, mv JournalEntry, plac
 		retired = true
 	case before && (in == "" || !oneFile(in, mv.From)):
 		// put back by a revert that stopped, or by a person
-		if in != "" {
-			if its, err := copied(mv.From); err != nil {
-				return err
-			} else if !its {
-				g.note("%s stays in the trash: %s; at its old place: another file: %s", what, in, mv.From)
-				g.names(in)
+		went := "" // the folder of the trash its original went to
+		for _, o := range of {
+			if o.deleted && o.lay {
+				went = orElse(went, o.aside.trash)
 			}
 		}
+		if in == "" && (went == "" || len(others) > 0 || g.back[mv.To]) {
+			return nil // no other than the one there; or named as one that stays (leaves)
+		}
+		if its, err := copied(mv.From); err != nil || its {
+			return err
+		}
+		if in == "" {
+			g.note("%s: expected in the trash: %s; found: no; at its old place: another file: %s", what, went, mv.From)
+			return nil
+		}
+		g.note("%s stays in the trash: %s; at its old place: another file: %s", what, in, mv.From)
+		g.names(in)
 		return nil
 	case in == "" && len(others) == 1:
 		in, retired = others[0], whose[others[0]]
@@ -383,7 +426,8 @@ func (m *Migration) beside(g *goingBack, of []wasOriginal, mv JournalEntry, plac
 			if len(others) > 0 || !o.deleted {
 				continue
 			}
-			why, looked := m.noTrash(what+", "+mv.From+",", o.aside, true)
+			o.lay = true // of a file beside its original nothing says it
+			why, looked := m.noTrash(what+", "+mv.From+",", o)
 			if !looked {
 				g.refuse("%s", why)
 				return nil

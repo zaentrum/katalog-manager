@@ -682,7 +682,8 @@ func TestARevertIsRefusedForAChangedItem(t *testing.T) {
 		t.Fatalf("Adopt: %+v, %v", rep, err)
 	}
 	storetest.Exec(t, f.st, `INSERT INTO com_nalet_katalog_itemversions (id, item_id, state) VALUES ('later', $1, 'building')`, mgGone)
-	storetest.Exec(t, f.st, `UPDATE com_nalet_katalog_itemsources SET state = 'deleted', arrivalpath = NULL, trashpath = $2
+	storetest.Exec(t, f.st, `UPDATE com_nalet_katalog_itemsources SET state = 'deleted', arrivalpath = NULL, trashpath = $2,
+			deletedat = '2026-10-07 10:00:00+00'
 		WHERE item_id = $1`, mgFilm, filepath.Join(f.p.Work, WorkTrash, "20261007", "nothing"))
 	librarytest.Write(t, filepath.Join(f.p.Work, WorkTrash, "20261008", "another", "moving-01234567", "Another.mkv"), []byte("x"))
 	if err := os.Remove(filepath.Join(f.p.Arrivals, "Film (2020)", "Film.mkv")); err != nil {

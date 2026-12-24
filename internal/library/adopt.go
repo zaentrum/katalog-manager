@@ -1504,27 +1504,52 @@ func undoneMove(u *Unit, mv JournalEntry) JournalEntry {
 // trashEmpty is what noTrash says of a trash that holds nothing, as one not mounted.
 const trashEmpty = ", which is empty:"
 
-// noTrash says why the original what, which a deletion noted and which is not found in
-// a, wherever its files may lie, does not come back: lay says that it lay there when
-// its deletion was noted. It was deleted for good only where all of that was looked at;
+// trashGrace is from when on the purge may have deleted an original from the trash that
+// went into the folder of the day of moved, its deletion noted at noted: once grace is
+// over after both (purge, purgeTrash). With a grace of 0 it was unlinked as it was noted.
+func trashGrace(moved, noted time.Time, grace time.Duration) time.Time {
+	if grace == 0 {
+		return noted
+	}
+	day := moved.UTC().Truncate(24 * time.Hour).Add(24 * time.Hour)
+	if noted.After(day) {
+		day = noted
+	}
+	return day.Add(grace)
+}
+
+// noTrash says why what, the original o or a file that came with it, whose deletion is
+// noted and which is not found wherever its files may lie, does not come back. It was
+// deleted for good only where all of that was looked at, and the trash's grace is over;
 // looked is false where a disk did not let it be.
-func (m *Migration) noTrash(what string, a aside, lay bool) (why string, looked bool) {
+func (m *Migration) noTrash(what string, o wasOriginal) (why string, looked bool) {
 	trash := filepath.Join(m.p.Work, WorkTrash)
 	some, err := HoldsSome(trash)
 	if err != nil {
 		return fmt.Sprintf("whether %s is in the trash cannot be told: %v", what, err), false
 	}
-	for _, dir := range a.trashes() {
+	for _, dir := range o.aside.trashes() {
 		beside := markedBeside(dir)
 		if _, err := os.Lstat(beside); beside != "" && err != nil {
 			return fmt.Sprintf("whether %s is in the trash cannot be told: it went to %s: %v", what, beside, err), false
 		}
 	}
 	switch {
-	case !lay:
+	case !o.lay:
 		return fmt.Sprintf("%s is in no trash: it was not there any more when its deletion was noted", what), true
-	case !some:
+	case !some && (o.over || o.extra == ""):
 		return fmt.Sprintf("%s is not in the trash%s it was deleted for good, or the disk of %s is away", what, trashEmpty, trash), true
+	case !o.over:
+		noted, until := "not recorded", "not known"
+		if o.at != nil {
+			noted, until = o.at.UTC().Format(time.RFC3339), o.until.UTC().Format(time.RFC3339)
+		}
+		why = fmt.Sprintf("%s: expected in the trash: %s; found: no; deleted: %s; the trash's grace ends: %s", what,
+			orElse(o.aside.trash, trash), noted, until)
+		if !some {
+			why += "; the trash: empty"
+		}
+		return why, true
 	}
 	return fmt.Sprintf("%s was deleted for good: the trash's grace is over", what), true
 }
@@ -1601,6 +1626,15 @@ func (m *Migration) canRevert(ctx context.Context, tx pgx.Tx, u *Unit, a *attemp
 		return refused(fmt.Sprintf("its folder %s is not there", u.ItemDir))
 	}
 	g.folder = folder
+	set, err := ReadSettings(ctx, tx)
+	if err != nil {
+		return fails(err)
+	}
+	for _, e := range open { // what a try before this one put back, by both its places
+		if e.Op == OpMove && (e.State == StateReverted || e.State == StateRestored) {
+			g.isBack(e.From, e.To)
+		}
+	}
 	// what the adoption moved to to lies under the item's folder, wherever that is by now
 	staged := filepath.Join(m.Dir, "staged", u.ItemID, "item")
 	now := func(to string) string {
@@ -1664,6 +1698,13 @@ func (m *Migration) canRevert(ctx context.Context, tx pgx.Tx, u *Unit, a *attemp
 		arrival := filepath.Clean(*p.ArrivalPath)
 		o := wasOriginal{what: "its original " + arrival, size: s.SizeBytes, qh1: s.QH1, deleted: s.State == SourceDeleted,
 			lay: s.TrashPath != nil, aside: asideOf(m.p, s.ID, trashNamed(s.TrashPath), arrival)}
+		if s.DeletedAt != nil {
+			moved := s.DeletedAt
+			if s.RetireEventAt != nil {
+				moved = s.RetireEventAt
+			}
+			o.graceOf(*moved, *s.DeletedAt, set.TrashGrace, m.now())
+		}
 		if o.qh1 == nil && p.SizeBytes == s.SizeBytes {
 			o.qh1 = p.QH1
 		}
@@ -1696,9 +1737,15 @@ func (m *Migration) canRevert(ctx context.Context, tx pgx.Tx, u *Unit, a *attemp
 		}
 		// a deletion of one that was nowhere took the hash from its row (noteExtra)
 		wasSize, wasQH1 := before.extraBefore(x.ID)
-		place := filepath.Clean(*x.SourcePath)
+		place, trash := filepath.Clean(*x.SourcePath), ""
+		if deleted != nil {
+			trash = m.p.ExtraTrashDir(*deleted, x.ID)
+		}
 		o := wasOriginal{what: "the original of extra " + x.ID, extra: x.ID, removed: gone, size: -1, qh1: qh1, deleted: deleted != nil,
-			lay: qh1 != nil, aside: asideOf(m.p, extraPrefix+x.ID, "", place)}
+			lay: qh1 != nil, aside: asideOf(m.p, extraPrefix+x.ID, trash, place)}
+		if deleted != nil {
+			o.graceOf(*deleted, *deleted, set.TrashGrace, m.now())
+		}
 		if size == nil {
 			size = wasSize
 		}

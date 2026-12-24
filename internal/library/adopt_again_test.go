@@ -498,6 +498,7 @@ func TestAnExtraThatIsGoneStopsNoFilm(t *testing.T) {
 	}
 	purges := func(t *testing.T, f *migrationFixture) {
 		well(t, os.Remove(f.inTrash(t, "trailer.mov")))
+		f.ages(t, 9)
 	}
 	t.Run("removed", func(t *testing.T) {
 		f := newMigrationFixture(t)
@@ -546,6 +547,7 @@ func TestAnExtraThatIsGoneStopsNoFilm(t *testing.T) {
 		its := f.inTrash(t, "trailer.mov")
 		other := inOtherMove(t, its, "00000000", "trailer.mov", "another")
 		well(t, os.Remove(its))
+		f.ages(t, 9)
 		state, why := f.reverts(t, mgFilm)
 		if path, deleted, _ := extra(t, f); state != StateReverted || strings.Count(why, other) != 1 || path != "" || !deleted || !exists(other) {
 			t.Errorf("Revert: %s, %q; the extra's original at %q, deleted %v", state, why, path, deleted)
