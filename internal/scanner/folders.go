@@ -136,27 +136,47 @@ func (s *Scanner) reach(ctx context.Context, root, only string, res *scanResult)
 		if f.ID == store.DefaultFolder {
 			name = root
 		}
-		why, passed := "", res.away[name]
-		if f.Dir == "" {
-			why = fmt.Sprintf(folderNotMounted, f.Volume)
-		} else if _, err := os.ReadDir(f.Dir); err != nil {
-			why = folderGone
-		} else if !holdsFile(f.Dir) {
-			known := passed
-			if !known && res.xs != nil {
-				known, _ = s.knowsFilesIn(ctx, res.xs, f.Dir)
-			} else if !known {
-				known, _ = s.st.KnowsFilesUnder(ctx, f.Dir)
-			}
-			if known {
-				why = folderEmpty
-			}
-		} else if passed {
-			why = folderGone // it was, while the scan ran
-		}
+		why := s.whyNotReached(ctx, f, res.away[name], res.xs)
 		if err := s.st.FolderReached(ctx, f.ID, why); err != nil {
 			logf("scanner: whether the folder %s could be reached is not kept: %v", f.Dir, err)
 		}
+	}
+}
+
+// whyNotReached is why the folder f can't be reached, "" when it can. passed:
+// the scan passed it over; xs is that scan's walk, nil for none.
+func (s *Scanner) whyNotReached(ctx context.Context, f library.Folder, passed bool, xs *walkState) string {
+	if f.Dir == "" {
+		return fmt.Sprintf(folderNotMounted, f.Volume)
+	} else if _, err := os.ReadDir(f.Dir); err != nil {
+		return folderGone
+	} else if !holdsFile(f.Dir) {
+		known := passed
+		if !known && xs != nil {
+			known, _ = s.knowsFilesIn(ctx, xs, f.Dir)
+		} else if !known {
+			known, _ = s.st.KnowsFilesUnder(ctx, f.Dir)
+		}
+		if known {
+			return folderEmpty
+		}
+	} else if passed {
+		return folderGone // it was, while the scan ran
+	}
+	return ""
+}
+
+// ReachDefault keeps of the default folder, at dir, whether it can be reached,
+// as a scan of a first library keeps it, outside of one: after a look at the
+// work folder (library.WorkTree). answered false: its disk did not answer, and
+// it can't be reached.
+func (s *Scanner) ReachDefault(ctx context.Context, dir string, answered bool) {
+	why := folderGone
+	if answered {
+		why = s.whyNotReached(ctx, library.Folder{Dir: dir}, false, nil)
+	}
+	if err := s.st.FolderReached(ctx, store.DefaultFolder, why); err != nil && ctx.Err() == nil {
+		logf("scanner: whether the folder %s could be reached is not kept: %v", dir, err)
 	}
 }
 
