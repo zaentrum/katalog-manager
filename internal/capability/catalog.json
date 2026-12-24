@@ -1134,6 +1134,283 @@
       }
     },
     {
+      "name": "leftovers",
+      "summary": "the handoffs and packages on disk of titles the catalog removed, each with its size and state",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "query Leftovers($titleId: ID, $first: Int, $offset: Int) { leftovers(titleId: $titleId, first: $first, offset: $offset) { total unread rows { titleId title kind path sizeBytes state detail } } }",
+        "variables": {
+          "titleId": "{titleId}",
+          "first": "{first}",
+          "offset": "{offset}"
+        },
+        "result": "leftovers"
+      },
+      "params": [
+        {
+          "name": "titleId",
+          "in": "body",
+          "type": "string",
+          "summary": "those of one title or extra, by its id"
+        },
+        {
+          "name": "first",
+          "in": "body",
+          "type": "int"
+        },
+        {
+          "name": "offset",
+          "in": "body",
+          "type": "int"
+        }
+      ],
+      "page": {
+        "size": "first",
+        "default": 50,
+        "max": 200,
+        "offset": "offset",
+        "total": "total"
+      },
+      "output": {
+        "sections": [
+          {
+            "fields": [
+              {
+                "label": "leftovers",
+                "path": "total",
+                "format": "count"
+              }
+            ]
+          },
+          {
+            "when": {
+              "path": "unread",
+              "set": true
+            },
+            "title": "folders not read",
+            "items": "unread"
+          },
+          {
+            "when": {
+              "path": "rows",
+              "set": true
+            },
+            "items": "rows",
+            "columns": [
+              {
+                "heading": "id",
+                "path": "titleId"
+              },
+              {
+                "heading": "title",
+                "path": "title"
+              },
+              {
+                "heading": "kind",
+                "path": "kind",
+                "values": {
+                  "HANDOFF": "handoff",
+                  "PACKAGE": "package"
+                }
+              },
+              {
+                "heading": "size",
+                "path": "sizeBytes",
+                "format": "bytes"
+              },
+              {
+                "heading": "state",
+                "path": "state",
+                "values": {
+                  "REMOVABLE": "removable",
+                  "IN_USE": "in use",
+                  "ORIGINAL": "original",
+                  "LINK": "link",
+                  "UNREADABLE": "unreadable",
+                  "UNKNOWN": "unknown",
+                  "WRITTEN": "written"
+                }
+              },
+              {
+                "heading": "path",
+                "path": "path"
+              },
+              {
+                "heading": "details",
+                "path": "detail"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "leftovers remove",
+      "summary": "delete the leftovers of one removed title that are removable; this cannot be undone",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "mutation RemoveLeftovers($titleId: ID!) { removeLeftovers(titleId: $titleId) { removed bytes kept { kind path state detail } } }",
+        "variables": {
+          "titleId": "{id}"
+        },
+        "result": "removeLeftovers"
+      },
+      "params": [
+        {
+          "name": "id",
+          "in": "body",
+          "type": "string",
+          "summary": "the removed title's or extra's id",
+          "required": true,
+          "positional": true
+        }
+      ],
+      "confirm": {
+        "plan": {
+          "body": {
+            "query": "query LeftoversOf($id: ID!) { leftovers(titleId: $id, first: 200) { total rows { title kind path sizeBytes state detail } } }",
+            "variables": {
+              "id": "{id}"
+            }
+          },
+          "output": {
+            "sections": [
+              {
+                "when": {
+                  "path": "leftovers.rows",
+                  "set": false
+                },
+                "lines": [
+                  {
+                    "text": "no leftovers: {input.id}"
+                  }
+                ]
+              },
+              {
+                "when": {
+                  "path": "leftovers.rows",
+                  "set": true
+                },
+                "items": "leftovers.rows",
+                "columns": [
+                  {
+                    "heading": "title",
+                    "path": "title"
+                  },
+                  {
+                    "heading": "kind",
+                    "path": "kind",
+                    "values": {
+                      "HANDOFF": "handoff",
+                      "PACKAGE": "package"
+                    }
+                  },
+                  {
+                    "heading": "size",
+                    "path": "sizeBytes",
+                    "format": "bytes"
+                  },
+                  {
+                    "heading": "state",
+                    "path": "state",
+                    "values": {
+                      "REMOVABLE": "removable",
+                      "IN_USE": "in use",
+                      "ORIGINAL": "original",
+                      "LINK": "link",
+                      "UNREADABLE": "unreadable",
+                      "UNKNOWN": "unknown",
+                      "WRITTEN": "written"
+                    }
+                  },
+                  {
+                    "heading": "path",
+                    "path": "path"
+                  }
+                ]
+              },
+              {
+                "when": {
+                  "path": "leftovers.rows",
+                  "set": true
+                },
+                "lines": [
+                  {
+                    "text": "goes for good: the folders that are removable. this cannot be undone."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "stop": {
+          "path": "leftovers.rows",
+          "set": false
+        }
+      },
+      "output": {
+        "sections": [
+          {
+            "fields": [
+              {
+                "label": "removed",
+                "path": "removed",
+                "format": "count"
+              },
+              {
+                "label": "size",
+                "path": "bytes",
+                "format": "bytes"
+              }
+            ]
+          },
+          {
+            "when": {
+              "path": "kept",
+              "set": true
+            },
+            "title": "kept",
+            "items": "kept",
+            "columns": [
+              {
+                "heading": "kind",
+                "path": "kind",
+                "values": {
+                  "HANDOFF": "handoff",
+                  "PACKAGE": "package"
+                }
+              },
+              {
+                "heading": "state",
+                "path": "state",
+                "values": {
+                  "REMOVABLE": "removable",
+                  "IN_USE": "in use",
+                  "ORIGINAL": "original",
+                  "LINK": "link",
+                  "UNREADABLE": "unreadable",
+                  "UNKNOWN": "unknown",
+                  "WRITTEN": "written"
+                }
+              },
+              {
+                "heading": "path",
+                "path": "path"
+              },
+              {
+                "heading": "details",
+                "path": "detail"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
       "name": "track-language",
       "summary": "set the language a track of a title plays as",
       "method": "POST",
