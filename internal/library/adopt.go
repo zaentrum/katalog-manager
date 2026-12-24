@@ -375,15 +375,62 @@ func (m *Migration) prune(moves []Move, back bool) {
 	}
 }
 
-// renameInto renames from to to, the folder to goes in made first.
+// renameInto renames from to to, the folder to goes in made first, over nothing: a file
+// that comes there after the look stays. On a filesystem whose rename can't be told to
+// overwrite nothing, as a network share's, a file gets to as its second name and loses
+// the first after; one that gets none is left, with the reason. A folder is renamed
+// plainly there: that replaces no file, nor a folder that holds something. Where a stop
+// left the file under both names it loses the first.
 func renameInto(from, to string) error {
+	already := fmt.Errorf("%s is there already", to)
 	if _, err := os.Lstat(to); err == nil {
-		return fmt.Errorf("%s is there already", to)
+		if twoNames(from, to) {
+			return os.Remove(from)
+		}
+		return already
+	}
+	fi, err := os.Lstat(from)
+	if err != nil {
+		return err
 	}
 	if err := MkdirAll(filepath.Dir(to)); err != nil {
 		return err
 	}
-	return os.Rename(from, to)
+	err = renameNew(from, to)
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, os.ErrExist):
+		return already
+	case !noSuchRename(err):
+		return err
+	case fi.IsDir():
+		return os.Rename(from, to)
+	}
+	switch err := linkFile(from, to); {
+	case err == nil, errors.Is(err, os.ErrExist) && twoNames(from, to): // a share may answer twice
+		return os.Remove(from)
+	case errors.Is(err, os.ErrExist):
+		return already
+	default:
+		return fmt.Errorf("to be moved by hand; %s", whyByHand(from, err))
+	}
+}
+
+// twoNames reports whether a and b are two names of one file, so that it is there still
+// once one of them goes: not two ways to its one name.
+func twoNames(a, b string) bool {
+	x, err := os.Lstat(a)
+	if err != nil || !x.Mode().IsRegular() || !oneFile(a, b) {
+		return false
+	}
+	st, ok := x.Sys().(*syscall.Stat_t)
+	if !ok || st.Nlink < 2 {
+		return false
+	}
+	inA, errA := filepath.EvalSymlinks(filepath.Dir(a))
+	inB, errB := filepath.EvalSymlinks(filepath.Dir(b))
+	return errA == nil && errB == nil && filepath.Join(inA, filepath.Base(a)) != filepath.Join(inB, filepath.Base(b))
 }
 
 // linkInto gives the file from a second name, to, the folder to goes in

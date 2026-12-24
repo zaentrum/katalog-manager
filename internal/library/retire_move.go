@@ -62,6 +62,8 @@ const (
 	stepLinked  = "put back, its name in the trash there still"
 	// of a superseded version's folder (removeVersion)
 	stepRemoving = "its removal noted, its folder there still"
+	// of an old package's folder (legacyPackage)
+	stepLegacy = "right before its folder is looked for"
 )
 
 // atMove is a test's seam: told of each step of the move of the file at path; nil
@@ -88,8 +90,37 @@ var (
 	// errNoLink says a file is not put back: its file system gives it no second name,
 	// has no rename that overwrites nothing (renameNew), and any other could overwrite
 	// what comes there meanwhile. A person puts it back.
-	errNoLink = errors.New("no hard links on its file system: to be put back by hand")
+	// whyByHand says why, after it.
+	errNoLink = errors.New("to be put back by hand")
 )
+
+// noSuchRename reports whether err says that the filesystem, or the system, has no rename
+// that overwrites nothing.
+func noSuchRename(err error) bool {
+	for _, never := range []error{syscall.EINVAL, syscall.ENOSYS, syscall.ENOTSUP, syscall.EOPNOTSUPP} {
+		if errors.Is(err, never) {
+			return true
+		}
+	}
+	return false
+}
+
+// whyByHand says why the file at path is moved by nobody but a person: what its second
+// name failed for, whose the file is, as another user's gets none on most systems, and
+// that there is no other way that overwrites nothing.
+func whyByHand(path string, link error) string {
+	no := new(os.LinkError)
+	if errors.As(link, &no) {
+		link = no.Err
+	}
+	why := fmt.Sprintf("hard link: %v", link)
+	if fi, err := os.Lstat(path); err == nil {
+		if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+			why += fmt.Sprintf("; owner: user %d; service: user %d", st.Uid, os.Geteuid())
+		}
+	}
+	return why + "; rename that overwrites nothing: not on this file system"
+}
 
 // newMove is the name of the folder one move takes its file into.
 func newMove() string { return movingPrefix + NewID()[:8] }
@@ -476,7 +507,7 @@ func putIn(in, place, root string) error {
 		default:
 			for _, never := range []error{syscall.EPERM, syscall.ENOTSUP, syscall.EOPNOTSUPP, syscall.ENOSYS, syscall.EMLINK, syscall.EXDEV} {
 				if errors.Is(err, never) {
-					return putNew(in, place)
+					return putNew(in, place, err)
 				}
 			}
 			return err
@@ -486,19 +517,16 @@ func putIn(in, place, root string) error {
 	return os.Remove(in)
 }
 
-// putNew is putIn of a file that gets no second name.
-func putNew(in, place string) error {
+// putNew is putIn of a file that gets no second name, for link.
+func putNew(in, place string, link error) error {
 	err := renameNew(in, place)
 	switch {
 	case err == nil:
 		return nil
 	case errors.Is(err, os.ErrExist):
 		return errTaken
-	}
-	for _, never := range []error{syscall.EINVAL, syscall.ENOSYS, syscall.ENOTSUP, syscall.EOPNOTSUPP, syscall.EXDEV} {
-		if errors.Is(err, never) {
-			return errNoLink
-		}
+	case noSuchRename(err), errors.Is(err, syscall.EXDEV):
+		return fmt.Errorf("%w; %s", errNoLink, whyByHand(in, link))
 	}
 	return err
 }

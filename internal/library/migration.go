@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -319,10 +320,11 @@ type Journal struct {
 	seq     int64
 	now     func() time.Time
 	entries []JournalEntry
+	cut     bool // its last line has no end: the next is written after one
 }
 
 // OpenJournal opens the journal at path, made when missing, and reads what
-// it holds.
+// it holds. It writes nothing before the first Add.
 func OpenJournal(path string, now func() time.Time) (*Journal, error) {
 	if err := MkdirAll(filepath.Dir(path)); err != nil {
 		return nil, err
@@ -332,30 +334,36 @@ func OpenJournal(path string, now func() time.Time) (*Journal, error) {
 		return nil, err
 	}
 	j := &Journal{f: f, now: now}
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 1<<20), 64<<20)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
-			continue
-		}
-		var e JournalEntry
-		if err := json.Unmarshal([]byte(line), &e); err != nil {
-			// A line a crash cut short is the last: what it was about is
-			// found again from the files and the database.
-			continue
-		}
-		j.entries = append(j.entries, e)
-		j.seq = max(j.seq, e.Seq)
-	}
-	if err := sc.Err(); err != nil {
+	if err := j.read(f); err != nil {
 		_ = f.Close()
 		return nil, err
 	}
 	return j, nil
 }
 
-// Add appends e to the journal, numbered and timed, and syncs it.
+// read reads what f holds of a journal, and whether its last line was cut.
+func (j *Journal) read(f io.Reader) error {
+	for r := bufio.NewReaderSize(f, 1<<20); ; {
+		line, err := r.ReadBytes('\n')
+		if err != nil && err != io.EOF {
+			return err
+		}
+		j.cut = err == io.EOF && len(line) > 0
+		// A line a crash cut short is skipped: what it was about is found
+		// again from the files and the database.
+		var e JournalEntry
+		if json.Unmarshal(line, &e) == nil {
+			j.entries = append(j.entries, e)
+			j.seq = max(j.seq, e.Seq)
+		}
+		if err == io.EOF {
+			return nil
+		}
+	}
+}
+
+// Add appends e to the journal, numbered and timed, and syncs it. A line that was cut
+// is ended first, or it would take this one with it.
 func (j *Journal) Add(e JournalEntry) error {
 	j.seq++
 	e.Seq, e.At = j.seq, j.now().UTC().Format(time.RFC3339Nano)
@@ -363,9 +371,15 @@ func (j *Journal) Add(e JournalEntry) error {
 	if err != nil {
 		return err
 	}
-	if _, err := j.f.Write(append(b, '\n')); err != nil {
+	b = append(b, '\n')
+	if j.cut {
+		b = append([]byte{'\n'}, b...)
+	}
+	if n, err := j.f.Write(b); err != nil {
+		j.cut = j.cut || n > 0
 		return err
 	}
+	j.cut = false
 	if err := j.f.Sync(); err != nil {
 		return err
 	}

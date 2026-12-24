@@ -90,6 +90,42 @@ func TestAnOriginalWithoutASecondNameIsPutBack(t *testing.T) {
 	}
 }
 
+// On a network share, whose client has no rename that overwrites nothing, the moves of an
+// adoption take the service's own files and a folder as anywhere, over nothing that is
+// there; another user's file is refused with the reason.
+func TestAnAdoptionsMovesOnANetworkShare(t *testing.T) {
+	served, mounted := storetest.NetworkShare(t)
+	dir := filepath.Join(mounted, "moves")
+	in, to := filepath.Join(dir, "media", "Film.mkv"), filepath.Join(dir, "arrivals", "Film", "Film.mkv")
+	librarytest.Write(t, in, []byte("the film"))
+	if err := renameNew(in, filepath.Join(dir, "media", "other.mkv")); !noSuchRename(err) {
+		t.Fatalf("the share renames over nothing: %v", err)
+	}
+	if err := renameInto(in, to); err != nil || exists(in) || content(t, to) != "the film" {
+		t.Errorf("its own file: %v; at its old place %v", err, exists(in))
+	}
+	librarytest.Write(t, in, []byte("theirs"))
+	if err := renameInto(to, in); err == nil || content(t, in) != "theirs" || content(t, to) != "the film" {
+		t.Errorf("over another: %v", err)
+	}
+	librarytest.Write(t, filepath.Join(dir, "staged", "item", ItemFile), []byte("{}"))
+	if err := renameInto(filepath.Join(dir, "staged", "item"), filepath.Join(dir, "library", "item")); err != nil ||
+		!exists(filepath.Join(dir, "library", "item", ItemFile)) {
+		t.Errorf("a folder: %v", err)
+	}
+	if b, err := os.ReadFile("/proc/sys/fs/protected_hardlinks"); err != nil || strings.TrimSpace(string(b)) == "0" || os.Geteuid() == 0 {
+		t.Skipf("this user links every file: %q, %v", b, err)
+	}
+	if out, err := exec.Command("sudo", "-n", "chown", "root:root", filepath.Join(served, "moves", "arrivals", "Film", "Film.mkv")).CombinedOutput(); err != nil {
+		t.Fatalf("chown: %v, %s", err, out)
+	}
+	at := filepath.Join(dir, "media", "again.mkv")
+	if err := renameInto(to, at); err == nil || !strings.Contains(err.Error(), "to be moved by hand; hard link: ") ||
+		!strings.Contains(err.Error(), "owner: user 0") || exists(at) || content(t, to) != "the film" {
+		t.Errorf("another user's file: %v", err)
+	}
+}
+
 // What Linux does with a file of another user's that this one can't write: it gets no
 // second name (fs.protected_hardlinks), and goes back by the rename on the disk itself;
 // on a network share, whose client has none, it is left to a person.
