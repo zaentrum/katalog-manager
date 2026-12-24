@@ -361,27 +361,48 @@ func TestNothingIsMadeWithoutTheDatabasesWord(t *testing.T) {
 	})
 }
 
-// A disk that does not answer holds the start up no longer than a look waits;
-// it is told of, and the folders are made once it answers.
+// A disk that does not answer holds the start up no longer than a look waits,
+// nor does telling of it; the folders are made once it answers, and the last
+// word told is that it did.
 func TestADiskThatDoesNotAnswerHoldsNoStart(t *testing.T) {
 	_, lib, w := keptTree(t)
 	w.answer = time.Second // the database's two answers have to be in by then
-	answer := make(chan struct{})
+	answer, written := make(chan struct{}), make(chan struct{})
 	w.Looking = func() { <-answer }
 	told := make(chan bool, 100)
 	w.Looked = func(_ context.Context, dir string, answered bool) {
 		if dir != lib+"/.work/incoming" {
 			t.Errorf("the arrivals %q", dir)
 		}
+		if !answered {
+			<-written // the database takes its time over this word
+		}
 		told <- answered
 	}
 	started(t, w)
-	if got := <-told; got || len(foldersIn(t, lib)) != 0 {
-		t.Fatalf("answered %v, made %v", got, foldersIn(t, lib))
+	if got := foldersIn(t, lib); len(got) != 0 {
+		t.Fatalf("made with the disk silent: %v", got)
+	}
+	next := func() bool {
+		t.Helper()
+		select {
+		case got := <-told:
+			return got
+		case <-time.After(10 * time.Second):
+			t.Fatal("nothing more is told")
+			return false
+		}
 	}
 	close(answer)
 	comes(t, lib+"/.work/trash")
-	if got := <-told; !got {
-		t.Error("its answer is not told of")
+	if !next() {
+		t.Fatal("its answer is not told of")
+	}
+	close(written)
+	if next() {
+		t.Fatal("that it did not answer is not told of")
+	}
+	if !next() {
+		t.Error("the last word is that it did not answer")
 	}
 }

@@ -64,15 +64,16 @@ func (w *WorkTree) Start(ctx context.Context) {
 // layout is not v2, or every folder is there. silent is called where the disk
 // does not answer in time; the look goes on until it does.
 func (w *WorkTree) look(ctx context.Context, silent func()) (done bool) {
-	asked, stop := context.WithTimeout(ctx, w.answer)
+	// one wait for all of it, the database's answers and the disk's
+	wait, stop := context.WithTimeout(ctx, w.answer)
 	defer stop()
-	set, err := ReadSettings(asked, w.pool)
+	set, err := ReadSettings(wait, w.pool)
 	if err == nil && !set.V2() {
 		return true
 	}
 	var inUse bool
 	if err == nil {
-		inUse, err = InUse(asked, w.pool)
+		inUse, err = InUse(wait, w.pool)
 	}
 	// Without the database's word nothing is made: a catalog in use must not
 	// be taken for a new one.
@@ -92,14 +93,17 @@ func (w *WorkTree) look(ctx context.Context, silent func()) (done bool) {
 	}()
 	select {
 	case err = <-made:
-	case <-ctx.Done():
-		return true
-	case <-time.After(w.answer):
+	case <-wait.Done():
+		if ctx.Err() != nil {
+			return true
+		}
 		w.say(fmt.Sprintf("disk: no answer within %s", w.answer))
+		silent() // first: telling of it may wait for the database
 		w.looked(ctx, dir, false)
-		silent()
 		select {
 		case err = <-made:
+			// again, as the word above may have been written after its own
+			w.looked(ctx, dir, true)
 		case <-ctx.Done():
 			return true
 		}
