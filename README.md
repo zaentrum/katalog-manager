@@ -734,6 +734,13 @@ the base schema in the order of their numbers, and each is idempotent:
   by another one, it is looked at again. It adds a column that may be null and has no default, so
   it writes no row. Applied at startup after 057 under the same lock when it is missing; without
   it the retire job retires no superseded original.
+- `075_caption_scans.sql` adds to the closed captions' reads (058) how the scan of every packet of
+  each original stands: whether its claim asks for one, what the last one came to and why, its
+  failures and when it is asked for again, and the file and the record it is of; to the hand-outs
+  which were for a scan; and the table `com_nalet_katalog_captionscanners`, when an analyzer that
+  can make a scan last asked for work. See [Closed captions](#closed-captions). It changes no read.
+  Applied at startup after 060 under the same lock when any of it is missing; without it the
+  captions backfill hands out nothing.
 
 ## Track languages
 
@@ -2426,9 +2433,8 @@ full of the file at their place (`withCaptions` of them with captions),
 those a read found of another length than their record's (`lengthMismatch`,
 their source ids `lengthMismatches`: a finding about the record or the
 file, none of read nor of to read), those a read found their record
-leaves not known (`awaitingRecord`: it says no length, its records give
-no plan of its picture, or the picture's captions need its packets'
-signature; kept until the record is written
+leaves not known (`awaitingRecord`: it says no length, or its records give
+no plan of its picture; kept until the record is written
 again, which has them read again, none of read nor of to read) and to read
 (`toRead`, those read with a window that decoded no frame, one that says
 nothing of interlaced or repeated frames, a read refused or of another
@@ -2438,6 +2444,85 @@ those handed out now and the hand-outs of the last hour, when the last read
 was reported,
 the settings as read and why it hands out nothing now. Its `packaged`,
 `packagesRead` and `packagesWithCaptions` are 0: no package is read.
+
+### The scan of every packet
+
+Windows are samples: they can show that an original has captions, never that
+it has none. The contract's deletion check lets an original go only where a
+scan of every packet of its picture found none
+([The contract's deletion check](#the-library)). The analyzer makes that scan
+where a claim asks for it, and it reads the whole file, so an installation
+switches it on:
+
+- `captions.scan` (`off`): `on` has the backfill ask for scans. Off, nothing
+  is read that was not read before, and an original without a scan stays kept;
+- `captions.scan.perday` (`24`): scans handed out in 24 hours at most; `0`
+  none.
+
+`captions.backfill` and `captions.backfill.window` hold for scans too. One scan
+runs at a time in the whole installation. A scan is asked for of an original
+on disk
+
+- whose title has a complete version;
+- whose windows were read in full and show neither captions nor fields, or
+  can't tell the captions of their picture (HEVC, `unscanned`);
+- that has no complete scan of its file (size and quick hash), its record
+  (`recordedat`) and the form the deletion check reads;
+- that fits in what is left of the window: 10 minutes at least, and three reads
+  of its file at 50 MB/s.
+
+Reads go first: a scan is handed out only where no original waits for its
+windows to be read. A scan takes one place of `captions.backfill.inflight`, and
+one place is always left to the reads. Those a window's end cut go first, then
+those the retire job holds for their captions, then the oldest.
+
+An analyzer that can make a scan says so in its claim, `{"worker": "…",
+"limit": 1, "scan": true}`; one that says nothing is handed out reads alone, as
+before. The job of a scan is alone in its claim and says `"scan": true`; its
+`deadline` is the window's end, none where no window is set. While it scans,
+the analyzer says so every minute, `PUT /api/captions/sources/{sourceId}`
+`{"token": "…", "scanning": true}`, which begins the claim's lease again (5
+minutes at least): 409 where the claim is no longer its own, 410 where scans
+were switched off; either ends the scan. One whose lease ended is taken up
+again, its failure taken back, while the original was not handed out again and
+no other scan runs.
+
+The report is a read's, its `original` with the `scan`, and beside it `scanOf`
+(what it was made of), `qh1` and `scanLogic`, or `scanError`. The scan is held
+to the stored probe, to the size, the quick hash and the sha256 of the record,
+and to the plan's form, by the deletion check's own functions, and it is kept
+as sent, key for key, in the read's report (`readreport`), where the deletion
+check reads it. How it ends:
+
+| report | kept as | next |
+| --- | --- | --- |
+| complete, no captions, of the file its record names | `none` | none |
+| captions, however far it came | the read's captions, `captions` | none: the original is kept |
+| complete, and it tells nothing (packets fewer than the container counts, not to the file's end, a sha256 that is not the record's, …) | `untold` and why | none, until the file or its record is another |
+| `scanError`, not complete, no `scan`, of another file, windows not read in full | `failed` and why; the read before it stays | after 1 h, then 2 h; none after the third |
+| a scan of another form | `form` | no scan is asked for of any original for 24 h |
+| after its lease ended | nothing (408); captions are kept | sent again for the original's next claim |
+| given back, `reason` `deadline`, `seconds` above 0 | the seconds | in another window with more than that left; none after the third |
+| given back, `away`, `stopping`, or `deadline` not started | nothing | after 15 minutes |
+| nothing within the lease | `failed` | as a failure |
+
+An original whose records already say that no scan could tell (no plan, no size
+or quick hash, a codec no scan reads, a count of pictures that can't be read)
+is `untold` without its file being read; one not at its place, or whose records
+can't be read, waits an hour, and that is no failure.
+
+`captionReads` says how the scans stand: those that wait (`awaitingScan`), those
+scanned (`scanned`), those whose scan tells nothing (`scansInconclusive`), those
+no scan is asked for any more (`scansFailed`; the admin's mutation
+`retryCaptionScans` has them wait again), the reasons with how many originals
+each holds (`scanProblems`), the scans that run (`scanning`) and were handed out
+in 24 hours (`scansLastDay`), the settings (`scan`, `maxScansPerDay`), when an
+analyzer that can make a scan last asked (`scannerSeenAt`), and why none is
+handed out now (`scanIdle`: the setting off, outside the window, no such
+analyzer within 2 hours, …).
+
+A scan alone does not let every original go: that of an HEVC picture is kept
+until its source record carries the picture's `captionSignature`.
 
 ## Scanning
 
