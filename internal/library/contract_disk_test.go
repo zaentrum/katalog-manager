@@ -4,6 +4,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
@@ -20,8 +21,7 @@ const diskVectorsLeast = 140
 
 // Right before a deletion the port finds a problem wherever the record logic
 // does, and none where it finds none: of the files of every question the
-// schemas' tests ask of it. The one thing it asks more, how long the playlists
-// last, these packages' records don't say.
+// schemas' tests ask of it.
 func TestThePortAnswersTheContractsDiskVectors(t *testing.T) {
 	contractFiles(t)
 	f, err := os.Open(diskVectors)
@@ -119,18 +119,60 @@ func wholeOnDisk(t *testing.T, change func(w *wholeTitle)) (ask func() diskProbl
 }
 
 // A package of half a film whose record says it is whole, by the lengths and by
-// the count of what is there, passes the contract's check, and the port's. The
-// catalog adds up what its playlists last, and keeps the original.
+// the count of what is there, passes the check of the records, the contract's
+// and the port's. What its playlists last keeps the original.
 func TestAPackageOfHalfAFilmCalledWholeKeepsItsOriginal(t *testing.T) {
 	ask, w := wholeOnDisk(t, halfAFilm(t, false))
 	if mine, theirs := w.askedOfBoth(t); len(mine)+len(theirs) > 0 {
-		t.Errorf("the port holds it by its records (%v), or the record logic does (%v): the catalog's own rule may go", mine, theirs)
+		t.Errorf("the port holds it by its records (%v), or the record logic does (%v): what its playlists last is no longer what keeps it", mine, theirs)
 	}
 	if got := ask(); got.none() || len(got.pkg) != 2 || !strings.Contains(got.all(), "lasts 504.000 s, and package.json says 1000000 ms") {
 		t.Errorf("a package of half a film whose record says it is whole: %q; want it kept for each rendition", got.all())
 	}
 	if ask, _ := wholeOnDisk(t, nil); !ask().none() {
 		t.Errorf("a whole one: %q; want no problem", ask().all())
+	}
+}
+
+// A picture or a sound of which the package record says no length, or none a
+// playlist can come to, keeps the original whatever its playlist lasts. So does
+// one longer than its playlist by more than half a second and half a
+// millisecond for each of its 167 segments of 6 s; a shorter one goes.
+func TestAPlaylistIsHeldToTheLengthItsRecordSays(t *testing.T) {
+	for _, kind := range []string{"video", "audio"} {
+		for _, c := range []struct {
+			name string
+			says any
+			want string
+		}{
+			{"nothing", nil, "has no length: package.json says None ms"},
+			{"a text", "1000000", "has no length: package.json says '1000000' ms"},
+			{"a truth value", true, "has no length: package.json says True ms"},
+			{"a list", []any{json.Number("1000000")}, "has no length: package.json says [1000000] ms"},
+			{"0", json.Number("0"), "has no length: package.json says 0 ms"},
+			{"below 0", json.Number("-1"), "has no length: package.json says -1 ms"},
+			{"less than its playlist", json.Number("1"), ""},
+			{"as long as its playlist", json.Number("1002000"), ""},
+			{"longer by 583 ms", json.Number("1002583"), ""},
+			{"longer by 584 ms", json.Number("1002584"), "lasts 1002.000 s, and package.json says 1002584 ms"},
+		} {
+			ask, _ := wholeOnDisk(t, func(w *wholeTitle) {
+				r := obj(t, w.Package, "renditions", kind, 0)
+				if r["durationMs"] = c.says; c.says == nil {
+					delete(r, "durationMs")
+				}
+			})
+			got := ask()
+			if c.want == "" {
+				if !got.none() {
+					t.Errorf("%s, its record saying %s: %q; want no problem", kind, c.name, got.all())
+				}
+				continue
+			}
+			if len(got.original) != 0 || len(got.pkg) != 1 || !strings.HasPrefix(got.pkg[0], "renditions."+kind+"[0] "+c.want) {
+				t.Errorf("%s, its record saying %s: %q; want %q alone", kind, c.name, got.all(), c.want)
+			}
+		}
 	}
 }
 
@@ -148,6 +190,24 @@ func TestAFolderThatCannotBeListedKeepsTheOriginal(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(shut, 0o755) })
 	if got := ask(); got.none() {
 		t.Error("a folder that can't be listed is no problem")
+	}
+}
+
+// A segment is a whole part of a movie where every box of it has a name that can
+// be printed, or begins with the copyright sign, and what follows one that has
+// none is no box.
+func TestABoxWithoutANameIsNoPartOfAMovie(t *testing.T) {
+	box := func(name, body string) string { return "\x00\x00\x00" + string(rune(8+len(body))) + name + body }
+	parts := box("moof", "of what") + box("mdat", "a picture")
+	for name, whole := range map[string]bool{"free": true, "a  ~": true, "\xa9nam": true,
+		"\x1free": false, "fre\x7f": false, "\x00\x00\x00\x00": false, "fr\x80e": false, "\xffree": false, "\xaanam": false} {
+		path := filepath.Join(t.TempDir(), "seg.m4s")
+		if err := os.WriteFile(path, []byte(parts+box(name, "more")), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := moviePart(path, "moof", "mdat"); err != nil || got != whole {
+			t.Errorf("a segment with a box named %q: whole %v, %v; want %v", name, got, err, whole)
+		}
 	}
 }
 

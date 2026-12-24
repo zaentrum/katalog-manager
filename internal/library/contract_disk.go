@@ -133,19 +133,20 @@ func contractDeletionProblems(ctx context.Context, original, sha, folder string,
 	return out
 }
 
-// playlistsShort is the catalog's own, and stricter than the record logic: a
-// picture or a sound whose playlist lasts less long than its record says. The
-// contract asks how long the record says each lasts, and that the playlist has
-// as many segments as it says; a package that stopped half way through its film
-// and was finished with the length of its original passes both.
+// playlistsShort is the record logic's playlist_short, asked of every picture
+// and sound of the package record pkg: those whose playlist lasts less long
+// than the record says, and those of which it says no length above 0. A package
+// that stopped half way through its film and was finished with the length of its
+// original has as many segments as its record says, and is short.
 func playlistsShort(pkg Doc, folder string) []string {
 	var out []string
 	for _, kind := range []string{"video", "audio", "audioSurround"} {
 		for n, x := range pyDictsOf(pyGet(pyDict(pyGet(pkg, "renditions")), kind)) {
 			ms, ok := contractNumber(pyGet(x, "durationMs"))
 			dir, _ := pyGet(x, "dir").(string)
-			if !ok {
-				continue // the check keeps an original whose package doesn't say it
+			if !ok || ms <= 0 {
+				out = append(out, fmt.Sprintf("renditions.%s[%d] has no length: package.json says %s ms", kind, n, pyRepr(pyGet(x, "durationMs"))))
+				continue
 			}
 			b, err := os.ReadFile(filepath.Join(folder, filepath.FromSlash(dir), "playlist.m3u8"))
 			if err != nil {
@@ -159,8 +160,9 @@ func playlistsShort(pkg Doc, folder string) []string {
 					lasts, parts = lasts+f, parts+1
 				}
 			}
-			// each duration is written to the millisecond
-			if lasts+SpanSlack+0.0005*float64(parts) < ms/1000 {
+			// each duration is written to the millisecond; what they may be off
+			// is rounded before it is added, as the record logic has it
+			if off := 0.0005 * float64(parts); lasts+SpanSlack+float64(off) < ms/1000 {
 				out = append(out, fmt.Sprintf("renditions.%s[%d] lasts %.3f s, and package.json says %s ms", kind, n, lasts,
 					pyRepr(pyGet(x, "durationMs"))))
 			}
