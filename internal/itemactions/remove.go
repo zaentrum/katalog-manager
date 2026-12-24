@@ -838,6 +838,9 @@ func (r *removal) removePackage(ctx context.Context, q library.Beginner, f *foot
 	}
 	why, by, err := r.staysFor(ctx, q, dir, nil)
 	if err == nil && why == "" {
+		why = r.handoffKeeps(dir)
+	}
+	if err == nil && why == "" {
 		if err = r.begin(f); err == nil {
 			why, err = putBack(dir.path, f.recorded, r.deleteFiles)
 		}

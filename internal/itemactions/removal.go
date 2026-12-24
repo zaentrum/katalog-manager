@@ -627,7 +627,11 @@ func (r *removal) check(ctx context.Context) (graph.RemovalPreview, *graph.Extra
 	}
 	plan.Files = int32(len(files))
 	for _, dir := range found.packages {
-		if why := staysWith(dir, held); why != "" {
+		why := staysWith(dir, held)
+		if why == "" {
+			why = r.handoffKeeps(dir)
+		}
+		if why != "" {
 			found.kept = append(found.kept, note{dir.path, "package: " + why})
 			continue
 		}
