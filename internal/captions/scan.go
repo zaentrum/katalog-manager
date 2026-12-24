@@ -19,8 +19,10 @@ import (
 // the deletion check takes "no closed captions" of an original only where they
 // show none and a scan of every packet finds none. The backfill asks for that
 // scan (Job.Scan) of an original whose windows show none and that has no
-// complete scan of its file, its record and the plan's form, where a deletion
-// of it may be considered (its title has a complete version). It reads the
+// complete scan of its file and its record, where a deletion of it may be
+// considered (its title has a complete version); one whose scan is of an older
+// form than the plan's is scanned again only once a deletion of it was looked
+// at (deletionAsked). It reads the
 // whole file, so it is asked for only where an installation switches it on
 // (captions.scan), of one original at a time in the whole installation, at
 // most captions.scan.perday in 24 hours, inside the backfill's window, only
@@ -114,8 +116,8 @@ func scanHeld(c, s string) string {
 // scanNeeded is the SQL condition that the deletion of the original of the
 // source s, whose read the row c keeps, needs a scan of every packet: its
 // windows were read and show neither captions nor fields, its title has a
-// complete version, and it has no complete scan of the file, the record and
-// the form of now.
+// complete version, and it has no complete scan of the file and the record of
+// now that settles it (scanSettled).
 func scanNeeded(c, s string) string {
 	return `(` + readUsable(c, s) + `
 		AND ((` + c + `.state = 'read' AND ` + c + `.captions IS NOT TRUE AND COALESCE(` + c + `.captionstreams, 0) = 0
@@ -126,12 +128,34 @@ func scanNeeded(c, s string) string {
 }
 
 // scanSettled is the SQL condition that the row c keeps a complete scan of the
-// source s as it is now, in the form the deletion check reads.
+// source s as it is now, and no other is wanted: one in the form the deletion
+// check reads, one that found captions, or one of an older form, which the
+// check takes for none, while nothing asks for the deletion of the original
+// (deletionAsked). A new form has no title read whole again for itself alone.
 func scanSettled(c, s string) string {
+	form := fmt.Sprint(library.ScanForm)
 	return `COALESCE(` + c + `.scanstate IN ('` + library.ScanNone + `', '` + library.ScanCaptions + `', '` + library.ScanUntold + `')
 		AND ` + scanOfFile(c, s) + ` AND ` + c + `.scanrecordedat IS NOT DISTINCT FROM ` + s + `.recordedat
-		AND ` + c + `.scanform = ` + fmt.Sprint(library.ScanForm) + `, false)`
+		AND (` + c + `.scanform = ` + form + ` OR ` + c + `.scanstate = '` + library.ScanCaptions + `'
+			OR (` + c + `.scanform < ` + form + ` AND NOT ` + deletionAsked(c, s) + `)), false)`
 }
+
+// deletionAsked is the SQL condition that a deletion of the original of the
+// source s was looked at and waits for its closed captions: the retire job
+// holds it for them (its error, or the hold of a superseded one), notes that
+// its retirement waits on them alone, or left it out of a list of a person's.
+func deletionAsked(c, s string) string {
+	untold := func(col string) string {
+		return `(COALESCE(` + col + `, '') LIKE '%` + quoted(library.ClosedCaptionsUntold) + `%'
+			OR COALESCE(` + col + `, '') LIKE '%` + quoted(library.CaptionsUnscanned) + `%')`
+	}
+	return `(` + c + `.retirewaitingsince IS NOT NULL OR ` + untold(s+".error") + ` OR ` + untold(s+".supersededhold") + `
+		OR ` + s + `.id IN (SELECT i.source_id FROM com_nalet_katalog_retirerunitems i WHERE i.source_id IS NOT NULL
+			AND i.result = 'skipped' AND ` + untold("i.reason") + `))`
+}
+
+// quoted is text within an SQL literal.
+func quoted(text string) string { return strings.ReplaceAll(text, "'", "''") }
 
 // scanGivenUp is the SQL condition that as many scans of the file the source s
 // is now failed, or were cut by their window, as may.
@@ -154,7 +178,7 @@ func scanCandidatesSQL() string {
 	FROM com_nalet_katalog_itemsources s JOIN ` + store.SourceCaptionsTable + ` c ON c.source_id = s.id
 	WHERE s.state IN ('present', 'superseded') AND COALESCE(s.arrivalpath, '') <> '' AND s.recordedat IS NOT NULL
 	  AND ` + scanWaited("c", "s") + ` AND NOT ` + scanGivenUp("c", "s") + `
-	  AND c.claimedat IS NULL AND (c.scannextat IS NULL OR c.scannextat <= $1)
+	  AND c.claimedat IS NULL AND (c.scannextat IS NULL OR c.scannextat <= $1 OR ` + scanFormedBefore("c") + `)
 	  AND ($2::float8 IS NULL OR (` + scanLeastSQL + ` <= $2 AND COALESCE(c.scanseconds, 0) < $2
 		AND (c.scancutat IS NULL OR c.scancutat < $3)))
 	ORDER BY ` + scanSetBack("c") + `, CASE WHEN ` + scanSetBack("c") + ` THEN c.scannextat END,
@@ -162,9 +186,24 @@ func scanCandidatesSQL() string {
 	LIMIT $4`
 }
 
+// scanFormed is the SQL condition that the last scan of the original of the
+// row c came in a form the deletion check of now doesn't read: what keepScan
+// notes of one, with the record logic of the check that said so.
+func scanFormed(c string) string {
+	return `COALESCE(` + c + `.scanstate = '` + library.ScanFormed + `' AND ` + c + `.scanlogic = ` + fmt.Sprint(library.RecordLogic) + `, false)`
+}
+
+// scanFormedBefore is the SQL condition that a check before this one couldn't
+// read the form of the last scan of the original of the row c. This one may:
+// its day is not waited out, unless the original waits for something else
+// since (scanSetBack).
+func scanFormedBefore(c string) string {
+	return `(COALESCE(` + c + `.scanstate = '` + library.ScanFormed + `', false) AND NOT ` + scanFormed(c) + ` AND NOT ` + scanSetBack(c) + `)`
+}
+
 // scansNow is how the scans stand: those that run, those handed out in the
 // last 24 hours, and whether one of the last 24 hours came in another form
-// than the deletion check reads.
+// than the deletion check of now reads (scanFormed).
 type scansNow struct {
 	running, lastDay int
 	otherForm        bool
@@ -176,7 +215,7 @@ func readScansNow(ctx context.Context, q library.Querier, now, heard time.Time) 
 	err = q.QueryRow(ctx, `SELECT
 			(SELECT count(*) FROM `+store.SourceCaptionsTable+` WHERE claimscan AND claimedat > $2),
 			(SELECT count(*) FROM `+store.CaptionHandoutsTable+` WHERE scan AND handedoutat > $1),
-			EXISTS (SELECT 1 FROM `+store.SourceCaptionsTable+` WHERE scanstate = '`+library.ScanFormed+`' AND scanat > $1)`,
+			EXISTS (SELECT 1 FROM `+store.SourceCaptionsTable+` c WHERE `+scanFormed("c")+` AND scanat > $1)`,
 		now.Add(-scanDay), heard).Scan(&s.running, &s.lastDay, &s.otherForm)
 	return s, err
 }
@@ -332,9 +371,11 @@ func keepScan(ctx context.Context, tx pgx.Tx, kept *Read, v library.ScanVerdict,
 		return nil
 	case v.State == library.ScanFormed:
 		// no fault of the file: nothing is scanned in a form the deletion
-		// check doesn't read (scansNow.otherForm)
+		// check doesn't read (scansNow.otherForm); its record logic is the
+		// check's here, not the scan's: another check asks again (scanFormed)
 		_, err := tx.Exec(ctx, `UPDATE `+store.SourceCaptionsTable+` SET scanstate = $2, scanreason = $3, scannextat = $4,
-			scanat = $5 WHERE source_id = $1`, kept.SourceID, v.State, clip(v.Why, 500), now.Add(scanDay), now)
+			scanat = $5, scanlogic = $6 WHERE source_id = $1`, kept.SourceID, v.State, clip(v.Why, 500), now.Add(scanDay), now,
+			library.RecordLogic)
 		return err
 	case v.State == "":
 		v.Why = "scan: none in the report"
@@ -347,10 +388,11 @@ func keepScan(ctx context.Context, tx pgx.Tx, kept *Read, v library.ScanVerdict,
 
 // scanClaimed notes on the original id, just handed out, that its claim asks
 // for a scan. What is said of the scans of another file is forgotten, and so is
-// why it waited, or was held.
+// why it waited, or was held, and a form that couldn't be read: given back, it
+// waits as any other.
 func scanClaimed(ctx context.Context, tx pgx.Tx, id string) error {
 	const same = `scansize IS NOT DISTINCT FROM claimsize AND scanqh1 IS NOT DISTINCT FROM claimqh1`
-	const held = `COALESCE(scanstate = '` + library.ScanHeld + `', false)`
+	const held = `COALESCE(scanstate IN ('` + library.ScanHeld + `', '` + library.ScanFormed + `'), false)`
 	_, err := tx.Exec(ctx, `UPDATE `+store.SourceCaptionsTable+` c SET claimscan = true, scansize = claimsize,
 			scanqh1 = claimqh1, scannextat = NULL,
 			scanstate = CASE WHEN `+same+` AND NOT `+held+` THEN scanstate END,

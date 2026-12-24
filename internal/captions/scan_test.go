@@ -31,8 +31,8 @@ func TestAScanThatFindsNoCaptionsLetsTheOriginalGo(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := f.row(t)
-	if r.State != library.ScanNone || r.Reason != "" || r.Claimed || r.Logic == nil || *r.Logic != 19 {
-		t.Errorf("the scan kept: %+v; want none, of logic 19", r)
+	if r.State != library.ScanNone || r.Reason != "" || r.Claimed || r.Logic == nil || *r.Logic != 20 {
+		t.Errorf("the scan kept: %+v; want none, of logic 20", r)
 	}
 	if want := strings.TrimSpace(string(librarytest.JSON(t, f.with))); r.Report != want {
 		t.Errorf("the report kept:\n%s\nwant it as sent:\n%s", r.Report, want)
@@ -47,12 +47,14 @@ func TestAScanThatFindsNoCaptionsLetsTheOriginalGo(t *testing.T) {
 	c.noScan(t, "no original waits for a scan")
 }
 
-// A scan of an HEVC picture is kept too, where one is asked for. The original
-// stays, held by the rule that its source record carries the picture's
-// signature.
-func TestAScanOfAnHEVCPictureIsKept(t *testing.T) {
-	takesUnscanned(t)
+// An HEVC original, whose windows alone tell nothing, waits for its scan, and
+// goes by one that found no captions, its source record without the picture's
+// signature; while the deletion check takes no scan of it, it stays.
+func TestAScanOfAnHEVCPictureCounts(t *testing.T) {
 	c, f := scanned(t, "hevc")
+	if g := f.kept(t); !strings.HasPrefix(g.Unknown, library.CaptionsUnscanned) {
+		t.Fatalf("by its windows alone: %q; want it kept for what windows can't tell", g.Unknown)
+	}
 	job := c.scanJob(t, f)
 	r, err := f.put(t, c.svc, job.Token, f.with)
 	if err != nil || r.State != StateRead || r.Finding != nil {
@@ -61,10 +63,122 @@ func TestAScanOfAnHEVCPictureIsKept(t *testing.T) {
 	if row := f.row(t); row.State != library.ScanNone || !strings.Contains(row.Report, `"scan":`) {
 		t.Errorf("the scan kept: %+v", row)
 	}
-	if goes(f.kept(t)) {
-		t.Error("the original goes without the signature in its record")
+	if g := f.kept(t); !goes(g) {
+		t.Errorf("the original is kept: %q %v; want it let go by its scan", g.Unknown, g.Beyond())
 	}
 	c.noScan(t, "no original waits for a scan")
+	takesNoUnscanned(t)
+	if g := f.kept(t); !strings.HasPrefix(g.Unknown, library.CaptionsUnscanned) {
+		t.Errorf("while the check takes no scan of it: %q; want it kept", g.Unknown)
+	}
+}
+
+// An HEVC original in which a scan found captions is kept for them, and its
+// reason says that they are there, not that they aren't known.
+func TestCaptionsAScanFoundInAnHEVCPictureAreSaid(t *testing.T) {
+	c, f := scanned(t, "hevc")
+	if _, err := f.put(t, c.svc, c.scanJob(t, f).Token, changed(t, f.with, "scan.captions", true)); err != nil {
+		t.Fatal(err)
+	}
+	g := f.kept(t)
+	if want := library.CaptionsCarried + " (a scan of every packet of its picture found them)"; !strings.HasPrefix(g.Captions, want) ||
+		g.Unknown != "" || goes(g) {
+		t.Errorf("the original: %q, unknown %q, beyond %v; want it kept, %q", g.Captions, g.Unknown, g.Beyond(), want)
+	}
+	c.noScan(t, "no original waits for a scan")
+}
+
+// A scan of the form before lets no original go, of any codec, and stops the
+// scans: the analyzer that makes it is an older one.
+func TestAScanOfTheFormBeforeLetsNoOriginalGo(t *testing.T) {
+	for _, codec := range []string{"h264", "hevc"} {
+		c, f := scanned(t, codec)
+		if _, err := f.put(t, c.svc, c.scanJob(t, f).Token, changed(t, f.with, "scan.form", library.ScanForm-1, "scan.subtitles", nil,
+			"scan.starts", nil)); err != nil {
+			t.Fatal(err)
+		}
+		if r := f.row(t); r.State != library.ScanFormed || r.Failures != 0 {
+			t.Errorf("%s: the scan: %+v; want one of another form, no failure", codec, r)
+		}
+		if goes(f.kept(t)) {
+			t.Errorf("%s: the original goes", codec)
+		}
+	}
+}
+
+// A scan the catalog keeps of an older form is asked for again only once a
+// deletion of its original was looked at and waits for its captions: a new
+// form alone has no title read whole again. One in a form to come is none.
+func TestAScanOfAnOlderFormIsAskedForAgainOnlyForADeletion(t *testing.T) {
+	const (
+		sources  = `UPDATE com_nalet_katalog_itemsources SET `
+		captions = `UPDATE com_nalet_katalog_sourcecaptions SET `
+		run      = `INSERT INTO com_nalet_katalog_retireruns (id, state, dryrun, requestedby) VALUES ('run', 'done', true, 'tests')`
+		listed   = `INSERT INTO com_nalet_katalog_retirerunitems (run_id, position, item_id, source_id, result, reason)
+			SELECT 'run', 1, item_id, id, `
+	)
+	// what the catalog keeps of a scan the check before this one took
+	older := func(t *testing.T, codec, state string) (*scanCatalog, *scanFilm) {
+		t.Helper()
+		c, f := scanned(t, codec)
+		if _, err := f.put(t, c.svc, c.scanJob(t, f).Token, f.with); err != nil {
+			t.Fatal(err)
+		}
+		storetest.Exec(t, c.st, captions+`scanform = $1, scanstate = $2, readreport = regexp_replace(readreport, '"form": ?5', '"form": 4')`,
+			library.ScanForm-1, state)
+		return c, f
+	}
+	for name, tc := range map[string]struct {
+		sql   []string
+		again bool
+	}{
+		"nobody asks":             {nil, false},
+		"held for something else": {[]string{sources + `error = 'picture: not known to be re-encoded'`}, false},
+		"held for its captions": {[]string{sources + `error = '` + library.ClosedCaptionsUntold +
+			`; length: not the original''s, or not known'`}, true},
+		"held for what windows can't tell": {[]string{sources + `error = '` +
+			strings.ReplaceAll(library.CaptionsUnscanned, "'", "''") + `: hevc'`}, true},
+		"superseded, held for its captions": {[]string{sources + `state = 'superseded', supersededhold = 'kept: ` +
+			library.ClosedCaptionsUntold + `; no admin''s word lets it go'`}, true},
+		"superseded, held for something else": {[]string{sources + `state = 'superseded', supersededhold = 'kept: fields'`}, false},
+		"waited for by its retirement":        {[]string{captions + `retirewaitingsince = now()`}, true},
+		"left out of a list for its captions": {[]string{run, listed + `'skipped', '` + library.ClosedCaptionsUntold +
+			`' FROM com_nalet_katalog_itemsources`}, true},
+		"left out of a list for something else": {[]string{run, listed + `'skipped', 'fields' FROM com_nalet_katalog_itemsources`}, false},
+	} {
+		for _, state := range []string{library.ScanNone, library.ScanUntold} {
+			t.Run(name+", "+state, func(t *testing.T) {
+				c, f := older(t, "h264", state)
+				for _, q := range tc.sql {
+					storetest.Exec(t, c.st, q)
+				}
+				if goes(f.kept(t)) {
+					t.Error("the original goes by a scan of the form before")
+				}
+				if !tc.again {
+					c.noScan(t, "no original waits for a scan")
+					return
+				}
+				if _, err := f.put(t, c.svc, c.scanJob(t, f).Token, f.with); err != nil {
+					t.Fatal(err)
+				}
+				if !goes(f.kept(t)) {
+					t.Error("the original is kept by the scan of the form now")
+				}
+				c.noScan(t, "no original waits for a scan")
+			})
+		}
+	}
+	t.Run("captions it found, whoever asks", func(t *testing.T) {
+		c, _ := older(t, "h264", library.ScanCaptions)
+		storetest.Exec(t, c.st, sources+`error = '`+library.ClosedCaptionsUntold+`'`)
+		c.noScan(t, "no original waits for a scan")
+	})
+	t.Run("a form to come", func(t *testing.T) {
+		c, f := older(t, "h264", library.ScanNone)
+		storetest.Exec(t, c.st, captions+`scanform = $1`, library.ScanForm+1)
+		c.scanJob(t, f)
+	})
 }
 
 // No scan is asked for: where the setting is not on (its default), of a worker
@@ -243,7 +357,11 @@ func TestAReportThatIsNoScanOfTheOriginal(t *testing.T) {
 			"file read: not the one its record names"},
 		{"a window that failed", []any{"captionWindows", nil, "error", "a window can't be read"}, library.ScanFailed,
 			"windows of the read: a window can't be read"},
-		{"another form", []any{"scan.form", 5}, library.ScanFormed, "form of the scan: not the deletion check's"},
+		{"a stream's start without its priming", []any{"scan.starts", []any{map[string]any{"index": 0, "at": 0}}}, library.ScanFailed,
+			"scan: not as the plan describes one"},
+		{"no lines of its subtitles", []any{"scan.subtitles", nil}, library.ScanFailed, "scan: not as the plan describes one"},
+		{"no starts of its streams", []any{"scan.starts", nil}, library.ScanFailed, "scan: not as the plan describes one"},
+		{"another form", []any{"scan.form", 6}, library.ScanFormed, "form of the scan: not the deletion check's"},
 		{"another picture", []any{"scanOf.stream", 1}, library.ScanUntold,
 			"file read: not as its stored probe describes it"},
 		{"another container", []any{"scanOf.container", "mpegts"}, library.ScanUntold,
@@ -310,7 +428,7 @@ func TestAScanOfAnotherFormStopsTheScansForADay(t *testing.T) {
 	c.set(t, SettingScan, "on")
 	a, b := c.film(t, "f1", "h264", true), c.film(t, "f2", "h264", true)
 	c.readFirst(t, a, b)
-	if _, err := a.put(t, c.svc, c.scanJob(t, a).Token, changed(t, a.with, "scan.form", 5)); err != nil {
+	if _, err := a.put(t, c.svc, c.scanJob(t, a).Token, changed(t, a.with, "scan.form", 6)); err != nil {
 		t.Fatal(err)
 	}
 	c.now = c.now.Add(23 * time.Hour)
@@ -323,9 +441,10 @@ func TestAScanOfAnotherFormStopsTheScansForADay(t *testing.T) {
 // form, and from a claim whose lease ended.
 func TestCaptionsAScanFoundKeepTheOriginal(t *testing.T) {
 	for name, kv := range map[string][]any{
-		"complete":     {"scan.captions", true},
-		"not complete": {"scan", map[string]any{"form": 4, "codec": "h264", "complete": false, "captions": true}},
-		"with an error": {"scan", map[string]any{"form": 4, "codec": "h264", "complete": false, "captions": true},
+		"complete":           {"scan.captions", true},
+		"of the form before": {"scan.captions", true, "scan.form", 4, "scan.subtitles", nil, "scan.starts", nil},
+		"not complete":       {"scan", map[string]any{"form": 5, "codec": "h264", "complete": false, "captions": true}},
+		"with an error": {"scan", map[string]any{"form": 5, "codec": "h264", "complete": false, "captions": true},
 			"scanError", "film: a packet can't be read"},
 		"with no window": {"scan.captions", true, "captionWindows", nil, "error", "a window can't be read"},
 	} {
