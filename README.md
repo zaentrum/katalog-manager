@@ -2667,14 +2667,27 @@ format, and gives the title what it says. The catalog writes, moves and deletes 
   `<aired>`), `plot` as the description (its first 10,000 characters), `genre` (20 at most,
   replacing the title's), `originaltitle` and `rating` (`<rating>`, else the default rating of
   `<ratings>`, on a scale of 10; 0 is none). A value that breaks its rule is left out. The ids
-  (`uniqueid` of `tmdb`, `imdb`, `tvdb`) are kept with the file's record and not written to the
-  title. No age rating, cast, season or episode number, or picture address is read.
+  (`uniqueid` of `tmdb`, `imdb`, `tvdb`) become the title's ids (below). No age rating, cast,
+  season or episode number, or picture address is read.
+- **Ids settle the match.** The ids a file gives are written as the title's ids (marked
+  `details` in the database; an episode's TMDB id under `tmdb-episode`). Enrichment takes a
+  `tmdb` id as the match, asks TMDB which title of the kind has an `imdb` or `tvdb` id, and
+  never searches by name for such a title. Where TMDB knows none, the title keeps the file's
+  details, its tmdb step is `skipped` and its match is “not matched”; without an answer the
+  step is `failed` and asked again. An id that differs from the title's match replaces it and
+  the title is matched again, its old match's genres, credits, trailers, pictures and age
+  rating replaced. **Left out** are the ids of a title matched by hand, of a movie or series
+  whose ids nothing says the maker of (all of those from before migration 073), and of a
+  locked title. An id of the other kind (a film's beside a show) leaves the match; so does
+  a TheTVDB id, or an IMDb id of a title that holds none, that TMDB knows nothing of. A file
+  that breaks or goes keeps the ids it gave. Two titles may hold one id: nothing is merged.
+  A scan that changes the ids of a title looked up before asks enrichment for it.
 - **Who wins**: a locked title and a field an admin set (title, sort title, year, tagline,
   description, rating, genres), then the file, then enrichment, then the file's name
   ([a title's fields](#a-titles-fields)). Enrichment, a refresh
   and a re-match leave an admin's field as it is. It stays the admin's until the title is locked
   and unlocked again, which gives it back and has the file read again.
-- **A file chooses no match.** While a title holds a file's title or year, enrichment searches
+- **A file's title chooses no match.** While a title holds a file's title or year, enrichment searches
   by what it is called apart from its files: before the first file wrote it, and of a series
   since its latest match. So a wrong file cannot give a title another one's age rating or
   data. `identify` sent the title a file gave, with or without the title's year, is taken as
