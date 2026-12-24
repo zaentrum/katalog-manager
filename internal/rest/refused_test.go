@@ -130,8 +130,8 @@ func TestARefusalNamesNoItemForAFileOfTheLibrary(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newScanning(t, false)
 			body := film(f.write(t, "Film.mkv", "one"), "5")
-			body["sizeBytes"] = 12345
 			_, first := f.ingest(t, body)
+			storetest.Exec(t, f.st, `UPDATE com_nalet_katalog_playbackassets SET sizebytes = 12345`)
 			file := body["path"].(string)
 			if extra {
 				file = f.write(t, "Trailer.mkv", "a trailer")
@@ -148,9 +148,10 @@ func TestARefusalNamesNoItemForAFileOfTheLibrary(t *testing.T) {
 	}
 }
 
-// An ingest that does not say how large its file is notes the size the file has.
-// What one kept without a size before plays is looked at all the same, and no
-// item is named for a file that is the only one left, or for a folder.
+// An ingest that does not say how large its file is, or says it wrong, notes the
+// size the file has. What one kept without a size before plays is looked at all
+// the same, and no item is named for a file that is the only one left, or for a
+// folder.
 func TestARefusalOfAnIngestThatSaysNoSize(t *testing.T) {
 	for _, v2 := range []bool{false, true} {
 		t.Run(fmt.Sprint("v2 ", v2), func(t *testing.T) {
@@ -158,11 +159,15 @@ func TestARefusalOfAnIngestThatSaysNoSize(t *testing.T) {
 			own := f.write(t, "a/Film.mkv", "the film's file")
 			_, first := f.ingest(t, film(own, "5"))
 			file := f.write(t, "a/Another.mkv", "the file handed over")
-			if code, a := f.ingest(t, film(file, "7")); code != http.StatusOK {
+			another := film(file, "7")
+			another["sizeBytes"] = 12345
+			if code, a := f.ingest(t, another); code != http.StatusOK {
 				t.Fatal(code, a)
 			}
-			if n := storetest.Count(t, f.st, `SELECT count(*) FROM com_nalet_katalog_playbackassets WHERE path = $1 AND sizebytes = $2`, file, len("the file handed over")); n != 1 {
-				t.Error("the file's size is not kept")
+			for path, contents := range map[string]string{own: "the film's file", file: "the file handed over"} {
+				if n := storetest.Count(t, f.st, `SELECT count(*) FROM com_nalet_katalog_playbackassets WHERE path = $1 AND sizebytes = $2`, path, len(contents)); n != 1 {
+					t.Errorf("the size of %s is not kept", path)
+				}
 			}
 			link := filepath.Join(filepath.Dir(file), "link.mkv")
 			if err := os.Symlink(file, link); err != nil {

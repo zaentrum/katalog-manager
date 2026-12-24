@@ -2643,8 +2643,9 @@ pipeline runs. It knows nothing of how the file got there.
 
 - **`path`, `type` and `title`** are required; `year`, `description`,
   `sortTitle`, `sizeBytes` and `metadataLocked` (enrichment leaves the
-  metadata given alone) go with the title. Without `sizeBytes` the size the file
-  has is kept. A disc image is refused (see [Disc images](#disc-images)).
+  metadata given alone) go with the title. The size kept is the file's own where
+  the catalog can read it, whatever `sizeBytes` says. A disc image is refused
+  (see [Disc images](#disc-images)).
 - **An episode names its series one way**, with its `seasonNumber` and
   `episodeNumber`: by its catalog id (`parentId`, a series or a season of
   one) or by its identity (`series`). One with neither, or with both, is
@@ -2754,10 +2755,10 @@ the rows:
   for a 409 without one.
 - **What a named item does not say.** A title a scan or an ingest makes of the
   file after the answer is not seen. Nor is one that plays it by another name
-  and was kept with a size that is wrong: the caller gave another than the
-  file's, or the file changed since and no scan met it. To compare those every
-  file of the library would have to be read from its disk. The files of the item
-  named are compared whatever their size.
+  and was kept with a size that is wrong: the file changed since and no scan
+  met it, or an ingest before this version was told another. To compare those
+  every file of the library would have to be looked at on its disk. The files of
+  the item named are compared whatever their size.
 - **To be made again (503)**, with `{"error"}` and nothing written: someone
   else is changing the title at the path, or removed it, while its file is
   handed over. The same ingest a moment later goes through.

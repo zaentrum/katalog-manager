@@ -359,9 +359,9 @@ func (h *Handlers) ingestNew(ctx context.Context, w http.ResponseWriter, req *in
 		fail(err)
 		return
 	}
-	// The size the caller does not say is the file's: a refusal tells the titles'
-	// files by it (library.Unplayed).
-	if req.SizeBytes <= 0 && was != nil && was.Mode().IsRegular() {
+	// The size kept is the file's own, whatever the caller says it is: a refusal
+	// tells the titles' files by it (library.Unplayed).
+	if was != nil && was.Mode().IsRegular() {
 		req.SizeBytes = was.Size()
 	}
 	folder, ref, err := h.folderNow(ctx, tx, req.Path, v2)
