@@ -694,18 +694,13 @@ func (r *Retirer) finish(p Paths, set Settings, rt *retirement) {
 	}
 }
 
-// goneFrom is surelyNot of a file the catalog had at path, under root: the last
-// folder there is on the way, root aside, may be empty, as the file that went left
-// it so, unless the catalog has another file there, which is not there either then.
+// goneFrom is surelyNot of a file the catalog had at path, under root: its own
+// folder, root aside, may be empty, as the file that went left it so, unless the
+// catalog has another file there, which is not there either then. One above that is
+// empty is taken for one a disk is mounted on.
 func (r *Retirer) goneFrom(ctx context.Context, root, path string) error {
 	last := filepath.Dir(filepath.Clean(path))
-	for last != filepath.Dir(last) {
-		if _, err := os.Lstat(last); !NotThere(err) {
-			break
-		}
-		last = filepath.Dir(last)
-	}
-	if last == filepath.Clean(root) || !Within(root, last) {
+	if _, err := os.Lstat(last); NotThere(err) || last == filepath.Clean(root) || !Within(root, last) {
 		return surelyNot(root, path, "")
 	}
 	sql := `SELECT arrivalpath AS path FROM com_nalet_katalog_itemsources WHERE state IN ('present', 'retiring', 'superseded')

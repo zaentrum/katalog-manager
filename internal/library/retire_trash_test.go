@@ -236,6 +236,36 @@ func TestAVersionsFolderWithAnotherFileStays(t *testing.T) {
 	}
 }
 
+// Only the title's own folder may be empty where its original is taken for gone: one
+// above it that is empty may be a share that is not mounted.
+func TestAnEmptyFolderAboveTheTitlesIsNoSignOfADeletion(t *testing.T) {
+	for _, own := range []bool{false, true} {
+		f := newRetireFixture(t)
+		librarytest.Write(t, filepath.Join(f.p.Arrivals, "Another Film (2021)", "Another Film.mkv"), []byte("another"))
+		share := filepath.Join(f.p.Arrivals, "share")
+		to := filepath.Join(share, filepath.Base(f.folder))
+		well(t, os.MkdirAll(share, 0o775))
+		well(t, os.Rename(f.folder, to))
+		for _, col := range [][2]string{{"itemsources", "arrivalpath"}, {"playbackassets", "path"}, {"subtitleassets", "path"}} {
+			f.execSQL(t, `UPDATE com_nalet_katalog_`+col[0]+` SET `+col[1]+` = replace(`+col[1]+`, $1, $2)`, f.folder, to)
+		}
+		f.original, f.folder = filepath.Join(to, filepath.Base(f.original)), to
+		f.recordedBefore(t, "maxAudioChannels")
+		well(t, os.RemoveAll(to))
+		if own { // the title's own, left empty by the file that went
+			well(t, os.MkdirAll(to, 0o775))
+		}
+		f.passKeeping(t)
+		s := f.source(t, rtSource)
+		if own && s.State != SourceDeleted {
+			t.Errorf("its own folder empty: %s, %q", s.State, deref(s.Error))
+		}
+		if !own && (s.State != SourceRetiring || !strings.Contains(deref(s.Error), share)) {
+			t.Errorf("the folder above it empty: %s, %q", s.State, deref(s.Error))
+		}
+	}
+}
+
 // Where the trash is on another filesystem, the folder beside an original is named in
 // the trash as long as the disk it lies on is away, and the purge leaves all of it: a
 // film in it is put back, or purged, once the disk is there.
