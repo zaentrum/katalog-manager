@@ -176,7 +176,7 @@ func (h *Handlers) subtitleFilesOf(ctx context.Context, itemID, source string, v
 // files lie in, the media root, the arrivals or a library's, that is there and
 // empty was emptied, by who removed the last file in it: the disk is there. The
 // folder the files lie in may be a disk's own, and empty while that is away
-// (library.EndOf). failed says that it could not be asked.
+// (library.EndOf), or missing. failed says that it could not be asked.
 func (h *Handlers) mayBeAway(ctx context.Context, path string) (why, failed error) {
 	added, err := h.folders(ctx)
 	if err != nil {
@@ -189,6 +189,11 @@ func (h *Handlers) mayBeAway(ctx context.Context, path string) (why, failed erro
 	for _, dir := range append(library.FolderDirs(added), h.d.Cfg.NFSRoot, p.Root, p.Work, p.Arrivals, p.Extras) {
 		if library.Within(dir, path) && len(dir) > len(root) {
 			root = dir
+		}
+	}
+	if root != "" {
+		if _, err := os.Stat(root); library.NotThere(err) {
+			return &library.Away{Why: "the folder " + root + " is not there"}, nil
 		}
 	}
 	last := filepath.Dir(path)
