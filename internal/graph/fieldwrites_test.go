@@ -281,9 +281,9 @@ func TestKC6AVariableNotSentLeavesItsFieldOut(t *testing.T) {
 		vars map[string]any
 	}{
 		"only the title": {one, typed},
-		"another name for the call, in a fragment": {`mutation` + declared + ` { ...f } fragment f on Mutation { a: updateItemFields(
-			set: ` + set + ` # not )
-			, id: "m1")` + answer + ` }`, typed},
+		"another name for the call, in a fragment": {`mutation` + declared + ` { ...f } fragment f on Mutation { a: updateItemFields # not )
+			(set: ` + set + `, id: "m1")` + answer + ` }`, typed},
+		"a text with a bracket before them": {strings.NewReplacer(`$t: String, `, ``, `title: $t`, `title: "Ty)ped"`).Replace(one), nil},
 		"a call beside it": {`mutation` + declared + ` { x: updateItemFields(id: "m1", set: {title: "a) {\" b"}) { id }
 			updateItemFields(id: "m1", set: ` + set + `)` + answer + ` }`, typed},
 		"by its default": {strings.Replace(one, `$t: String`, `$t: String = "Typed"`, 1), nil},
@@ -292,7 +292,7 @@ func TestKC6AVariableNotSentLeavesItsFieldOut(t *testing.T) {
 	} {
 		t.Run(what, func(t *testing.T) {
 			_, run := film(t)
-			if got := run(c.q, c.vars); !strings.Contains(got, `"title":"Typed",`+kept) {
+			if got := run(c.q, c.vars); !strings.Contains(strings.Replace(got, "Ty)ped", "Typed", 1), `"title":"Typed",`+kept) {
 				t.Errorf("it holds\n%s, want\n%s", got, kept)
 			}
 		})

@@ -325,6 +325,12 @@ func TestKC6AChangedFileGivesALockedTitleWhatWasGivenBack(t *testing.T) {
 			write(t, st, store.FieldsWrite{Back: both}, true, store.NameFields{}, nil)
 			write(t, st, typed(details.OriginalTitle), true, store.NameFields{}, nil)
 		}, "From The File|Getippt|New"},
+		"both, and the genres set by another call": {func(t *testing.T, st *store.Store) {
+			write(t, st, store.FieldsWrite{Back: both}, true, store.NameFields{}, nil)
+			if err := st.SetItemGenres(context.Background(), sidecarTitle, []string{"Typed"}); err != nil {
+				t.Fatal(err)
+			}
+		}, "From The File|Neu|Typed"},
 		"both, and locked again": {func(t *testing.T, st *store.Store) {
 			write(t, st, store.FieldsWrite{Back: both}, true, store.NameFields{}, nil)
 			lock(t, st, true)
@@ -413,11 +419,10 @@ func TestKC6ASortTitleGivenBackAloneGoesWithItsFile(t *testing.T) {
 	}
 	write(t, st, store.FieldsWrite{Back: []string{store.HandSortTitle}}, true, store.NameFields{}, nil)
 	is("given back", "Typed|named anew")
-	write(t, st, store.FieldsWrite{Back: []string{details.Title}}, true, store.NameFields{}, nil)
 	if _, err := st.PutDetails(context.Background(), sidecarTitle, nil, []string{"/films/a.nfo"}); err != nil {
 		t.Fatal(err)
 	}
-	is("without its file", "Matched|matched")
+	is("without its file", "Typed|matched")
 }
 
 // K.C6: setItemTags waits for whoever writes the title's tags, and says by hand
