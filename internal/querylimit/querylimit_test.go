@@ -373,7 +373,9 @@ func TestTheDocumentIsReadAsTheLibraryReadsIt(t *testing.T) {
 			t.Errorf("%s: not a document the library takes: %v", name, errs)
 			continue
 		}
-		if a := ask(t, h, query); a.limit() != "selections" || r.calls.Swap(0) != 0 {
+		// refused for what it was counted to ask, not for being unreadable
+		if a := ask(t, h, query); a.limit() != "selections" || r.calls.Swap(0) != 0 ||
+			!strings.Contains(a.Errors[0].Message, "asks for more than") {
 			t.Errorf("%s: %v, want it refused for its selections", name, a.Errors)
 		}
 	}
