@@ -5517,7 +5517,12 @@ GraphQL endpoint: `POST /query`. Health: `/healthz`,
 docker build -t zaentrum/katalog-manager .
 ```
 
-Static non-root binary on `:8080`. Build and push to your own registry.
+A static non-root binary on `:8080`, and beside it `ffmpeg`, the release the
+transcoder's and chino-stream's images pin, checked against its sha256 (the
+build downloads it). The service starts without it too, as when run from
+source. `KATALOG_TEST_IMAGE=zaentrum/katalog-manager go test
+./internal/mediatool/` holds a built image to that release, as the workflow's
+job `image` does. Build and push to your own registry.
 
 ## License
 

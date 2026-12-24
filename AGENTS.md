@@ -22,8 +22,10 @@ docker build -t katalog-manager .
 ```
 
 It needs Go 1.24 (`go.mod`). The image builds a static binary in
-`golang:1.24-alpine` with `GOTOOLCHAIN=local` and runs it on distroless as a
-non-root user, on port 8080.
+`golang:1.24-alpine` with `GOTOOLCHAIN=local` and runs it on distroless (`cc`,
+for ffmpeg's libraries) as a
+non-root user, on port 8080, beside `ffmpeg`, the release the transcoder's and
+chino-stream's images pin.
 
 ## Test
 
@@ -67,6 +69,9 @@ on amd64, not even for x86-64-v3 (`GOAMD64=v3` fuses from Go 1.25 on).
 `KATALOG_TEST_FUSED=1` has `TestTheBuildFusesAMultiplyAndAnAdd` fail
 unless the build fuses, and so `TestTheChecksArithmeticRoundsEachProductFirst`,
 which that job runs too (the compliance check's arithmetic).
+
+The workflow's job `image` builds the image and holds its `ffmpeg` to that
+release (`KATALOG_TEST_IMAGE`, a built image, runs the same test anywhere).
 
 ## Run it
 

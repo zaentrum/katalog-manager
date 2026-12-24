@@ -75,6 +75,20 @@ jobs:
       # and its full input set stays.
       - run: go test -timeout 20m -skip "$LONG_COMPARISONS" ./...
 
+  # The image as the image workflow builds it, held to the ffmpeg release it
+  # is to carry (L.C16).
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+      - run: docker build -t katalog-manager:test .
+      - run: go test -v -count=1 -run '^TestL_C16_' ./internal/mediatool/
+        env:
+          KATALOG_TEST_IMAGE: katalog-manager:test
+
   # The long comparisons, with their full input sets, beside the other tests:
   # the deletion check's port against the record logic, answer by answer, and
   # the gate's reading of a source record against the schemas' validator.
