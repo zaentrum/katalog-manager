@@ -974,14 +974,21 @@ func removeEmptied(ctx context.Context, tx pgx.Tx, from *heldTitle, left []strin
 		AND NOT (i.id = ANY($2) AND i.type = 'episode' AND i.namedby = 'file' AND NOT i.metadatalocked
 			AND to_jsonb(i)->>'recordedat' IS NULL AND to_jsonb(i)->>'coveredby' IS NULL
 			AND NOT EXISTS (SELECT 1 FROM com_nalet_katalog_playbackassets a WHERE a.item_id = i.id))`,
-		from.id, left).Scan(&others); err != nil || others > 0 {
+		from.id, left).Scan(&others); err != nil {
 		return err
 	}
-	if hand, err := store.AnyHandFields(ctx, tx, left...); err != nil || hand {
+	if others > 0 {
+		log.Printf("ingest: the series %s, which an episode left, stays: %d of its others are not the scan's alone", from.id, others)
+		return nil
+	}
+	hand, err := store.AnyHandFields(ctx, tx, left...)
+	if err != nil {
 		return err
 	}
 	keep := ""
 	switch {
+	case hand:
+		keep = "an episode of it was changed by hand"
 	case !from.byName():
 		keep = "it is not of the file's name alone"
 	case from.kept:

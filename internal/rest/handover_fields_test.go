@@ -82,6 +82,41 @@ func TestKC6AHandOverLeavesTheFieldsByHand(t *testing.T) {
 	}
 }
 
+// K.C6: an episode a scan made for a file's second number, a field of which is by
+// hand, stays with its series where the file goes to another; the answer says so.
+func TestKC6ASeriesWithAnEpisodeChangedByHandStays(t *testing.T) {
+	for what, byHand := range map[string]bool{"by hand": true, "nobody's": false} {
+		t.Run(what, func(t *testing.T) {
+			f := newScanning(t, false)
+			path := f.file(t, "series/Show/Show.S01E01E02.mkv")
+			f.scan(t)
+			f.has(t)
+			id := f.titleOf(t, path)
+			series := f.seriesOf(t, id)
+			covered := f.text(t, `SELECT id FROM com_nalet_katalog_items WHERE coveredby = $1`, id)
+			// The other series has the second episode, with a file.
+			const second = "e0200000-0000-4000-8000-000000000002"
+			storetest.AddItem(t, f.st, second, "episode", "The Show", older)
+			storetest.Exec(t, f.st, `UPDATE com_nalet_katalog_items SET seasonnumber = 1, episodenumber = 2 WHERE id = '`+second+`'`)
+			storetest.Exec(t, f.st, `INSERT INTO com_nalet_katalog_playbackassets (id, item_id, path, isprimary)
+				VALUES ('a2', '`+second+`', '/m/Show.S01E02.mkv', true)`)
+			if byHand {
+				f.set(t, covered, store.FieldsWrite{Set: []string{store.FieldTagline}, Tagline: "Typed line."})
+			}
+			code, answer := f.ingest(t, episodeBody(path, "The Show", map[string]any{"tmdb": "1"}, 1, 1))
+			why, _ := answer["notTakenOver"].(string)
+			if code != http.StatusOK || strings.Contains(why, "stays: an episode of it was changed by hand") != byHand {
+				t.Errorf("the hand-over: %d %v", code, answer)
+			}
+			for _, one := range []string{series, covered} {
+				if n := storetest.Count(t, f.st, `SELECT count(*) FROM com_nalet_katalog_items WHERE id = $1`, one); (n == 1) != byHand {
+					t.Errorf("%d are left of %s", n, one)
+				}
+			}
+		})
+	}
+}
+
 // K.C6: a series a scan made is not removed once its last episode is handed over
 // to another, while a field of it is by hand.
 func TestKC6AnEmptiedSeriesWithAFieldByHandStays(t *testing.T) {
