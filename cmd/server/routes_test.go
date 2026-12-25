@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
@@ -24,6 +25,7 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/compliance"
 	"github.com/zaentrum/katalog-manager/internal/config"
 	"github.com/zaentrum/katalog-manager/internal/events"
+	"github.com/zaentrum/katalog-manager/internal/export"
 	"github.com/zaentrum/katalog-manager/internal/extras"
 	"github.com/zaentrum/katalog-manager/internal/graph"
 	"github.com/zaentrum/katalog-manager/internal/library"
@@ -409,6 +411,8 @@ func newInstanceWired(t *testing.T, w wiring) *instance {
 		list = library.NewRetireList(st.Pool(), cfg, processing.New(st.Pool()), check)
 		services.Retirement = list
 	}
+	exports := export.New(st, cfg)
+	services.Export, deps.Export = exports, exports
 	schema := graph.MustSchema(graph.NewResolver(st, cfg, services))
 	r := chi.NewRouter()
 	routes(r, auth.NewMiddleware(jwt, sv).Handler, cfg.Policy(), schema, stream.NewBroker().Handler, rest.New(deps))
@@ -477,7 +481,7 @@ func fingerprint(t *testing.T, st *store.Store) string {
 	for _, table := range []string{"com_nalet_katalog_items", "com_nalet_katalog_itemgenres", "com_nalet_katalog_itemtags",
 		"com_nalet_katalog_genres", "com_nalet_katalog_settings", "com_nalet_katalog_scanjobs",
 		"com_nalet_katalog_itemprocessingsteps", "com_nalet_katalog_itemtracklanguages", "com_nalet_katalog_itemextras",
-		"com_nalet_katalog_libraries", "com_nalet_katalog_libraryfolders"} {
+		"com_nalet_katalog_libraries", "com_nalet_katalog_libraryfolders", "com_nalet_katalog_exporttickets"} {
 		var rows string
 		if err := st.Pool().QueryRow(context.Background(),
 			`SELECT coalesce(string_agg(x::text, '|' ORDER BY x::text), '') FROM `+table+` x`).Scan(&rows); err != nil {
@@ -623,6 +627,8 @@ var operations = []struct{ doc, calls string }{
 	{`mutation { moveInCollection(id: "kept", itemId: "m1", position: 1) { id } }`, ""},
 	{`mutation { releaseCollection(id: "kept") { id madeBy } }`, ""},
 	{`mutation { deleteCollection(id: "kept") }`, ""},
+	{`{ exportOptions(itemId: "m1") { itemId name package { available code } original { available } lacks } }`, ""},
+	{`mutation { requestExport(itemId: "m1", source: ORIGINAL) { url expiresAt } }`, ""},
 }
 
 // keptCollection is the collection "kept" of a series of films, with m1 in it.
@@ -703,6 +709,13 @@ func TestEveryOperationIsForWhomItIsFor(t *testing.T) {
 	service := iss.Service(t, "zaentrum-manager")
 	addon := struct{ name, token string }{"an addon", iss.Addon(t)}
 	allowed := []struct{ name, token string }{{"an admin", iss.Admin(t)}, {"an admin through the CLI", iss.CLIAdmin(t)}}
+
+	// m1's original is there, so that a link to it is made for an admin
+	original := filepath.Join(t.TempDir(), "a-film.mkv")
+	if err := os.WriteFile(original, []byte("a film"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	storetest.Exec(t, in.st, `UPDATE com_nalet_katalog_playbackassets SET path = $1 WHERE id = 'src-m1'`, original)
 
 	before := fingerprint(t, in.st)
 	for _, op := range operations {

@@ -55,6 +55,7 @@ var fieldAccess = map[string]auth.Access{
 	"Query.retireRun":             auth.Admin,
 	"Query.pictureAreas":          auth.Admin,
 	"Query.chapterReads":          auth.Admin,
+	"Query.exportOptions":         auth.Admin,
 	"Query.captionReads":          auth.Admin,
 	"Query.supersededOriginals":   auth.Admin,
 	"Query.removalPreview":        auth.Admin,
@@ -74,6 +75,7 @@ var fieldAccess = map[string]auth.Access{
 	"Mutation.triggerScan":              auth.Worker, // the scan Job's
 	"Mutation.scanLibrary":              auth.Admin,
 	"Mutation.scanLibraries":            auth.Admin,
+	"Mutation.requestExport":            auth.Admin,
 	"Mutation.acceptChapterReads":       auth.Admin,
 	"Mutation.revertChapterReplacement": auth.Admin,
 	"Mutation.enrichOne":                auth.Admin,

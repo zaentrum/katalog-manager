@@ -10,6 +10,7 @@ import (
 	graphql "github.com/graph-gophers/graphql-go"
 	"github.com/zaentrum/katalog-manager/internal/auth"
 	"github.com/zaentrum/katalog-manager/internal/config"
+	"github.com/zaentrum/katalog-manager/internal/export"
 	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/model"
 	"github.com/zaentrum/katalog-manager/internal/sourceprobe"
@@ -46,6 +47,8 @@ type Services struct {
 	Rework     Rework
 	// Retirement retires the originals of an admin's list of titles.
 	Retirement Retirement
+	// Export gives a title back as one file.
+	Export *export.Service
 }
 
 // RatingsBackfiller rates titles from TMDB's certifications (implemented by

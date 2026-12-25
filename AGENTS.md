@@ -70,6 +70,12 @@ on amd64, not even for x86-64-v3 (`GOAMD64=v3` fuses from Go 1.25 on).
 unless the build fuses, and so `TestTheChecksArithmeticRoundsEachProductFirst`,
 which that job runs too (the compliance check's arithmetic).
 
+The tests of an export (L.C17, `cmd/server/export_test.go`) join small
+packages they generate, with `ffmpeg` and `ffprobe` on the `PATH` (a build of
+ffmpeg with libx265, as the image's: the workflow takes both out of the
+Dockerfile's stage `media-tool`); without them they are skipped, except in CI,
+where they fail.
+
 The workflow's job `image` builds the image and holds its `ffmpeg` to that
 release (`KATALOG_TEST_IMAGE`, a built image, runs the same test anywhere).
 

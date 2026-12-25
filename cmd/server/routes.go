@@ -8,6 +8,7 @@ import (
 
 	"github.com/zaentrum/katalog-manager/internal/auth"
 	"github.com/zaentrum/katalog-manager/internal/capability"
+	"github.com/zaentrum/katalog-manager/internal/export"
 	"github.com/zaentrum/katalog-manager/internal/querylimit"
 	"github.com/zaentrum/katalog-manager/internal/rest"
 )
@@ -20,6 +21,11 @@ import (
 func routes(r chi.Router, authn func(http.Handler) http.Handler, pol auth.Policy, schema *graphql.Schema,
 	stream http.HandlerFunc, api *rest.Handlers) {
 	r.Get(capability.Path, capability.Handler)
+	// A title as one file: an admin's by the bearer, or by a ticket, which a
+	// browser follows without one, so the route sees to both itself.
+	r.Get(export.Path+"{itemId}", api.Export(func(next http.Handler) http.Handler {
+		return authn(pol.Require(auth.Admin)(next))
+	}))
 	r.Group(func(pr chi.Router) {
 		pr.Use(authn)
 		// Within the limits of a request's size, of what its document asks for

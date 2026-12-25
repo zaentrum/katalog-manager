@@ -52,6 +52,14 @@ jobs:
         with:
           python-version: '3.12'
       - run: python3 -m pip install "jsonschema[format-nongpl]>=4.23" referencing
+      # The tests of an export join packages with ffmpeg and read the files
+      # with ffprobe: the ones of the image's own build (L.C16, L.C17).
+      - run: |
+          docker build --target media-tool -t media-tool .
+          id=$(docker create media-tool)
+          sudo docker cp "$id:/usr/local/bin/ffmpeg" /usr/local/bin/ffmpeg
+          sudo docker cp "$id:/usr/local/bin/ffprobe" /usr/local/bin/ffprobe
+          docker rm "$id"
       - run: go build ./...
       - run: go vet ./...
       # The runner's disk a second time, as two volumes on one disk are: no
