@@ -17,7 +17,6 @@ func TestAScanWaitsForThePackagesNumbers(t *testing.T) {
 		{"no pictures", "video", "pictures"},
 		{"no start of the picture", "video", "startMs"},
 		{"no start of the sound", "audio", "startMs"},
-		{"no cues", "subtitles", "cues"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := newScanCatalog(t)
@@ -30,11 +29,7 @@ func TestAScanWaitsForThePackagesNumbers(t *testing.T) {
 				t.Fatal(err)
 			}
 			pkg := changed(t, f.Package)
-			if renditions, ok := pkg["renditions"].(map[string]any); ok && tc.list != "subtitles" {
-				delete(renditions[tc.list].([]any)[0].(map[string]any), tc.key)
-			} else {
-				delete(pkg["subtitles"].([]any)[0].(map[string]any), tc.key)
-			}
+			delete(pkg["renditions"].(map[string]any)[tc.list].([]any)[0].(map[string]any), tc.key)
 			librarytest.Write(t, path, librarytest.JSON(t, pkg))
 			c.readFirst(t, f)
 			c.noScan(t, "none of the originals looked at can be scanned")
@@ -43,6 +38,20 @@ func TestAScanWaitsForThePackagesNumbers(t *testing.T) {
 			c.scanJob(t, f)
 		})
 	}
+}
+
+// Before a scan, nothing says how many lines the original's subtitle has: it
+// may have none, which needs no count of the package's. The scan is asked for.
+func TestAScanDoesNotWaitForCuesTheGateDoesNotNeed(t *testing.T) {
+	c := newScanCatalog(t)
+	c.set(t, SettingScan, "on")
+	f := c.film(t, "f1", "h264", true)
+	path := filepath.Join(library.VersionDir(f.dir, f.VersionID), library.PackageFile)
+	pkg := changed(t, f.Package)
+	delete(pkg["subtitles"].([]any)[0].(map[string]any), "cues")
+	librarytest.Write(t, path, librarytest.JSON(t, pkg))
+	c.readFirst(t, f)
+	c.scanJob(t, f)
 }
 
 // After a report of a scan in another form than the deletion check reads, the

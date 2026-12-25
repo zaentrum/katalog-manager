@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -334,26 +335,39 @@ func scanFor(c candidate) (wait string, none *library.ScanVerdict) {
 	return "", nil
 }
 
-// lacksNumbers reports whether a package the deletion of the original c would
-// be asked of doesn't say its numbers (library.PackageLacksNumbers): that of
-// its title's complete version, or, of a superseded original, of a version
-// made of it.
+// lacksNumbers reports whether the deletion gate the original c would be asked
+// by needs a number its package doesn't say (library.NumbersMissing): the gate
+// of its title's complete version, or, of a superseded original, of a version
+// made of it too.
 func lacksNumbers(ctx context.Context, tx pgx.Tx, c candidate) (bool, error) {
-	rows, err := tx.Query(ctx, `SELECT v.dir, s.state = 'present' OR v.state = 'superseded' FROM com_nalet_katalog_itemversions v JOIN com_nalet_katalog_itemsources s
-		ON s.id = $1 AND v.item_id = s.item_id
-		WHERE v.dir IS NOT NULL AND (v.state = 'complete'
-			OR v.state = 'superseded' AND s.state = 'superseded' AND s.id = ANY(v.sourceids))`, c.id)
+	src, err := library.SourceByID(ctx, tx, c.id)
+	if err != nil || src == nil || c.dir == nil {
+		return false, err
+	}
+	rows, err := tx.Query(ctx, `SELECT v.dir, v.state = 'complete' AND s.state = 'superseded'
+		FROM com_nalet_katalog_itemversions v JOIN com_nalet_katalog_itemsources s ON s.id = $1 AND v.item_id = s.item_id
+		WHERE v.dir IS NOT NULL
+			AND (v.state = 'complete' OR v.state = 'superseded' AND s.state = 'superseded' AND s.id = ANY(v.sourceids))`, c.id)
 	if err != nil {
 		return false, err
 	}
-	lacks := false
-	var dir string
-	var cues bool // of a package made of the original
-	_, err = pgx.ForEachRow(rows, []any{&dir, &cues}, func() error {
-		lacks = lacks || library.PackageLacksNumbers(dir, cues)
-		return nil
+	type asked struct {
+		dir    string
+		master bool
+	}
+	versions, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (a asked, err error) {
+		return a, row.Scan(&a.dir, &a.master)
 	})
-	return lacks, err
+	if err != nil {
+		return false, err
+	}
+	itemDir := filepath.Dir(filepath.Dir(*c.dir)) // of sources/<id>
+	for _, v := range versions {
+		if lacks, err := library.NumbersMissing(ctx, tx, itemDir, filepath.Base(v.dir), src, v.master); err != nil || lacks {
+			return lacks, err
+		}
+	}
+	return false, nil
 }
 
 // scanDeferred has the original id, whose scan can't let it go yet, looked at

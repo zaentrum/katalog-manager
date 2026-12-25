@@ -755,9 +755,10 @@ the base schema in the order of their numbers, and each is idempotent:
   it writes no row. Applied at startup after 057 under the same lock when it is missing; without
   it the retire job retires no superseded original.
 - `078_held_packages.sql` keeps, of a held original, which packages of its title it was held
-  against (`holdpackages`, the hash of their `.complete` files): once one changes, as when the
-  packager fills numbers into a finished package, the retire job asks it again. A hold from before
-  it is asked again once. It adds a column that may be null and has no default. Applied at startup
+  against (`holdpackages`, the hash of their `.complete` files), where it is held for numbers they
+  don't say: once one changes, the retire job asks it again. A hold for anything else is noted `-`
+  and not asked again for it; one from before the column is noted once by what the deletion check
+  says of it then, without asking it again. It adds a column that may be null and has no default. Applied at startup
   under the same lock when it is missing; without it a hold is asked again for another version or
   check alone.
 - `075_caption_scans.sql` adds to the closed captions' reads (058) how the scan of every packet of
@@ -4592,12 +4593,14 @@ start, which the other original's own times don't tell); and while the folder of
 version made of the original is still there, that version's own check has to
 let it go too, since the original's `original-deleted` event names it.
 
-An original held for what a package lacks is asked again, by the next pass, once a package of its
-title changes (its `.complete`, which holds the hash of its `package.json`): numbers the packager
-fills into a finished package (`startMs`, `pictures`, `cues`) need no one to retry it. A superseded
-original whose own version, still there, has a package without those numbers waits for an admin,
-saying why, and is asked again the same way. A scan of every packet of an original whose package
-lacks them is asked for once they are there, looked at once a day.
+An original held only because a package doesn't say numbers of its own (`startMs`, `pictures`,
+`cues`) is asked again, by the next pass, once a package of its title changes (its `.complete`,
+which holds the hash of its `package.json`): once the packager fills them into a finished package
+no one needs to retry it. A hold for anything else, or for more besides, is left as it is. A
+superseded original whose own version, still there, lacks them is held, saying why, and asked again
+the same way; one an admin accepted is not held, and is looked at again every hour. A scan of every
+packet of an original whose gate needs such a number is asked for once it is there, looked at once
+a day.
 
 A verdict counts for the number of the check that gave it alone. A hold an
 older check wrote is looked at again (its details name no number, or another
@@ -4834,7 +4837,8 @@ settings, and left out. A loss of the spec's that the setting leaves out
 holds it for an admin: superseded still, its row saying what it gives up,
 against which master, and what of that the setting does not name
 (`supersededHold`, migration 057), looked at again once another version is
-its master. `supersededOriginals(held: true)` lists them (a title's
+its master, or another deletion check is in place (a hold for numbers a
+package doesn't say, also once a package changes). `supersededOriginals(held: true)` lists them (a title's
 `library.sources` say the same), and `decideSupersededOriginal(sourceId,
 decision)` decides one: `ACCEPT` has the job retire it at its next turn,
 giving up what its hold names, `KEEP` keeps it, never retired by the job. A

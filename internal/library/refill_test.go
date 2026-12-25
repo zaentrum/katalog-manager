@@ -1,14 +1,18 @@
 package library
 
 import (
+	"context"
 	"encoding/json"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/zaentrum/katalog-manager/internal/library/librarytest"
+	"github.com/zaentrum/katalog-manager/internal/store/storetest"
 )
 
 // unfilled takes from the package of w the numbers a packager fills in: where
@@ -64,16 +68,155 @@ func TestAHeldOriginalIsAskedAgainOnceItsPackageIsFilled(t *testing.T) {
 	f.deletedBy(t, "filled")
 }
 
-// A hold from before the packages were noted is asked again once.
-func TestAHoldThatNotedNoPackagesIsAskedOnce(t *testing.T) {
+// A hold for missing numbers from before the packages were noted is not asked
+// again, and is once they are filled in.
+func TestAHoldFromBeforeTheNoteForNumbersIsNotedNotAsked(t *testing.T) {
 	f, _ := newWholeFixture(t, func(w *wholeTitle) { unfilled(t, w) })
 	f.pass(t)
 	f.execSQL(t, `UPDATE com_nalet_katalog_itemsources SET holdpackages = NULL WHERE id = $1`, rtSource)
-	if rep := f.pass(t); rep.Held != 1 {
-		t.Fatalf("the pass after: %+v; want it asked and held again", rep)
+	held := f.step(t, rtFilm)
+	if rep := f.pass(t); rep.Held != 0 || f.step(t, rtFilm) != held {
+		t.Fatalf("the pass after: %+v; want it noted, not asked", rep)
 	}
-	if rep := f.pass(t); rep.Held != 0 {
-		t.Fatalf("the one after that: %+v; want it left", rep)
+	fill(t, f.versionDir)
+	f.deletedBy(t, "filled")
+}
+
+// touch writes the .complete of the version folder dir again, otherwise than it
+// was.
+func touch(t *testing.T, dir string) {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(dir, CompleteFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	librarytest.Write(t, filepath.Join(dir, CompleteFile), append(b, '\n'))
+}
+
+// A hold for anything but missing numbers, or for more besides, is not asked
+// again, for a changed package or for want of the note.
+func TestAHoldForAnotherReasonIsNotAskedAgain(t *testing.T) {
+	for name, change := range map[string]func(w *wholeTitle){
+		"a sound it lacks": func(w *wholeTitle) { obj(t, w.Package, "renditions", "audio", 0)["channels"] = 1 },
+		"fewer pictures":   func(w *wholeTitle) { w.top(t)["pictures"] = 100 },
+		"a number and fewer pictures": func(w *wholeTitle) {
+			w.top(t)["pictures"] = 100
+			delete(obj(t, w.Package, "subtitles", 0), "cues")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, _ := newWholeFixture(t, change)
+			if rep := f.pass(t); rep.Held != 1 {
+				t.Fatalf("the first pass: %+v (%s)", rep, f.step(t, rtFilm))
+			}
+			touch(t, f.versionDir)
+			if rep := f.pass(t); rep.Held != 0 {
+				t.Fatalf("after a change of the package: %+v; want it left", rep)
+			}
+			f.execSQL(t, `UPDATE com_nalet_katalog_itemsources SET holdpackages = NULL WHERE id = $1`, rtSource)
+			for range 2 {
+				if rep := f.pass(t); rep.Held != 0 || rep.Originals != 0 {
+					t.Fatalf("a hold without the note: %+v; want it left", rep)
+				}
+			}
+		})
+	}
+}
+
+// A superseded original kept for an admin, as the setting leaves out what it
+// gives up, stays so when a package changes and the setting is widened since.
+func TestASupersededHoldForAnAdminIsNotAskedAgain(t *testing.T) {
+	f := newRetireFixture(t)
+	f.set(t, SettingSupersededAccept, "surround")
+	f.supersede(t, true, withFiveOne)
+	if rep := f.pass(t); rep.ForAnAdmin != 1 {
+		t.Fatalf("the first pass: %+v (%q)", rep, deref(f.source(t, rtSource).Error))
+	}
+	if hold := deref(f.supersededInfo(t).Hold); !strings.Contains(hold, "not within library.superseded.accept") {
+		t.Fatalf("the hold: %q", hold)
+	}
+	f.set(t, SettingSupersededAccept, "surround,maxAudioChannels,losslessAudio,objectAudio,stereo3d")
+	touch(t, VersionDir(f.itemDir, rtNewVersion))
+	for range 2 {
+		if rep := f.pass(t); rep.Superseded != 0 || !exists(f.original) {
+			t.Fatalf("after the change: %+v; want it kept", rep)
+		}
+		f.execSQL(t, `UPDATE com_nalet_katalog_itemsources SET holdpackages = NULL WHERE id = $1`, rtSource)
+	}
+}
+
+// The retire step is one for a title: where a second original of the version is
+// held and not noted for numbers, a change of a package asks neither.
+func TestAnotherOriginalOfTheVersionResetsNoStep(t *testing.T) {
+	f, _ := newWholeFixture(t, func(w *wholeTitle) { unfilled(t, w) })
+	f.pass(t)
+	const sibling = "ffffffff-0000-4000-8000-000000000001"
+	f.execSQL(t, `INSERT INTO com_nalet_katalog_itemsources (id, item_id, filename, sizebytes, state)
+		VALUES ($1, $2, 'other.mkv', 1, 'present')`, sibling, rtFilm)
+	f.execSQL(t, `UPDATE com_nalet_katalog_itemversions SET sourceids = sourceids || $2::varchar WHERE id = $1`, rtVersion, sibling)
+	held := f.step(t, rtFilm)
+	for range 2 {
+		if rep := f.pass(t); rep.Held != 0 || f.step(t, rtFilm) != held {
+			t.Fatalf("a pass with nothing changed: %+v, %s", rep, f.step(t, rtFilm))
+		}
+	}
+}
+
+// An admin's ACCEPT of a superseded original whose own version lacks numbers
+// stays, and it goes once they are filled in, as before; the hold such a
+// version gives asks no one to keep it.
+func TestAnAdminsAcceptStaysWhileNumbersAreMissing(t *testing.T) {
+	f, _ := newWholeFixture(t, func(w *wholeTitle) { unfilled(t, w) })
+	f.supersede(t, false, nil)
+	wholeMaster(t, f, nil)
+	f.execSQL(t, `UPDATE com_nalet_katalog_itemsources SET supersededdecision = 'accept', supersededaccepted = '[]',
+		supersededdecidedby = 'admin', supersededdecidedat = now() WHERE id = $1`, rtSource)
+	if _, err := f.r.Pass(context.Background()); err == nil {
+		t.Fatal("the pass: want its retirement to fail, saying why")
+	}
+	x := f.supersededInfo(t)
+	if deref(x.Decision) != DecisionAccept || x.Hold != nil {
+		t.Fatalf("decision %q, hold %q; want the accept as it was", deref(x.Decision), deref(x.Hold))
+	}
+	fill(t, f.versionDir)
+	now := f.r.now
+	f.r.now = func() time.Time { return now().Add(2 * time.Hour) }
+	if rep := f.pass(t); rep.Superseded != 1 || exists(f.original) {
+		t.Fatalf("an hour later: %+v; want it retired", rep)
+	}
+}
+
+// A title whose disk hangs holds up no other's re-ask.
+func TestAHungTitleHoldsUpNoOthersReAsk(t *testing.T) {
+	f, _ := newWholeFixture(t, func(w *wholeTitle) { unfilled(t, w) })
+	f.pass(t)
+	const item, source, version = "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002",
+		"00000000-0000-4000-8000-000000000003"
+	storetest.AddItem(t, f.st, item, "movie", "Hung Film", "")
+	dir := VersionDir(f.p.MovieDir(item), version)
+	librarytest.Write(t, filepath.Join(dir, "x"), []byte("x"))
+	pipe := filepath.Join(dir, CompleteFile)
+	if err := syscall.Mkfifo(pipe, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if w, err := os.OpenFile(pipe, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+			_ = w.Close()
+		}
+	})
+	f.execSQL(t, `INSERT INTO com_nalet_katalog_itemsources (id, item_id, filename, sizebytes, state, error, holdpackages)
+		VALUES ($1, $2, 'hung.mkv', 1, 'present', 'held', 'before')`, source, item)
+	f.execSQL(t, `INSERT INTO com_nalet_katalog_itemversions (id, item_id, sourceids, state, dir, completedat)
+		VALUES ($1, $2, ARRAY[$3::varchar], 'complete', $4, now())`, version, item, source, dir)
+	f.execSQL(t, `INSERT INTO com_nalet_katalog_itemprocessingsteps (id, createdat, modifiedat, item_id, step, status,
+		attempts, error, details) VALUES (gen_random_uuid()::varchar, now(), now(), $1, 'retire', 'failed', 1, 'held', $2)`,
+		item, HeldDetails(version))
+	f.r.limits.least, f.r.limits.end = 3*time.Second, 100*time.Millisecond
+	fill(t, f.versionDir)
+	f.pass(t) // waits for the hung title as long as it may
+	f.pass(t)
+	if exists(f.original) {
+		t.Fatalf("the other title's original was not asked again: %s", f.step(t, rtFilm))
 	}
 }
 
