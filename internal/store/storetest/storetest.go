@@ -230,6 +230,9 @@ func openBeforeLibraries(t testing.TB, tz string) *store.Store {
 	if err := st.EnsureSupersededHoldCheck(ctx); err != nil {
 		t.Fatalf("apply the superseded hold check migration: %v", err)
 	}
+	if err := st.EnsureHeldPackages(ctx); err != nil {
+		t.Fatalf("apply the held packages migration: %v", err)
+	}
 	if err := st.EnsureSourceCaptions(ctx); err != nil {
 		t.Fatalf("apply the source captions migration: %v", err)
 	}

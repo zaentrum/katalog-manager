@@ -754,6 +754,12 @@ the base schema in the order of their numbers, and each is idempotent:
   by another one, it is looked at again. It adds a column that may be null and has no default, so
   it writes no row. Applied at startup after 057 under the same lock when it is missing; without
   it the retire job retires no superseded original.
+- `078_held_packages.sql` keeps, of a held original, which packages of its title it was held
+  against (`holdpackages`, the hash of their `.complete` files): once one changes, as when the
+  packager fills numbers into a finished package, the retire job asks it again. A hold from before
+  it is asked again once. It adds a column that may be null and has no default. Applied at startup
+  under the same lock when it is missing; without it a hold is asked again for another version or
+  check alone.
 - `075_caption_scans.sql` adds to the closed captions' reads (058) how the scan of every packet of
   each original stands: whether its claim asks for one, what the last one came to and why, its
   failures and when it is asked for again, and the file and the record it is of; to the hand-outs
@@ -4585,6 +4591,13 @@ original's, not fewer, and it has to say where its picture and its sounds
 start, which the other original's own times don't tell); and while the folder of the
 version made of the original is still there, that version's own check has to
 let it go too, since the original's `original-deleted` event names it.
+
+An original held for what a package lacks is asked again, by the next pass, once a package of its
+title changes (its `.complete`, which holds the hash of its `package.json`): numbers the packager
+fills into a finished package (`startMs`, `pictures`, `cues`) need no one to retry it. A superseded
+original whose own version, still there, has a package without those numbers waits for an admin,
+saying why, and is asked again the same way. A scan of every packet of an original whose package
+lacks them is asked for once they are there, looked at once a day.
 
 A verdict counts for the number of the check that gave it alone. A hold an
 older check wrote is looked at again (its details name no number, or another

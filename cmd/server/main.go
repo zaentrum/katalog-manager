@@ -288,6 +288,10 @@ func run() error {
 	if err := st.EnsureRemovedExtras(bgCtx); err != nil {
 		log.Printf("catalog: migration db/migrations/077_removed_extras.sql is missing and could not be applied: %v; no folder of an extra is told to be a leftover until it is", err)
 	}
+	// The packages a held original was held against (migration 078).
+	if err := st.EnsureHeldPackages(bgCtx); err != nil {
+		log.Printf("catalog: migration db/migrations/078_held_packages.sql is missing and could not be applied: %v; a held original is not asked again when its package changes until it is", err)
+	}
 	// Which deletion check held a superseded original (migration 074).
 	if err := st.EnsureSupersededHoldCheck(bgCtx); err != nil {
 		log.Printf("catalog: migration db/migrations/074_superseded_hold_check.sql is missing and could not be applied: %v; the retire job retires no superseded original until it is", err)

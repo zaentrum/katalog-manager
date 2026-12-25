@@ -23,8 +23,8 @@
 // store.EnsureLibraryWatches, store.EnsureCollections,
 // store.EnsureSidecarFiles, store.EnsureHandedOver,
 // store.EnsureSupersededHoldCheck, store.EnsureCaptionScans, which applies 075
-// after 060, store.EnsureTitleFields, which applies 076 after 071, and
-// store.EnsureRemovedExtras).
+// after 060, store.EnsureTitleFields, which applies 076 after 071,
+// store.EnsureRemovedExtras and store.EnsureHeldPackages).
 // It applies 035, which drops what is left of a retired integration, at every
 // start when any of that is there (store.DropRetiredJobTables), and 049, the
 // catalog search, in the background after startup, one statement at a time:
@@ -266,3 +266,9 @@ var FirstLibraries string
 //
 //go:embed 063_library_moves.sql
 var LibraryMoves string
+
+// HeldPackages is 078_held_packages.sql: the packages an original was held
+// against, by which the retire job asks it again once they change.
+//
+//go:embed 078_held_packages.sql
+var HeldPackages string

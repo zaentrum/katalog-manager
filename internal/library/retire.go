@@ -1,6 +1,7 @@
 package library
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -247,10 +248,35 @@ func HeldForSurround(item string) string {
 // retirement's why saying what.
 var errHeld = errors.New("kept for what its package lacks")
 
-// errCalledOff says a hold for want of an original's closed captions was
-// not written: a read of them landed since the gate was read. The next pass
+// errCalledOff says a hold was not written: a read of the original landed
+// since the gate was read, and the gate says otherwise now. The next pass
 // looks at the original again.
-var errCalledOff = errors.New("a read of its closed captions landed meanwhile")
+var errCalledOff = errors.New("a read of its original landed meanwhile")
+
+// heldWhyOf is why a hold keeps the original of the gate g, "" where the gate
+// holds none.
+func heldWhyOf(g Gate) string {
+	switch {
+	case g.Unknown != "":
+		return g.Unknown + "; the original is kept"
+	case len(g.Beyond()) > 0:
+		return SpecHeldOf(g)
+	}
+	return ""
+}
+
+// reportOf is the report of the catalog's read of an original in f, nil for
+// none.
+func reportOf(f GateFacts) []byte {
+	if f.Captions == nil {
+		return nil
+	}
+	return f.Captions.Report
+}
+
+// beforeHeld is a test's seam: called right before a hold reads the gate
+// again; nil in the service.
+var beforeHeld func()
 
 // Retirer runs the retire job.
 type Retirer struct {
@@ -468,6 +494,8 @@ func (r *Retirer) Pass(ctx context.Context) (Report, error) {
 	now := r.now().UTC()
 	var errs []error
 	_, err = r.cleaned(ctx, "the originals in the trash", func(ctx context.Context) (int, error) { return r.strays(ctx, p) })
+	errs = append(errs, err)
+	_, err = r.cleaned(ctx, "the held originals", func(ctx context.Context) (int, error) { return r.refilled(ctx, p) })
 	errs = append(errs, err)
 	n, held, failed, err := r.originals(ctx, p, set, now, set.RetireRate)
 	rep.Originals, rep.Held, rep.Failed = n, held, failed
@@ -740,6 +768,12 @@ type retirement struct {
 	went, pruned map[string]string
 	// clock is how long its disk may take still (nil: no limit)
 	clock *patience
+	// mark is what the title's packages were before they were asked
+	// (packagesMark), which a hold notes; "" where that can't be told
+	mark string
+	// report is the catalog's read of the original as the gate of a hold was
+	// asked with it, nil for none
+	report []byte
 }
 
 // back is the state the source of rt is in again when its retirement is
@@ -1051,6 +1085,7 @@ func (r *Retirer) prepare(ctx context.Context, p Paths, set Settings, now time.T
 		return r.fail(ctx, rt, "no complete version holds the original any more; nothing is deleted")
 	}
 	rt.ver = ver
+	rt.mark, _ = packagesMark(rt.itemDir)
 	lacks, err := surroundLost(rt.itemDir, ver.ID, rt.src.ID)
 	if err != nil {
 		return r.fail(ctx, rt, fmt.Sprintf("the essences of the source and of version %s cannot be read: %v; nothing is deleted",
@@ -1079,14 +1114,10 @@ func (r *Retirer) prepare(ctx context.Context, p Paths, set Settings, now time.T
 	if err != nil {
 		return err
 	}
+	rt.report = reportOf(facts)
 	if g, err := ReadGateWith(rt.itemDir, ver.ID, facts, rt.src.ID); err == nil {
 		r.sayReasons(rt.src, map[string]Gate{ver.ID: g})
-		why := ""
-		if g.Unknown != "" {
-			why = g.Unknown + "; the original is kept"
-		} else if beyond := g.Beyond(); len(beyond) > 0 {
-			why = SpecHeldOf(g)
-		}
+		why := heldWhyOf(g)
 		// whether its retirement waits on its captions alone, that the
 		// captions backfill reads them first: nothing else of the gate, nor
 		// its chapters and picture area, keeps it
@@ -1296,10 +1327,11 @@ func SurroundLost(src, pkg Doc) bool {
 // than the spec drops, SpecHeld): the source stays present (a claimed one is present again, an
 // event folder begun goes), saying why, and the retire step waits: failed,
 // with no retry of its own, held for the version (heldFor). The job looks at
-// the original again once another version of the title is complete, and an
-// admin's retry of the step has it look now. A hold for want of the
-// original's closed captions is not written where a read of them landed
-// since the gate was read (errCalledOff): the next pass looks again.
+// the original again once another version of the title is complete or one of
+// its packages changes (refilled), and an admin's retry of the step has it
+// look now. A hold is not written where a read of the original landed since
+// the gate was read and the gate says otherwise now (errCalledOff): the next pass
+// looks again.
 func (r *Retirer) hold(ctx context.Context, rt *retirement, why string) error {
 	s := rt.src
 	rt.why = why
@@ -1318,16 +1350,23 @@ func (r *Retirer) hold(ctx context.Context, rt *retirement, why string) error {
 	if err := endIdle(ctx, tx, r.limits.idle); err != nil {
 		return err
 	}
-	if strings.HasPrefix(why, CaptionsUnknown) {
-		// a read of them may have landed since the gate was read, its
-		// release finding no hold to let go: read them again, under the
-		// item's lock the read's report takes too (captions.Record)
+	if beforeHeld != nil {
+		beforeHeld()
+	}
+	if why != SurroundHeld {
+		// a read or a scan of the original may have landed since the gate was
+		// read, its release finding no hold to let go: read it again, under the
+		// item's lock the report takes too (captions.Record). Where one did and
+		// the gate says otherwise now, the hold is not written
 		facts, err := FactsOf(ctx, tx, s)
 		if err != nil {
 			return err
 		}
-		if g, err := ReadGateWith(rt.itemDir, rt.ver.ID, facts, s.ID); err == nil &&
-			!strings.HasPrefix(g.Unknown, CaptionsUnknown) {
+		g, err := ReadGateWith(rt.itemDir, rt.ver.ID, facts, s.ID)
+		landed := !bytes.Equal(rt.report, reportOf(facts)) && heldWhyOf(g) != why
+		// (nor one for want of its closed captions once they are known)
+		known := strings.HasPrefix(why, CaptionsUnknown) && !strings.HasPrefix(g.Unknown, CaptionsUnknown)
+		if err == nil && (landed || known) {
 			return errCalledOff
 		}
 	}
@@ -1349,6 +1388,9 @@ func (r *Retirer) hold(ctx context.Context, rt *retirement, why string) error {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	if err := r.noteHeld(ctx, s.ID, rt.mark); err != nil {
 		return err
 	}
 	if begun != "" {

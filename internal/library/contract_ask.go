@@ -236,8 +236,9 @@ var masterAsked = []string{"duration", "pictures", "soundStart"}
 
 // masterFewer is why the master's package pkg is not known to have as many
 // pictures as the original of the plan plan, "" where it is, or where no
-// read-through counted the original's (interlaced keeps it then). A master at
-// a lower rate is frameRate's, and one that is longer has more.
+// read-through counted the original's (interlaced keeps it then). Picture
+// counts are compared, whatever the rates: a master at a lower rate that has
+// fewer is kept for them too, and one that is longer has more.
 func masterFewer(pkg Doc, plan *contractPlan, packages []any) string {
 	top := topRendition(pkg)
 	had, read := contractPicturesRead(packages, plan)
