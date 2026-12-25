@@ -5386,6 +5386,29 @@ each with its `position` in the list, `itemId`, `title` (as a list names it,
 against), `result` (`RETIRED`, `SKIPPED`, `FAILED`, `WOULD_RETIRE`; null while
 it waits), `reason`, `bytes` and `at`.
 
+## A title as one file
+
+An admin takes a movie or an episode out as one file, at
+`GET /api/manage/export/{itemId}`, with the admin's bearer or by a link of the
+GraphQL mutation `requestExport`, whose ticket starts one download within 60
+seconds. `exportOptions` says what can be had, and what the package lacks
+against the original where the library keeps a record of the title.
+
+`source=package`, the default, joins the package the title plays into a
+Matroska file as it is sent, nothing encoded again: the best picture with its
+HDR10 metadata, every audio track and 5.1 companion, every subtitle and those
+attached since, the chapters, the poster as the cover, fonts and the title. The
+file has no index, the answer no length and no ranges. Two joins run at a time
+(`EXPORT_BUSY`), a join whose reader takes nothing for 5 minutes is ended, and
+one that fails after its first byte breaks the connection. It takes `ffmpeg`,
+which the image carries (`EXPORT_UNAVAILABLE` without it).
+
+`source=original` sends the original with byte ranges, while it is kept.
+
+A season or a series is refused (`EXPORT_NOT_ONE_FILE`). Each export is written
+to the log: who, which title, from what, how many bytes, and how it ended. A
+refusal of the route is JSON, `{"error": "…", "code": "…"}`.
+
 ## Configuration
 
 A bearer's issuer is `SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_ISSUER_URI` (or

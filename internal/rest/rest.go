@@ -10,6 +10,7 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/auth"
 	"github.com/zaentrum/katalog-manager/internal/config"
 	"github.com/zaentrum/katalog-manager/internal/events"
+	"github.com/zaentrum/katalog-manager/internal/export"
 	"github.com/zaentrum/katalog-manager/internal/processing"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
@@ -29,6 +30,7 @@ type Deps struct {
 	Picture    PictureAreas     // nil: /api/picture/* answers 503
 	Chapters   ChapterReads     // nil: a chapters PUT keeps no read, GET /api/chapters/items/{id} and /api/chapters/claim answer 503
 	Captions   ClosedCaptions   // nil: /api/captions/* answers 503
+	Export     *export.Service  // nil: GET /api/manage/export/{itemId} answers 503
 }
 
 // Analyses sends the analyzer the steps a series' reset left waiting, and the
@@ -75,7 +77,10 @@ func New(d Deps) *Handlers { return &Handlers{d: d} }
 //     compliance report's rows as CSV, GET /api/manage/titles.csv (and
 //     /titles.csv), the titles as CSV, and GET
 //     /api/manage/scans/{id}/files.csv (and /scans/{id}/files.csv), the files
-//     a scan lists.
+//     a scan lists;
+//   - admins, or a ticket of requestExport: GET /api/manage/export/{itemId},
+//     a title as one file, which cmd/server mounts itself (Export), as it
+//     takes a request without a bearer.
 //
 // The workers' protocol of an extra (its record, its steps, its
 // packaging-complete) is in the worker group too, and so is the workers'

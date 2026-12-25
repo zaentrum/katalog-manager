@@ -3057,3 +3057,73 @@ extend type Mutation {
   # Refused: NOT_FOUND.
   deleteCollection(id: ID!, fingerprint: String): Boolean!
 }
+
+# A title as one file (L.C17): an admin takes a movie or an episode out as one
+# file, from the package it plays, joined into a Matroska file with nothing
+# encoded again, or as its original while there is one. The file is had at GET
+# /api/manage/export/{itemId}, with an admin's bearer or by a link of
+# requestExport.
+
+# Where an export is made from.
+enum ExportSource {
+  PACKAGE
+  ORIGINAL
+}
+
+extend type Query {
+  # What can be had of a movie or an episode. Refused: NOT_FOUND;
+  # EXPORT_NOT_ONE_FILE for a season or a series.
+  exportOptions(itemId: ID!): ExportOptions!
+}
+
+extend type Mutation {
+  # A link to the export with a ticket, which starts one download within 60
+  # seconds. Refused as the export is: NOT_FOUND, EXPORT_NOT_ONE_FILE,
+  # EXPORT_NO_PACKAGE, EXPORT_NO_ORIGINAL, EXPORT_PACKAGE_INCOMPLETE,
+  # EXPORT_BUSY, EXPORT_UNAVAILABLE.
+  requestExport(itemId: ID!, source: ExportSource = PACKAGE): ExportLink!
+}
+
+# A link to an export, a path on the catalog's own address, and when its ticket
+# ends.
+type ExportLink {
+  url: String!
+  expiresAt: Time!
+}
+
+type ExportOptions {
+  # The title the file is of: for an episode another's file covers, that file's
+  # first episode.
+  itemId: ID!
+  # The file's name without its extension.
+  name: String!
+  package: ExportPackage!
+  original: ExportOriginal!
+  # What the package lacks against the original, in the deletion gate's names;
+  # null where the library keeps no record of the title.
+  lacks: [String!]
+}
+
+# The file joined from the package: whether it can be had, if not why (the code
+# and the sentence), and what goes into it, null where the package can't be
+# read.
+type ExportPackage {
+  available: Boolean!
+  code: String
+  reason: String
+  sizeBytes: Float
+  # As "1920 × 800 HEVC HDR10".
+  picture: String
+  audioTracks: Int
+  subtitles: Int
+  chapters: Int
+  cover: Boolean
+}
+
+# The original as it is: whether it can be had, if not why, and its size.
+type ExportOriginal {
+  available: Boolean!
+  code: String
+  reason: String
+  sizeBytes: Float
+}

@@ -27,6 +27,7 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/config"
 	"github.com/zaentrum/katalog-manager/internal/enrichgate"
 	"github.com/zaentrum/katalog-manager/internal/events"
+	"github.com/zaentrum/katalog-manager/internal/export"
 	"github.com/zaentrum/katalog-manager/internal/extras"
 	"github.com/zaentrum/katalog-manager/internal/graph"
 	"github.com/zaentrum/katalog-manager/internal/itemactions"
@@ -293,6 +294,10 @@ func run() error {
 	if err := st.EnsureHeldPackages(bgCtx); err != nil {
 		log.Printf("catalog: migration db/migrations/078_held_packages.sql is missing and could not be applied: %v; a held original is not asked again when its package changes until it is", err)
 	}
+	// The tickets of exports (migration 079).
+	if err := st.EnsureExportTickets(bgCtx); err != nil {
+		log.Printf("catalog: migration db/migrations/079_export_tickets.sql is missing and could not be applied: %v; no link to an export is made until it is", err)
+	}
 	// Which deletion check held a superseded original (migration 074).
 	if err := st.EnsureSupersededHoldCheck(bgCtx); err != nil {
 		log.Printf("catalog: migration db/migrations/074_superseded_hold_check.sql is missing and could not be applied: %v; the retire job retires no superseded original until it is", err)
@@ -375,6 +380,8 @@ type service struct {
 	// stopScans ends the scans this process runs, before the service stops.
 	stopScans func()
 	close     func()
+	// exports are the exports the service makes, which its tests watch.
+	exports *export.Service
 }
 
 // wire builds the service of cfg over st as run serves it: its auth, its
@@ -466,6 +473,10 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store) (*service, er
 	// encoded again from it as reencodeItem encodes one.
 	actions.WithReencoder(retries)
 
+	// A title as one file (L.C17): the route and GraphQL share the joins
+	// that may run at a time.
+	exports := export.New(st, cfg)
+
 	// GraphQL.
 	resolver := graph.NewResolver(st, cfg, graph.Services{
 		Scanner:   scan,
@@ -488,6 +499,7 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store) (*service, er
 		Rework:     retries,
 		// An admin's list of originals to retire.
 		Retirement: retireList,
+		Export:     exports,
 	})
 	schema := graph.MustSchema(resolver)
 
@@ -531,7 +543,7 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store) (*service, er
 	routes(r, authMW.Handler, cfg.Policy(), schema, broker.Handler,
 		rest.New(rest.Deps{Store: st, Cfg: cfg, Steps: steps, Events: eventProducer, Packager: actions, Extras: extrasSvc,
 			Reencode: retries, TakeIn: retries, Analyses: retries, Compliance: check, Picture: pictures, Chapters: chapterReads,
-			Captions: closedCaptions}))
+			Captions: closedCaptions, Export: exports}))
 
 	start := func(ctx context.Context) {
 		// A scan runs in the process that started it, so one a previous process
@@ -616,7 +628,7 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store) (*service, er
 			eventProducer.Close()
 		}
 	}
-	return &service{handler: r, start: start, stopScans: func() { scan.Stop(5 * time.Second) }, close: stop}, nil
+	return &service{exports: exports, handler: r, start: start, stopScans: func() { scan.Stop(5 * time.Second) }, close: stop}, nil
 }
 
 // dropRetiredJobTables applies migration 035 at startup: the job tables of an
