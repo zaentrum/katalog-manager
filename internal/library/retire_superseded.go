@@ -583,6 +583,7 @@ type supersededVerdict struct {
 	final   bool     // no admin's word lets it go
 	unknown bool     // what it gives up isn't known: looked at again, no hold for an admin
 	accepts []string // what its event accepts
+	numbers bool     // it is kept for missing numbers alone (heldForNumbers)
 }
 
 // heldForAnAdmin says why the superseded original of rt is kept against its
@@ -599,7 +600,7 @@ func (r *Retirer) heldForAnAdmin(ctx context.Context, set Settings, rt *retireme
 		rt.unknown = true
 		return "", false, r.fail(ctx, rt, j.why+"; nothing is deleted")
 	}
-	rt.accepted = j.accepts
+	rt.accepted, rt.numbers = j.accepts, j.numbers
 	return j.why, j.final, nil
 }
 
@@ -710,13 +711,14 @@ func (r *Retirer) judgeSuperseded(ctx context.Context, set Settings, rt *retirem
 		}
 		if why != "" {
 			why = fmt.Sprintf("against version %s, made of it and there still: %s", vid, why)
-			// a package that lacks numbers keeps it until they are filled in:
-			// an admin is told, by a hold, and it is looked at again once the
-			// package changes (refilled). One a read of the original may let
-			// go is looked at again as before
-			if err == nil && !slices.ContainsFunc(readReleases, func(p string) bool { return strings.HasPrefix(old.Unknown, p) }) &&
-				namesNumbers(old) && PackageLacksNumbers(VersionDir(rt.itemDir, vid), true) {
-				return supersededVerdict{final: true, why: why}, nil
+			// numbers its package doesn't say keep it until they are filled
+			// in: an admin is told, by a hold, and it is looked at again once
+			// a package changes (refilled). Not one an admin accepted, whose
+			// word the hold would take back, nor one anything else keeps: those
+			// are looked at again as before
+			if err == nil && !admin && heldForNumbers(old) && !slices.ContainsFunc(over(old.Accepts(), old.Dropped()),
+				func(n string) bool { return !lacking(n, old.Contract()[n]) }) {
+				return supersededVerdict{final: true, numbers: true, why: why}, nil
 			}
 			return supersededVerdict{unknown: true, why: why}, nil
 		}
@@ -778,9 +780,14 @@ func (r *Retirer) holdSuperseded(ctx context.Context, rt *retirement, why string
 	if rt.lost != nil {
 		losses = nonNil(rt.lost)
 	}
-	if final {
+	switch {
+	case rt.numbers:
+		// no word of an admin's is asked for: a KEEP would keep it past the
+		// numbers being filled in
+		why = "kept: " + why
+	case final:
 		why = "kept: " + why + "; no admin's word lets it go (decideSupersededOriginal keeps it for good)"
-	} else {
+	default:
 		why = "kept for an admin: " + why + "; decideSupersededOriginal accepts it (it is retired) or keeps it"
 	}
 	rt.why = why
@@ -791,7 +798,7 @@ func (r *Retirer) holdSuperseded(ctx context.Context, rt *retirement, why string
 		WHERE id = $1 AND state = 'superseded'`, s.ID, why, rt.ver.ID, losses, RecordLogic); err != nil {
 		return err
 	}
-	if err := r.noteHeld(ctx, s.ID, rt.mark); err != nil {
+	if err := r.noteHeld(ctx, s.ID, rt.holdMark()); err != nil {
 		return err
 	}
 	r.say("source:"+s.ID, fmt.Sprintf("superseded original %s of item %s is %s", s.ID, s.ItemID, why))

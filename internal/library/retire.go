@@ -771,6 +771,9 @@ type retirement struct {
 	// mark is what the title's packages were before they were asked
 	// (packagesMark), which a hold notes; "" where that can't be told
 	mark string
+	// numbers says that the hold of it is for missing numbers alone
+	// (heldForNumbers), so that a change of a package asks it again
+	numbers bool
 	// report is the catalog's read of the original as the gate of a hold was
 	// asked with it, nil for none
 	report []byte
@@ -1118,6 +1121,7 @@ func (r *Retirer) prepare(ctx context.Context, p Paths, set Settings, now time.T
 	if g, err := ReadGateWith(rt.itemDir, ver.ID, facts, rt.src.ID); err == nil {
 		r.sayReasons(rt.src, map[string]Gate{ver.ID: g})
 		why := heldWhyOf(g)
+		rt.numbers = heldForNumbers(g)
 		// whether its retirement waits on its captions alone, that the
 		// captions backfill reads them first: nothing else of the gate, nor
 		// its chapters and picture area, keeps it
@@ -1327,9 +1331,9 @@ func SurroundLost(src, pkg Doc) bool {
 // than the spec drops, SpecHeld): the source stays present (a claimed one is present again, an
 // event folder begun goes), saying why, and the retire step waits: failed,
 // with no retry of its own, held for the version (heldFor). The job looks at
-// the original again once another version of the title is complete or one of
-// its packages changes (refilled), and an admin's retry of the step has it
-// look now. A hold is not written where a read of the original landed since
+// the original again once another version of the title is complete, or, of one
+// held for missing numbers alone, once one of its packages changes (refilled),
+// and an admin's retry of the step has it look now. A hold is not written where a read of the original landed since
 // the gate was read and the gate says otherwise now (errCalledOff): the next pass
 // looks again.
 func (r *Retirer) hold(ctx context.Context, rt *retirement, why string) error {
@@ -1390,7 +1394,7 @@ func (r *Retirer) hold(ctx context.Context, rt *retirement, why string) error {
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
-	if err := r.noteHeld(ctx, s.ID, rt.mark); err != nil {
+	if err := r.noteHeld(ctx, s.ID, rt.holdMark()); err != nil {
 		return err
 	}
 	if begun != "" {
