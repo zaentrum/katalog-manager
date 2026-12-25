@@ -281,6 +281,15 @@ func claimScan(ctx context.Context, tx pgx.Tx, set Settings, worker string, now 
 		case none != nil:
 			err = keepVerdict(ctx, tx, c.id, *none, &c.size, c.qh1, c.recorded, now)
 		default:
+			// a scan reads the whole file, and lets nothing go while the
+			// package it would be asked with lacks its numbers: it waits
+			var lacks bool
+			if lacks, err = lacksNumbers(ctx, tx, c); err != nil {
+				return Claim{}, err
+			} else if lacks {
+				err = scanDeferred(ctx, tx, c.id, now)
+				break
+			}
 			job, err := handOut(ctx, tx, c, worker, true, now)
 			if err != nil {
 				return Claim{}, err
@@ -323,6 +332,37 @@ func scanFor(c candidate) (wait string, none *library.ScanVerdict) {
 		return "", &library.ScanVerdict{State: library.ScanUntold, Why: never, Form: library.ScanForm}
 	}
 	return "", nil
+}
+
+// lacksNumbers reports whether a package the deletion of the original c would
+// be asked of doesn't say its numbers (library.PackageLacksNumbers): that of
+// its title's complete version, or, of a superseded original, of a version
+// made of it.
+func lacksNumbers(ctx context.Context, tx pgx.Tx, c candidate) (bool, error) {
+	rows, err := tx.Query(ctx, `SELECT v.dir, s.state = 'present' OR v.state = 'superseded' FROM com_nalet_katalog_itemversions v JOIN com_nalet_katalog_itemsources s
+		ON s.id = $1 AND v.item_id = s.item_id
+		WHERE v.dir IS NOT NULL AND (v.state = 'complete'
+			OR v.state = 'superseded' AND s.state = 'superseded' AND s.id = ANY(v.sourceids))`, c.id)
+	if err != nil {
+		return false, err
+	}
+	lacks := false
+	var dir string
+	var cues bool // of a package made of the original
+	_, err = pgx.ForEachRow(rows, []any{&dir, &cues}, func() error {
+		lacks = lacks || library.PackageLacksNumbers(dir, cues)
+		return nil
+	})
+	return lacks, err
+}
+
+// scanDeferred has the original id, whose scan can't let it go yet, looked at
+// again in a day, counting nothing and saying nothing.
+func scanDeferred(ctx context.Context, tx pgx.Tx, id string, now time.Time) error {
+	_, err := tx.Exec(ctx, `UPDATE `+store.SourceCaptionsTable+` c SET scannextat = $2,
+		scanreason = CASE WHEN NOT `+scanSetBack("c")+` THEN scanreason END, modifiedat = $3 WHERE source_id = $1`,
+		id, now.Add(scanDay), now)
+	return err
 }
 
 // scanWaits has the original id wait for its scan, why, counting nothing.

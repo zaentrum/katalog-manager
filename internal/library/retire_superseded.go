@@ -383,6 +383,7 @@ func (r *Retirer) prepareSuperseded(ctx context.Context, p Paths, set Settings, 
 		return nil
 	}
 	rt.ver = master
+	rt.mark, _ = packagesMark(rt.itemDir)
 	recorded := Recorded(rt.itemDir, s)
 	held, final, err := r.heldForAnAdmin(ctx, set, rt, master, recorded)
 	if err != nil {
@@ -708,7 +709,16 @@ func (r *Retirer) judgeSuperseded(ctx context.Context, set Settings, rt *retirem
 			why = "deleting it gives up " + LossesWords(not) + ", not within library.superseded.accept"
 		}
 		if why != "" {
-			return supersededVerdict{unknown: true, why: fmt.Sprintf("against version %s, made of it and there still: %s", vid, why)}, nil
+			why = fmt.Sprintf("against version %s, made of it and there still: %s", vid, why)
+			// a package that lacks numbers keeps it until they are filled in:
+			// an admin is told, by a hold, and it is looked at again once the
+			// package changes (refilled). One a read of the original may let
+			// go is looked at again as before
+			if err == nil && !slices.ContainsFunc(readReleases, func(p string) bool { return strings.HasPrefix(old.Unknown, p) }) &&
+				namesNumbers(old) && PackageLacksNumbers(VersionDir(rt.itemDir, vid), true) {
+				return supersededVerdict{final: true, why: why}, nil
+			}
+			return supersededVerdict{unknown: true, why: why}, nil
 		}
 		accepts = old.Accepts()
 	}
@@ -779,6 +789,9 @@ func (r *Retirer) holdSuperseded(ctx context.Context, rt *retirement, why string
 			supersededaccepted = CASE WHEN supersededdecision = 'accept' THEN NULL ELSE supersededaccepted END,
 			error = NULL, modifiedat = now()
 		WHERE id = $1 AND state = 'superseded'`, s.ID, why, rt.ver.ID, losses, RecordLogic); err != nil {
+		return err
+	}
+	if err := r.noteHeld(ctx, s.ID, rt.mark); err != nil {
 		return err
 	}
 	r.say("source:"+s.ID, fmt.Sprintf("superseded original %s of item %s is %s", s.ID, s.ItemID, why))

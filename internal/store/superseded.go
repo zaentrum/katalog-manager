@@ -73,6 +73,13 @@ func holdCheckReady(ctx context.Context, q querier) (bool, error) {
 	return ok, err
 }
 
+func heldPackagesReady(ctx context.Context, q querier) (bool, error) {
+	var ok bool
+	err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass($1::text)
+		AND attname = 'holdpackages' AND attnum > 0 AND NOT attisdropped)`, SourcesTable).Scan(&ok)
+	return ok, err
+}
+
 // EnsureSupersededHoldCheck applies db/migrations/074_superseded_hold_check.sql
 // when it is missing, on a catalog that keeps sources (040), under the
 // migrations' lock. Without it the retire job retires no superseded original:
@@ -85,6 +92,19 @@ func (s *Store) EnsureSupersededHoldCheck(ctx context.Context) error {
 		return err
 	}
 	return s.applyLocked(ctx, holdCheckReady, migrations.SupersededHoldCheck)
+}
+
+// EnsureHeldPackages applies db/migrations/078_held_packages.sql when its
+// column is missing, on a catalog that keeps sources (040), under the
+// migrations' lock. Without it the retire job asks a held original again for
+// another version or check alone.
+func (s *Store) EnsureHeldPackages(ctx context.Context) error {
+	var sources bool
+	if err := s.pool.QueryRow(ctx, `SELECT to_regclass($1::text) IS NOT NULL`, SourcesTable).Scan(&sources); err != nil ||
+		!sources {
+		return err
+	}
+	return s.applyLocked(ctx, heldPackagesReady, migrations.HeldPackages)
 }
 
 // EnsureSupersededSources applies db/migrations/056_superseded_sources.sql
