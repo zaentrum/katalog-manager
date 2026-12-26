@@ -1365,8 +1365,9 @@ type Corrections map[string]map[int]Correction
 // the original s, when it is its title's source, the file its primary asset
 // plays, which the corrections are of: none of another original, none a
 // catalog without migration 037 holds, none that doesn't say who set it, and
-// none set before the original was recorded (or, with no record, taken in),
-// which was of the file the title had then.
+// none set before the original arrived, which was of the file the title had
+// then. A correction made after arrival but before the first version was
+// recorded is the file's own, whatever the package was labelled then.
 func TrackCorrections(ctx context.Context, q Querier, s *Source) (Corrections, error) {
 	if ok, err := relationReady(ctx, q, "com_nalet_katalog_itemtracklanguages"); err != nil || !ok {
 		return nil, err
@@ -1377,11 +1378,12 @@ func TrackCorrections(ctx context.Context, q Querier, s *Source) (Corrections, e
 		Scan(&current); err != nil || !current {
 		return nil, err
 	}
-	// a correction older than the original was made for the file the title
-	// had before: none of this one's (the table doesn't say which file)
+	// a correction older than the original's arrival was made for the file
+	// the title had before: none of this one's (the table doesn't say which
+	// file). createdat is the arrival, set before any version is recorded.
 	rows, err := q.Query(ctx, `SELECT kind, ordinal, language, modifiedby, modifiedat FROM com_nalet_katalog_itemtracklanguages
 		WHERE item_id = $1 AND COALESCE(btrim(modifiedby), '') <> ''
-		  AND modifiedat >= (SELECT COALESCE(recordedat, createdat) FROM com_nalet_katalog_itemsources WHERE id = $2)`,
+		  AND modifiedat >= (SELECT createdat FROM com_nalet_katalog_itemsources WHERE id = $2)`,
 		s.ItemID, s.ID)
 	if err != nil {
 		return nil, err
