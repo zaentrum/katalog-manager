@@ -341,11 +341,7 @@ func run() error {
 	defer svc.close()
 	svc.start(bgCtx)
 
-	srv := &http.Server{
-		Addr:              ":" + cfg.Port,
-		Handler:           svc.handler,
-		ReadHeaderTimeout: 10 * time.Second,
-	}
+	srv := newServer(":"+cfg.Port, svc.handler)
 
 	go func() {
 		log.Printf("katalog-manager listening on :%s (graphql /query, rest /api/*)", cfg.Port)
@@ -358,16 +354,33 @@ func run() error {
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
 	<-stop
 	log.Println("shutting down…")
-	// The scans this process runs end now, each saying that the service stopped,
-	// while the database is there to say it to.
-	svc.stopScans()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	err = srv.Shutdown(shutdownCtx)
+	err = shutdown(shutdownCtx, srv, svc)
 	// The background workers stop before the service closes and the pool
 	// with it: closing the pool waits for every connection they hold.
 	bgCancel()
 	return err
+}
+
+// newServer is the server run serves the service with.
+func newServer(addr string, handler http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		ConnContext:       rest.ConnContext,
+	}
+}
+
+// shutdown stops serving: the scans and the exports first, then the requests.
+func shutdown(ctx context.Context, srv *http.Server, svc *service) error {
+	// The scans this process runs end now, each saying that the service stopped,
+	// while the database is there to say it to.
+	svc.stopScans()
+	// A join is broken off, not left to end with the process (L.C17).
+	svc.exports.Stop(ctx)
+	return srv.Shutdown(ctx)
 }
 
 // service is katalog-manager as run wires it: the handler it serves, the

@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"mime"
+	"net"
 	"net/http"
 	"os"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -78,17 +80,40 @@ func (h *Handlers) export(w http.ResponseWriter, r *http.Request, source export.
 		refuse(w, err)
 		return
 	}
+	release = sync.OnceFunc(release)
 	defer release()
-	out := &sending{w: w, rc: http.NewResponseController(w), idle: svc.Idle, name: title.Name + ".mkv"}
-	err = plan.Join(ctx, out)
+	out := &sending{w: w, rc: http.NewResponseController(w), idle: svc.Idle, name: title.Name + ".mkv",
+		stopping: svc.Stopping()}
+	// The join ends with the request, and with the service.
+	joining, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stopped := context.AfterFunc(svc.Stopping(), func() {
+		cancel()
+		out.cut()
+	})
+	defer stopped()
+	whole, ok := resetOnClose(r)
+	if !ok {
+		writeError(w, http.StatusHTTPVersionNotSupported, "this export needs HTTP/1.1")
+		return
+	}
+	err = plan.Join(joining, out)
 	entry.Bytes = out.sent
 	var write *export.WriteError
+	// The turn is given back before the log says how the join ended.
+	end := func() {
+		release()
+		svc.Log(entry)
+	}
 	switch {
 	case err == nil && out.sent > 0:
 		entry.End = "ended whole"
-		svc.Log(entry)
 		out.done()
+		whole()
+		end()
 		return
+	case svc.Stopping().Err() != nil:
+		entry.End = "broken off: the service stopped"
 	case ctx.Err() != nil && !errors.Is(err, os.ErrDeadlineExceeded):
 		entry.End = "given up by the caller"
 	case errors.Is(err, os.ErrDeadlineExceeded):
@@ -100,29 +125,44 @@ func (h *Handlers) export(w http.ResponseWriter, r *http.Request, source export.
 	default:
 		entry.End = "failed: " + err.Error()
 	}
-	svc.Log(entry)
+	// Broken off before its turn is given back: Stop waits for the turns, and
+	// the process may end once it has them.
 	if out.sent == 0 && ctx.Err() == nil {
+		whole()
 		writeError(w, http.StatusInternalServerError, "the export failed")
+		end()
 		return
 	}
-	breakOff(w, r)
+	// The connection is broken, so that no client takes a part of a file for
+	// the whole of it: an answer without a length is never ended.
+	defer end()
+	panic(http.ErrAbortHandler)
 }
 
-// breakOff breaks the connection, so that no client takes a part of a file for
-// the whole of it: an answer without a length is never ended.
-func breakOff(w http.ResponseWriter, r *http.Request) {
-	// Before HTTP/1.1 the closed connection is how an answer of no length
-	// ends: it is reset instead.
-	if !r.ProtoAtLeast(1, 1) {
-		if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
-			if tcp, ok := conn.(interface{ SetLinger(int) error }); ok {
-				_ = tcp.SetLinger(0)
-			}
-			_ = conn.Close()
-			return
-		}
+type connKey struct{}
+
+// ConnContext keeps each request's connection in its context, for the
+// http.Server that serves Export (its ConnContext): an export to a client of
+// HTTP/1.0 is sent only where its connection can be reset.
+func ConnContext(ctx context.Context, c net.Conn) context.Context {
+	return context.WithValue(ctx, connKey{}, c)
+}
+
+// resetOnClose sees to it that a part of a file sent to a client before
+// HTTP/1.1 is not taken for the whole. There the closed connection is how an
+// answer of no length ends, so for as long as the file is sent the connection
+// is one that is reset however it is closed: by the server, which closes it by
+// itself after a write that failed, or with the process. whole puts it back,
+// once the file has gone whole; ok is false where it can't be done.
+func resetOnClose(r *http.Request) (whole func(), ok bool) {
+	if r.ProtoAtLeast(1, 1) {
+		return func() {}, true
 	}
-	panic(http.ErrAbortHandler)
+	c, ok := r.Context().Value(connKey{}).(interface{ SetLinger(int) error })
+	if !ok || c.SetLinger(0) != nil {
+		return nil, false
+	}
+	return func() { _ = c.SetLinger(-1) }, true
 }
 
 // sending writes a join to its reader as it comes: the answer's head with the
@@ -133,6 +173,20 @@ type sending struct {
 	idle time.Duration
 	name string
 	sent int64
+
+	// stopping ends when the service stops; mu keeps a write's deadline from
+	// replacing the one that cuts it then.
+	stopping context.Context
+	mu       sync.Mutex
+}
+
+var errStopping = errors.New("the service stops")
+
+// cut ends the write that waits for the reader.
+func (s *sending) cut() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_ = s.rc.SetWriteDeadline(time.Now())
 }
 
 func (s *sending) Write(b []byte) (int, error) {
@@ -141,7 +195,13 @@ func (s *sending) Write(b []byte) (int, error) {
 		s.w.Header().Set("Content-Disposition", attachment(s.name))
 	}
 	// Not every writer takes a deadline: a test's recorder takes none.
+	s.mu.Lock()
+	if s.stopping.Err() != nil {
+		s.mu.Unlock()
+		return 0, errStopping
+	}
 	_ = s.rc.SetWriteDeadline(time.Now().Add(s.idle))
+	s.mu.Unlock()
 	n, err := s.w.Write(b)
 	s.sent += int64(n)
 	if err == nil {
