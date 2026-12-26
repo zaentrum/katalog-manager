@@ -35,6 +35,21 @@ const slack = 0.25
 // and segments in order, so that a segment that can't be read or is not whole
 // ends the join: ffmpeg's playlist reader passes over one and succeeds.
 func (p *Plan) Join(ctx context.Context, out io.Writer) error {
+	// A panic on the way is a join that failed, never the service's end.
+	return guarded(func() error { return p.join(ctx, out) })
+}
+
+// guarded runs do, and answers a panic of it as its error.
+func guarded(do func() error) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("the join panicked: %v", r)
+		}
+	}()
+	return do()
+}
+
+func (p *Plan) join(ctx context.Context, out io.Writer) error {
 	dir, err := os.MkdirTemp("", "export-")
 	if err != nil {
 		return err
@@ -139,6 +154,12 @@ func (p *Plan) Join(ctx context.Context, out io.Writer) error {
 	if err := cmd.Start(); err != nil {
 		return err
 	}
+	defer func() {
+		if cmd.ProcessState == nil { // a panic on the way: the process is not left
+			cancel()
+			_ = cmd.Wait()
+		}
+	}()
 	for _, f := range pipes {
 		f.Close() // the process has its own
 	}
@@ -148,19 +169,14 @@ func (p *Plan) Join(ctx context.Context, out io.Writer) error {
 		broken  error
 	)
 	for i, t := range feeds {
-		feeding.Add(1)
-		go func(w *os.File, t track) {
-			defer feeding.Done()
-			defer w.Close()
-			if err := feed(w, t); err != nil {
-				mu.Lock()
-				if broken == nil {
-					broken = err
-				}
-				mu.Unlock()
-				cancel() // before the pipe closes: a cut input is no whole one
+		startFeed(&feeding, writers[i], t, func(err error) {
+			mu.Lock()
+			if broken == nil {
+				broken = err
 			}
-		}(writers[i], t)
+			mu.Unlock()
+			cancel() // before the pipe closes: a cut input is no whole one
+		})
 	}
 	_, copied := io.Copy(&writeErrors{out}, stdout)
 	if copied != nil {
@@ -195,22 +211,29 @@ func (w *writeErrors) Write(b []byte) (int, error) {
 	return n, err
 }
 
+// startFeed feeds the rendition t to w and closes it, on a goroutine of its own;
+// fail takes why it could not, a panic among the reasons.
+func startFeed(feeding *sync.WaitGroup, w io.WriteCloser, t track, fail func(error)) {
+	feeding.Add(1)
+	go func() {
+		defer feeding.Done()
+		defer w.Close()
+		if err := guarded(func() error { return feed(w, t) }); err != nil {
+			fail(err)
+		}
+	}()
+}
+
 // feed writes the files of the rendition t to w, each checked to be what it was
-// when the join began and to hold whole boxes of an MP4. A reader that stops
-// reading is no error of the package's.
+// when the join began and to hold whole boxes of an MP4, a segment its samples
+// too. A reader that stops reading is no error of the package's.
 func feed(w io.Writer, t track) error {
 	for _, part := range t.parts {
-		b, err := os.ReadFile(part.path)
+		b, err := part.read()
 		if err != nil {
 			return err
 		}
-		if int64(len(b)) != part.size {
-			return fmt.Errorf("%s changed while the file was joined", part.path)
-		}
-		if part.take > 0 {
-			b = b[part.offset : part.offset+part.take]
-		}
-		if !wholeBoxes(b) {
+		if !whole(b, !part.init) {
 			return fmt.Errorf("%s is not whole", part.path)
 		}
 		if _, err := w.Write(b); err != nil {
@@ -223,8 +246,36 @@ func feed(w io.Writer, t track) error {
 	return nil
 }
 
-// wholeBoxes reports whether b is a row of whole boxes of an MP4.
-func wholeBoxes(b []byte) bool {
+// read reads what goes in of the part's file, its range alone where it has one.
+func (p part) read() ([]byte, error) {
+	f, err := os.Open(p.path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if fi.Size() != p.size {
+		return nil, fmt.Errorf("%s changed while the file was joined", p.path)
+	}
+	offset, n := int64(0), p.size
+	if p.take > 0 {
+		offset, n = p.offset, p.take
+	}
+	b := make([]byte, n)
+	if _, err := f.ReadAt(b, offset); err != nil {
+		return nil, err
+	}
+	return b, nil
+}
+
+// whole reports whether b is a row of whole boxes of an MP4 and, for a media
+// segment, holds samples: an mdat, and one after its last moof, so that a
+// segment cut where a box ends is not taken for whole.
+func whole(b []byte, segment bool) bool {
+	var samples, waiting bool
 	for len(b) > 0 {
 		if len(b) < 8 {
 			return false
@@ -232,7 +283,7 @@ func wholeBoxes(b []byte) bool {
 		size := uint64(binary.BigEndian.Uint32(b))
 		switch size {
 		case 0:
-			return true // to the end
+			size = uint64(len(b)) // to the end
 		case 1:
 			if len(b) < 16 {
 				return false
@@ -242,9 +293,15 @@ func wholeBoxes(b []byte) bool {
 		if size < 8 || size > uint64(len(b)) {
 			return false
 		}
+		switch string(b[4:8]) {
+		case "moof":
+			waiting = true
+		case "mdat":
+			samples, waiting = true, false
+		}
 		b = b[size:]
 	}
-	return true
+	return !segment || samples && !waiting
 }
 
 // chapterFile is the chapters as ffmpeg's metadata format writes them.

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -103,7 +104,12 @@ type part struct {
 	path         string
 	size         int64 // of the file
 	offset, take int64 // the range of it, take 0 for the whole
+	init         bool  // the init section, which holds no samples
 }
+
+// partMost is the most one part may take, as it is read into memory: a
+// segment is seconds of a title, a few hundred MiB at the worst.
+const partMost = 256 << 20
 
 type subtitleTrack struct {
 	path, demuxer, codec string
@@ -181,13 +187,25 @@ func (p *Plan) read(root string) (*record, error) {
 	return &rec, json.Unmarshal(b, &rec)
 }
 
-// within is the file of the package root that its record names rel.
+// within is the file of the package root that its record names rel: inside it
+// by its name, and where its links lead.
 func within(root, rel string) (string, error) {
 	path := filepath.Join(root, filepath.FromSlash(rel))
-	if rel == "" || !library.Within(root, path) {
+	if rel == "" || !library.Within(root, path) || !leadsWithin(root, path) {
 		return "", errNotWhole
 	}
 	return path, nil
+}
+
+// leadsWithin reports whether path, its links followed, lies in root; false
+// too where nothing is at the end of them.
+func leadsWithin(root, path string) bool {
+	to, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return false
+	}
+	base, err := filepath.EvalSymlinks(root)
+	return err == nil && (to == base || library.Within(base, to))
 }
 
 func fileSize(path string, emptyToo bool) (int64, error) {
@@ -277,7 +295,11 @@ func (p *Plan) tracks(root string, rec *record) error {
 			continue
 		}
 		if t.demuxer == "vobsub" {
-			bitmaps, err := fileSize(strings.TrimSuffix(t.path, filepath.Ext(t.path))+".sub", true)
+			beside := strings.TrimSuffix(t.path, filepath.Ext(t.path)) + ".sub"
+			if !leadsWithin(root, beside) {
+				return errNotWhole
+			}
+			bitmaps, err := fileSize(beside, true)
 			if err != nil {
 				return err
 			}
@@ -311,34 +333,42 @@ func (p *Plan) playlist(root, dir string) ([]part, float64, error) {
 	if err != nil {
 		return nil, 0, err
 	}
-	f, err := os.Open(filepath.Join(folder, "playlist.m3u8"))
+	list, err := within(folder, "playlist.m3u8")
+	if err != nil {
+		return nil, 0, err
+	}
+	f, err := os.Open(list)
 	if err != nil {
 		return nil, 0, err
 	}
 	defer f.Close()
 	var parts []part
 	var seconds float64
-	var next part // the byte range of the next segment
-	var end int64 // where the last byte range ended
+	var next part    // the byte range of the next segment
+	end := int64(-1) // where the last segment's byte range ended, -1 before one
 	ended := false
 	add := func(uri string, r part) error {
-		path, err := within(folder, uri)
-		if err != nil {
-			return err
+		path := filepath.Join(folder, filepath.FromSlash(uri))
+		if uri == "" || !library.Within(folder, path) || !leadsWithin(root, path) {
+			return errNotWhole
 		}
 		size, err := fileSize(path, false)
 		if err != nil {
 			return err
 		}
 		r.path, r.size = path, size
+		take := size
 		if r.take > 0 {
-			if r.offset+r.take > size {
+			// byteRange gives no offset below 0, and no take below 1
+			if r.take > size || r.offset > size-r.take {
 				return errNotWhole
 			}
-			p.Size += r.take
-		} else {
-			p.Size += size
+			take = r.take
 		}
+		if take > partMost {
+			return errNotWhole
+		}
+		p.Size += take
 		parts = append(parts, r)
 		return nil
 	}
@@ -348,14 +378,17 @@ func (p *Plan) playlist(root, dir string) ([]part, float64, error) {
 		line := strings.TrimSpace(sc.Text())
 		switch {
 		case strings.HasPrefix(line, "#EXT-X-MAP:"):
-			uri, r := "", part{}
+			uri, r := "", part{init: true}
 			for _, attr := range strings.Split(strings.TrimPrefix(line, "#EXT-X-MAP:"), ",") {
 				k, v, _ := strings.Cut(attr, "=")
 				switch v = strings.Trim(v, `"`); k {
 				case "URI":
 					uri = v
 				case "BYTERANGE":
-					r.take, r.offset = byteRange(v, 0)
+					var err error
+					if r.take, r.offset, err = byteRange(v, 0); err != nil { // without one, from the start
+						return nil, 0, err
+					}
 				}
 			}
 			if err := add(uri, r); err != nil {
@@ -364,12 +397,15 @@ func (p *Plan) playlist(root, dir string) ([]part, float64, error) {
 		case strings.HasPrefix(line, "#EXTINF:"):
 			n, _, _ := strings.Cut(strings.TrimPrefix(line, "#EXTINF:"), ",")
 			d, err := strconv.ParseFloat(n, 64)
-			if err != nil {
-				return nil, 0, err
+			if err != nil || !(d >= 0 && d <= 86400) {
+				return nil, 0, errNotWhole
 			}
 			seconds += d
 		case strings.HasPrefix(line, "#EXT-X-BYTERANGE:"):
-			next.take, next.offset = byteRange(strings.TrimPrefix(line, "#EXT-X-BYTERANGE:"), end)
+			var err error
+			if next.take, next.offset, err = byteRange(strings.TrimPrefix(line, "#EXT-X-BYTERANGE:"), end); err != nil {
+				return nil, 0, err
+			}
 			end = next.offset + next.take
 		case line == "#EXT-X-ENDLIST":
 			ended = true
@@ -389,15 +425,19 @@ func (p *Plan) playlist(root, dir string) ([]part, float64, error) {
 	return parts, seconds, nil
 }
 
-// byteRange reads "n[@o]", an offset left out being after the last range.
-func byteRange(v string, after int64) (take, offset int64) {
+// byteRange reads "n[@o]", an offset left out being after the last range,
+// which there has to be: n above 0, o not below it, and their end a number too.
+func byteRange(v string, after int64) (take, offset int64, err error) {
 	n, o, at := strings.Cut(v, "@")
-	take, _ = strconv.ParseInt(n, 10, 64)
 	offset = after
-	if at {
-		offset, _ = strconv.ParseInt(o, 10, 64)
+	take, err = strconv.ParseInt(n, 10, 64)
+	if err == nil && at {
+		offset, err = strconv.ParseInt(o, 10, 64)
 	}
-	return take, offset
+	if err != nil || take <= 0 || offset < 0 || offset > math.MaxInt64-take {
+		return 0, 0, fmt.Errorf("byte range %q: %w", v, errNotWhole)
+	}
+	return take, offset, nil
 }
 
 // attachedSubtitles adds the subtitles attached to the version the title plays
@@ -433,6 +473,9 @@ func (s *Service) attachedSubtitles(ctx context.Context, id string, p *Plan) err
 			flags = append(flags, "hearing_impaired")
 		}
 		t.flag = disposition(flags)
+		if !leadsWithin(filepath.Dir(path), path) {
+			return errNotWhole
+		}
 		size, err := fileSize(path, false)
 		if err != nil {
 			return err

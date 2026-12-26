@@ -159,6 +159,7 @@ type exportBed struct {
 	iss         *authtest.Issuer
 	url         string
 	svc         *service
+	server      *http.Server
 	dir         string
 	admin       string
 	entries     chan export.Entry
@@ -188,9 +189,11 @@ func newExportBed(t *testing.T) *exportBed {
 	}
 	t.Cleanup(b.svc.close)
 	b.svc.exports.Log = func(e export.Entry) { b.entries <- e }
-	srv := httptest.NewServer(b.svc.handler)
+	srv := httptest.NewUnstartedServer(b.svc.handler)
+	srv.Config = newServer("", b.svc.handler)
+	srv.Start()
 	t.Cleanup(srv.Close)
-	b.url, b.admin = srv.URL, b.iss.Admin(t)
+	b.url, b.server, b.admin = srv.URL, srv.Config, b.iss.Admin(t)
 	return b
 }
 
@@ -877,20 +880,161 @@ func TestL_C17_TwoJoinsRunAtATime(t *testing.T) {
 	if e := b.entry(); !strings.HasPrefix(e.End, "given up by the caller") {
 		t.Errorf("the join whose caller went away: %+v", e)
 	}
-	// both gave their turn back
+	// both gave their turn back, before the log said how they ended
 	for range export.Joins {
 		release, err := b.svc.exports.Take()
 		if err != nil {
-			// the log is written just before the turn is given back
-			deadline := time.Now().Add(10 * time.Second)
-			for err != nil && time.Now().Before(deadline) {
-				release, err = b.svc.exports.Take()
-			}
+			t.Fatal(err)
+		}
+		defer release()
+	}
+}
+
+// L.C17: a service that stops breaks its joins off, one whose reader takes
+// nothing too, so that no client, of HTTP/1.0 either, keeps a part as the file.
+func TestL_C17_AStoppingServiceBreaksItsJoinsOff(t *testing.T) {
+	mediaTools(t)
+	for _, proto := range []string{"HTTP/1.1", "HTTP/1.0"} {
+		t.Run(proto, func(t *testing.T) {
+			b := newExportBed(t)
+			b.item(bunny, "movie", "Big Buck Bunny", "", 2008, 0, 0)
+			b.packaged(bunny, 32<<20)
+			conn, err := net.Dial("tcp", strings.TrimPrefix(b.url, "http://"))
 			if err != nil {
 				t.Fatal(err)
 			}
+			defer conn.Close()
+			_ = conn.(*net.TCPConn).SetReadBuffer(1 << 14)
+			fmt.Fprintf(conn, "GET /api/manage/export/%s %s\r\nHost: x\r\nAuthorization: Bearer %s\r\n\r\n", bunny, proto, b.admin)
+			head := make([]byte, 15)
+			if _, err := io.ReadFull(conn, head); err != nil || string(head) != proto+" 200 OK" {
+				t.Fatalf("%q %v", head, err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			_ = shutdown(ctx, b.server, b.svc)
+			if ctx.Err() != nil {
+				t.Fatal("the service did not stop: the join still runs")
+			}
+			if e := b.entry(); e.End != "broken off: the service stopped" {
+				t.Errorf("logged %+v", e)
+			}
+			_ = conn.SetReadDeadline(time.Now().Add(20 * time.Second))
+			rest, err := io.ReadAll(conn)
+			switch proto {
+			case "HTTP/1.0":
+				if err == nil {
+					t.Errorf("the connection closed as a whole answer's does, after %d bytes", len(rest))
+				}
+			default:
+				if bytes.HasSuffix(rest, []byte("\r\n0\r\n\r\n")) {
+					t.Errorf("the answer of %d bytes ended as if it were whole", len(rest))
+				}
+			}
+			if _, err := b.svc.exports.Take(); err == nil {
+				t.Error("a join starts in a service that stopped")
+			}
+		})
+	}
+}
+
+// L.C17: a segment cut where one of its boxes ends is not taken for whole, and
+// a link out of the package is not followed.
+func TestL_C17_WhatOfAPackageIsNotTaken(t *testing.T) {
+	mediaTools(t)
+	b := newExportBed(t)
+	b.item(bunny, "movie", "Big Buck Bunny", "", 2008, 0, 0)
+	root := b.packaged(bunny, 0)
+	outside := t.TempDir()
+	for _, name := range []string{"hls/a0/seg-00001.m4s", "hls/v0/playlist.m3u8", "subs/0.vtt", "subs/3.sub", "subs/fonts/0.ttf", "hls/a1"} {
+		file := filepath.Join(root, filepath.FromSlash(name))
+		away := filepath.Join(outside, "away")
+		if err := os.Rename(file, away); err != nil {
+			t.Fatal(err)
 		}
-		defer release()
+		if err := os.Symlink(away, file); err != nil {
+			t.Fatal(err)
+		}
+		b.refused("/api/manage/export/"+bunny, b.admin, 409, "EXPORT_PACKAGE_INCOMPLETE")
+		if err := os.Remove(file); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(away, file); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// a link that stays in the package is followed
+	font := filepath.Join(root, "subs", "fonts", "0.ttf")
+	if err := os.Rename(font, font+".kept"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("0.ttf.kept", font); err != nil {
+		t.Fatal(err)
+	}
+	if resp, body := b.get("/api/manage/export/"+bunny, b.admin); resp.StatusCode != 200 {
+		t.Fatalf("%d %s", resp.StatusCode, body)
+	}
+	b.entry()
+
+	// cut after its moof: every box left is whole, the samples are gone
+	segment := filepath.Join(root, "hls", "a1", "seg-00004.m4s")
+	all, err := os.ReadFile(segment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mdat := bytes.LastIndex(all, []byte("mdat")) - 4
+	b.write(segment, all[:mdat])
+	resp := b.call(http.MethodGet, "/api/manage/export/"+bunny, b.admin, "")
+	if _, err := io.ReadAll(resp.Body); err == nil && resp.StatusCode == 200 {
+		t.Error("a file without the last samples was sent as whole")
+	}
+	if e := b.entry(); !strings.HasPrefix(e.End, "failed: ") {
+		t.Errorf("logged %+v", e)
+	}
+}
+
+// L.C17: a join ended for its reader taking nothing is no whole file to a
+// client of HTTP/1.0 either, whose connection the server itself closes after a
+// write that failed; and where a connection can't be reset, HTTP/1.0 gets none.
+func TestL_C17_AnExportToHTTP10(t *testing.T) {
+	mediaTools(t)
+	b := newExportBed(t)
+	b.item(bunny, "movie", "Big Buck Bunny", "", 2008, 0, 0)
+	b.packaged(bunny, 32<<20)
+	// stalls: a reader with a small buffer, which nothing is read from
+	ask := func(url string, stalls bool) net.Conn {
+		conn, err := net.Dial("tcp", strings.TrimPrefix(url, "http://"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { conn.Close() })
+		if stalls {
+			_ = conn.(*net.TCPConn).SetReadBuffer(1 << 14)
+		}
+		fmt.Fprintf(conn, "GET /api/manage/export/%s HTTP/1.0\r\nHost: x\r\nAuthorization: Bearer %s\r\n\r\n", bunny, b.admin)
+		_ = conn.SetReadDeadline(time.Now().Add(60 * time.Second))
+		return conn
+	}
+	b.svc.exports.Idle = time.Second
+	stalled := ask(b.url, true)
+	if e := b.entry(); !strings.Contains(e.End, "the reader took nothing") {
+		t.Errorf("logged %+v", e)
+	}
+	if got, err := io.ReadAll(stalled); err == nil {
+		t.Errorf("the connection closed as a whole answer's does, after %d bytes", len(got))
+	}
+	// a whole file ends as one: the connection is closed, not reset
+	b.svc.exports.Idle = export.Idle
+	whole, err := io.ReadAll(ask(b.url, false))
+	if err != nil || !bytes.HasPrefix(whole, []byte("HTTP/1.0 200")) || len(whole) < 32<<20 {
+		t.Errorf("a whole file: %d bytes, %v", len(whole), err)
+	}
+	b.entry()
+	plain := httptest.NewServer(b.svc.handler) // keeps no request's connection
+	defer plain.Close()
+	got, _ := io.ReadAll(ask(plain.URL, false))
+	if !bytes.HasPrefix(got, []byte("HTTP/1.0 505")) {
+		t.Errorf("%.100q", got)
 	}
 }
 

@@ -5400,7 +5400,10 @@ HDR10 metadata, every audio track and 5.1 companion, every subtitle and those
 attached since, the chapters, the poster as the cover, fonts and the title. The
 file has no index, the answer no length and no ranges. Two joins run at a time
 (`EXPORT_BUSY`), a join whose reader takes nothing for 5 minutes is ended, and
-one that fails after its first byte breaks the connection. It takes `ffmpeg`,
+one that fails after its first byte breaks the connection. A service
+that stops breaks its joins off the same way. For a client of HTTP/1.0 the
+connection is reset, as a closed one would end its answer (505 where it can't
+be). It takes `ffmpeg`,
 which the image carries (`EXPORT_UNAVAILABLE` without it).
 
 `source=original` sends the original with byte ranges, while it is kept.

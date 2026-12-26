@@ -79,6 +79,9 @@ type Service struct {
 	store *store.Store
 	cfg   config.Config
 	slots chan struct{}
+	// stopping ends when the service stops, and with it every join.
+	stopping context.Context
+	stop     context.CancelFunc
 
 	// Idle is how long a join's reader may take nothing (Idle).
 	Idle time.Duration
@@ -99,7 +102,9 @@ type Entry struct {
 
 // New is the exports of the catalog st as cfg configures it.
 func New(st *store.Store, cfg config.Config) *Service {
-	return &Service{store: st, cfg: cfg, slots: make(chan struct{}, Joins), Idle: Idle, Now: time.Now,
+	stopping, stop := context.WithCancel(context.Background())
+	return &Service{store: st, cfg: cfg, slots: make(chan struct{}, Joins), stopping: stopping, stop: stop,
+		Idle: Idle, Now: time.Now,
 		Log: func(e Entry) {
 			log.Printf("export: by %s of item %s (%q) from its %s: %d bytes, %s",
 				e.Actor, e.ItemID, e.Name, e.Source, e.Bytes, e.End)
@@ -114,6 +119,24 @@ func (s *Service) Take() (release func(), err error) {
 		return func() { <-s.slots }, nil
 	default:
 		return nil, busy
+	}
+}
+
+// Stopping ends when the service stops: whoever runs a join breaks it off then.
+func (s *Service) Stopping() context.Context { return s.stopping }
+
+// Stop breaks off the joins that run, and waits until they are, or ctx ends;
+// none is started afterwards. The service stops only after it: a process that
+// ends with a join running closes an HTTP/1.0 connection as a whole answer's
+// is closed.
+func (s *Service) Stop(ctx context.Context) {
+	s.stop()
+	for range Joins { // every turn taken: no join runs, and none will
+		select {
+		case s.slots <- struct{}{}:
+		case <-ctx.Done():
+			return
+		}
 	}
 }
 
