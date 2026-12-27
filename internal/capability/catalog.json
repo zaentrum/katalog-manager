@@ -11,7 +11,7 @@
       "path": "/query",
       "role": "admin",
       "body": {
-        "query": "query Catalog($search: String, $type: String, $genre: String, $year: Int, $hasOriginal: Boolean, $missing: Boolean, $library: ID, $match: TitleMatch, $sort: TitleSort, $descending: Boolean, $first: Int, $after: String) { titles(search: $search, type: $type, genre: $genre, year: $year, hasOriginal: $hasOriginal, missing: $missing, library: $library, match: $match, sort: $sort, descending: $descending, first: $first, after: $after) { rows { id type title year isPackaged overallStatus { overallStatus } originalBytes packageBytes } total nextCursor } }",
+        "query": "query Catalog($search: String, $type: String, $genre: String, $year: Int, $hasOriginal: Boolean, $missing: Boolean, $library: ID, $match: TitleMatch, $view: TitleView, $sort: TitleSort, $descending: Boolean, $first: Int, $after: String) { titles(search: $search, type: $type, genre: $genre, year: $year, hasOriginal: $hasOriginal, missing: $missing, library: $library, match: $match, view: $view, sort: $sort, descending: $descending, first: $first, after: $after) { rows { id type title year isPackaged catalogStatus originalBytes packageBytes } total nextCursor } }",
         "variables": {
           "search": "{search}",
           "type": "{type}",
@@ -21,6 +21,7 @@
           "missing": "{missing}",
           "library": "{library}",
           "match": "{match}",
+          "view": "{view}",
           "sort": "{sort}",
           "descending": "{descending}",
           "first": "{first}",
@@ -86,6 +87,16 @@
             "matched": "MATCHED",
             "not-matched": "NOT_MATCHED",
             "by-hand": "BY_HAND"
+          }
+        },
+        {
+          "name": "view",
+          "in": "body",
+          "type": "string",
+          "summary": "a view of the console: movies, or other for what is neither a movie nor part of a series",
+          "values": {
+            "movies": "MOVIES",
+            "other": "OTHER"
           }
         },
         {
@@ -179,15 +190,15 @@
               },
               {
                 "heading": "status",
-                "path": "overallStatus.overallStatus",
+                "path": "catalogStatus",
                 "values": {
-                  "complete": "done",
-                  "processing": "running",
-                  "queued": "waiting",
-                  "pending": "waiting",
-                  "failed": "failed",
-                  "partial_failure": "partly failed",
-                  "not_applicable": "not applicable",
+                  "FAILED": "failed",
+                  "PARTLY_FAILED": "partly failed",
+                  "FILE_GONE": "file gone",
+                  "RUNNING": "running",
+                  "WAITING": "waiting",
+                  "DONE": "done",
+                  "NOT_APPLICABLE": "not applicable",
                   "null": "unknown"
                 }
               }
@@ -263,6 +274,16 @@
           }
         },
         {
+          "name": "view",
+          "in": "query",
+          "type": "string",
+          "summary": "a view of the console, with its columns and the title's status",
+          "values": {
+            "movies": "MOVIES",
+            "other": "OTHER"
+          }
+        },
+        {
           "name": "sort",
           "in": "query",
           "type": "string",
@@ -287,13 +308,380 @@
       }
     },
     {
+      "name": "series",
+      "summary": "the series, the newest first, as the view series lists them",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "query Series($search: String, $genre: String, $year: Int, $library: ID, $match: TitleMatch, $missing: Boolean, $sort: TitleSort, $descending: Boolean, $first: Int, $after: String) { titles(view: SERIES, search: $search, genre: $genre, year: $year, library: $library, match: $match, missing: $missing, sort: $sort, descending: $descending, first: $first, after: $after) { rows { id title year seasonCount episodeCount readyEpisodeCount goneEpisodeCount episodeBytes match catalogStatus } total nextCursor } }",
+        "variables": {
+          "search": "{search}",
+          "genre": "{genre}",
+          "year": "{year}",
+          "library": "{library}",
+          "match": "{match}",
+          "missing": "{missing}",
+          "sort": "{sort}",
+          "descending": "{descending}",
+          "first": "{first}",
+          "after": "{after}"
+        },
+        "result": "titles"
+      },
+      "params": [
+        {
+          "name": "search",
+          "in": "body",
+          "type": "string",
+          "summary": "series whose title, or the title of one of whose episodes, holds this"
+        },
+        {
+          "name": "genre",
+          "in": "body",
+          "type": "string",
+          "summary": "series of this genre, by its name"
+        },
+        {
+          "name": "year",
+          "in": "body",
+          "type": "int",
+          "summary": "series of this year"
+        },
+        {
+          "name": "library",
+          "in": "body",
+          "type": "string",
+          "summary": "series of this library, by its id"
+        },
+        {
+          "name": "match",
+          "in": "body",
+          "type": "string",
+          "summary": "series by their match",
+          "values": {
+            "matched": "MATCHED",
+            "not-matched": "NOT_MATCHED",
+            "by-hand": "BY_HAND"
+          }
+        },
+        {
+          "name": "missing",
+          "in": "body",
+          "type": "bool",
+          "summary": "series with an episode whose file is gone; --missing=false for those with none"
+        },
+        {
+          "name": "sort",
+          "in": "body",
+          "type": "string",
+          "summary": "the order; added without",
+          "values": {
+            "added": "ADDED",
+            "title": "TITLE",
+            "year": "YEAR",
+            "seasons": "SEASONS",
+            "episodes": "EPISODES",
+            "ready-episodes": "READY_EPISODES",
+            "gone-episodes": "GONE_EPISODES",
+            "episodes-size": "EPISODES_SIZE"
+          }
+        },
+        {
+          "name": "descending",
+          "in": "body",
+          "type": "bool",
+          "summary": "the direction; left out, the newest, the largest and A come first"
+        },
+        {
+          "name": "first",
+          "in": "body",
+          "type": "int"
+        },
+        {
+          "name": "after",
+          "in": "body",
+          "type": "string"
+        }
+      ],
+      "page": {
+        "size": "first",
+        "default": 50,
+        "max": 200,
+        "cursor": "after",
+        "next": "nextCursor"
+      },
+      "output": {
+        "sections": [
+          {
+            "fields": [
+              {
+                "label": "series",
+                "path": "total",
+                "format": "count"
+              }
+            ]
+          },
+          {
+            "when": {
+              "path": "rows",
+              "set": true
+            },
+            "items": "rows",
+            "columns": [
+              {
+                "heading": "id",
+                "path": "id"
+              },
+              {
+                "heading": "title",
+                "path": "title"
+              },
+              {
+                "heading": "year",
+                "path": "year"
+              },
+              {
+                "heading": "seasons",
+                "path": "seasonCount",
+                "format": "count"
+              },
+              {
+                "heading": "episodes",
+                "path": "episodeCount",
+                "format": "count"
+              },
+              {
+                "heading": "ready",
+                "path": "readyEpisodeCount",
+                "format": "count"
+              },
+              {
+                "heading": "files gone",
+                "path": "goneEpisodeCount",
+                "format": "count"
+              },
+              {
+                "heading": "size",
+                "path": "episodeBytes",
+                "format": "bytes"
+              },
+              {
+                "heading": "match",
+                "path": "match",
+                "values": {
+                  "MATCHED": "matched",
+                  "NOT_MATCHED": "not matched",
+                  "BY_HAND": "by hand"
+                }
+              },
+              {
+                "heading": "status",
+                "path": "catalogStatus",
+                "values": {
+                  "FAILED": "failed",
+                  "PARTLY_FAILED": "partly failed",
+                  "FILE_GONE": "files gone",
+                  "RUNNING": "running",
+                  "WAITING": "waiting",
+                  "DONE": "done",
+                  "NOT_APPLICABLE": "not applicable",
+                  "null": "unknown"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "series csv",
+      "summary": "write every series the filters match as CSV",
+      "method": "GET",
+      "path": "/titles.csv?view=SERIES",
+      "role": "admin",
+      "params": [
+        {
+          "name": "search",
+          "in": "query",
+          "type": "string",
+          "summary": "series whose title, or the title of one of whose episodes, holds this"
+        },
+        {
+          "name": "genre",
+          "in": "query",
+          "type": "string",
+          "summary": "series of this genre, by its name"
+        },
+        {
+          "name": "year",
+          "in": "query",
+          "type": "int",
+          "summary": "series of this year"
+        },
+        {
+          "name": "library",
+          "in": "query",
+          "type": "string",
+          "summary": "series of this library, by its id"
+        },
+        {
+          "name": "match",
+          "in": "query",
+          "type": "string",
+          "summary": "series by their match",
+          "values": {
+            "matched": "MATCHED",
+            "not-matched": "NOT_MATCHED",
+            "by-hand": "BY_HAND"
+          }
+        },
+        {
+          "name": "missing",
+          "in": "query",
+          "type": "bool",
+          "summary": "series with an episode whose file is gone; --missing=false for those with none"
+        },
+        {
+          "name": "sort",
+          "in": "query",
+          "type": "string",
+          "summary": "the order; added without",
+          "values": {
+            "added": "ADDED",
+            "title": "TITLE",
+            "year": "YEAR",
+            "seasons": "SEASONS",
+            "episodes": "EPISODES",
+            "ready-episodes": "READY_EPISODES",
+            "gone-episodes": "GONE_EPISODES",
+            "episodes-size": "EPISODES_SIZE"
+          }
+        },
+        {
+          "name": "descending",
+          "in": "query",
+          "type": "bool",
+          "summary": "the direction; left out, the newest, the largest and A come first"
+        }
+      ],
+      "output": {
+        "file": true
+      }
+    },
+    {
+      "name": "episodes",
+      "summary": "a series' episodes, the newest first, 200 at a time",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "query SeriesEpisodes($series: ID!, $offset: Int) { series: item(id: $series) { episodeCount } episodes(seriesId: $series, limit: 200, offset: $offset) { id seasonNumber episodeNumber title runtimeMin catalogStatus } }",
+        "variables": {
+          "series": "{series}",
+          "offset": "{offset}"
+        }
+      },
+      "params": [
+        {
+          "name": "series",
+          "in": "body",
+          "type": "string",
+          "summary": "the series' id",
+          "required": true,
+          "positional": true
+        },
+        {
+          "name": "offset",
+          "in": "body",
+          "type": "int",
+          "summary": "how many episodes to leave out before the first one listed"
+        }
+      ],
+      "output": {
+        "sections": [
+          {
+            "when": {
+              "path": "series",
+              "set": false
+            },
+            "lines": [
+              {
+                "text": "not in catalog"
+              }
+            ]
+          },
+          {
+            "when": {
+              "path": "series",
+              "set": true
+            },
+            "fields": [
+              {
+                "label": "episodes",
+                "path": "series.episodeCount",
+                "format": "count"
+              }
+            ]
+          },
+          {
+            "when": {
+              "path": "episodes",
+              "set": true
+            },
+            "items": "episodes",
+            "columns": [
+              {
+                "heading": "id",
+                "path": "id"
+              },
+              {
+                "heading": "season",
+                "path": "seasonNumber",
+                "values": {
+                  "0": "specials"
+                }
+              },
+              {
+                "heading": "episode",
+                "path": "episodeNumber"
+              },
+              {
+                "heading": "title",
+                "path": "title"
+              },
+              {
+                "heading": "length (min)",
+                "path": "runtimeMin",
+                "format": "count"
+              },
+              {
+                "heading": "status",
+                "path": "catalogStatus",
+                "values": {
+                  "FAILED": "failed",
+                  "PARTLY_FAILED": "partly failed",
+                  "FILE_GONE": "file gone",
+                  "RUNNING": "running",
+                  "WAITING": "waiting",
+                  "DONE": "done",
+                  "NOT_APPLICABLE": "not applicable",
+                  "null": "unknown"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
       "name": "title",
       "summary": "a title, with what its overview shows",
       "method": "POST",
       "path": "/query",
       "role": "admin",
       "body": {
-        "query": "query Item($id: ID!) { item(id: $id) { id type title year rating isPackaged metadataLocked overallStatus { overallStatus doneCount totalSteps } tagline description runtimeMin genres { name } tags externalIds { source externalId } } }",
+        "query": "query Item($id: ID!) { item(id: $id) { id type title year rating isPackaged metadataLocked catalogStatus overallStatus { overallStatus doneCount totalSteps } seasonCount episodeCount readyEpisodeCount goneEpisodeCount episodeBytes series { id title } previousEpisode { id title } nextEpisode { id title } tagline description runtimeMin genres { name } tags externalIds { source externalId } } }",
         "variables": {
           "id": "{id}"
         },
@@ -366,15 +754,41 @@
               },
               {
                 "label": "status",
-                "path": "overallStatus.overallStatus",
+                "path": "catalogStatus",
+                "when": {
+                  "path": "type",
+                  "not": [
+                    "series"
+                  ]
+                },
                 "values": {
-                  "complete": "done",
-                  "processing": "running",
-                  "queued": "waiting",
-                  "pending": "waiting",
-                  "failed": "failed",
-                  "partial_failure": "partly failed",
-                  "not_applicable": "not applicable",
+                  "FAILED": "failed",
+                  "PARTLY_FAILED": "partly failed",
+                  "FILE_GONE": "file gone",
+                  "RUNNING": "running",
+                  "WAITING": "waiting",
+                  "DONE": "done",
+                  "NOT_APPLICABLE": "not applicable",
+                  "null": "unknown"
+                }
+              },
+              {
+                "label": "status",
+                "path": "catalogStatus",
+                "when": {
+                  "path": "type",
+                  "is": [
+                    "series"
+                  ]
+                },
+                "values": {
+                  "FAILED": "failed",
+                  "PARTLY_FAILED": "partly failed",
+                  "FILE_GONE": "files gone",
+                  "RUNNING": "running",
+                  "WAITING": "waiting",
+                  "DONE": "done",
+                  "NOT_APPLICABLE": "not applicable",
                   "null": "unknown"
                 }
               },
@@ -418,6 +832,66 @@
                 "text": "steps done: {overallStatus.doneCount|count} of {overallStatus.totalSteps|count}",
                 "when": {
                   "path": "overallStatus.overallStatus",
+                  "set": true
+                }
+              }
+            ]
+          },
+          {
+            "when": {
+              "path": "type",
+              "is": [
+                "series"
+              ]
+            },
+            "fields": [
+              {
+                "label": "seasons",
+                "path": "seasonCount",
+                "format": "count"
+              },
+              {
+                "label": "episodes",
+                "path": "episodeCount",
+                "format": "count"
+              },
+              {
+                "label": "ready",
+                "path": "readyEpisodeCount",
+                "format": "count"
+              },
+              {
+                "label": "files gone",
+                "path": "goneEpisodeCount",
+                "format": "count"
+              },
+              {
+                "label": "size",
+                "path": "episodeBytes",
+                "format": "bytes"
+              }
+            ]
+          },
+          {
+            "when": {
+              "path": "series",
+              "set": true
+            },
+            "lines": [
+              {
+                "text": "series: {series.title}, {series.id}"
+              },
+              {
+                "text": "previous episode: {previousEpisode.title}, {previousEpisode.id}",
+                "when": {
+                  "path": "previousEpisode",
+                  "set": true
+                }
+              },
+              {
+                "text": "next episode: {nextEpisode.title}, {nextEpisode.id}",
+                "when": {
+                  "path": "nextEpisode",
                   "set": true
                 }
               }

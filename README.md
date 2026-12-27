@@ -145,6 +145,9 @@ the admin's sign-in, each one a GraphQL operation or a route of this service:
 |---|---|
 | `zae catalog titles` | `titles` |
 | `zae catalog titles csv` | `GET /api/manage/titles.csv` |
+| `zae catalog series` | `titles`, its `view` `SERIES` |
+| `zae catalog series csv` | `GET /api/manage/titles.csv`, its `view` `SERIES` |
+| `zae catalog episodes <series>` | `episodes`, and `item` for how many there are |
 | `zae catalog title <id>`, `person <id>` | `item`, `person` |
 | `zae catalog match <id>`, `enrich <id>` | `identify`, `enrichOne` |
 | `zae catalog edit <id>`, `unlock <id>` | `updateItem` |
@@ -190,8 +193,15 @@ touched (`COLLECTION_CHANGED`; see [Collections](#collections)). The commands
 for a collection's pictures come with the choosing of pictures, which is not
 built.
 
+`titles` takes `--view movies` or `--view other`, and `titles csv` does too;
+`titles`, `series`, `episodes` and `title` say a title's status
+([The list of titles](#the-list-of-titles)), and `title` a series' numbers and
+an episode's series and the episodes before and after. `episodes` lists a
+series' episodes as the query `episodes` answers them, the newest first, 200 at
+a time from `--offset`, with how many the series has.
+
 `scan` starts a full scan and asks nothing; a library being scanned answers
-with its running scan. `titles`, `collections`, `scans` and `scans files` are
+with its running scan. `titles`, `series`, `collections`, `scans` and `scans files` are
 read 50 at a time after a cursor and say how many there are in all, in a line of their own
 and not as the page's total: beside one, `zae` v0.6.9 reads no cursor and would
 stop after the first page. `ScanJob.took`

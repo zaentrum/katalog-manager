@@ -315,8 +315,8 @@ func TestTheCatalogsCommandsForATitle_K_C28(t *testing.T) {
 		}
 	}
 	for n, want := range map[string]string{
-		"titles":     "search type genre year hasOriginal missing library match sort descending first after",
-		"titles csv": "search type genre year hasOriginal missing library match sort descending", "title": "<id>", "person": "<id>",
+		"titles":     "search type genre year hasOriginal missing library match view sort descending first after",
+		"titles csv": "search type genre year hasOriginal missing library match view sort descending", "title": "<id>", "person": "<id>",
 		"match": "<id> title tmdbId", "edit": "<id> title year tagline description", "unlock": "<id>",
 		"remove": "<id> files", "track-language": "<id> <kind> <ordinal> <language>", "enrich": "<id>",
 		"check": "<id>", "package": "<id>", "reencode": "<id>",
