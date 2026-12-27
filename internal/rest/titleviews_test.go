@@ -31,7 +31,7 @@ func TestK_C33_TheTitlesCSVOfEachView(t *testing.T) {
 		"view=series&sort=EPISODES": {"series", "title,year,library,match,seasons,episodes,ready,files_gone,size_bytes," +
 			"status,added,id\r\n" +
 			"Lantern,2010,Shows,MATCHED,2,4,2,1,5000,FILE_GONE,2026-01-04T00:00:00Z,s1\r\n" +
-			"Orchard,2010,Shows,NOT_MATCHED,1,2,0,0,500,WAITING,2026-01-10T00:00:00Z,s3\r\n" +
+			"Orchard,2010,Shows,NOT_MATCHED,1,2,0,0,500,DONE,2026-01-10T00:00:00Z,s3\r\n" +
 			"Meadow,2015,Shows,NOT_MATCHED,0,0,0,0,,FAILED,2026-01-09T00:00:00Z,s2\r\n"},
 		"view=OTHER&descending=false": {"other", "title,type,year,library,match,has_original,original_bytes,package_bytes," +
 			"packaged,status,added,id\r\n" +

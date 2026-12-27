@@ -25,11 +25,12 @@ type drawn struct {
 	added                             int    // the minute of 1 January 2026 it was added; -1 none
 	original, packaged                int64  // 0 none
 	hevc, gone                        bool
-	pipeline                          string // the view's word for its steps
+	pipeline                          string // the word a status reads for its steps
 }
 
-// pipelines are the steps of each word of the status view: not_applicable is
-// what it answers for steps of a status it does not count.
+// pipelines are steps of each word a title's status reads of the status view:
+// pending is no step at all, and not_applicable is steps none of which applies
+// (which the view calls pending too) or of a status it does not count.
 var pipelines = []struct {
 	word  string
 	steps []string
@@ -42,6 +43,7 @@ var pipelines = []struct {
 	{"complete", []string{"done"}},
 	{"complete", []string{"done", "not_applicable"}},
 	{"not_applicable", []string{"waived"}},
+	{"not_applicable", []string{"skipped", "not_applicable"}},
 }
 
 type catalog struct {
@@ -117,6 +119,11 @@ func draw(t *testing.T, st *store.Store, seed uint64) *catalog {
 			d.gone = true
 			storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_playbackassets (id, item_id, path, isprimary, missingsince)
 				VALUES ('a-' || $1::varchar, $1, '/o/' || $1::varchar, true, now())`, d.id)
+		}
+		// A file beside the title's own that is gone makes no title gone.
+		if r.IntN(5) == 0 {
+			storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_playbackassets (id, item_id, path, isprimary, missingsince)
+				VALUES ('b-' || $1::varchar, $1, '/b/' || $1::varchar, false, now())`, d.id)
 		}
 	}
 	episode := func(series, parent, id string) *drawn {

@@ -47,9 +47,16 @@ var catalogStatuses = []string{StatusFailed, StatusPartlyFailed, StatusFileGone,
 // into the grouping.
 const statusView = "katalogservice_itemoverallstatus"
 
-// statusRankSQL is the rank of the status of a title whose pipeline's status is
-// pipeline and whose file is gone where gone holds.
-func statusRankSQL(pipeline, gone string) string {
+// statusRankSQL is the rank of the status of a title whose steps the row steps
+// of the status view sums up, and whose file is gone where gone holds.
+//
+// The view says 'pending' both for a title without a step and for one none of
+// whose steps applies (all skipped or not applicable). The second, which has
+// steps, is read as not_applicable here: a step that waits makes the view say
+// 'queued' or more, never 'pending'.
+func statusRankSQL(steps, gone string) string {
+	pipeline := `CASE WHEN ` + steps + `.overallstatus = 'pending' AND ` + steps + `.totalsteps > 0
+		THEN 'not_applicable' ELSE ` + steps + `.overallstatus END`
 	return `CASE WHEN ` + pipeline + ` = 'failed' THEN 1 WHEN ` + pipeline + ` = 'partial_failure' THEN 2
 		WHEN ` + gone + ` THEN 3 WHEN ` + pipeline + ` = 'processing' THEN 4
 		WHEN ` + pipeline + ` IN ('queued', 'pending') THEN 5 WHEN ` + pipeline + ` = 'complete' THEN 6
@@ -160,15 +167,15 @@ func (p titleParts) seriesNumbersSQL(where string) string {
 		ep AS (SELECT of.series_id, e.id, e.seasonnumber` + covered + `
 			FROM (` + SeriesEpisodesSQL("= ANY(ARRAY(SELECT id FROM series_numbers))") + `) of
 			JOIN com_nalet_katalog_items e ON e.id = of.id),
-		st AS (SELECT item_id, overallstatus FROM ` + statusView + `
+		st AS (SELECT item_id, overallstatus, totalsteps FROM ` + statusView + `
 			WHERE item_id = ANY(ARRAY(SELECT id FROM ep UNION ALL SELECT id FROM series_numbers))),
 		n AS (SELECT e.series_id, ` + seasonsAgg + ` AS seasons, ` + episodesAgg + ` AS episodes, ` +
 		p.readyAgg() + ` AS ready, ` + p.goneAgg() + ` AS gone, ` + p.bytesAgg() + ` AS bytes,
-			min(` + statusRankSQL("st.overallstatus", p.goneSQL("e")) + `) AS rank
+			min(` + statusRankSQL("st", p.goneSQL("e")) + `) AS rank
 			FROM ep e LEFT JOIN st ON st.item_id = e.id GROUP BY e.series_id)
 		SELECT s.id, COALESCE(n.seasons, 0) AS seasons, COALESCE(n.episodes, 0) AS episodes,
 			COALESCE(n.ready, 0) AS ready, COALESCE(n.gone, 0) AS gone, n.bytes,
-			` + statusNameSQL("CASE WHEN n.series_id IS NULL THEN "+statusRankSQL("own.overallstatus", "false")+
+			` + statusNameSQL("CASE WHEN n.series_id IS NULL THEN "+statusRankSQL("own", "false")+
 		" ELSE n.rank END") + ` AS status
 		FROM series_numbers s LEFT JOIN n ON n.series_id = s.id LEFT JOIN st own ON own.item_id = s.id`
 }
@@ -228,9 +235,10 @@ func (s *Store) StatusesOf(ctx context.Context, ids []string) (map[string]string
 	if err != nil {
 		return nil, err
 	}
-	return readByID(ctx, s, `SELECT i.id, COALESCE(`+statusNameSQL(statusRankSQL("st.overallstatus", parts.goneSQL("i")))+`, '')
+	return readByID(ctx, s, `SELECT i.id, COALESCE(`+statusNameSQL(statusRankSQL("st", parts.goneSQL("i")))+`, '')
 		FROM com_nalet_katalog_items i
-		LEFT JOIN (SELECT item_id, overallstatus FROM `+statusView+` WHERE item_id = ANY($1)) st ON st.item_id = i.id
+		LEFT JOIN (SELECT item_id, overallstatus, totalsteps FROM `+statusView+` WHERE item_id = ANY($1)) st
+			ON st.item_id = i.id
 		WHERE i.id = ANY($1)`, ids,
 		func(row pgx.Rows) (id, status string, err error) {
 			err = row.Scan(&id, &status)

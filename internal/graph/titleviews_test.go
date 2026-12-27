@@ -92,7 +92,8 @@ func TestK_C33_TheViewsFields(t *testing.T) {
 			`"series":{"id":"s1","catalogStatus":"FILE_GONE","seasonCount":2},` +
 			`"previousEpisode":{"id":"e11","ready":true,"catalogStatus":"DONE"},` +
 			`"nextEpisode":{"id":"e13","ready":false,"catalogStatus":"FILE_GONE"}}`,
-		"e14": `{"id":"e14","catalogStatus":"WAITING","fileGone":false,"ready":false,"seasonCount":null,` +
+		// Its one step is not applicable.
+		"e14": `{"id":"e14","catalogStatus":"NOT_APPLICABLE","fileGone":false,"ready":false,"seasonCount":null,` +
 			`"episodeCount":null,"readyEpisodeCount":null,"goneEpisodeCount":null,"episodeBytes":null,` +
 			`"series":{"id":"s1","catalogStatus":"FILE_GONE","seasonCount":2},` +
 			`"previousEpisode":{"id":"e13","ready":false,"catalogStatus":"FILE_GONE"},"nextEpisode":null}`,
@@ -130,6 +131,25 @@ func TestK_C33_TheViewsFields(t *testing.T) {
 		res := schema.Exec(as(admin), `{ titles(`+args+`, after: "`+first.Titles.NextCursor+`") { total } }`, "", nil)
 		if len(res.Errors) != 1 || res.Errors[0].Extensions["code"] != "BAD_CURSOR" {
 			t.Errorf("the series' cursor with %s: %v", args, res.Errors)
+		}
+	}
+}
+
+// K.C33: a series whose numbers cannot be read answers null for each of them
+// and for its status, with an error, never a number nor silence.
+func TestK_C33_SeriesNumbersThatCannotBeReadAreAnError(t *testing.T) {
+	st := storetest.Open(t)
+	storetest.Shelf(t, st)
+	withItemView(t, st)
+	// The numbers hold the series' status, which is read of this view.
+	storetest.Exec(t, st, `DROP VIEW katalogservice_itemoverallstatus`)
+	schema := MustSchema(NewResolver(st, testConfig, Services{}))
+	for _, field := range []string{"seasonCount", "readyEpisodeCount", "goneEpisodeCount", "episodeBytes",
+		"catalogStatus"} {
+		res := schema.Exec(as(admin), `{ item(id: "s1") { `+field+` } }`, "", nil)
+		if got := string(res.Data); got != `{"item":{"`+field+`":null}}` || len(res.Errors) != 1 ||
+			!strings.Contains(res.Errors[0].Message, "katalogservice_itemoverallstatus") {
+			t.Errorf("%s: %s %v", field, got, res.Errors)
 		}
 	}
 }
@@ -193,6 +213,42 @@ func TestK_C33_APageIsReadInTheSameStatementsWhateverItsSize(t *testing.T) {
 	}
 	if n := reading(many, "WITH series_numbers AS"); n != 1 {
 		t.Errorf("the numbers of a page of series are read in %d statements", n)
+	}
+	// The first page of the series counts in its own statement; past a cursor
+	// the count is asked apart, and is of all of them still.
+	const count = "SELECT count(*) FROM com_nalet_katalog_items i"
+	if n := reading(many, count); n != 0 {
+		t.Errorf("a first page of series sends %d counts apart", n)
+	}
+	var first struct {
+		Titles struct {
+			Total      int
+			NextCursor string
+		}
+	}
+	of := func(args string) {
+		t.Helper()
+		res := schema.Exec(as(admin), `{ titles(view: SERIES, `+args+`) { total nextCursor } }`, "", nil)
+		if len(res.Errors) != 0 {
+			t.Fatalf("%s: %v", args, res.Errors)
+		}
+		if err := json.Unmarshal(res.Data, &first); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, args := range []string{`first: 1`, `first: 200`} {
+		if of(args); first.Titles.Total != 33 {
+			t.Errorf("%s: total %d, want 33", args, first.Titles.Total)
+		}
+	}
+	of(`first: 1`)
+	queries.Take()
+	of(`first: 1, after: "` + first.Titles.NextCursor + `"`)
+	if n := reading(queries.Take(), count); n != 1 || first.Titles.Total != 33 {
+		t.Errorf("the second page of series: %d counts apart, total %d", n, first.Titles.Total)
+	}
+	if of(`search: "no series has this"`); first.Titles.Total != 0 {
+		t.Errorf("an empty first page: total %d", first.Titles.Total)
 	}
 
 	movies := `{ titles(view: MOVIES, first: %) { rows { id catalogStatus fileGone ready seasonCount series { id }

@@ -496,16 +496,21 @@ type TitlePage struct {
 }
 
 // pageSQL is the query of a page of at most limit titles: the ids are chosen
-// and ordered first, their rows read after.
-func (q *titleQuery) pageSQL(limit int) string {
+// and ordered first, their rows read after. With total each row says also how
+// many titles the conditions pick, counted before the limit.
+func (q *titleQuery) pageSQL(limit int, total bool) string {
 	tie := q.tie
 	if tie == "" {
 		tie = "NULL::timestamp"
 	}
+	counted, said := "", ""
+	if total {
+		counted, said = ", count(*) OVER () AS total", ", p.total"
+	}
 	return withSQL(q.with) + `SELECT i.id, i.createdat, i.createdby, i.modifiedat, i.modifiedby, i.type, i.title, i.sorttitle,
 			i.year, i.description, i.rating, i.durationms, i.parent_id, i.seasonnumber, i.episodenumber, i.tagline,
-			to_json(p.k) #>> '{}', to_json(p.a) #>> '{}'
-		FROM (SELECT i.id, ` + q.key + ` AS k, ` + tie + ` AS a` + q.from + q.once + q.whereSQL() +
+			to_json(p.k) #>> '{}', to_json(p.a) #>> '{}'` + said + `
+		FROM (SELECT i.id, ` + q.key + ` AS k, ` + tie + ` AS a` + counted + q.from + q.once + q.whereSQL() +
 		q.orderSQL(q.key, q.tie, "i.id") + ` LIMIT ` + strconv.Itoa(limit) + `) p
 		JOIN com_nalet_katalog_items i ON i.id = p.id` + q.orderSQL("p.k", "p.a", "p.id")
 }
@@ -531,6 +536,11 @@ func noJIT(ctx context.Context, tx pgx.Tx) error {
 // Titles is a page of the titles f picks, in the order o: at most first (1 to
 // 200, else 50) after the cursor after ("" for the first page), and how many
 // f picks in all, counted in the same view of the catalog.
+//
+// The first page of the view of the series counts in its own statement: a
+// count apart reads the series' episodes again for a search or a gone file. A
+// first page without a title has none to count. Past a cursor the page's
+// statement picks only what is left, so the count is asked apart.
 func (s *Store) Titles(ctx context.Context, f TitleFilter, o TitleOrder, first int32, after string) (TitlePage, error) {
 	var out TitlePage
 	q, err := s.titleQueryOf(ctx, f, o)
@@ -557,13 +567,15 @@ func (s *Store) Titles(ctx context.Context, f TitleFilter, o TitleOrder, first i
 		}
 	}
 	var total int64
-	if err := tx.QueryRow(ctx, countSQL, q.args[:counted]...).Scan(&total); err != nil {
-		return out, err
+	together := f.View == ViewSeries && after == ""
+	if !together {
+		if err := tx.QueryRow(ctx, countSQL, q.args[:counted]...).Scan(&total); err != nil {
+			return out, err
+		}
 	}
-	out.Total = int32(min(total, math.MaxInt32))
 
 	// One more than the page, to know whether another follows.
-	rows, err := tx.Query(ctx, q.pageSQL(n+1), q.args...)
+	rows, err := tx.Query(ctx, q.pageSQL(n+1, together), q.args...)
 	if err != nil {
 		return out, err
 	}
@@ -573,9 +585,13 @@ func (s *Store) Titles(ctx context.Context, f TitleFilter, o TitleOrder, first i
 		var r model.ItemRow
 		var k string
 		var a *string
-		if err := rows.Scan(&r.ID, &r.CreatedAt, &r.CreatedBy, &r.ModifiedAt, &r.ModifiedBy, &r.Type, &r.Title,
+		columns := []any{&r.ID, &r.CreatedAt, &r.CreatedBy, &r.ModifiedAt, &r.ModifiedBy, &r.Type, &r.Title,
 			&r.SortTitle, &r.Year, &r.Description, &r.Rating, &r.DurationMs, &r.ParentID, &r.SeasonNumber,
-			&r.EpisodeNumber, &r.Tagline, &k, &a); err != nil {
+			&r.EpisodeNumber, &r.Tagline, &k, &a}
+		if together {
+			columns = append(columns, &total)
+		}
+		if err := rows.Scan(columns...); err != nil {
 			return out, err
 		}
 		if len(out.Rows) == n {
@@ -591,6 +607,7 @@ func (s *Store) Titles(ctx context.Context, f TitleFilter, o TitleOrder, first i
 		out.Rows = append(out.Rows, &r)
 	}
 	rows.Close()
+	out.Total = int32(min(total, math.MaxInt32))
 	return out, rows.Err()
 }
 
@@ -633,7 +650,7 @@ func (q *titleQuery) recordsSQL() string {
 		sn = `sn AS MATERIALIZED (` + q.parts.seriesNumbersSQL("") + `)`
 		from += ` LEFT JOIN sn ON sn.id = i.id`
 	case ViewMovies, ViewOther:
-		status = statusNameSQL(statusRankSQL("st.overallstatus", q.parts.goneSQL("i")))
+		status = statusNameSQL(statusRankSQL("st", q.parts.goneSQL("i")))
 		fallthrough
 	default:
 		from += ` LEFT JOIN ` + statusView + ` st ON st.item_id = i.id`

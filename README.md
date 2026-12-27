@@ -3723,9 +3723,11 @@ An item says more of itself, read for a page of items at once:
 
 - `catalogStatus`, the title's status, the first of these that holds: `FAILED`
   and `PARTLY_FAILED` (the pipeline's `failed` and `partial_failure`),
-  `FILE_GONE`, `RUNNING` (`processing`), `WAITING` (`queued` or `pending`),
-  `DONE` (`complete`), `NOT_APPLICABLE`. A series' is the first of this order
-  any of its episodes has; a series without an episode has its own pipeline's.
+  `FILE_GONE`, `RUNNING` (`processing`), `WAITING` (`queued`, or a title
+  without a step), `DONE` (`complete`), `NOT_APPLICABLE` (no step applies; of a
+  title whose steps are all skipped or not applicable, `overallStatus` says
+  `pending`). A series' is the first of this order any of its episodes has; a
+  series without an episode has its own pipeline's.
 - `fileGone` and `ready`, of a movie and an episode: its file is gone, and it is
   packaged; an episode another's file covers takes both from that one.
 - `seasonCount` (the season numbers of 1 or more its episodes have),

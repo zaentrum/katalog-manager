@@ -27,7 +27,7 @@ func (s *Store) ExplainTitles(ctx context.Context, f TitleFilter, o TitleOrder, 
 			return "", err
 		}
 	}
-	rows, err := tx.Query(ctx, "EXPLAIN (COSTS OFF) "+q.pageSQL(first+1), q.args...)
+	rows, err := tx.Query(ctx, "EXPLAIN (COSTS OFF) "+q.pageSQL(first+1, false), q.args...)
 	if err != nil {
 		return "", err
 	}
@@ -43,7 +43,10 @@ func (s *Store) ExplainTitles(ctx context.Context, f TitleFilter, o TitleOrder, 
 	return plan.String(), rows.Err()
 }
 
-// SetStyledLockWaits makes, for a test, migration 053 wait for each lock no
+// NoJIT is, for a test, what a view of the list does to its transaction.
+var NoJIT = noJIT
+
+// SetStyledLockWaits makes,for a test, migration 053 wait for each lock no
 // longer than timeout, attempts times, pause apart; it answers what sets them
 // back.
 func SetStyledLockWaits(timeout string, attempts int, pause time.Duration) func() {
