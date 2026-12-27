@@ -95,10 +95,13 @@ func (h *Handlers) putArtwork(w http.ResponseWriter, r *http.Request) {
 // when no row, the bytes are absent, or zero-length. (stream-token/JWT auth is
 // applied by middleware ahead of this handler.)
 //
-// Fallback: an episode without its own artwork of this kind (e.g. TMDB has no
-// still for the episode) inherits its series parent's artwork, so episode tiles /
-// backdrops render the show image instead of a blank. Own artwork always wins;
-// items with no parent (movies) are unaffected.
+// Fallback: an item without its own artwork of this kind gets its parent's,
+// else its parent's parent's: an episode (e.g. TMDB has no still for it) its
+// season's, else its series', and a season its series'. Own artwork always
+// wins; items with no parent (movies) are unaffected. Two levels and no
+// further, so a circle of parents ends. A viewer held to a part of the catalog
+// is given the picture from two levels up only if that title may be served to
+// them: an episode is rated by its season, not by its series above it.
 //
 // A viewer capped at an age, or limited to some libraries, is answered 404 for
 // a title it may not be served, as for one without artwork (ratings.go).
@@ -116,13 +119,26 @@ func (h *Handlers) getArtwork(w http.ResponseWriter, r *http.Request) {
 
 	var contentType *string
 	var bytes []byte
+	var owner string
+	var twoUp bool
+	const parent = `(SELECT parent_id FROM com_nalet_katalog_items WHERE id = $1)`
+	const grandparent = `(SELECT p.parent_id FROM com_nalet_katalog_items i
+		JOIN com_nalet_katalog_items p ON p.id = i.parent_id WHERE i.id = $1)`
 	err := h.d.Store.Pool().QueryRow(reqCtx(r),
-		`SELECT a.contenttype, a.bytes FROM com_nalet_katalog_itemartworkdata a
+		`SELECT a.contenttype, a.bytes, a.item_id,
+		        a.item_id <> $1 AND a.item_id IS DISTINCT FROM `+parent+`
+		 FROM com_nalet_katalog_itemartworkdata a
 		 WHERE a.kind = $2
-		   AND (a.item_id = $1
-		        OR a.item_id = (SELECT parent_id FROM com_nalet_katalog_items WHERE id = $1))
-		 ORDER BY (a.item_id = $1) DESC
-		 LIMIT 1`, itemID, kind).Scan(&contentType, &bytes)
+		   AND (a.item_id = $1 OR a.item_id = `+parent+` OR a.item_id = `+grandparent+`)
+		 ORDER BY (a.item_id = $1) DESC, (a.item_id = `+parent+`) DESC NULLS LAST
+		 LIMIT 1`, itemID, kind).Scan(&contentType, &bytes, &owner, &twoUp)
+	if err == nil && twoUp {
+		var hidden bool
+		if hidden, err = h.hiddenFrom(r, owner); err == nil && hidden {
+			http.NotFound(w, r)
+			return
+		}
+	}
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			http.NotFound(w, r)
