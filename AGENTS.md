@@ -27,6 +27,25 @@ for ffmpeg's libraries) as a
 non-root user, on port 8080, beside `ffmpeg`, the release the transcoder's and
 chino-stream's images pin.
 
+## Database connections
+
+Nothing waits for a second connection of the pool while it holds one: enough
+such holders wait for each other for good. A session lock held over work that
+asks the pool takes its connection from `internal/dblock`, outside the pool,
+and the work asks `dblock.Lost` between two things it does and stops once the
+lock is gone; a transaction, open rows and a lock whose work all goes through
+its one connection are asked through, never past.
+
+One process opens at most its pool (`pool_max_conns` in the database URL,
+else the larger of 4 and the number of CPUs), 11 connections of
+`internal/dblock` (one per job that holds a lock, two for migration runs, one
+for a question past a broken connection) and 3 more for the lock of the scans
+and the builds of the search and title indexes.
+
+The tests hold the service to the rule: every store of `storetest` watches its
+pool and fails the test where a second connection was asked for, and
+`internal/dblock/rule_test.go` lists who may keep one of the pool's.
+
 ## Test
 
 ```sh

@@ -7,8 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/zaentrum/katalog-manager/internal/library/librarytest"
 	"github.com/zaentrum/katalog-manager/internal/store/storetest"
 )
@@ -411,27 +409,39 @@ func TestTheVerifierFollowsItsSettings(t *testing.T) {
 	}
 }
 
-// The verifier needs one connection, the one that holds its lock: on a pool
-// of one it verifies, and is no other worker's wait.
+// katalog-manager#132: the verifier holds none of the pool's connections
+// while it reads a version, which may take hours: on a pool of one it
+// verifies, and others are answered meanwhile.
 func TestTheVerifierWorksOnOneConnection(t *testing.T) {
 	f := newRetireFixture(t)
-	cfg := f.st.Pool().Config().Copy()
-	cfg.MaxConns = 1
-	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pool.Close()
+	pool := storetest.OneConn(t, f.st).Pool()
 	now := verifyClock
 	v := NewVerifier(pool, f.cfg)
 	v.now = func() time.Time { return now }
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	reading, on := make(chan struct{}), make(chan struct{})
+	v.read = func(ctx context.Context, dir string, full bool) (*Chain, error) {
+		close(reading)
+		<-on
+		return VerifyVersionContext(ctx, dir, full)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	done := make(chan VerifyReport, 1)
 	go func() {
 		rep, _ := v.Pass(ctx)
 		done <- rep
 	}()
+	select {
+	case <-reading:
+	case <-time.After(8 * time.Second):
+		t.Fatal("the verifier reads nothing")
+	}
+	asked, stop := context.WithTimeout(ctx, 5*time.Second)
+	defer stop()
+	if _, err := pool.Exec(asked, `SELECT 1`); err != nil {
+		t.Errorf("a question while the verifier reads a version: %v", err)
+	}
+	close(on)
 	select {
 	case rep := <-done:
 		if rep.Verified != 1 {

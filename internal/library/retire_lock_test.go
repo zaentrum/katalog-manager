@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zaentrum/katalog-manager/internal/dblock"
 	"github.com/zaentrum/katalog-manager/internal/processing"
 	"github.com/zaentrum/katalog-manager/internal/store/storetest"
 )
@@ -77,6 +78,36 @@ func TestTheRetireJobsOwnLockIsTheCatalogs(t *testing.T) {
 	defer release()
 	if rep := f.pass(t); rep.Originals != 1 {
 		t.Errorf("a pass while another catalog's own lock is held: %+v", rep)
+	}
+}
+
+// katalog-manager#132: the locks are held on a connection outside the pool. A
+// pass whose connection breaks is no longer alone: it retires nothing more and
+// says so, and the next pass does.
+func TestAPassThatLosesItsLockRetiresNothing(t *testing.T) {
+	f := newRetireFixture(t)
+	ended := int64(0)
+	// asked once the pass holds its locks, before it takes up an original
+	f.r.now = func() time.Time {
+		tag, err := f.st.Pool().Exec(context.Background(), `SELECT pg_terminate_backend(pid, 5000) FROM pg_locks
+			WHERE locktype = 'advisory' AND granted AND objid = (`+retireLockKey+`)::oid`)
+		if err != nil {
+			t.Error(err)
+		}
+		ended += tag.RowsAffected()
+		return time.Now()
+	}
+	rep, err := f.r.Pass(context.Background())
+	if ended != 1 {
+		t.Fatalf("%d sessions of the retire job's lock ended, want one", ended)
+	}
+	if !errors.Is(err, dblock.ErrLost) || rep.Originals != 0 {
+		t.Errorf("the pass that lost its lock: %+v, %v", rep, err)
+	}
+	f.kept(t)
+	f.r.now = time.Now
+	if rep := f.pass(t); rep.Originals != 1 {
+		t.Errorf("the pass after it: %+v", rep)
 	}
 }
 

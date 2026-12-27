@@ -26,6 +26,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/zaentrum/katalog-manager/internal/dblock"
 	"github.com/zaentrum/katalog-manager/internal/model"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
@@ -296,11 +297,14 @@ func open(t testing.TB, tz string) *store.Store {
 	if tz != "" {
 		params["timezone"] = tz
 	}
-	st, err := store.New(ctx, withSession(dsn, params), "", "")
+	// the service is held to its rule of one connection at a time (nesting.go)
+	n := watched(t)
+	st, err := store.New(ctx, withSession(dsn, params), "", "", n.Watch)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
-	t.Cleanup(st.Close) // runs before the schema is dropped
+	t.Cleanup(st.Close)                          // runs before the schema is dropped
+	t.Cleanup(func() { dblock.Wait(st.Pool()) }) // and this before it, as run does
 
 	if _, err := st.Pool().Exec(ctx, baseSchema); err != nil {
 		t.Fatalf("create the base tables: %v", err)
