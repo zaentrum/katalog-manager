@@ -332,34 +332,61 @@ const (
 )
 
 // seriesSortKey is what the sort by a series' number orders by, and whether the
-// sort is one.
+// sort is one. A sort reads every episode, so the numbers it orders by are not
+// the page's, an episode at a time, but the same worked out for every series at
+// once, each table read once.
 func seriesSortKey(sort string, p titleParts) (titleSortKey, bool) {
-	var agg string
+	agg, joins := "", ""
 	switch sort {
 	case TitlesBySeasons:
 		agg = seasonsAgg
 	case TitlesByEpisodes:
 		agg = episodesAgg
 	case TitlesByReadyEpisodes:
-		agg = p.readyAgg()
+		agg = "count(packaged.item_id)"
+		joins = ` LEFT JOIN (SELECT DISTINCT a.item_id FROM com_nalet_katalog_playbackassets a WHERE ` + hevcCodec + `)
+			packaged ON packaged.item_id = ` + holderOf("e", p.covers)
 	case TitlesByGoneEpisodes:
-		agg = p.goneAgg()
+		agg = "0"
+		if p.scans {
+			agg = "count(gone.item_id)"
+			joins = ` LEFT JOIN (SELECT DISTINCT a.item_id FROM com_nalet_katalog_playbackassets a
+				WHERE a.isprimary AND a.missingsince IS NOT NULL) gone ON gone.item_id = ` + holderOf("e", p.covers)
+		}
 	case TitlesByEpisodesSize:
-		agg = p.bytesAgg()
+		// originalBytesOf and packageBytesOf of every item, then those of each
+		// episode: one with neither adds nothing.
+		// The smallest [id, size] is the first row by id, found without sorting
+		// the assets: sorting their ids took longer than the rest of the query.
+		first := func(where string) string {
+			return `((min(ARRAY[f.id, f.sizebytes::text]) FILTER (WHERE ` + where + `))[2])::bigint`
+		}
+		original := "asset.file"
+		joins = ` LEFT JOIN (SELECT f.item_id, ` + first(sizedFile(p.sources)) + ` AS file, ` +
+			first("f.kind = 'packaged'") + ` AS pack FROM com_nalet_katalog_playbackassets f GROUP BY f.item_id)
+			asset ON asset.item_id = e.id`
+		if p.sources {
+			original = "COALESCE(source.sizebytes, asset.file)"
+			joins += ` LEFT JOIN (SELECT o.item_id, sum(o.sizebytes)::bigint AS sizebytes FROM ` + SourcesTable + ` o
+				WHERE ` + sourcePresent + ` GROUP BY o.item_id) source ON source.item_id = e.id`
+		}
+		agg = "sum(COALESCE(" + original + " + asset.pack, " + original + ", asset.pack))::bigint"
 	default:
 		return titleSortKey{}, false
 	}
-	// Each series the list holds counts its own episodes, once: a join to one
-	// count of every series' is run again for each series where the database
-	// expects a filter to leave few. OFFSET 0 as for a size.
-	join := ` CROSS JOIN LATERAL (SELECT ` + agg + ` AS n FROM (` + SeriesEpisodesSQL("= i.id") + `) of
-		JOIN com_nalet_katalog_items e ON e.id = of.id OFFSET 0) sk`
+	// MATERIALIZED: the numbers are worked out once. A join to a subquery is
+	// run again for each series where the database expects a filter to leave
+	// few.
+	with := `sk AS MATERIALIZED (SELECT e.series_id, ` + agg + ` AS n FROM (` + allSeriesEpisodesSQL + `) e` + joins + `
+		WHERE e.series_id IS NOT NULL GROUP BY e.series_id)`
+	join := ` LEFT JOIN sk ON sk.series_id = i.id`
 	if sort == TitlesByEpisodesSize {
 		// A series with no size recorded comes last either way.
 		return titleSortKey{expr: "sk.n", typ: "bigint", last: "'9223372036854775807'::bigint",
-			lastDescending: "'-1'::bigint", join: join}, true
+			lastDescending: "'-1'::bigint", with: with, join: join}, true
 	}
-	return titleSortKey{expr: "sk.n", typ: "bigint", join: join}, true
+	// A series without an episode has 0.
+	return titleSortKey{expr: "COALESCE(sk.n, 0)", typ: "bigint", with: with, join: join}, true
 }
 
 // ---- the search and the filter by a gone file over a series' episodes ----

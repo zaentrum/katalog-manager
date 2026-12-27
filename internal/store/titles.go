@@ -126,11 +126,12 @@ var titleSearchColumns = []string{"title", "sorttitle"}
 // value when the order ascends and when it descends, so that it comes last
 // either way ("" for a key that every title has). summed is a key read from
 // other tables, which a query works out once a title, however often it
-// compares it; join is what a key of a series' number is read from.
+// compares it; a key of a series' number is read from with, a query's WITH
+// entry, joined by join.
 type titleSortKey struct {
 	expr, typ, last, lastDescending string
 	summed                          bool
-	join                            string
+	with, join                      string
 }
 
 // titleKey is the SQL a title is ordered by: its sort title, else its title,
@@ -204,6 +205,8 @@ type titleQuery struct {
 	// once is the join a summed key is worked out in, which key then names.
 	// The count does without it.
 	once string
+	// with is the WITH entry once reads from, "" for none.
+	with string
 }
 
 // arg adds v to the query's arguments and answers its parameter.
@@ -307,7 +310,7 @@ func (s *Store) titleQueryOf(ctx context.Context, f TitleFilter, o TitleOrder) (
 		q.once, q.key = " CROSS JOIN LATERAL (SELECT "+q.key+" AS k OFFSET 0) sk", "sk.k"
 	}
 	if key.join != "" {
-		q.once = key.join
+		q.once, q.with = key.join, key.with
 	}
 	if q.sort != TitlesByAdded {
 		q.tie = "COALESCE(i.createdat, 'infinity'::timestamp)"
@@ -499,12 +502,30 @@ func (q *titleQuery) pageSQL(limit int) string {
 	if tie == "" {
 		tie = "NULL::timestamp"
 	}
-	return `SELECT i.id, i.createdat, i.createdby, i.modifiedat, i.modifiedby, i.type, i.title, i.sorttitle,
+	return withSQL(q.with) + `SELECT i.id, i.createdat, i.createdby, i.modifiedat, i.modifiedby, i.type, i.title, i.sorttitle,
 			i.year, i.description, i.rating, i.durationms, i.parent_id, i.seasonnumber, i.episodenumber, i.tagline,
 			to_json(p.k) #>> '{}', to_json(p.a) #>> '{}'
 		FROM (SELECT i.id, ` + q.key + ` AS k, ` + tie + ` AS a` + q.from + q.once + q.whereSQL() +
 		q.orderSQL(q.key, q.tie, "i.id") + ` LIMIT ` + strconv.Itoa(limit) + `) p
 		JOIN com_nalet_katalog_items i ON i.id = p.id` + q.orderSQL("p.k", "p.a", "p.id")
+}
+
+// withSQL is the WITH clause of the entries, "" for none.
+func withSQL(entries ...string) string {
+	entries = slices.DeleteFunc(entries, func(e string) bool { return e == "" })
+	if len(entries) == 0 {
+		return ""
+	}
+	return "WITH " + strings.Join(entries, ", ") + " "
+}
+
+// noJIT turns JIT off until tx ends, for a view of the list: a sort by a
+// series' number, every series' numbers and the count of other are costed above
+// jit_above_cost (100,000) in a large catalog, and compiling such a query can
+// take longer than running it (see readStorage).
+func noJIT(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, `SET LOCAL jit = off`)
+	return err
 }
 
 // Titles is a page of the titles f picks, in the order o: at most first (1 to
@@ -531,10 +552,7 @@ func (s *Store) Titles(ctx context.Context, f TitleFilter, o TitleOrder, first i
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	if f.View != "" {
-		// A sort by a series' number and the count of other are costed above
-		// jit_above_cost (100,000) in a large catalog, and compiling one can take
-		// longer than it runs (see readStorage).
-		if _, err := tx.Exec(ctx, `SET LOCAL jit = off`); err != nil {
+		if err := noJIT(ctx, tx); err != nil {
 			return out, err
 		}
 	}
@@ -608,11 +626,11 @@ func (q *titleQuery) recordsSQL() string {
 	}
 	// With a view the status is the title's: of a series that of its numbers.
 	// Those are read once, whatever the filter leaves (MATERIALIZED).
-	with, status, numbers := "", "st.overallstatus", "NULL::int, NULL::int, NULL::int, NULL::int, NULL::bigint"
+	sn, status, numbers := "", "st.overallstatus", "NULL::int, NULL::int, NULL::int, NULL::int, NULL::bigint"
 	switch q.filter.View {
 	case ViewSeries:
 		status, numbers = "sn.status", "sn.seasons::int, sn.episodes::int, sn.ready::int, sn.gone::int, sn.bytes"
-		with = `WITH sn AS MATERIALIZED (` + q.parts.seriesNumbersSQL("") + `) `
+		sn = `sn AS MATERIALIZED (` + q.parts.seriesNumbersSQL("") + `)`
 		from += ` LEFT JOIN sn ON sn.id = i.id`
 	case ViewMovies, ViewOther:
 		status = statusNameSQL(statusRankSQL("st.overallstatus", q.parts.goneSQL("i")))
@@ -622,7 +640,7 @@ func (q *titleQuery) recordsSQL() string {
 	}
 	from += q.once
 	file := func(of string) string { return `CASE WHEN ` + mayHaveFile("i") + ` THEN ` + of + ` END` }
-	return with + `SELECT i.id, i.type, i.title, i.year, ` + library + `, ` + matchValue + `, ` +
+	return withSQL(q.with, sn) + `SELECT i.id, i.type, i.title, i.year, ` + library + `, ` + matchValue + `, ` +
 		file(hasOriginalOf("i", q.sources, q.covers)) + `, ` + file(originalBytesOf("i.id", q.sources)) + `, ` +
 		file(packageBytesOf("i.id")) + `, ` + packagedSQL("i.type", "i.id") + `, ` + status + `, i.createdat, ` +
 		numbers + from + q.whereSQL() + q.orderSQL(q.key, q.tie, "i.id")
@@ -636,7 +654,19 @@ func (s *Store) EachTitle(ctx context.Context, f TitleFilter, o TitleOrder, star
 	if err != nil {
 		return err
 	}
-	rows, err := s.pool.Query(ctx, q.recordsSQL(), q.args...)
+	query := s.pool.Query
+	if f.View != "" {
+		tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+		if err := noJIT(ctx, tx); err != nil {
+			return err
+		}
+		query = tx.Query
+	}
+	rows, err := query(ctx, q.recordsSQL(), q.args...)
 	if err != nil {
 		return err
 	}

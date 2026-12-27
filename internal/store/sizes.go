@@ -38,8 +38,11 @@ func mayHaveFile(alias string) string {
 // retire job, the compliance check) does not take for the title's original,
 // as it plays the other.
 func presentOf(item string) string {
-	return `o.item_id = ` + item + ` AND o.state IN ('present', 'superseded')`
+	return `o.item_id = ` + item + ` AND ` + sourcePresent
 }
+
+// sourcePresent is that the source of the row o counts as on disk.
+const sourcePresent = `o.state IN ('present', 'superseded')`
 
 // fileOf is the SQL condition that the row f of the playback assets is the
 // file of the title item, with its size: its primary asset that is no
@@ -48,7 +51,13 @@ func presentOf(item string) string {
 // that names no source, of the legacy layout, whose library keeps none: a
 // file the library knows has its source counted instead.
 func fileOf(item string, sources bool) string {
-	cond := `f.item_id = ` + item + ` AND f.isprimary = true AND COALESCE(f.kind, 'primary') = 'primary' AND f.sizebytes IS NOT NULL`
+	return `f.item_id = ` + item + ` AND ` + sizedFile(sources)
+}
+
+// sizedFile is that the row f of the playback assets is a title's file with its
+// size, whichever title's (fileOf).
+func sizedFile(sources bool) string {
+	cond := `f.isprimary = true AND COALESCE(f.kind, 'primary') = 'primary' AND f.sizebytes IS NOT NULL`
 	if sources {
 		cond += ` AND f.sourceid IS NULL`
 	}

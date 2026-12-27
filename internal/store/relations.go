@@ -79,8 +79,11 @@ func (s *Store) ChildrenByParent(ctx context.Context, parentID string) ([]*model
 // asset.
 func hevcOf(item string) string {
 	return `EXISTS (SELECT 1 FROM com_nalet_katalog_playbackassets a
-		WHERE a.item_id = ` + item + ` AND (a.codec LIKE 'hev1%' OR a.codec LIKE 'hvc1%'))`
+		WHERE a.item_id = ` + item + ` AND ` + hevcCodec + `)`
 }
+
+// hevcCodec is that the playback asset of the row a is hev1 or hvc1.
+const hevcCodec = `(a.codec LIKE 'hev1%' OR a.codec LIKE 'hvc1%')`
 
 // seriesPackagedSQL is the SQL condition that the series of the id series has
 // an episode and every one of them is packaged.
