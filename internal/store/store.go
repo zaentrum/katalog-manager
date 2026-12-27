@@ -39,11 +39,16 @@ type Store struct {
 
 // New opens a pool against the given DSN. The DSN may be a postgres:// URL or a
 // libpq keyword string; user/password override when non-empty (mirrors the CAP
-// SPRING_DATASOURCE_USERNAME/PASSWORD split).
-func New(ctx context.Context, dsn, user, password string) (*Store, error) {
+// SPRING_DATASOURCE_USERNAME/PASSWORD split). Each of configure changes the
+// pool's configuration before it is opened, as a test that counts the queries
+// does.
+func New(ctx context.Context, dsn, user, password string, configure ...func(*pgxpool.Config)) (*Store, error) {
 	cfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
 		return nil, fmt.Errorf("parse dsn: %w", err)
+	}
+	for _, c := range configure {
+		c(cfg)
 	}
 	if user != "" {
 		cfg.ConnConfig.User = user

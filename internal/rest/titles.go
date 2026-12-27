@@ -18,30 +18,59 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
-// titleColumns are the columns of the titles' CSV, in order.
+// titleColumns are the columns of the titles' CSV, in order: without a view,
+// and of the view OTHER.
 var titleColumns = []string{"title", "type", "year", "library", "match", "has_original", "original_bytes",
 	"package_bytes", "packaged", "status", "added", "id"}
+
+// movieColumns and seriesColumns are those of the views MOVIES and SERIES.
+var (
+	movieColumns = []string{"title", "year", "library", "match", "has_original", "original_bytes",
+		"package_bytes", "packaged", "status", "added", "id"}
+	seriesColumns = []string{"title", "year", "library", "match", "seasons", "episodes", "ready", "files_gone",
+		"size_bytes", "status", "added", "id"}
+)
+
+// titleCSV is how the CSV of a view is written: the file's name before the time
+// it was made, its columns and a title's record.
+func titleCSV(view string) (name string, columns []string, record func(store.TitleRecord) []string) {
+	switch view {
+	case store.ViewMovies:
+		return "movies", movieColumns, func(t store.TitleRecord) []string {
+			// The columns of every title without the type.
+			return slices.Delete(titleRecord(t), 1, 2)
+		}
+	case store.ViewSeries:
+		return "series", seriesColumns, seriesRecord
+	case store.ViewOther:
+		return "other", titleColumns, titleRecord
+	}
+	return "titles", titleColumns, titleRecord
+}
 
 // titlesFlushEvery is how many rows are written before they are sent on.
 const titlesFlushEvery = 500
 
 // titleParameters are the query parameters of the titles' CSV.
 var titleParameters = []string{"search", "type", "genre", "year", "hasOriginal", "missing", "library", "match",
-	"sort", "descending"}
+	"sort", "descending", "view"}
 
 // getTitlesCSV serves GET /api/manage/titles.csv, for admins, as GraphQL's
 // titles is: every title the filters match, not a page, in the order asked, as
-// CSV (RFC 4180, UTF-8, a header row of titleColumns), written as it is read,
-// all of one view of the catalog. The query is that of titles, by the names of
-// its arguments: search, type, genre, year, hasOriginal, missing, library,
-// match (MATCHED, NOT_MATCHED or BY_HAND), sort (ADDED, TITLE, YEAR,
-// ORIGINAL_SIZE or PACKAGE_SIZE; ADDED without) and descending; one that is
-// empty is as one left out. The file is named by when it was made, in UTC
-// (Content-Disposition, "titles-2026-11-15T1343Z.csv"). A fact a title does
-// not have is empty; numbers are whole, a time is RFC 3339 in UTC. 400 for a
-// parameter it does not know, and for a filter or an order it doesn't take. A
-// CSV that can't be read to its end is cut off, never ended as if it were
-// whole.
+// CSV (RFC 4180, UTF-8, a header row of the view's columns, titleCSV), written
+// as it is read, all of one reading of the catalog. The query is that of titles,
+// by the names of its arguments: search, type, genre, year, hasOriginal,
+// missing, library, match (MATCHED, NOT_MATCHED or BY_HAND), view (MOVIES,
+// SERIES or OTHER), sort (ADDED, TITLE, YEAR, ORIGINAL_SIZE or PACKAGE_SIZE,
+// with view SERIES also SEASONS, EPISODES, READY_EPISODES, GONE_EPISODES and
+// EPISODES_SIZE; ADDED without) and descending; one that is empty is as one
+// left out. The file is named after the view and when it was made, in UTC
+// (Content-Disposition, "titles-2026-11-15T1343Z.csv", "series-…"). With a
+// view the status is the title's (GraphQL Item.catalogStatus), without one the
+// pipeline's. A fact a title does not have is empty; numbers are whole, a time
+// is RFC 3339 in UTC. 400 for a parameter it does not know, and for a filter or
+// an order it doesn't take. A CSV that can't be read to its end is cut off,
+// never ended as if it were whole.
 func (h *Handlers) getTitlesCSV(w http.ResponseWriter, r *http.Request) {
 	q, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil {
@@ -57,7 +86,8 @@ func (h *Handlers) getTitlesCSV(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	f := store.TitleFilter{Search: q.Get("search"), Type: q.Get("type"), Genre: q.Get("genre"),
-		Library: q.Get("library"), Match: strings.ToUpper(strings.TrimSpace(q.Get("match")))}
+		Library: q.Get("library"), Match: strings.ToUpper(strings.TrimSpace(q.Get("match"))),
+		View: strings.ToUpper(strings.TrimSpace(q.Get("view")))}
 	o := store.TitleOrder{Sort: strings.ToUpper(strings.TrimSpace(q.Get("sort")))}
 	if v := strings.TrimSpace(q.Get("year")); v != "" {
 		n, err := strconv.ParseInt(v, 10, 32)
@@ -82,7 +112,8 @@ func (h *Handlers) getTitlesCSV(w http.ResponseWriter, r *http.Request) {
 
 	cw := csvtext.NewWriter(w)
 	rc := http.NewResponseController(w)
-	name := "titles-" + time.Now().UTC().Format("2006-01-02T1504Z") + ".csv"
+	of, columns, record := titleCSV(f.View)
+	name := of + "-" + time.Now().UTC().Format("2006-01-02T1504Z") + ".csv"
 	started, written := false, 0
 	start := func() {
 		started = true
@@ -90,10 +121,10 @@ func (h *Handlers) getTitlesCSV(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
 		w.Header().Set("Cache-Control", "no-store")
 		w.WriteHeader(http.StatusOK)
-		_ = cw.Write(titleColumns) // an error shows at the next call
+		_ = cw.Write(columns) // an error shows at the next call
 	}
 	err = h.d.Store.EachTitle(reqCtx(r), f, o, start, func(t store.TitleRecord) error {
-		if err := cw.Write(titleRecord(t)); err != nil {
+		if err := cw.Write(record(t)); err != nil {
 			return err
 		}
 		if written++; written%titlesFlushEvery == 0 {
@@ -155,4 +186,23 @@ func titleRecord(t store.TitleRecord) []string {
 	}
 	return []string{csvtext.Cell(t.Title), csvtext.Cell(t.Type), year, text(t.Library), text(t.Match), has,
 		whole(t.OriginalBytes), whole(t.PackageBytes), strconv.FormatBool(t.Packaged), text(t.Status), added, t.ID}
+}
+
+// seriesRecord is a series as the CSV of the view SERIES writes it: its numbers
+// in place of a title's file, the cells it shares with titleRecord the same.
+func seriesRecord(t store.TitleRecord) []string {
+	count := func(n *int32) string {
+		if n == nil {
+			return ""
+		}
+		return strconv.Itoa(int(*n))
+	}
+	size := ""
+	if t.SizeBytes != nil {
+		size = strconv.FormatInt(*t.SizeBytes, 10)
+	}
+	// title, type, year, library, match, …, status, added, id
+	all := titleRecord(t)
+	return append(append([]string{all[0]}, all[2:5]...), count(t.Seasons), count(t.Episodes), count(t.Ready),
+		count(t.Gone), size, all[9], all[10], all[11])
 }

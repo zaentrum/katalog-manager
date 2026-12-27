@@ -19,7 +19,9 @@ The surface is split deliberately:
   `originalBytes`, `packageBytes` and `hasOriginal` what it has on disk, see
   [What a title has on disk](#what-a-title-has-on-disk); its `episodeCount`
   and `trackCount` how many episodes a series or a season has and how many
-  tracks a title has), `searchItems`
+  tracks a title has; its `catalogStatus`, a series' numbers and an episode's
+  series and neighbours, see [The list of titles](#the-list-of-titles)),
+  `searchItems`
   (a page of matches, and in `total` how many match in all), `catalogStats`
   (how many movies, series, episodes and people the catalog holds, counted
   rather than paged), `libraryStorage` (what the library takes on disk, see
@@ -3665,12 +3667,20 @@ sets out; `items`, the newest first from an offset, stays beside it.
   `NOT_MATCHED` or `BY_HAND` (nothing records that yet, so no title has it). An
   episode's match is its series'. `missing` reads a title's own file: a series
   and a season have none, so an episode whose file is gone is picked and its
-  series is not.
+  series is not (but see the view of the series).
+- **Views** (`view`, left out every item; it narrows together with `type`):
+  `MOVIES`; `SERIES`; `OTHER`, every item that is neither, but for the episodes
+  and seasons of a series. With `SERIES`, `search` also picks a series one of
+  whose episodes holds the text, and `missing: true` the series with an episode
+  whose file is gone, `false` those with none; `genre`, `year`, `library` and
+  `match` are the series' own.
 - **Orders**: `ADDED` (the default), `TITLE` (the sort title, else the title,
   in ICU's root collation, whatever the database's), `YEAR`, `ORIGINAL_SIZE`,
-  `PACKAGE_SIZE`; `descending` left out puts the newest, the largest and A
-  first. An item without the value comes last either way, and items that tie
-  keep the order they were added in.
+  `PACKAGE_SIZE`, and with the view `SERIES` alone `SEASONS`, `EPISODES`,
+  `READY_EPISODES`, `GONE_EPISODES` and `EPISODES_SIZE`, the series' numbers
+  below; `descending` left out puts the newest, the largest and A first. An
+  item without the value comes last either way, and items that tie keep the
+  order they were added in.
 - **Pages**: `first`, 1 to 200 rows, else 50, after `after`, a `nextCursor` of
   the same filters and order. A cursor names the last row, not a place in the
   list, so what is added or removed meanwhile neither repeats a row nor skips
@@ -3688,6 +3698,33 @@ take for a formula. A parameter it doesn't know is refused, so that a filter
 named wrongly never answers every item. It is written as it is read, from one
 view of the catalog, and cut off rather than ended short. The file is
 `titles-<UTC time>.csv`.
+
+With `view` the file has the view's columns and name, and its `status` is the
+title's (`catalogStatus`, below) in place of the pipeline's:
+
+| `view` | Columns | File |
+|---|---|---|
+| left out | `title`, `type`, `year`, `library`, `match`, `has_original`, `original_bytes`, `package_bytes`, `packaged`, `status`, `added`, `id` | `titles-…` |
+| `MOVIES` | `title`, `year`, `library`, `match`, `has_original`, `original_bytes`, `package_bytes`, `packaged`, `status`, `added`, `id` | `movies-…` |
+| `SERIES` | `title`, `year`, `library`, `match`, `seasons`, `episodes`, `ready`, `files_gone`, `size_bytes`, `status`, `added`, `id` | `series-…` |
+| `OTHER` | as left out | `other-…` |
+
+An item says more of itself, read for a page of items at once:
+
+- `catalogStatus`, the title's status, the first of these that holds: `FAILED`
+  and `PARTLY_FAILED` (the pipeline's `failed` and `partial_failure`),
+  `FILE_GONE`, `RUNNING` (`processing`), `WAITING` (`queued` or `pending`),
+  `DONE` (`complete`), `NOT_APPLICABLE`. A series' is the first of this order
+  any of its episodes has; a series without an episode has its own pipeline's.
+- `fileGone` and `ready`, of a movie and an episode: its file is gone, and it is
+  packaged; an episode another's file covers takes both from that one.
+- `seasonCount` (the season numbers of 1 or more its episodes have),
+  `readyEpisodeCount`, `goneEpisodeCount` and `episodeBytes` (the originals and
+  packages of its episodes, a shared file once; null where nothing is
+  recorded), of a series. `episodeCount` counts its episodes.
+- `series`, `previousEpisode` and `nextEpisode`, of an episode of a series: by
+  season and episode number, the episodes without a season after the numbered
+  seasons, the specials (season 0) last.
 
 A page of the order by `ADDED` or `TITLE` is read from an index
 (`db/migrations/067_title_pages.sql`), built `CONCURRENTLY` in the background

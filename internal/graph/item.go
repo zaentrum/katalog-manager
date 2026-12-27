@@ -63,6 +63,9 @@ type itemSizes struct {
 
 	episodes, tracks pageCounts
 
+	// a title's status, a series' numbers and an episode's neighbours
+	views pageViews
+
 	// the libraries of the page's titles, read once (libraryOf)
 	librariesOnce sync.Once
 	libraries     map[string]store.TitleLibrary

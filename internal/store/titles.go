@@ -69,8 +69,12 @@ type TitleFilter struct {
 	Library     string `json:"l,omitempty"` // a library's id
 	Match       string `json:"m,omitempty"` // MatchMatched, …
 	// Missing as ItemFilter's: the titles whose own file is gone
-	// (missingFilter), or all but those.
+	// (missingFilter), or all but those. With ViewSeries: the series with an
+	// episode whose file is gone, or those with none.
 	Missing *bool `json:"f,omitempty"`
+	// View is one of the console's views (ViewMovies, …), "" every item. It
+	// narrows together with Type.
+	View string `json:"w,omitempty"`
 }
 
 // TitleOrder is the list's order. Sort "" is TitlesByAdded. Without
@@ -115,17 +119,18 @@ func searchForm(expr string) string {
 
 // titleSearchColumns are what a search reads; with migration 076 the original
 // title joins them.
-var titleSearchColumns = []string{"i.title", "i.sorttitle"}
+var titleSearchColumns = []string{"title", "sorttitle"}
 
 // titleSortKey is what a sort orders by: its SQL over the item i, the type a
 // cursor's value of it is read as, and what stands for a title without a
 // value when the order ascends and when it descends, so that it comes last
 // either way ("" for a key that every title has). summed is a key read from
 // other tables, which a query works out once a title, however often it
-// compares it.
+// compares it; join is what a key of a series' number is read from.
 type titleSortKey struct {
 	expr, typ, last, lastDescending string
 	summed                          bool
+	join                            string
 }
 
 // titleKey is the SQL a title is ordered by: its sort title, else its title,
@@ -138,16 +143,18 @@ const titleKey = `(COALESCE(NULLIF(i.sorttitle, ''), i.title) COLLATE ` + TitleC
 func titleSortKeyOf(sort string, sources bool) (titleSortKey, bool) {
 	size := func(of string) titleSortKey {
 		// -1 is below every size.
-		return titleSortKey{"CASE WHEN " + mayHaveFile("i") + " THEN " + of + " END", "bigint",
-			"'9223372036854775807'::bigint", "'-1'::bigint", true}
+		return titleSortKey{expr: "CASE WHEN " + mayHaveFile("i") + " THEN " + of + " END", typ: "bigint",
+			last: "'9223372036854775807'::bigint", lastDescending: "'-1'::bigint", summed: true}
 	}
 	switch sort {
 	case TitlesByAdded:
-		return titleSortKey{"i.createdat", "timestamp", "'infinity'::timestamp", "'-infinity'::timestamp", false}, true
+		return titleSortKey{expr: "i.createdat", typ: "timestamp", last: "'infinity'::timestamp",
+			lastDescending: "'-infinity'::timestamp"}, true
 	case TitlesByTitle:
 		return titleSortKey{expr: titleKey, typ: "text"}, true
 	case TitlesByYear:
-		return titleSortKey{"i.year", "integer", "'2147483647'::integer", "'-2147483648'::integer", false}, true
+		return titleSortKey{expr: "i.year", typ: "integer", last: "'2147483647'::integer",
+			lastDescending: "'-2147483648'::integer"}, true
 	case TitlesByOriginalSize:
 		return size(originalBytesOf("i.id", sources)), true
 	case TitlesByPackageSize:
@@ -180,6 +187,8 @@ const (
 // titleQuery is a filter and an order of the list as SQL over the item i.
 type titleQuery struct {
 	sources, covers, libraries bool
+	// parts is what a view's titles are read from (titleParts).
+	parts titleParts
 
 	sort       string
 	descending bool
@@ -252,6 +261,11 @@ func (s *Store) titleQueryOf(ctx context.Context, f TitleFilter, o TitleOrder) (
 	if o.Descending != nil {
 		q.descending = *o.Descending
 	}
+	view, ok := viewWhere(f.View)
+	if !ok {
+		return nil, refusedTitles("view is %q: MOVIES, SERIES or OTHER", f.View)
+	}
+	q.where = append(q.where, view...)
 	var err error
 	if q.sources, q.covers, err = s.originalsReady(ctx); err != nil {
 		return nil, err
@@ -259,10 +273,25 @@ func (s *Store) titleQueryOf(ctx context.Context, f TitleFilter, o TitleOrder) (
 	if q.libraries, err = librariesReady(ctx, s.pool); err != nil {
 		return nil, err
 	}
+	if f.View != "" {
+		if q.parts, err = s.titleParts(ctx); err != nil {
+			return nil, err
+		}
+	}
 
 	key, ok := titleSortKeyOf(q.sort, q.sources)
 	if !ok {
-		return nil, refusedTitles("sort is %q: ADDED, TITLE, YEAR, ORIGINAL_SIZE or PACKAGE_SIZE", q.sort)
+		var number bool
+		key, number = seriesSortKey(q.sort, q.parts)
+		switch {
+		case number && f.View != ViewSeries:
+			return nil, refusedTitles("sort is %q: an order of the series, with view SERIES alone", q.sort)
+		case !number && f.View == ViewSeries:
+			return nil, refusedTitles("sort is %q: ADDED, TITLE, YEAR, ORIGINAL_SIZE, PACKAGE_SIZE, SEASONS, EPISODES, "+
+				"READY_EPISODES, GONE_EPISODES or EPISODES_SIZE", q.sort)
+		case !number:
+			return nil, refusedTitles("sort is %q: ADDED, TITLE, YEAR, ORIGINAL_SIZE or PACKAGE_SIZE", q.sort)
+		}
 	}
 	q.key, q.keyType = key.expr, key.typ
 	last := key.last
@@ -277,24 +306,26 @@ func (s *Store) titleQueryOf(ctx context.Context, f TitleFilter, o TitleOrder) (
 		// the key is named: a page after a cursor would sum three times.
 		q.once, q.key = " CROSS JOIN LATERAL (SELECT "+q.key+" AS k OFFSET 0) sk", "sk.k"
 	}
+	if key.join != "" {
+		q.once = key.join
+	}
 	if q.sort != TitlesByAdded {
 		q.tie = "COALESCE(i.createdat, 'infinity'::timestamp)"
 	}
 
 	if f.Search != "" {
-		// strpos, not LIKE: every character is taken as it is.
 		p := q.arg(f.Search)
 		columns := titleSearchColumns
 		if ready, err := s.TitleFieldsReady(ctx, s.pool); err != nil {
 			return nil, err
 		} else if ready {
-			columns = append(slices.Clone(columns), "i.originaltitle")
+			columns = append(slices.Clone(columns), "originaltitle")
 		}
-		held := make([]string, len(columns))
-		for i, col := range columns {
-			held[i] = "strpos(" + searchForm(col) + ", " + searchForm(p+"::text") + ") > 0"
+		if f.View == ViewSeries {
+			q.where = append(q.where, seriesHeldSQL(columns, p))
+		} else {
+			q.where = append(q.where, holdsTextSQL(columns, "i", p))
 		}
-		q.where = append(q.where, "("+strings.Join(held, " OR ")+")")
 	}
 	if f.Type != "" {
 		q.where = append(q.where, "i.type = "+q.arg(f.Type))
@@ -317,6 +348,9 @@ func (s *Store) titleQueryOf(ctx context.Context, f TitleFilter, o TitleOrder) (
 		cond, err := s.missingWhere(ctx, "i.id", *f.Missing)
 		if err != nil {
 			return nil, err
+		}
+		if f.View == ViewSeries {
+			cond = q.parts.seriesGoneSQL(*f.Missing)
 		}
 		if cond != "" {
 			q.where = append(q.where, cond)
@@ -496,6 +530,14 @@ func (s *Store) Titles(ctx context.Context, f TitleFilter, o TitleOrder, first i
 		return out, err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if f.View != "" {
+		// A sort by a series' number and the count of other are costed above
+		// jit_above_cost (100,000) in a large catalog, and compiling one can take
+		// longer than it runs (see readStorage).
+		if _, err := tx.Exec(ctx, `SET LOCAL jit = off`); err != nil {
+			return out, err
+		}
+	}
 	var total int64
 	if err := tx.QueryRow(ctx, countSQL, q.args[:counted]...).Scan(&total); err != nil {
 		return out, err
@@ -546,8 +588,11 @@ type TitleRecord struct {
 	HasOriginal                 *bool
 	OriginalBytes, PackageBytes *int64
 	Packaged                    bool
-	Status                      *string // the pipeline's status of it
+	Status                      *string // the pipeline's status of it; with a view, the title's
 	Added                       *time.Time
+	// The numbers of a series (SeriesNumbers), read with ViewSeries alone.
+	Seasons, Episodes, Ready, Gone *int32
+	SizeBytes                      *int64
 }
 
 // recordsSQL is the query of every title of q, in its order.
@@ -561,12 +606,26 @@ func (q *titleQuery) recordsSQL() string {
 		library = "l.name"
 		from += ` LEFT JOIN ` + LibrariesTable + ` l ON l.id = i.library_id AND l.deletedat IS NULL`
 	}
-	from += ` LEFT JOIN katalogservice_itemoverallstatus st ON st.item_id = i.id` + q.once
+	// With a view the status is the title's: of a series that of its numbers.
+	// Those are read once, whatever the filter leaves (MATERIALIZED).
+	with, status, numbers := "", "st.overallstatus", "NULL::int, NULL::int, NULL::int, NULL::int, NULL::bigint"
+	switch q.filter.View {
+	case ViewSeries:
+		status, numbers = "sn.status", "sn.seasons::int, sn.episodes::int, sn.ready::int, sn.gone::int, sn.bytes"
+		with = `WITH sn AS MATERIALIZED (` + q.parts.seriesNumbersSQL("") + `) `
+		from += ` LEFT JOIN sn ON sn.id = i.id`
+	case ViewMovies, ViewOther:
+		status = statusNameSQL(statusRankSQL("st.overallstatus", q.parts.goneSQL("i")))
+		fallthrough
+	default:
+		from += ` LEFT JOIN ` + statusView + ` st ON st.item_id = i.id`
+	}
+	from += q.once
 	file := func(of string) string { return `CASE WHEN ` + mayHaveFile("i") + ` THEN ` + of + ` END` }
-	return `SELECT i.id, i.type, i.title, i.year, ` + library + `, ` + matchValue + `, ` +
+	return with + `SELECT i.id, i.type, i.title, i.year, ` + library + `, ` + matchValue + `, ` +
 		file(hasOriginalOf("i", q.sources, q.covers)) + `, ` + file(originalBytesOf("i.id", q.sources)) + `, ` +
-		file(packageBytesOf("i.id")) + `, ` + packagedSQL("i.type", "i.id") + `, st.overallstatus, i.createdat` +
-		from + q.whereSQL() + q.orderSQL(q.key, q.tie, "i.id")
+		file(packageBytesOf("i.id")) + `, ` + packagedSQL("i.type", "i.id") + `, ` + status + `, i.createdat, ` +
+		numbers + from + q.whereSQL() + q.orderSQL(q.key, q.tie, "i.id")
 }
 
 // EachTitle reads every title f picks, in the order o, one at a time and all
@@ -586,7 +645,8 @@ func (s *Store) EachTitle(ctx context.Context, f TitleFilter, o TitleOrder, star
 	for rows.Next() {
 		var t TitleRecord
 		if err := rows.Scan(&t.ID, &t.Type, &t.Title, &t.Year, &t.Library, &t.Match, &t.HasOriginal, &t.OriginalBytes,
-			&t.PackageBytes, &t.Packaged, &t.Status, &t.Added); err != nil {
+			&t.PackageBytes, &t.Packaged, &t.Status, &t.Added, &t.Seasons, &t.Episodes, &t.Ready, &t.Gone,
+			&t.SizeBytes); err != nil {
 			return err
 		}
 		if !started {

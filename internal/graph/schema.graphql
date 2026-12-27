@@ -86,6 +86,34 @@ type Item {
   # episodes directly under it. 0 where it has none; null on every other
   # type, and, with an error, of a page that could not be read.
   episodeCount: Int
+  # The title's status (see CatalogStatus), from the pipeline's status of it
+  # and from its file; a series' follows its episodes, the first of the order
+  # any of them has, and a series without an episode has its own pipeline's.
+  # This and the fields up to nextEpisode are each read for a page of items at
+  # once; null, with an error, of a page that could not be read.
+  catalogStatus: CatalogStatus
+  # whether its file is gone, an episode another's file covers that one's; null
+  # on every type but a movie and an episode
+  fileGone: Boolean
+  # whether it is packaged, as isPackaged says, an episode another's file
+  # covers that one; null on every type but a movie and an episode
+  ready: Boolean
+  # of a series: how many season numbers of 1 or more its episodes have, how
+  # many of its episodes are ready and how many have a file that is gone, and
+  # what its episodes take on disk, originalBytes and packageBytes together (a
+  # file several share counted once), null where nothing is recorded. All four
+  # are null on every other type.
+  seasonCount: Int
+  readyEpisodeCount: Int
+  goneEpisodeCount: Int
+  episodeBytes: Float
+  # of an episode of a series: the series, directly or through a season, and
+  # the episodes of that series before and after it, by season and episode
+  # number, the episodes without a season after the numbered seasons and the
+  # specials last; null at an end, and on anything but an episode of a series
+  series: Item
+  previousEpisode: Item
+  nextEpisode: Item
   # how many tracks it has, the rows tracks lists, counted in the database
   # for a page of items at once: 0 where it has none yet. null on a series, a
   # season and an album, which have no file of their own and so no tracks,
@@ -1347,15 +1375,21 @@ type Query {
   # by the title, the sort title or the original title, whatever its case, every
   # character taken as it is; type, genre, year, hasOriginal and missing as items takes them;
   # library, a library's id; match as Item.match (none is BY_HAND yet). A
-  # filter left out, or empty, picks all. sort: ADDED, when it was first
-  # listed, the default; TITLE, its sort title, else its title; YEAR;
-  # ORIGINAL_SIZE; PACKAGE_SIZE.
+  # filter left out, or empty, picks all. view: one of the console's views
+  # (see TitleView), left out every item; it narrows together with type. With
+  # view SERIES, search also picks a series one of whose episodes holds the
+  # text, and missing: true the series with an episode whose file is gone,
+  # false those with none. sort: ADDED, when it was first listed, the default;
+  # TITLE, its sort title, else its title; YEAR; ORIGINAL_SIZE; PACKAGE_SIZE;
+  # and with view SERIES alone the series' numbers (Item.seasonCount,
+  # episodeCount, readyEpisodeCount, goneEpisodeCount, episodeBytes): SEASONS,
+  # EPISODES, READY_EPISODES, GONE_EPISODES, EPISODES_SIZE.
   # descending, left out, puts the newest, the largest and A first. An item
   # without the value comes last either way, and items that tie keep the order
   # they were added in. first: 1 to 200 rows, else 50. after: the nextCursor
   # of a page of the same filters and order; any other is refused.
   titles(search: String, type: String, genre: String, year: Int, hasOriginal: Boolean, missing: Boolean, library: ID,
-    match: TitleMatch, sort: TitleSort, descending: Boolean, first: Int, after: String): TitlePage!
+    match: TitleMatch, view: TitleView, sort: TitleSort, descending: Boolean, first: Int, after: String): TitlePage!
   movies(genre: String, year: Int, search: String, limit: Int, offset: Int): [Item!]!
   series(genre: String, year: Int, search: String, limit: Int, offset: Int): [Item!]!
   episodes(seriesId: ID, seasonId: ID, limit: Int, offset: Int): [Item!]!
@@ -2579,6 +2613,32 @@ enum TitleSort {
   YEAR
   ORIGINAL_SIZE
   PACKAGE_SIZE
+  SEASONS
+  EPISODES
+  READY_EPISODES
+  GONE_EPISODES
+  EPISODES_SIZE
+}
+
+# A view of the list of titles: the movies; the series; or every item that is
+# neither, but for the episodes and seasons of a series.
+enum TitleView {
+  MOVIES
+  SERIES
+  OTHER
+}
+
+# A title's status. Where more than one holds, the first of this order is the
+# status: the pipeline failed; failed in part; the file is gone; a step is under
+# way; a step waits, or none has started; the steps are done; no step applies.
+enum CatalogStatus {
+  FAILED
+  PARTLY_FAILED
+  FILE_GONE
+  RUNNING
+  WAITING
+  DONE
+  NOT_APPLICABLE
 }
 
 # A page of titles. total: how many the filters match. nextCursor: what to pass

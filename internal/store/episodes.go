@@ -16,6 +16,13 @@ func SeriesEpisodesSQL(series string) string {
 		WHERE s.type = 'season' AND s.parent_id ` + series
 }
 
+// allSeriesEpisodesSQL is SeriesEpisodesSQL for a query of every series: a row
+// for each episode, its columns and series_id, the id of what it hangs under,
+// the series itself or the series of its season.
+const allSeriesEpisodesSQL = `SELECT CASE WHEN p.type = 'season' THEN p.parent_id ELSE e.parent_id END AS series_id, e.*
+	FROM com_nalet_katalog_items e LEFT JOIN com_nalet_katalog_items p ON p.id = e.parent_id
+	WHERE e.type = 'episode'`
+
 // SeriesOfSQL is the same the other way round: in SQL, the id of the series of
 // an item whose parent is joined as parent and its parent's parent as
 // grandparent. It is the parent, or the series of a parent that is a season;
