@@ -426,21 +426,15 @@ var (
 // it), left for the admin otherwise. It returns the steps sent, the items
 // their events went to, the steps not sent and the first error.
 func (s *Service) dispatch(ctx context.Context, rows []claimed, automatic bool, how send) (sent, items int, notSent []claimed, first error) {
-	sent, items, notSent, first = s.publish(ctx, rows, how, func(ctx context.Context, ids []string) (map[string]store.Identity, error) {
-		return store.IdentitiesOf(ctx, s.st.Pool(), ids)
-	})
+	sent, items, notSent, first = s.publish(ctx, rows, how)
 	if err := s.putBack(context.WithoutCancel(ctx), s.st.Pool(), notSent, true, automatic, how, first); err != nil {
 		log.Printf("retry: %d steps could not be put back either after %s could not be sent: %v", len(notSent), how.what, err)
 	}
 	return sent, items, notSent, first
 }
 
-// identities reads what names the items ids (store.IdentitiesOf), as its
-// caller may ask: through its transaction where it holds one.
-type identities func(ctx context.Context, ids []string) (map[string]store.Identity, error)
-
 // publish sends the events of dispatch, and returns what it sent and what not.
-func (s *Service) publish(ctx context.Context, rows []claimed, how send, read identities) (sent, items int, notSent []claimed, first error) {
+func (s *Service) publish(ctx context.Context, rows []claimed, how send) (sent, items int, notSent []claimed, first error) {
 	if len(rows) == 0 {
 		return 0, 0, nil, nil
 	}
@@ -462,7 +456,7 @@ func (s *Service) publish(ctx context.Context, rows []claimed, how send, read id
 		}
 		of[i] = append(of[i], c)
 	}
-	identify(ctx, read, msgs)
+	s.identify(ctx, msgs)
 	errs := s.pub.Publish(ctx, msgs)
 	seen := map[string]bool{}
 	for i, err := range errs {
@@ -510,7 +504,7 @@ func (s *Service) putBack(ctx context.Context, q processing.Execer, rows []claim
 // identify has each discovered event of msgs name its item's identities, as
 // every discovered event does, read in one go. It is best-effort: when they
 // cannot be read, the events go naming none, said in the log.
-func identify(ctx context.Context, read identities, msgs []events.Message) {
+func (s *Service) identify(ctx context.Context, msgs []events.Message) {
 	var ids []string
 	for _, m := range msgs {
 		if m.Topic == events.TopicDiscovered {
@@ -520,7 +514,7 @@ func identify(ctx context.Context, read identities, msgs []events.Message) {
 	if len(ids) == 0 {
 		return
 	}
-	known, err := read(ctx, ids)
+	known, err := store.IdentitiesOf(ctx, s.st.Pool(), ids)
 	if err != nil {
 		log.Printf("retry: the identities of %d items could not be read, and their discovered events name none: %v", len(ids), err)
 		return

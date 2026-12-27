@@ -6,11 +6,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/processing"
-	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
 // A series' reset sets its episodes' analyzer steps waiting, and their
@@ -81,16 +78,7 @@ func (s *Service) sendUnsent(ctx context.Context, which string, arg any) (int, e
 	if err := rows.Err(); err != nil {
 		return 0, err
 	}
-	// The items' identities are read through the sweep's transaction, which
-	// holds a connection of the pool, in a savepoint: what can't be read
-	// leaves the transaction to note what went.
-	sent, _, notSent, first := s.publish(ctx, found, asRetry, func(ctx context.Context, ids []string) (known map[string]store.Identity, err error) {
-		err = pgx.BeginFunc(ctx, tx, func(sp pgx.Tx) error {
-			known, err = store.IdentitiesOf(ctx, sp, ids)
-			return err
-		})
-		return known, err
-	})
+	sent, _, notSent, first := s.publish(ctx, found, asRetry)
 	back := map[string]bool{}
 	for _, c := range notSent {
 		back[c.id] = true
