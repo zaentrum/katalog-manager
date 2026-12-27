@@ -38,6 +38,9 @@ func (n noLists) RoundTrip(r *http.Request) (*http.Response, error) {
 		Body: io.NopCloser(strings.NewReader(`{"page":1,"total_pages":1,"results":[]}`))}, nil
 }
 
+// adopted is the item of the migration's unit: a unit's id names a folder.
+const adopted = "5f0c2a9e-1111-4222-8333-944455566677"
+
 // katalog-manager#132: the service runs on a pool of one connection. Its jobs
 // held one for their lock and waited for a second, which there never is: a
 // pool as large as the service's ran out the same way once enough of them
@@ -94,10 +97,16 @@ func TestAPoolOfOneAnswersWhileEveryJobIsAtWork(t *testing.T) {
 		return row.ValueText, true
 	})
 	queue := retry.New(one, cfg.RetryPolicy(), nil, time.Hour)
-	run := filepath.Join(library.PathsOf(cfg).MigrationDir("run1"))
-	if err := os.MkdirAll(run, 0o755); err != nil {
+	// a run with one unit to adopt, which it looks up and refuses
+	units := filepath.Join(library.PathsOf(cfg).MigrationDir("run1"), "units")
+	if err := os.MkdirAll(units, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	unit := `{"schema": "` + library.UnitSchema + `", "run": "run1", "itemId": "` + adopted + `", "type": "movie"}`
+	if err := os.WriteFile(filepath.Join(units, adopted+".json"), []byte(unit), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	storetest.AddItem(t, st, adopted, "movie", "Another Film", "")
 	migration, err := library.NewMigration(pool, cfg, "run1")
 	if err != nil {
 		t.Fatal(err)

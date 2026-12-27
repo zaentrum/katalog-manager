@@ -73,6 +73,15 @@ func TestTheSiblingsOfAnEpisodeWithARetiredOne(t *testing.T) {
 	if len(got) != 1 || got[0].ID != sibE2 || got[0].Path == nil || *got[0].Path != filepath.Join(version, "hls/a0/playlist.m3u8") {
 		t.Errorf("the v2 layout's siblings: %+v", got)
 	}
+	// One whose original is not where the catalog has it has the catalog
+	// asked where it lies, once the siblings are read and not between two
+	// (katalog-manager#132).
+	gone := filepath.Join(dir, "e3.mkv")
+	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_playbackassets (id, item_id, path, isprimary)
+		VALUES ('p3', $1, $2, true)`, sibE3, gone)
+	if got = siblings(); len(got) != 2 || got[1].ID != sibE3 || got[1].Path == nil || *got[1].Path != gone {
+		t.Errorf("the siblings beside one whose original is not there: %+v", got)
+	}
 }
 
 // A series' reset leaves an episode whose original was deleted after
