@@ -195,6 +195,9 @@ func (p Paths) StagedOriginal(ctx context.Context, q Querier, s *Source, arrival
 	if err != nil {
 		return "", err
 	}
+	if p, err = p.OfTitle(ctx, q, s.ItemID); err != nil {
+		return "", err
+	}
 	for _, v := range versions {
 		staging := p.StagingDir(v.ID)
 		if !ValidID(v.ID) || !Within(p.Root, staging) {
@@ -252,6 +255,9 @@ func (p Paths) ArrivalOf(s *Source) string {
 	if s.ArrivalPath != nil && !p.InRecord(*s.ArrivalPath) {
 		return filepath.Clean(*s.ArrivalPath)
 	}
+	if s.ArrivalPath != nil { // an original lies on one storage, wherever on it
+		p = p.Holding(*s.ArrivalPath)
+	}
 	if s.LibraryPath != nil && *s.LibraryPath != "" && p.Arrivals != "" {
 		path := filepath.Join(p.Arrivals, filepath.FromSlash(*s.LibraryPath))
 		if Within(p.Arrivals, path) {
@@ -262,10 +268,10 @@ func (p Paths) ArrivalOf(s *Source) string {
 }
 
 // InRecord reports whether path lies in the library's record: under movies/,
-// series/ or people/.
+// series/ or people/ of the storage it lies on.
 func (p Paths) InRecord(path string) bool {
-	for _, d := range []string{MoviesDir, SeriesDir, PeopleDir} {
-		if Within(filepath.Join(p.Root, d), path) {
+	for _, top := range p.Holding(path).RecordTops() {
+		if Within(top, path) {
 			return true
 		}
 	}

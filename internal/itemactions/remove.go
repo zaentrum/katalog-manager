@@ -223,18 +223,21 @@ func (r *removal) footprint(ctx context.Context, tx pgx.Tx, it removedItem, back
 // keptFolders are the folders in which the library, the packager and the
 // package store keep what is theirs: what lies in one may go with a title.
 func (s *Service) keptFolders() []os.FileInfo {
-	p := library.PathsOf(s.cfg)
-	var out []os.FileInfo
-	add := func(root string, names ...string) {
-		for _, name := range names {
-			if fi, err := os.Stat(filepath.Join(root, name)); err == nil && root != "" {
-				out = append(out, fi)
-			}
+	var dirs []string
+	for _, p := range library.PathsOf(s.cfg).Storages() {
+		dirs = append(append(dirs, p.RecordTops()...), p.InboxTop(), p.StagingTop())
+	}
+	if s.cfg.PackagesRoot != "" {
+		for _, name := range []string{"movies", "shows", "music", "items", "extras", "_inbox"} {
+			dirs = append(dirs, filepath.Join(s.cfg.PackagesRoot, name))
 		}
 	}
-	add(p.Root, library.MoviesDir, library.SeriesDir, library.PeopleDir)
-	add(p.Work, library.WorkInbox, library.WorkStaging)
-	add(s.cfg.PackagesRoot, "movies", "shows", "music", "items", "extras", "_inbox")
+	var out []os.FileInfo
+	for _, dir := range dirs {
+		if fi, err := os.Stat(dir); err == nil {
+			out = append(out, fi)
+		}
+	}
 	return out
 }
 
@@ -518,7 +521,7 @@ func (s *Service) mediaOf(ctx context.Context, tx pgx.Tx, f *footprint, extras [
 		for _, o := range f.recorded {
 			f.named = append(f.named, o.path)
 			// nothing is pruned in the record
-			if err := f.addMedia(library.PathsOf(s.cfg).Root, o.path, filepath.Dir(o.path)); err != nil {
+			if err := f.addMedia(library.PathsOf(s.cfg).Holding(o.path).Root, o.path, filepath.Dir(o.path)); err != nil {
 				return err
 			}
 			switch root := s.arrivalRoot(o.arrival); {
@@ -618,13 +621,14 @@ func (s *Service) packagesOf(ctx context.Context, tx pgx.Tx, f *footprint, extra
 		return err
 	}
 	if v2 {
-		record := library.PathsOf(s.cfg).Root
+		paths := library.PathsOf(s.cfg)
 		folders, seriesDir, err := s.libraryFolders(ctx, tx, f.id, extras)
 		if err != nil {
 			return err
 		}
 		if seriesDir != "" {
-			at, ok, err := f.locate("package", record, seriesDir, filepath.Join(record, library.SeriesDir))
+			record := paths.Holding(seriesDir).Root
+			at, ok, err := f.locate("package", record, seriesDir, paths.Holding(seriesDir).SeriesTop())
 			if err != nil {
 				return err
 			}
@@ -639,7 +643,7 @@ func (s *Service) packagesOf(ctx context.Context, tx pgx.Tx, f *footprint, extra
 		}
 		for dir, stop := range folders {
 			seen[dir] = true
-			at, ok, err := f.locate("package", record, dir, stop)
+			at, ok, err := f.locate("package", paths.Holding(dir).Root, dir, stop)
 			if err != nil {
 				return err
 			}
@@ -1274,7 +1278,7 @@ func (r *removal) removeSeriesDir(ctx context.Context, tx pgx.Tx, f *footprint) 
 // arrivals', the extras' (ARRIVALS_ROOT, EXTRAS_ROOT), or the media root of
 // before the library (NFS_ROOT); "" for one in none, or in the record.
 func (s *Service) arrivalRoot(path string) string {
-	p := library.PathsOf(s.cfg)
+	p := library.PathsOf(s.cfg).Holding(path)
 	for _, root := range []string{p.Arrivals, p.Extras, s.cfg.NFSRoot, s.cfg.Roots(false).Extras} {
 		if underRoot(root, path) && !inRecord(p, path) {
 			return root
@@ -1598,12 +1602,7 @@ func putBackRecorded(root string, recorded []recordedOriginal) (string, error) {
 
 // inRecord reports whether path lies in the library's record.
 func inRecord(p library.Paths, path string) bool {
-	for _, d := range []string{library.MoviesDir, library.SeriesDir, library.PeopleDir} {
-		if underRoot(filepath.Join(p.Root, d), path) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(p.Holding(path).RecordTops(), func(top string) bool { return underRoot(top, path) })
 }
 
 // libraryFolders are what a removal with the v2 layout deletes of the item
@@ -1622,9 +1621,10 @@ func (s *Service) libraryFolders(ctx context.Context, tx pgx.Tx, id string, extr
 	case err != nil:
 		return nil, "", err
 	default:
-		dir, stop := p.ItemDir(pl), filepath.Join(p.Root, library.MoviesDir)
+		p = p.Of(pl)
+		dir, stop := p.ItemDir(pl), p.MoviesTop()
 		if pl.Type != "movie" {
-			stop = filepath.Join(p.Root, library.SeriesDir)
+			stop = p.SeriesTop()
 		}
 		if underRoot(stop, dir) {
 			if pl.Type == "series" {

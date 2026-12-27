@@ -53,7 +53,7 @@ func (r FolderRules) own(d *disk, v2 bool, def Trail) []Trail {
 // defaultRoot is the default folder: the media root, or with v2 the arrivals.
 func defaultRoot(cfg config.Config, v2 bool) string {
 	if v2 {
-		return filepath.Clean(cfg.Roots(true).Arrivals)
+		return filepath.Clean(PathsOf(cfg).Arrivals)
 	}
 	return filepath.Clean(cfg.NFSRoot)
 }

@@ -185,7 +185,7 @@ func (h *Handlers) mayBeAway(ctx context.Context, path string) (why, failed erro
 	if name := library.UnmountedOf(added, path); name != "" {
 		return &library.Away{Why: "the volume of the library's folder " + name + " is not mounted"}, nil
 	}
-	p, root := h.paths(), ""
+	p, root := h.paths().Holding(path), ""
 	for _, dir := range append(library.FolderDirs(added), h.d.Cfg.NFSRoot, p.Root, p.Work, p.Arrivals, p.Extras) {
 		if library.Within(dir, path) && len(dir) > len(root) {
 			root = dir

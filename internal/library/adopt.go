@@ -369,7 +369,7 @@ func (m *Migration) adoptUnit(ctx context.Context, j *Journal, ij *itemJournal, 
 func (m *Migration) prune(moves []Move, back bool) {
 	roots := []string{m.cfg.NFSRoot, m.cfg.Roots(false).Extras, m.cfg.PackagesRoot}
 	if back {
-		roots = []string{m.p.Arrivals, m.p.Extras, filepath.Join(m.p.Root, MoviesDir), filepath.Join(m.p.Root, SeriesDir),
+		roots = []string{m.p.Arrivals, m.p.Extras, m.p.MoviesTop(), m.p.SeriesTop(),
 			filepath.Join(m.Dir, "legacy")}
 	}
 	for _, mv := range moves {
@@ -1542,7 +1542,7 @@ func trashGrace(moved, noted time.Time, grace time.Duration) time.Time {
 // deleted for good only where all of that was looked at, and the trash's grace is over;
 // looked is false where a disk did not let it be.
 func (m *Migration) noTrash(what string, o wasOriginal) (why string, looked bool) {
-	trash := filepath.Join(m.p.Work, WorkTrash)
+	trash := m.p.TrashTop()
 	some, err := HoldsSome(trash)
 	if err != nil {
 		return fmt.Sprintf("whether %s is in the trash cannot be told: %v", what, err), false

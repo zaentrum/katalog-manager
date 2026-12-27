@@ -120,7 +120,7 @@ func (r *Retirer) wentBefore(ctx context.Context, p Paths, rt *retirement) error
 		return &unanswered{msg: fmt.Sprintf("original in the trash: %s", in)}
 	}
 	if to := s.moving(); to != "" { // a trash that is away, or mounted empty, has it still
-		if err := surelyNot(filepath.Join(p.Work, WorkTrash), to, ""); err != nil {
+		if err := surelyNot(p.TrashTop(), to, ""); err != nil {
 			return err
 		}
 		if err := movedThere(rt.aside(p), to); err != nil {

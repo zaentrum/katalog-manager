@@ -27,7 +27,7 @@ var guarded struct {
 // Guard has MkdirAll make a folder below the library's root of cfg only while
 // the library is there, and never the root itself.
 func Guard(cfg config.Config) {
-	root := filepath.Clean(cfg.Roots(true).Library)
+	root := filepath.Clean(PathsOf(cfg).Root)
 	guarded.Lock()
 	defer guarded.Unlock()
 	if !slices.Contains(guarded.roots, root) {

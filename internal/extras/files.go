@@ -110,8 +110,8 @@ func (s *Service) fileAmong(path string, fileRoots func() (bool, []string, strin
 			strings.Replace(named, " or ", " and ", 1))
 	}
 	if v2 {
-		for _, d := range []string{library.MoviesDir, library.SeriesDir, library.PeopleDir} {
-			if r := filepath.Join(s.cfg.Roots(true).Library, d); within(r, path) || within(resolved(r), real) {
+		for _, r := range library.PathsOf(s.cfg).Holding(path).RecordTops() {
+			if within(r, path) || within(resolved(r), real) {
 				return "", graph.Refused(http.StatusBadRequest, codeRefused, "%s is in the library's record, which holds no original", path)
 			}
 		}
@@ -148,10 +148,14 @@ func (s *Service) fileRoots(ctx context.Context) (bool, []string, string, error)
 	if err != nil {
 		return false, nil, "", err
 	}
-	r := s.cfg.Roots(v2)
 	if v2 {
-		return true, []string{r.Arrivals, r.Extras}, "ARRIVALS_ROOT or EXTRAS_ROOT", nil
+		var roots []string
+		for _, p := range library.PathsOf(s.cfg).Storages() {
+			roots = append(roots, p.Arrivals, p.Extras)
+		}
+		return true, roots, "ARRIVALS_ROOT or EXTRAS_ROOT", nil
 	}
+	r := s.cfg.Roots(false)
 	roots, named := []string{s.cfg.NFSRoot, r.Library, r.Extras}, "the media root, LIBRARY_ROOT or EXTRAS_ROOT"
 	if s.st == nil {
 		return false, roots, named, nil

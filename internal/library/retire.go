@@ -534,7 +534,7 @@ func (r *Retirer) Pass(ctx context.Context) (Report, error) {
 		return r.legacyPackages(ctx, p, set, now)
 	})
 	errs = append(errs, err)
-	rep.Purged, err = r.cleaned(ctx, "the trash", func(ctx context.Context) (int, error) { return r.purge(ctx, p, set, now) })
+	rep.Purged, err = r.cleaned(ctx, "the trash", func(ctx context.Context) (int, error) { return r.purgeAll(ctx, p, set, now) })
 	errs = append(errs, err)
 	rep.Kept = r.named()
 	errs = append(errs, dblock.Lost(ctx))
@@ -1828,6 +1828,7 @@ func besideOriginal(original, path string) bool {
 // (EXTRAS_ROOT) or the media root before the library (NFS_ROOT). It deletes
 // nothing anywhere else, nor in the record.
 func (r *Retirer) rootOf(p Paths, path string) (string, error) {
+	p = p.Holding(path)
 	for _, root := range []string{p.Arrivals, p.Extras, r.cfg.NFSRoot, r.cfg.Roots(false).Extras} {
 		if Within(root, path) && !p.InRecord(path) {
 			return filepath.Clean(root), nil

@@ -217,11 +217,14 @@ func (s *Service) deleteLeftovers(p store.RemovedPackage, v2 bool) error {
 	}
 	lib := library.PathsOf(s.cfg)
 	if v2 {
-		targets = append(targets, lib.ExtraInboxDir(p.ID), lib.ExtraStagingDir(p.ID))
+		for _, on := range lib.Storages() {
+			targets = append(targets, on.ExtraInboxDir(p.ID), on.ExtraStagingDir(p.ID))
+		}
 	}
 	for _, t := range targets {
-		record := v2 && s.recordedFolder(lib, p.ID, t)
-		work := v2 && library.Within(lib.Work, t) && filepath.Base(t) == "extra-"+p.ID
+		on := lib.Holding(t)
+		record := v2 && s.recordedFolder(on, p.ID, t)
+		work := v2 && library.Within(on.Work, t) && filepath.Base(t) == "extra-"+p.ID
 		if !within(filepath.Join(root, "extras"), t) && !within(filepath.Join(root, "_inbox"), t) && !record && !work {
 			continue // never anything outside the extras' part of the store, nor of the library
 		}
@@ -246,6 +249,5 @@ func (s *Service) recordedFolder(lib library.Paths, id, path string) bool {
 	if filepath.Base(path) != id || filepath.Base(filepath.Dir(path)) != "extras" {
 		return false
 	}
-	return library.Within(filepath.Join(lib.Root, library.MoviesDir), path) ||
-		library.Within(filepath.Join(lib.Root, library.SeriesDir), path)
+	return library.Within(lib.MoviesTop(), path) || library.Within(lib.SeriesTop(), path)
 }

@@ -152,7 +152,10 @@ func (h *Handlers) withItem(ctx context.Context, itemID string, do func(tx pgx.T
 
 // itemLibraryIn is itemLibraryOf in tx, which holds the item's lock.
 func (h *Handlers) itemLibraryIn(ctx context.Context, tx pgx.Tx, itemID string) (*itemLibrary, error) {
-	p := h.paths()
+	p, err := h.paths().OfTitle(ctx, tx, itemID)
+	if err != nil {
+		return nil, err
+	}
 	lib := &itemLibrary{Contract: recordContract, Root: p.Root, InboxDir: p.InboxDir(itemID)}
 	block := func(why string) {
 		if lib.Blocked == nil {
@@ -521,7 +524,10 @@ func (h *Handlers) extraLibraryOf(ctx context.Context, id, itemID string) (*extr
 
 // extraLibraryIn is extraLibraryOf in tx, which holds the title's lock.
 func (h *Handlers) extraLibraryIn(ctx context.Context, tx pgx.Tx, id, itemID string) (*extraLibrary, error) {
-	p := h.paths()
+	p, err := h.paths().OfTitle(ctx, tx, itemID)
+	if err != nil {
+		return nil, err
+	}
 	lib := &extraLibrary{Contract: recordContract, InboxDir: p.ExtraInboxDir(id), StagingDir: p.ExtraStagingDir(id)}
 	dir, err := p.EnsureItemRecord(ctx, tx, itemID)
 	var blocked *library.Blocked

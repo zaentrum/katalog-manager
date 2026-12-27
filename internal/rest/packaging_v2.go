@@ -303,6 +303,7 @@ func (h *Handlers) takeVersion(ctx context.Context, itemID string, in v2Payload)
 	if err != nil {
 		return nil, err
 	}
+	p = p.Of(pl)
 	itemDir := p.ItemDir(pl)
 	v, err := library.VersionByID(ctx, pool, in.VersionID)
 	if err != nil {
@@ -886,7 +887,7 @@ func (h *Handlers) dropRefusedVersion(ctx context.Context, itemID, versionID, na
 	if err != nil || (v != nil && (v.ItemID != itemID || (v.State != library.VersionBuilding && v.State != library.VersionTaken))) {
 		return ""
 	}
-	p := h.paths()
+	p := h.paths().Of(pl)
 	itemDir := p.ItemDir(pl)
 	dir := library.VersionDir(itemDir, versionID)
 	to := filepath.Join(p.LegacyDay(time.Now()), "refused", itemID+"-"+versionID+"-"+library.NewID()[:8])
@@ -1119,11 +1120,12 @@ func (h *Handlers) takeExtra(ctx context.Context, x *model.Extra, in v2Payload) 
 	if err != nil {
 		return nil, nil, err
 	}
-	want := library.ExtraDir(h.paths().ItemDir(pl), x.ID)
+	p := h.paths().Of(pl)
+	want := library.ExtraDir(p.ItemDir(pl), x.ID)
 	if filepath.Clean(in.ExtraDir) != want {
 		return nil, nil, stale("extraDir is %s, and the extra's folder is %s", in.ExtraDir, want)
 	}
-	if err := h.paths().Present(); err != nil { // as in takeVersion
+	if err := p.Present(); err != nil { // as in takeVersion
 		return nil, nil, err
 	}
 	var recorded bool
@@ -1201,7 +1203,7 @@ func (h *Handlers) dropRefusedExtra(ctx context.Context, x *model.Extra) string 
 	if err != nil {
 		return ""
 	}
-	p := h.paths()
+	p := h.paths().Of(pl)
 	dir := library.ExtraDir(p.ItemDir(pl), x.ID)
 	if fi, err := os.Lstat(dir); err != nil || !fi.IsDir() {
 		return ""

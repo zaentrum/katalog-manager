@@ -238,6 +238,7 @@ func (r *Retirer) removeVersion(ctx context.Context, p Paths, now time.Time, v *
 	if err != nil {
 		return err
 	}
+	p = p.Of(pl)
 	itemDir := p.ItemDir(pl)
 	dir := deref(v.Dir)
 	if dir == "" {
@@ -434,7 +435,7 @@ func (r *Retirer) legacyPackage(ctx context.Context, p Paths, root string, now t
 // a folder on the way to the runs, or a journal, can't be read, or the work folder holds
 // nothing, as one that is not mounted: nothing is told by that.
 func putBackByARevert(p Paths, item string) (bool, string) {
-	all := filepath.Join(p.Work, WorkMigration)
+	all := p.MigrationTop()
 	runs, err := os.ReadDir(all)
 	if NotThere(err) {
 		var some bool
@@ -476,6 +477,17 @@ func putBackByARevert(p Paths, item string) (bool, string) {
 	return false, ""
 }
 
+// purgeAll is purge of every storage.
+func (r *Retirer) purgeAll(ctx context.Context, p Paths, set Settings, now time.Time) (int, error) {
+	purged := 0
+	var errs []error
+	for _, p := range p.Storages() {
+		n, err := r.purge(ctx, p, set, now)
+		purged, errs = purged+n, append(errs, err)
+	}
+	return purged, errors.Join(errs...)
+}
+
 // purge deletes the days of the trash whose library.trash.grace is over
 // after their day, and of the legacy folder whose
 // library.superseded.grace is: everything in a day folder of the latter went
@@ -484,7 +496,7 @@ func putBackByARevert(p Paths, item string) (bool, string) {
 func (r *Retirer) purge(ctx context.Context, p Paths, set Settings, now time.Time) (int, error) {
 	purged := 0
 	var errs []error
-	trash := filepath.Join(p.Work, WorkTrash)
+	trash := p.TrashTop()
 	for _, w := range []struct {
 		dir   string
 		grace time.Duration

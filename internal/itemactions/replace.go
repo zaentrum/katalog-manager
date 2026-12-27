@@ -299,9 +299,10 @@ func (s *Service) replaceSource(ctx, asked context.Context, in graph.ReplaceSour
 	// With the v2 layout a file handed over in .work/replace/ is taken into
 	// the arrivals first: the title's file is the one there.
 	arrival := path
-	handed := v2 && library.Within(library.PathsOf(s.cfg).ReplaceDir(), path)
+	at := library.PathsOf(s.cfg).Holding(path)
+	handed := v2 && library.Within(at.ReplaceDir(), path)
 	if handed {
-		arrival = filepath.Join(library.PathsOf(s.cfg).Arrivals, filepath.Base(path))
+		arrival = filepath.Join(at.Arrivals, filepath.Base(path))
 	}
 
 	// Whether a step keeps when it was sent (migration 033), read before the
@@ -709,7 +710,7 @@ func finishMove(from, to string) {
 // finishMove is finishMove of a file handed over in .work/replace/, of the
 // v2 layout alone.
 func (s *Service) finishMove(from, to string) {
-	if from != to && library.Within(library.PathsOf(s.cfg).ReplaceDir(), from) {
+	if from != to && library.Within(library.PathsOf(s.cfg).Holding(from).ReplaceDir(), from) {
 		finishMove(from, to)
 	}
 }
@@ -992,8 +993,10 @@ func (s *Service) sourceFile(path string, v2 bool, added []string) (int64, strin
 	roots, named := append([]string{s.cfg.NFSRoot}, added...), "the media root"
 	switch {
 	case v2:
-		p := library.PathsOf(s.cfg)
-		roots, named = []string{p.Arrivals, p.ReplaceDir()}, "ARRIVALS_ROOT or .work/replace"
+		roots, named = nil, "ARRIVALS_ROOT or .work/replace"
+		for _, p := range library.PathsOf(s.cfg).Storages() {
+			roots = append(roots, p.Arrivals, p.ReplaceDir())
+		}
 	case len(added) > 0:
 		named = "the media root or a library's folder"
 	}

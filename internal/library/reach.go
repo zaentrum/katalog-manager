@@ -336,10 +336,14 @@ func NewLook(cfg config.Config, mounts []*Mount) *Look {
 	named := func(dirs ...string) []string {
 		return slices.DeleteFunc(dirs, func(dir string) bool { return dir == "" })
 	}
-	l.roots = named(cfg.NFSRoot, cfg.Roots(false).Extras, l.p.Work, l.p.Arrivals, l.p.Extras)
+	l.roots = named(cfg.NFSRoot, cfg.Roots(false).Extras)
 	// The media volume is there with its media root, whichever folder of it a
 	// file lies in.
-	l.known = named(cfg.Share, cfg.PackagesRoot, l.p.Root, l.p.Work, l.p.Arrivals, l.p.Extras)
+	l.known = named(cfg.Share, cfg.PackagesRoot)
+	for _, p := range l.p.Storages() {
+		l.roots = append(l.roots, named(p.Work, p.Arrivals, p.Extras)...)
+		l.known = append(l.known, named(p.Root, p.Work, p.Arrivals, p.Extras)...)
+	}
 	for _, m := range mounts {
 		l.known = append(l.known, m.Path)
 		if m.Path != cfg.PackagesRoot {
@@ -607,10 +611,13 @@ func LookOf(ctx context.Context, q Querier, cfg config.Config) (*Look, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the libraries' folders could not be read: %w", err)
 	}
-	p := PathsOf(cfg)
+	paths := []string{cfg.NFSRoot, cfg.Roots(false).Extras}
+	for _, p := range PathsOf(cfg).Storages() {
+		paths = append(paths, p.Root, p.Arrivals, p.Extras)
+	}
 	var mounts []*Mount
 	seen := map[string]bool{"": true}
-	for _, path := range append([]string{cfg.NFSRoot, cfg.Roots(false).Extras, p.Root, p.Arrivals, p.Extras}, FolderDirs(added)...) {
+	for _, path := range append(paths, FolderDirs(added)...) {
 		if !seen[path] {
 			seen[path] = true
 			mounts = append(mounts, &Mount{Path: path})

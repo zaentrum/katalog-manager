@@ -232,7 +232,7 @@ func (v *Verifier) verify(ctx context.Context, q Querier, w waiting, rep *Verify
 			DurationText(backoff(l.times)), why)
 	}
 	dir := filepath.Clean(w.dir)
-	if !Within(PathsOf(v.cfg).Root, dir) {
+	if !Within(PathsOf(v.cfg).Holding(dir).Root, dir) {
 		leave("its folder " + w.dir + " lies outside the library")
 		return nil
 	}

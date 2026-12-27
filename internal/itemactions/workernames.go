@@ -145,16 +145,16 @@ func inTitle(rel string) bool {
 func (s *Service) isHandoff(dir string) bool {
 	in := filepath.Dir(dir)
 	return s.cfg.PackagesRoot != "" && in == filepath.Join(s.cfg.PackagesRoot, "_inbox") ||
-		in == filepath.Join(library.PathsOf(s.cfg).Work, library.WorkInbox)
+		in == library.PathsOf(s.cfg).Holding(dir).InboxTop()
 }
 
 // layoutOf is what the folder dir of a title is, by where it lies.
 func (s *Service) layoutOf(dir string) folderLayout {
-	p := library.PathsOf(s.cfg)
+	p := library.PathsOf(s.cfg).Holding(dir)
 	switch in := filepath.Dir(dir); {
 	case s.isHandoff(dir):
 		return handoffLayout
-	case in == filepath.Join(p.Work, library.WorkStaging):
+	case in == p.StagingTop():
 		return stagingLayout
 	case inRecord(p, dir) && filepath.Base(in) == "extras":
 		return extraLayout

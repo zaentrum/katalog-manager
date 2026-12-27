@@ -147,6 +147,7 @@ func (p Paths) folderOf(added []Folder, path string) string {
 	if f := FolderAt(added, path); f != nil {
 		return f.ID
 	}
+	p = p.Holding(path)
 	roots := []string{p.Arrivals, p.cfg.NFSRoot}
 	for i, root := range roots {
 		if !Within(root, path) {
@@ -188,8 +189,11 @@ func (p Paths) holding(added []Folder) func(place string) string {
 // folders, as far as its row says.
 func (p Paths) placesOf(s *Source) []string {
 	var out []string
-	if s.ArrivalPath != nil && !p.InRecord(*s.ArrivalPath) {
-		out = append(out, *s.ArrivalPath)
+	if s.ArrivalPath != nil {
+		if !p.InRecord(*s.ArrivalPath) {
+			out = append(out, *s.ArrivalPath)
+		}
+		p = p.Holding(*s.ArrivalPath)
 	}
 	if s.LibraryPath != nil && *s.LibraryPath != "" && p.Arrivals != "" {
 		out = append(out, filepath.Join(p.Arrivals, filepath.FromSlash(*s.LibraryPath)))

@@ -175,8 +175,9 @@ func (l *leftBehind) hadOnlyCopy(id string) bool {
 func (s *Service) mountsOf(v2 bool, added []string) []*library.Mount {
 	paths := []string{s.cfg.NFSRoot, s.cfg.PackagesRoot, s.cfg.Roots(false).Extras}
 	if v2 {
-		p := library.PathsOf(s.cfg)
-		paths = append(paths, p.Root, p.Arrivals, p.Extras)
+		for _, p := range library.PathsOf(s.cfg).Storages() {
+			paths = append(paths, p.Root, p.Arrivals, p.Extras)
+		}
 	}
 	var out []*library.Mount
 	seen := map[string]bool{}

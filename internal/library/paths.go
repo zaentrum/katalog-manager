@@ -47,6 +47,27 @@ func PathsOf(cfg config.Config) Paths {
 	return Paths{Root: r.Library, Work: r.Work, Arrivals: r.Arrivals, Extras: r.Extras, cfg: &cfg}
 }
 
+// A storage keeps titles: movies/ and series/, and beside them its own work
+// folder, with its own arrivals. There is one, the library's root. What walks
+// the places of titles goes through Storages, what works on one title asks Of
+// or OfTitle, and what starts from a file asks Holding: nothing else works out
+// a folder of the record, of the arrivals or of the work folder, so that all of
+// it stays on the storage of its title.
+
+// Storages are the paths of every storage, the library's own first.
+func (p Paths) Storages() []Paths { return []Paths{p} }
+
+// Of are the paths of the storage that keeps the item pl places.
+func (p Paths) Of(Place) Paths { return p }
+
+// OfTitle are the paths of the storage that keeps the item id: the library's
+// own for one that has no place in the tree.
+func (p Paths) OfTitle(context.Context, Querier, string) (Paths, error) { return p, nil }
+
+// Holding are the paths of the storage the file at path lies on, by its name:
+// the library's own for one that lies on none.
+func (p Paths) Holding(string) Paths { return p }
+
 // The library's top folders: the record of movies, of series (and their
 // episodes) and of people.
 const (
@@ -84,6 +105,27 @@ func (p Paths) EpisodeDir(seriesID, id string) string {
 // PersonDir is the folder of the person id.
 func (p Paths) PersonDir(id string) string { return filepath.Join(p.Root, PeopleDir, shard(id), id) }
 
+// MoviesTop is the folder of all movies' folders, SeriesTop of all series'.
+func (p Paths) MoviesTop() string { return filepath.Join(p.Root, MoviesDir) }
+
+// SeriesTop: see MoviesTop.
+func (p Paths) SeriesTop() string { return filepath.Join(p.Root, SeriesDir) }
+
+// RecordTops are the folders of the storage's record: movies/, series/ and
+// people/.
+func (p Paths) RecordTops() []string {
+	return []string{p.MoviesTop(), p.SeriesTop(), filepath.Join(p.Root, PeopleDir)}
+}
+
+// InboxTop is the folder of all handoffs from the transcoder to the packager.
+func (p Paths) InboxTop() string { return filepath.Join(p.Work, WorkInbox) }
+
+// StagingTop is the folder of all the packager's folders under construction.
+func (p Paths) StagingTop() string { return filepath.Join(p.Work, WorkStaging) }
+
+// TrashTop is the folder of the retired originals' days (TrashDay).
+func (p Paths) TrashTop() string { return filepath.Join(p.Work, WorkTrash) }
+
 // SourceDir is the folder of an item's source record.
 func SourceDir(itemDir, sourceID string) string { return filepath.Join(itemDir, "sources", sourceID) }
 
@@ -109,27 +151,27 @@ func EventDir(itemDir string, at time.Time, eventID, kind string) string {
 }
 
 // InboxDir is where the transcoder hands the item's encode to the packager.
-func (p Paths) InboxDir(itemID string) string { return filepath.Join(p.Work, WorkInbox, itemID) }
+func (p Paths) InboxDir(itemID string) string { return filepath.Join(p.InboxTop(), itemID) }
 
 // ExtraInboxDir is where the transcoder hands the extra's encode to the
 // packager.
 func (p Paths) ExtraInboxDir(extraID string) string {
-	return filepath.Join(p.Work, WorkInbox, "extra-"+extraID)
+	return filepath.Join(p.InboxTop(), "extra-"+extraID)
 }
 
 // StagingDir is where the packager builds a version.
 func (p Paths) StagingDir(versionID string) string {
-	return filepath.Join(p.Work, WorkStaging, versionID)
+	return filepath.Join(p.StagingTop(), versionID)
 }
 
 // ExtraStagingDir is where the packager builds an extra's folder.
 func (p Paths) ExtraStagingDir(extraID string) string {
-	return filepath.Join(p.Work, WorkStaging, "extra-"+extraID)
+	return filepath.Join(p.StagingTop(), "extra-"+extraID)
 }
 
 // TrashDay is the trash's folder of the day t: <WORK>/trash/<YYYYMMDD>.
 func (p Paths) TrashDay(t time.Time) string {
-	return filepath.Join(p.Work, WorkTrash, t.UTC().Format("20060102"))
+	return filepath.Join(p.TrashTop(), t.UTC().Format("20060102"))
 }
 
 // TrashDir is where a retired original and its sidecars wait out their
@@ -146,8 +188,11 @@ func (p Paths) ExtraTrashDir(t time.Time, extraID string) string {
 // ReplaceDir is where a file handed to replaceSource waits.
 func (p Paths) ReplaceDir() string { return filepath.Join(p.Work, WorkReplace) }
 
-// MigrationDir is the folder of a migration's run.
-func (p Paths) MigrationDir(run string) string { return filepath.Join(p.Work, WorkMigration, run) }
+// MigrationTop is the folder of the migrations' runs, MigrationDir that of one.
+func (p Paths) MigrationTop() string { return filepath.Join(p.Work, WorkMigration) }
+
+// MigrationDir: see MigrationTop.
+func (p Paths) MigrationDir(run string) string { return filepath.Join(p.MigrationTop(), run) }
 
 // LegacyDir is where what is left of the old layout waits to be deleted.
 func (p Paths) LegacyDir() string { return filepath.Join(p.Work, WorkLegacy) }
@@ -226,8 +271,9 @@ func PlaceOf(ctx context.Context, q Querier, id string) (Place, error) {
 	return pl, nil
 }
 
-// ItemDir is the folder of the item pl places.
+// ItemDir is the folder of the item pl places, on its storage.
 func (p Paths) ItemDir(pl Place) string {
+	p = p.Of(pl)
 	switch pl.Type {
 	case "movie":
 		return p.MovieDir(pl.ID)

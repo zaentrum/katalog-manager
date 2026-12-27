@@ -108,12 +108,14 @@ func SourcesOf(ctx context.Context, q Querier, itemID string) ([]*Source, error)
 }
 
 // LibraryPathOf is path as the record names an original's place: relative to
-// the arrivals' root, its folders joined by "/"; "" when it lies outside.
+// the arrivals of the storage it lies on, its folders joined by "/"; "" when it
+// lies outside.
 func (p Paths) LibraryPathOf(path string) string {
-	if !Within(p.Arrivals, path) {
+	arrivals := p.Holding(path).Arrivals
+	if !Within(arrivals, path) {
 		return ""
 	}
-	rel, err := filepath.Rel(filepath.Clean(p.Arrivals), filepath.Clean(path))
+	rel, err := filepath.Rel(filepath.Clean(arrivals), filepath.Clean(path))
 	if err != nil {
 		return ""
 	}

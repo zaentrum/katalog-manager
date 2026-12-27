@@ -150,7 +150,7 @@ func asideOf(p Paths, name, trash, place string) aside {
 	if place != "" {
 		a.beside = filepath.Join(filepath.Dir(place), besideName(name))
 	}
-	all := filepath.Join(p.Work, WorkTrash)
+	all := p.TrashTop()
 	days, err := os.ReadDir(all)
 	if err != nil && !NotThere(err) {
 		a.err = notReady(all, err)
@@ -809,7 +809,7 @@ func (r *Retirer) goneFrom(ctx context.Context, root, path string) error {
 // how many it looked at; what can't go back it says in the log, and what a person has
 // to put back is an error.
 func (r *Retirer) strays(ctx context.Context, p Paths) (int, error) {
-	all := filepath.Join(p.Work, WorkTrash)
+	all := p.TrashTop()
 	days, err := os.ReadDir(all)
 	if NotThere(err) {
 		return 0, nil

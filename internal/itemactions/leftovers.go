@@ -116,12 +116,11 @@ func (s *Service) leftPlaces(v2 bool) []leftPlace {
 		}
 	}
 	if v2 {
-		p := library.PathsOf(s.cfg)
-		inbox := filepath.Join(p.Work, library.WorkInbox)
-		add(leftPlace{base: inbox, root: p.Work, stop: inbox, kind: leftHandoff, inbox: true})
-		for _, d := range []string{library.MoviesDir, library.SeriesDir} {
-			base := filepath.Join(p.Root, d)
-			add(leftPlace{base: base, root: p.Root, stop: base, kind: leftPackage, shards: true, record: true, series: d == library.SeriesDir})
+		for _, p := range library.PathsOf(s.cfg).Storages() {
+			add(leftPlace{base: p.InboxTop(), root: p.Work, stop: p.InboxTop(), kind: leftHandoff, inbox: true})
+			for _, base := range []string{p.MoviesTop(), p.SeriesTop()} {
+				add(leftPlace{base: base, root: p.Root, stop: base, kind: leftPackage, shards: true, record: true, series: base == p.SeriesTop()})
+			}
 		}
 	}
 	return out

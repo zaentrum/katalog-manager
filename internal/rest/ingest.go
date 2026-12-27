@@ -226,7 +226,7 @@ func (h *Handlers) ingest(w http.ResponseWriter, r *http.Request) {
 	}
 	var fix *fixity
 	if set.V2() {
-		if !library.Within(h.paths().Arrivals, filepath.Clean(req.Path)) || !filepath.IsAbs(req.Path) {
+		if !library.Within(h.paths().Holding(req.Path).Arrivals, filepath.Clean(req.Path)) || !filepath.IsAbs(req.Path) {
 			writeError(w, http.StatusBadRequest, "path must be under the arrivals' root (ARRIVALS_ROOT)")
 			return
 		}
@@ -270,7 +270,7 @@ func (h *Handlers) folderNow(ctx context.Context, tx pgx.Tx, path string, v2 boo
 	}
 	root := h.d.Cfg.NFSRoot
 	if v2 {
-		root = h.paths().Arrivals
+		root = h.paths().Holding(path).Arrivals
 	} else if !h.takesFrom(folders, path) {
 		return nil, outOfFolders(folders), nil
 	}

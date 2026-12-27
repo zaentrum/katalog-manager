@@ -142,8 +142,12 @@ func (d *disk) spelled(top, path string) string {
 
 // scanRoots are the folders a layout may have as its default folder.
 func scanRoots(cfg config.Config) []string {
+	roots := []string{cfg.NFSRoot}
+	for _, p := range PathsOf(cfg).Storages() {
+		roots = append(roots, p.Arrivals)
+	}
 	var out []string
-	for _, root := range []string{cfg.NFSRoot, cfg.Roots(true).Arrivals} {
+	for _, root := range roots {
 		if root != "" {
 			out = append(out, filepath.Clean(root))
 		}

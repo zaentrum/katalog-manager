@@ -133,7 +133,7 @@ func (w *WorkTree) look(ctx context.Context, v workVolume, said *string, silent 
 
 // looked tells of a look at v, where the arrivals folder is one of its own.
 func (w *WorkTree) looked(ctx context.Context, v workVolume, answered bool) {
-	if dir := w.cfg.Roots(true).Arrivals; w.Looked != nil && slices.Contains(v.dirs, dir) {
+	if dir := PathsOf(w.cfg).Arrivals; w.Looked != nil && slices.Contains(v.dirs, dir) {
 		w.Looked(ctx, dir, answered)
 	}
 }
