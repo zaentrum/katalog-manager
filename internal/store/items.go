@@ -67,7 +67,8 @@ func (s *Store) GetItem(ctx context.Context, id string) (*model.ItemRow, error) 
 }
 
 // ListItems lists items from katalogservice_items with optional filters,
-// ordered by createdat DESC (the CAP default sort).
+// ordered by createdat DESC (the CAP default sort), then by id: items of one
+// creation date keep one order, so pages read by offset give each once.
 func (s *Store) ListItems(ctx context.Context, f ItemFilter) ([]*model.ItemRow, error) {
 	var where []string
 	var args []any
@@ -121,7 +122,7 @@ func (s *Store) ListItems(ctx context.Context, f ItemFilter) ([]*model.ItemRow, 
 	if len(where) > 0 {
 		q += " WHERE " + strings.Join(where, " AND ")
 	}
-	q += " ORDER BY createdat DESC"
+	q += " ORDER BY createdat DESC, id"
 	limit := clampLimit(f.Limit)
 	if f.IDs != nil {
 		limit = MaxMovedTitles
