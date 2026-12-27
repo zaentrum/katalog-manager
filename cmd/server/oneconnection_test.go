@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -181,14 +182,21 @@ func TestAPoolOfOneAnswersWhileEveryJobIsAtWork(t *testing.T) {
 	client := &http.Client{Timeout: 20 * time.Second}
 	admin := iss.Admin(t)
 	// Each job and each request has its own limit; this one is for all of
-	// them, so that a hang fails here.
-	late := time.After(90 * time.Second)
+	// them. A job that waits past its context for a second connection keeps
+	// the pool from closing, so a test that only failed would hang on until
+	// go test's own limit: the run ends here, saying where each goroutine is.
+	late := time.After(60 * time.Second)
+	hung := func() {
+		stacks := make([]byte, 1<<20)
+		panic(fmt.Sprintf("the jobs are not done after 60 seconds on a pool of one:\n%s",
+			stacks[:runtime.Stack(stacks, true)]))
+	}
 	for answered, finished := 0, false; !finished; answered++ {
 		select {
 		case <-done:
 			finished = true // one more, after the last job
 		case <-late:
-			t.Fatal("the jobs are not done after 90 seconds on a pool of one")
+			hung()
 		default:
 		}
 		req, err := http.NewRequest(http.MethodGet, srv.URL+"/api/manage/titles.csv", nil)
@@ -211,6 +219,6 @@ func TestAPoolOfOneAnswersWhileEveryJobIsAtWork(t *testing.T) {
 	select {
 	case <-done:
 	case <-late:
-		t.Fatal("the jobs are not done after 90 seconds on a pool of one")
+		hung()
 	}
 }
