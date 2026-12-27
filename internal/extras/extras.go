@@ -458,8 +458,12 @@ func (s *Service) packageAgain(ctx context.Context, ids []string, many bool) (gr
 	// A caller that stops waiting leaves no extra reset without its trigger.
 	ctx = context.WithoutCancel(ctx)
 	now := time.Now()
+	// Asked before: the reset decides inside its transaction, which holds a
+	// connection of the pool, and nothing there may wait for a second one.
+	v2, roots, named, rootsErr := s.fileRoots(ctx)
+	asked := func() (bool, []string, string, error) { return v2, roots, named, rootsErr }
 	_, whys, err := s.st.ResetExtras(ctx, ids, auth.Actor(ctx, "katalog-manager"), func(x *model.Extra) string {
-		return s.busy(ctx, x, now)
+		return s.busy(x, now, asked)
 	})
 	if err != nil {
 		return res, err
@@ -502,8 +506,9 @@ func firstWhy(ids []string, whys map[string]string) string {
 
 // busy says why an extra is left alone by a re-encode, "" to take it: one in
 // its packaging within its timeout (waiting for a worker, or one running), or
-// one whose file is missing and still gone.
-func (s *Service) busy(ctx context.Context, x *model.Extra, now time.Time) string {
+// one whose file is missing and still gone. fileRoots is where its file may lie
+// (fileAmong).
+func (s *Service) busy(x *model.Extra, now time.Time, fileRoots func() (bool, []string, string, error)) string {
 	since := func(t ...*time.Time) time.Time {
 		for _, v := range t {
 			if v != nil {
@@ -516,7 +521,7 @@ func (s *Service) busy(ctx context.Context, x *model.Extra, now time.Time) strin
 	switch x.State {
 	case model.ExtraMissing:
 		if x.SourcePath != nil {
-			if _, refused := s.file(ctx, *x.SourcePath); refused == nil {
+			if _, refused := s.fileAmong(*x.SourcePath, fileRoots); refused == nil {
 				return ""
 			}
 		}

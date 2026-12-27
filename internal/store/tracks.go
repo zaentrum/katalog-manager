@@ -27,8 +27,13 @@ var errNoTrackLanguages = errors.New("the track languages migration (db/migratio
 // tables. Without it the catalog knows no source's tracks, and no track's
 // language can be set.
 func (s *Store) TrackLanguagesReady(ctx context.Context) (bool, error) {
+	return trackLanguagesReady(ctx, s.pool)
+}
+
+// trackLanguagesReady is TrackLanguagesReady asked through q.
+func trackLanguagesReady(ctx context.Context, q querier) (bool, error) {
 	var ok bool
-	err := s.pool.QueryRow(ctx, `SELECT to_regclass('com_nalet_katalog_itemtracks') IS NOT NULL
+	err := q.QueryRow(ctx, `SELECT to_regclass('com_nalet_katalog_itemtracks') IS NOT NULL
 		AND to_regclass('com_nalet_katalog_itemtracklanguages') IS NOT NULL`).Scan(&ok)
 	return ok, err
 }
@@ -252,7 +257,7 @@ func (s *Store) RecordSourceTracksIn(ctx context.Context, tx pgx.Tx, itemID stri
 	if len(tracks) == 0 {
 		return 0, nil
 	}
-	ready, err := s.TrackLanguagesReady(ctx)
+	ready, err := trackLanguagesReady(ctx, tx)
 	if err != nil || !ready {
 		return 0, err
 	}

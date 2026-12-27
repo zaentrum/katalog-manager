@@ -827,11 +827,18 @@ func transient(ctx context.Context, tx pgx.Tx, itemID, why string, now time.Time
 	return err
 }
 
-// look is where an original lies, as originalAt finds it, and whether a file
-// is there.
+// look is where an original lies and whether a file is there; away, that
+// nothing lies where the catalog names it.
 type look struct {
-	at string
-	ok bool
+	at   string
+	ok   bool
+	away bool
+}
+
+// lookAt says whether a file lies at at.
+func lookAt(at string) look {
+	fi, err := statFile(at)
+	return look{at: at, ok: err == nil && fi.Mode().IsRegular()}
 }
 
 // originalOf is the file the backfill reads of a title: its original of the
@@ -852,14 +859,19 @@ func (s *Service) originalOf(ctx context.Context, q pgx.Tx, rs *reads, until tim
 	if err != nil {
 		return "", "", err
 	}
-	// the files, and the catalog's rows on the way, read in a goroutine of
-	// their own, with the pool: never with the claim's transaction, which a
-	// look left behind must not use
+	// The files are read in a goroutine of their own, which asks the catalog
+	// nothing: a look left behind must not use the claim's transaction, and
+	// the pool has none to give while the claim holds one of its connections.
 	l, err := read(ctx, rs, until, func() look {
-		at := s.originalAt(ctx, s.st.Pool(), itemID, *path)
-		fi, err := statFile(at)
-		return look{at, err == nil && fi.Mode().IsRegular()}
+		if _, err := lstatFile(*path); err != nil {
+			return look{at: *path, away: true}
+		}
+		return lookAt(*path)
 	})
+	if err == nil && l.away {
+		find := s.leftBy(ctx, q, itemID, *path)
+		l, err = read(ctx, rs, until, func() look { return lookAt(find()) })
+	}
 	if err != nil {
 		return "", "", err
 	}
@@ -869,25 +881,35 @@ func (s *Service) originalOf(ctx context.Context, q pgx.Tx, rs *reads, until tim
 	return l.at, "", nil
 }
 
-// originalAt is where the original at path lies: there, or, where a run left
-// it in a version's folder and its handover was lost, there (as the worker
-// record hands it out).
-func (s *Service) originalAt(ctx context.Context, q library.Querier, id, path string) string {
-	if _, err := lstatFile(path); err == nil {
+// leftBy asks the catalog, through the claim's transaction, what it knows of
+// the original at path, which is not there, and answers what then looks on
+// the disk for where it lies: in a version's folder, where a run left it and
+// its handover was lost (as the worker record hands it out), else path. It
+// asks in a savepoint: what the catalog can't say fails no claim.
+func (s *Service) leftBy(ctx context.Context, tx pgx.Tx, id, path string) func() string {
+	var itemDir string
+	var src *library.Source
+	var versions []*library.Version
+	err := pgx.BeginFunc(ctx, tx, func(sp pgx.Tx) error {
+		pl, err := library.PlaceOf(ctx, sp, id)
+		if err != nil {
+			return err
+		}
+		itemDir = s.paths.ItemDir(pl)
+		if src, err = library.SourceAt(ctx, sp, filepath.Clean(path)); err != nil || src == nil {
+			return err
+		}
+		versions, err = library.VersionsOf(ctx, sp, src.ItemID)
+		return err
+	})
+	return func() string {
+		if err == nil {
+			if found, err := library.UnrecordedOriginalAmong(itemDir, src, versions); err == nil && found != "" {
+				return found
+			}
+		}
 		return path
 	}
-	pl, err := library.PlaceOf(ctx, q, id)
-	if err != nil {
-		return path
-	}
-	src, err := library.SourceAt(ctx, q, filepath.Clean(path))
-	if err != nil || src == nil {
-		return path
-	}
-	if found, err := library.UnrecordedOriginal(ctx, q, s.paths.ItemDir(pl), src); err == nil && found != "" {
-		return found
-	}
-	return path
 }
 
 // What an admin's acceptance of a held title takes for its chapters.

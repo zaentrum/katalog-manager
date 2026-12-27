@@ -59,6 +59,12 @@ func resolved(root string) string {
 // layout (fileRoots) and outside the package store, as written and with its
 // links followed (a link inside a root that leads out of it is refused).
 func (s *Service) file(ctx context.Context, path string) (string, *graph.ExtraRefused) {
+	return s.fileAmong(path, func() (bool, []string, string, error) { return s.fileRoots(ctx) })
+}
+
+// fileAmong is file with the answer of fileRoots from fileRoots, for one who
+// may not ask the database where they are: asked before.
+func (s *Service) fileAmong(path string, fileRoots func() (bool, []string, string, error)) (string, *graph.ExtraRefused) {
 	path = strings.TrimSpace(path)
 	if path == "" {
 		return "", graph.Refused(http.StatusBadRequest, codeRefused, "an extra needs its file: path is required")
@@ -67,7 +73,7 @@ func (s *Service) file(ctx context.Context, path string) (string, *graph.ExtraRe
 		return "", graph.Refused(http.StatusBadRequest, codeRefused, "%s is no absolute path", path)
 	}
 	path = filepath.Clean(path)
-	v2, roots, named, err := s.fileRoots(ctx)
+	v2, roots, named, err := fileRoots()
 	if err != nil {
 		return "", graph.Refused(http.StatusServiceUnavailable, codeNoTable, "the library's settings cannot be read: %v", err)
 	}

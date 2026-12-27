@@ -14,8 +14,14 @@ var stepRetryColumns = []string{"failures", "lasterror", "nextretryat", "dispatc
 // adds to the step table, and its indexes. Without it a step keeps its status,
 // error and details, and nothing retries it.
 func (s *Store) StepRetriesReady(ctx context.Context) (bool, error) {
+	return stepRetriesReady(ctx, s.pool)
+}
+
+// stepRetriesReady is StepRetriesReady asked through q: in a transaction, the
+// transaction's own, which holds a connection of the pool already.
+func stepRetriesReady(ctx context.Context, q querier) (bool, error) {
 	var ok bool
-	err := s.pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM pg_attribute
+	err := q.QueryRow(ctx, `SELECT (SELECT count(*) FROM pg_attribute
 		WHERE attrelid = to_regclass('com_nalet_katalog_itemprocessingsteps') AND attnum > 0 AND NOT attisdropped
 		  AND attname = ANY($1::text[])) = cardinality($1::text[])
 		AND to_regclass('idx_processingsteps_retry') IS NOT NULL

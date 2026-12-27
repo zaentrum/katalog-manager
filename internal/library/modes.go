@@ -125,6 +125,16 @@ func MayBeOriginals(dir string) ([]string, error) {
 // file there of the source's size and quick hash. It answers its path, ""
 // when there is none, or the source has no quick hash to tell it by.
 func UnrecordedOriginal(ctx context.Context, q Querier, itemDir string, s *Source) (string, error) {
+	return unrecordedOriginal(itemDir, s, func() ([]*Version, error) { return VersionsOf(ctx, q, s.ItemID) })
+}
+
+// UnrecordedOriginalAmong is UnrecordedOriginal with the item's versions asked
+// before, for a look that may not ask the database: it reads the disk alone.
+func UnrecordedOriginalAmong(itemDir string, s *Source, versions []*Version) (string, error) {
+	return unrecordedOriginal(itemDir, s, func() ([]*Version, error) { return versions, nil })
+}
+
+func unrecordedOriginal(itemDir string, s *Source, versionsOf func() ([]*Version, error)) (string, error) {
 	if s == nil || s.QH1 == nil || itemDir == "" {
 		return "", nil
 	}
@@ -135,7 +145,7 @@ func UnrecordedOriginal(ctx context.Context, q Querier, itemDir string, s *Sourc
 	if err != nil {
 		return "", err
 	}
-	versions, err := VersionsOf(ctx, q, s.ItemID)
+	versions, err := versionsOf()
 	if err != nil {
 		return "", err
 	}

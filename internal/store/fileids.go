@@ -346,7 +346,7 @@ func (s *Store) lookUpByIDs(ctx context.Context, tx pgx.Tx, itemID, typ string, 
 		return false, err
 	}
 	// Without migration 033 nothing reaps a step, and it only waits.
-	retries, err := s.StepRetriesReady(ctx)
+	retries, err := stepRetriesReady(ctx, tx)
 	if err != nil {
 		return false, err
 	}

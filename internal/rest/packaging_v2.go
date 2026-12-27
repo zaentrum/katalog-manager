@@ -335,7 +335,7 @@ func (h *Handlers) takeVersion(ctx context.Context, itemID string, in v2Payload)
 		return nil, err
 	}
 	if v.State == library.VersionComplete {
-		return h.versionAnswer(ctx, itemID, in.VersionID, pkg)
+		return h.versionAnswer(ctx, pool, itemID, in.VersionID, pkg)
 	}
 	var orig *movedOriginal
 	if in.Original != nil {
@@ -383,7 +383,7 @@ func (h *Handlers) takeVersion(ctx context.Context, itemID string, in v2Payload)
 	}
 	if cur == nil || (cur.State != library.VersionBuilding && cur.State != library.VersionTaken) {
 		if cur != nil && cur.State == library.VersionComplete {
-			return h.versionAnswer(ctx, itemID, in.VersionID, pkg)
+			return h.versionAnswer(ctx, tx, itemID, in.VersionID, pkg)
 		}
 		return nil, stale("version %s is no longer being built", in.VersionID)
 	}
@@ -672,10 +672,11 @@ func (h *Handlers) takeIn(ctx context.Context, itemID, itemDir, want string, v *
 }
 
 // versionAnswer is the answer to a version taken already: what its taking
-// said.
-func (h *Handlers) versionAnswer(ctx context.Context, itemID, versionID string, pkg map[string]any) (map[string]any, error) {
+// said. It asks through q: in the taking's transaction, the transaction's own.
+func (h *Handlers) versionAnswer(ctx context.Context, q library.Querier, itemID, versionID string,
+	pkg map[string]any) (map[string]any, error) {
 	var old *string
-	if err := h.d.Store.Pool().QueryRow(ctx, `SELECT id FROM com_nalet_katalog_itemversions WHERE supersededby = $1
+	if err := q.QueryRow(ctx, `SELECT id FROM com_nalet_katalog_itemversions WHERE supersededby = $1
 		ORDER BY supersededat DESC NULLS LAST LIMIT 1`, versionID).Scan(&old); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}

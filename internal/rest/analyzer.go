@@ -428,16 +428,31 @@ func (h *Handlers) librarySiblings(w http.ResponseWriter, r *http.Request, id st
 		return
 	}
 	defer rows.Close()
-	items := make([]analyzeItemView, 0)
+	type sibling struct {
+		analyzeItemView
+		dir *string
+	}
+	var found []sibling
 	for rows.Next() {
-		var it analyzeItemView
-		var dir *string
-		if err := rows.Scan(&it.ID, &it.Type, &it.Title, &it.Year, &it.DurationMs, &it.Path, &dir); err != nil {
+		var s sibling
+		if err := rows.Scan(&s.ID, &s.Type, &s.Title, &s.Year, &s.DurationMs, &s.Path, &s.dir); err != nil {
 			http.Error(w, "siblings scan failed", http.StatusInternalServerError)
 			return
 		}
+		found = append(found, s)
+	}
+	if rows.Err() != nil {
+		http.Error(w, "siblings scan failed", http.StatusInternalServerError)
+		return
+	}
+	// The rows are read and their connection given back before each
+	// original is looked for, which asks the catalog.
+	rows.Close()
+	items := make([]analyzeItemView, 0)
+	for _, s := range found {
+		it := s.analyzeItemView
 		if it.Path == nil {
-			if it.Path = packageAudio(*dir); it.Path == nil {
+			if it.Path = packageAudio(*s.dir); it.Path == nil {
 				continue
 			}
 		} else {
@@ -445,10 +460,6 @@ func (h *Handlers) librarySiblings(w http.ResponseWriter, r *http.Request, id st
 			it.Path = &at
 		}
 		items = append(items, it)
-	}
-	if rows.Err() != nil {
-		http.Error(w, "siblings scan failed", http.StatusInternalServerError)
-		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"itemId": id, "items": items})
 }
