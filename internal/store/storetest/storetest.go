@@ -139,6 +139,9 @@ func OpenInTimeZone(t testing.TB, tz string) *store.Store {
 	if err := st.EnsureExportTickets(context.Background()); err != nil {
 		t.Fatalf("apply the export tickets migration: %v", err)
 	}
+	if err := st.EnsureStorages(context.Background()); err != nil {
+		t.Fatalf("apply the storages migration: %v", err)
+	}
 	return st
 }
 

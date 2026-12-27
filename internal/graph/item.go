@@ -80,6 +80,11 @@ type itemSizes struct {
 	collectionsOnce sync.Once
 	collections     map[string][]*store.Collection
 	collectionsErr  error
+
+	// the names of the storages the page's titles are on, read once (storageOf)
+	storagesOnce sync.Once
+	storages     map[string]string
+	storagesErr  error
 }
 
 // collectionsOf are the collections the item id of the page is in; the page's

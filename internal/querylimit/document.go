@@ -2,6 +2,7 @@ package querylimit
 
 import (
 	"errors"
+	"strconv"
 	"strings"
 	"text/scanner"
 )
@@ -28,6 +29,20 @@ type document struct {
 	ops       []operation
 	fragments map[string][]*selection // the first of a name, as the library takes it
 	names     []string                // the fragments, as they are defined
+	wide      []int                   // where the whole numbers end that no Int holds
+}
+
+// floats is the query with each whole number no Int holds written as a Float,
+// which is all it can be: the library panics on one, also where a Float is
+// wanted (a file's size over 2 GB), and answers that a panic occurred.
+func (d *document) floats(query string) string {
+	var b strings.Builder
+	from := 0
+	for _, end := range d.wide {
+		b.WriteString(query[from:end] + ".0")
+		from = end
+	}
+	return b.String() + query[from:]
 }
 
 var errUnread = errors.New("not a document")
@@ -35,6 +50,22 @@ var errUnread = errors.New("not a document")
 type reader struct {
 	sc   scanner.Scanner
 	next rune
+	wide []int
+}
+
+// number keeps where the number that was read ends, when it is a whole one no
+// Int holds; minus says that a minus sign stands before it.
+func (r *reader) number(minus bool) {
+	text := r.sc.TokenText()
+	if strings.Trim(text, "0123456789") != "" {
+		return // written in another way, as 0x10, and no number of GraphQL's
+	}
+	if minus {
+		text = "-" + text
+	}
+	if _, err := strconv.ParseInt(text, 10, 32); err != nil {
+		r.wide = append(r.wide, r.sc.Position.Offset+len(r.sc.TokenText()))
+	}
 }
 
 func parse(query string) (doc *document, err error) {
@@ -50,14 +81,19 @@ func parse(query string) (doc *document, err error) {
 			doc, err = nil, errUnread
 		}
 	}()
-	return r.document(), nil
+	doc = r.document()
+	doc.wide = r.wide
+	return doc, nil
 }
 
 // advance reads the next token that means something.
 func (r *reader) advance() {
 	for {
+		minus := r.next == '-'
 		r.next = r.sc.Scan()
 		switch r.next {
+		case scanner.Int:
+			r.number(minus)
 		case ',':
 			continue
 		case '#':

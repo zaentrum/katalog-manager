@@ -20,7 +20,10 @@ const testSDL = `
 schema { query: Query mutation: Mutation }
 type Query { node: Node! wait: String! }
 type Node { child: Node! id: String! tag(v: String): String! }
-type Mutation { touch(v: [String!]): Boolean! slow: Boolean! paint(c: [Colour!]): Boolean! }
+type Mutation {
+	touch(v: [String!]): Boolean! slow: Boolean! paint(c: [Colour!]): Boolean!
+	weigh(bytes: Float, count: Int): String!
+}
 enum Colour { RED }
 `
 
@@ -38,6 +41,17 @@ func (r *root) Node() node                       { r.calls.Add(1); return node{}
 func (r *root) Touch(struct{ V *[]string }) bool { r.calls.Add(1); return true }
 
 func (r *root) Paint(struct{ C *[]string }) bool { r.calls.Add(1); return true }
+
+func (r *root) Weigh(args struct {
+	Bytes *float64
+	Count *int32
+}) string {
+	r.calls.Add(1)
+	if args.Bytes != nil {
+		return fmt.Sprintf("%.0f", *args.Bytes)
+	}
+	return fmt.Sprint(*args.Count)
+}
 
 // Wait ends only with its context.
 func (r *root) Wait(ctx context.Context) (string, error) {
@@ -424,6 +438,39 @@ func TestTheDocumentIsReadAsTheLibraryReadsIt(t *testing.T) {
 		a := ask(t, h, query)
 		if a.limit() != "" || len(a.Errors) == 0 || r.calls.Load() != 0 {
 			t.Errorf("%q: %v, want the library's own error", query, a.Errors)
+		}
+	}
+}
+
+// A whole number over 2147483647 is a Float's, written into the query as well as
+// in a variable; for an Int it is refused in words.
+func TestAWholeNumberNoIntHolds_L_C21(t *testing.T) {
+	h, r := handler(open)
+	for query, want := range map[string]string{
+		"mutation { weigh(bytes: 3221225472) }":                                    "3221225472",
+		"mutation { weigh(bytes: -3221225472) }":                                   "-3221225472",
+		"mutation { weigh(bytes: 2147483647) }":                                    "2147483647",
+		"mutation { weigh(bytes: 8589934592.0) }":                                  "8589934592",
+		"mutation { weigh(count: -2147483648) }":                                   "-2147483648",
+		"mutation W($n: Float = 3221225472) { weigh(bytes: $n) }":                  "3221225472",
+		"mutation { a: touch(v: [\"9999999999\"]) weigh(bytes: 5000000000,) }":     "5000000000",
+		"mutation { # 9999999999 é\n weigh(bytes: 5000000000) b: weigh(count: 1)}": "5000000000",
+	} {
+		a := ask(t, h, query)
+		var got struct{ Weigh string }
+		if err := json.Unmarshal(a.Data, &got); err != nil || got.Weigh != want || len(a.Errors) > 0 {
+			t.Errorf("%s: %s %v, want %s", query, a.Data, a.Errors, want)
+		}
+	}
+	in := `{"query": "mutation W($n: Float!) { weigh(bytes: $n) }", "variables": {"n": 3221225472}}`
+	if a := serve(t, h, httptest.NewRequest(http.MethodPost, "/query", strings.NewReader(in))); string(a.Data) != `{"weigh":"3221225472"}` {
+		t.Errorf("in a variable: %s %v", a.Data, a.Errors)
+	}
+	r.calls.Store(0)
+	for _, query := range []string{"mutation { weigh(count: 3221225472) }", "mutation { weigh(bytes: 0x10) }"} {
+		a := ask(t, h, query)
+		if len(a.Errors) != 1 || strings.Contains(a.Errors[0].Message, "panic") || r.calls.Load() != 0 {
+			t.Errorf("%s: %s %v, want it refused", query, a.Data, a.Errors)
 		}
 	}
 }

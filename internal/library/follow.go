@@ -42,7 +42,8 @@ var ErrFollowed = errors.New("the original or its new place changed meanwhile")
 // and holds the source, so that whoever changes it, to retire it say, comes
 // before it or after it, and looks at the file again before it commits (Still).
 // ErrFollowed when
-// something else became of either meanwhile, k at path already excepted.
+// something else became of either meanwhile, k at path already excepted, and
+// ErrOtherStorage when path is on another storage than the title.
 func (p Paths) Follow(ctx context.Context, q Beginner, k *Source, path string, was os.FileInfo) error {
 	old := ""
 	if k.ArrivalPath != nil {
@@ -65,6 +66,11 @@ func (p Paths) Follow(ctx context.Context, q Beginner, k *Source, path string, w
 				return err
 			case state != SourcePresent || another || at != old && at != path:
 				return ErrFollowed
+			}
+			if own, err := p.OfTitle(ctx, tx, k.ItemID); err != nil {
+				return err
+			} else if own.storage != p.Holding(path).storage {
+				return ErrOtherStorage
 			}
 			// The asset loses what it kept of the old place, when it was last
 			// modified and that it was gone (migration 066, file_replaced).

@@ -35,6 +35,8 @@ type Store struct {
 	// titleFields is set once migration 076 was seen in place
 	// (TitleFieldsReady).
 	titleFields atomic.Bool
+	// storages is set once migration 080 was seen in place (StoragesReady).
+	storages atomic.Bool
 }
 
 // New opens a pool against the given DSN. The DSN may be a postgres:// URL or a

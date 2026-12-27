@@ -41,6 +41,19 @@ func libraryVolumes(v string) (map[string]string, error) {
 	return out, nil
 }
 
+// volumesFolder is where the platform mounts the further volumes, each at its
+// name.
+const volumesFolder = "/var/lib/katalog-volumes"
+
+// VolumeRoot is the folder the further volume of the name is mounted at, or
+// would be if it were: it never names a folder of another volume.
+func (c Config) VolumeRoot(volume string) string {
+	if root := c.LibraryVolumes[volume]; root != "" {
+		return root
+	}
+	return filepath.Join(volumesFolder, filepath.Join("/", volume))
+}
+
 // VolumeFolder is the directory of the folder path of the volume, by its name:
 // the media volume at Share, a further one where LIBRARY_VOLUMES says it is
 // mounted. It is the volume's own folder or inside it, whatever the path says;

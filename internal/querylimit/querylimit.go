@@ -163,7 +163,7 @@ func (h *Handler) answer(ctx context.Context, p params) *graphql.Response {
 		run, cancel = context.WithTimeout(ctx, h.Limits.QueryTime)
 		defer cancel()
 	}
-	res := h.Schema.Exec(run, p.Query, p.OperationName, p.Variables)
+	res := h.Schema.Exec(run, doc.floats(p.Query), p.OperationName, p.Variables)
 	// Ran out of time: the library drops what it had and says only that the
 	// context ended.
 	if ctx.Err() == nil && errors.Is(run.Err(), context.DeadlineExceeded) && len(res.Data) == 0 {

@@ -147,6 +147,9 @@ func (h *Handlers) getAnalyzeExtra(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if set.V2() {
+		if h.extraWaitsForRoom(reqCtx(r), w, x) {
+			return
+		}
 		if rec.Library, err = h.extraLibraryOf(reqCtx(r), x.ID, x.ItemID); errors.Is(err, library.ErrNoItem) {
 			writeError(w, http.StatusNotFound, "no such extra: "+id) // removed with its title since it was read
 			return

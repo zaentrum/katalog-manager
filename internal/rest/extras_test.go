@@ -22,6 +22,7 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/events"
 	"github.com/zaentrum/katalog-manager/internal/extras"
 	"github.com/zaentrum/katalog-manager/internal/processing"
+	"github.com/zaentrum/katalog-manager/internal/storageops"
 	"github.com/zaentrum/katalog-manager/internal/store"
 	"github.com/zaentrum/katalog-manager/internal/store/storetest"
 )
@@ -75,7 +76,8 @@ func extrasServer(t *testing.T, st *store.Store, cfg config.Config, k *kafkaReco
 	r := chi.NewRouter()
 	r.Group(func(pr chi.Router) {
 		pr.Use(auth.NewMiddleware(jwt, stream).Handler)
-		New(Deps{Store: st, Cfg: cfg, Steps: steps, Events: prod, Extras: extras.New(st, cfg, steps.Policy(), prod)}).Register(pr)
+		New(Deps{Store: st, Cfg: cfg, Steps: steps, Events: prod, Extras: extras.New(st, cfg, steps.Policy(), prod),
+			Storages: storageops.New(st, cfg)}).Register(pr)
 	})
 	return r, iss
 }

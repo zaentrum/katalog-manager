@@ -90,6 +90,8 @@ type Service struct {
 	extras ExtraJobs
 	// library are the library's jobs (extras.go): the retire job.
 	library LibraryJobs
+	// rooms asks for the room of the steps that wait for it (rooms.go).
+	rooms Rooms
 	// queue is set once migration 043 is seen in place: the re-encode queue
 	// (queue.go).
 	queue atomic.Bool
@@ -287,6 +289,12 @@ func (s *Service) Sweep(ctx context.Context) (reaped, sent int, err error) {
 		log.Printf("retry: the transcodes whose analysis is over: %v", err)
 	}
 	sent += passed
+	// And the steps that waited for room on their storage (rooms.go).
+	roomy, err := s.sendWaiting(ctx)
+	if err != nil {
+		log.Printf("retry: the steps that wait for room: %v", err)
+	}
+	sent += roomy
 	for {
 		rows, err := s.claimDue(ctx)
 		if err != nil {

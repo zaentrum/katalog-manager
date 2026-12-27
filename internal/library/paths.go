@@ -12,6 +12,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/zaentrum/katalog-manager/internal/config"
+	"github.com/zaentrum/katalog-manager/internal/storage"
+	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
 // The path rules (platform-library/1, 2.1). The migration's tool places an
@@ -39,6 +41,8 @@ type Paths struct {
 	Extras   string // EXTRAS_ROOT: the extras' files taken in by the API
 
 	cfg *config.Config // where the libraries' folders lie (folders.go)
+	// storage is the id of the storage they are of, "" for the first one.
+	storage string
 }
 
 // PathsOf are the paths cfg configures for the v2 layout (config.Roots).
@@ -48,25 +52,95 @@ func PathsOf(cfg config.Config) Paths {
 }
 
 // A storage keeps titles: movies/ and series/, and beside them its own work
-// folder, with its own arrivals. There is one, the library's root. What walks
-// the places of titles goes through Storages, what works on one title asks Of
-// or OfTitle, and what starts from a file asks Holding: nothing else works out
-// a folder of the record, of the arrivals or of the work folder, so that all of
-// it stays on the storage of its title.
+// folder, with its own arrivals. The first is the library's root, and people lie
+// there alone; an admin may add others (internal/storageops). What walks the
+// places of titles goes through Storages, what works on one title asks Of or
+// OfTitle, and what starts from a file asks Holding: nothing else works out a
+// folder of the record, of the arrivals or of the work folder, so that all of it
+// stays on the storage of its title.
+
+// Set are the storages the catalog has; it has none with one.
+func (p Paths) Set() *storage.Set {
+	if p.cfg == nil {
+		return nil
+	}
+	return p.cfg.Storages
+}
 
 // Storages are the paths of every storage, the library's own first.
-func (p Paths) Storages() []Paths { return []Paths{p} }
+func (p Paths) Storages() []Paths {
+	all := p.Set().All()
+	if len(all) == 0 {
+		return []Paths{p}
+	}
+	out := make([]Paths, 0, len(all))
+	for _, d := range all {
+		out = append(out, p.On(d))
+	}
+	return out
+}
 
-// Of are the paths of the storage that keeps the item pl places.
-func (p Paths) Of(Place) Paths { return p }
+// On are the paths of the storage d.
+func (p Paths) On(d *storage.Disk) Paths {
+	if d.IsFirst() {
+		return p.first()
+	}
+	return p.at(d.ID, d.Root)
+}
+
+// first are the paths of the first storage.
+func (p Paths) first() Paths {
+	if p.storage == "" || p.cfg == nil {
+		return p
+	}
+	return PathsOf(*p.cfg)
+}
+
+// at are the paths of the further storage id, whose top is root.
+func (p Paths) at(id, root string) Paths {
+	work := filepath.Join(root, ".work")
+	return Paths{Root: root, Work: work, Arrivals: filepath.Join(work, WorkIncoming), Extras: filepath.Join(work, WorkExtras),
+		cfg: p.cfg, storage: id}
+}
+
+// StorageID is the id of the storage the paths are of, "" for the first one.
+func (p Paths) StorageID() string { return p.storage }
+
+// Of are the paths of the storage that keeps the item pl places. One this
+// process does not know lies nowhere: it is never looked for on another.
+func (p Paths) Of(pl Place) Paths {
+	if pl.Storage == "" {
+		return p.first()
+	}
+	if d := p.Set().ByID(pl.Storage); d != nil {
+		return p.On(d)
+	}
+	return p.at(pl.Storage, storage.UnknownRoot(pl.Storage))
+}
 
 // OfTitle are the paths of the storage that keeps the item id: the library's
 // own for one that has no place in the tree.
-func (p Paths) OfTitle(context.Context, Querier, string) (Paths, error) { return p, nil }
+func (p Paths) OfTitle(ctx context.Context, q Querier, id string) (Paths, error) {
+	if p.Set() == nil {
+		return p, nil
+	}
+	// Asked also while this process knows one storage: another may have been
+	// made since it looked.
+	on, err := store.StorageOf(ctx, q, id)
+	if err != nil {
+		return p, err
+	}
+	return p.Of(Place{ID: id, Storage: on}), nil
+}
 
 // Holding are the paths of the storage the file at path lies on, by its name:
 // the library's own for one that lies on none.
-func (p Paths) Holding(string) Paths { return p }
+func (p Paths) Holding(path string) Paths {
+	if d := p.Set().Holding(path); d != nil {
+		return p.On(d)
+	}
+	return p.first()
+}
 
 // The library's top folders: the record of movies, of series (and their
 // episodes) and of people.
@@ -102,8 +176,10 @@ func (p Paths) EpisodeDir(seriesID, id string) string {
 	return filepath.Join(p.SeriesDir(seriesID), "episodes", id)
 }
 
-// PersonDir is the folder of the person id.
-func (p Paths) PersonDir(id string) string { return filepath.Join(p.Root, PeopleDir, shard(id), id) }
+// PersonDir is the folder of the person id, on the first storage.
+func (p Paths) PersonDir(id string) string {
+	return filepath.Join(p.first().Root, PeopleDir, shard(id), id)
+}
 
 // MoviesTop is the folder of all movies' folders, SeriesTop of all series'.
 func (p Paths) MoviesTop() string { return filepath.Join(p.Root, MoviesDir) }
@@ -111,9 +187,12 @@ func (p Paths) MoviesTop() string { return filepath.Join(p.Root, MoviesDir) }
 // SeriesTop: see MoviesTop.
 func (p Paths) SeriesTop() string { return filepath.Join(p.Root, SeriesDir) }
 
-// RecordTops are the folders of the storage's record: movies/, series/ and
-// people/.
+// RecordTops are the folders of the storage's record: movies/, series/ and, on
+// the first one, people/.
 func (p Paths) RecordTops() []string {
+	if p.storage != "" {
+		return []string{p.MoviesTop(), p.SeriesTop()}
+	}
 	return []string{p.MoviesTop(), p.SeriesTop(), filepath.Join(p.Root, PeopleDir)}
 }
 
@@ -228,6 +307,9 @@ func notPlaced(err error) bool {
 type Place struct {
 	ID, Type string
 	SeriesID string // an episode's series
+	// Storage is the id of the storage it is kept on, "" for the first one. An
+	// episode's may be another than its series'.
+	Storage string
 }
 
 // PlaceOf reads where the item id goes in the tree: a movie, a series, or an
@@ -236,10 +318,11 @@ type Place struct {
 func PlaceOf(ctx context.Context, q Querier, id string) (Place, error) {
 	var pl Place
 	var parent, parentType, grandparent, grandType *string
-	err := q.QueryRow(ctx, `SELECT i.id, i.type, p.id, p.type, g.id, g.type FROM com_nalet_katalog_items i
+	err := q.QueryRow(ctx, `SELECT i.id, i.type, COALESCE(`+store.StorageIDSQL("i")+`, ''), p.id, p.type, g.id, g.type
+		FROM com_nalet_katalog_items i
 		LEFT JOIN com_nalet_katalog_items p ON p.id = i.parent_id
 		LEFT JOIN com_nalet_katalog_items g ON g.id = p.parent_id
-		WHERE i.id = $1`, id).Scan(&pl.ID, &pl.Type, &parent, &parentType, &grandparent, &grandType)
+		WHERE i.id = $1`, id).Scan(&pl.ID, &pl.Type, &pl.Storage, &parent, &parentType, &grandparent, &grandType)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return pl, ErrNoItem
 	}

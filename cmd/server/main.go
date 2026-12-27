@@ -39,6 +39,8 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/rest"
 	"github.com/zaentrum/katalog-manager/internal/retry"
 	"github.com/zaentrum/katalog-manager/internal/scanner"
+	"github.com/zaentrum/katalog-manager/internal/storage"
+	"github.com/zaentrum/katalog-manager/internal/storageops"
 	"github.com/zaentrum/katalog-manager/internal/store"
 	"github.com/zaentrum/katalog-manager/internal/stream"
 	"github.com/zaentrum/katalog-manager/internal/tmdb"
@@ -306,6 +308,14 @@ func run() error {
 	if err := st.EnsureSupersededHoldCheck(bgCtx); err != nil {
 		log.Printf("catalog: migration db/migrations/074_superseded_hold_check.sql is missing and could not be applied: %v; the retire job retires no superseded original until it is", err)
 	}
+	// The storages titles are kept on (migration 080), known before anything
+	// asks where a title lies.
+	if err := st.EnsureStorages(bgCtx); err != nil {
+		log.Printf("catalog: migration db/migrations/080_storages.sql is missing and could not be applied: %v; the catalog has one storage until it is", err)
+	}
+	if err := storageops.New(st, cfg).Load(bgCtx); err != nil {
+		log.Printf("catalog: %v; the titles of a further storage count as away until they are", err)
+	}
 	go func() {
 		if n, err := library.PathsOf(cfg).KnownFolders(bgCtx, st.Pool()); err != nil {
 			log.Printf("catalog: the folders the originals came from could not all be kept, the next start goes on: %v", err)
@@ -407,6 +417,10 @@ type service struct {
 // routes. Nothing runs before start. A test serves what wire builds, so the
 // wiring it tests is run's.
 func wire(ctx context.Context, cfg config.Config, st *store.Store) (*service, error) {
+	if cfg.Storages == nil {
+		cfg.Storages = &storage.Set{}
+	}
+	storages := storageops.New(st, cfg)
 	// No writer makes a folder in the mount point of a library that is away.
 	library.Guard(cfg)
 	// The image carries ffmpeg; the service starts without it too (L.C16).
@@ -485,7 +499,7 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store) (*service, er
 	// a title's original once its package is recorded and verified, and it
 	// removes superseded versions and empties the trash after their grace.
 	retries := retry.New(st, cfg.RetryPolicy(), eventProducer, cfg.RetryInterval).WithExtras(extrasSvc).
-		WithLibrary(library.NewRetirer(st.Pool(), cfg, steps)).WithCompliance(check)
+		WithLibrary(library.NewRetirer(st.Pool(), cfg, steps)).WithCompliance(check).WithRooms(storages)
 	// A title given another file (replaceSource) has it analysed, and is
 	// encoded again from it as reencodeItem encodes one.
 	actions.WithReencoder(retries)
@@ -517,6 +531,7 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store) (*service, er
 		// An admin's list of originals to retire.
 		Retirement: retireList,
 		Export:     exports,
+		Storages:   storages,
 	})
 	schema := graph.MustSchema(resolver)
 
@@ -560,7 +575,7 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store) (*service, er
 	routes(r, authMW.Handler, cfg.Policy(), schema, broker.Handler,
 		rest.New(rest.Deps{Store: st, Cfg: cfg, Steps: steps, Events: eventProducer, Packager: actions, Extras: extrasSvc,
 			Reencode: retries, TakeIn: retries, Analyses: retries, Compliance: check, Picture: pictures, Chapters: chapterReads,
-			Captions: closedCaptions, Export: exports}))
+			Captions: closedCaptions, Export: exports, Storages: storages}))
 
 	start := func(ctx context.Context) {
 		// A scan runs in the process that started it, so one a previous process

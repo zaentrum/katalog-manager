@@ -41,6 +41,8 @@ func TestACommandThatNeedsAnOptionSaysSo_K_C32(t *testing.T) {
 		"settings add",         // the key and value are given
 		"settings set",         // the value is given
 		"extras add",           // the file and its kind are given
+		"storages add",         // the volume is given
+		"storages set",         // changes nothing, and says so
 	}
 	var need, mean []string
 	for _, c := range d.Commands {

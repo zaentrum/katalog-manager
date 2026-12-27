@@ -334,7 +334,7 @@ func decodeRecords(kept string) (records, bool) {
 // were last read of (recordKey: the version and its source, or the file's
 // recorded source, each with when its row last changed), and the facts the
 // check kept of them.
-const titleCols = `SELECT i.id, lower(i.type),
+var titleCols = `SELECT i.id, lower(i.type),
 		COALESCE(CASE WHEN lower(p.type) = 'series' THEN p.id END, CASE WHEN lower(g.type) = 'series' THEN g.id END, ''),
 		i.durationms,
 		pa.path, pa.sizebytes, ps.sizebytes, pa.resolution, pa.durationms, pa.codec, pa.bitratekbps,
@@ -348,7 +348,7 @@ const titleCols = `SELECT i.id, lower(i.type),
 				COALESCE(vs.id || '@' || extract(epoch FROM vs.modifiedat)::text, '')
 			WHEN ps.recordedat IS NOT NULL THEN 's:' || ps.id || '@' || extract(epoch FROM ps.modifiedat)::text
 			ELSE '' END,
-		COALESCE(c.recordkey, ''), c.records::text
+		COALESCE(c.recordkey, ''), c.records::text, COALESCE(` + store.StorageIDSQL("i") + `, '')
 	FROM unnest($1::text[]) AS x(id)
 	JOIN com_nalet_katalog_items i ON i.id = x.id
 	LEFT JOIN com_nalet_katalog_items p ON p.id = i.parent_id
@@ -383,7 +383,7 @@ func (s *Service) titles(ctx context.Context, ids []string) ([]title, error) {
 			&pkgCodec, &pkgRes, &t.PkgBytes, &t.PkgDurationMs,
 			&t.Transcode.Status, &t.Transcode.Error, &t.Transcode.Details, &t.Transcode.NextRetryAt,
 			&t.Package.Status, &t.Package.Error, &t.Package.Details, &t.Package.NextRetryAt,
-			&t.RecordKey, &t.CachedKey, &t.Cached); err != nil {
+			&t.RecordKey, &t.CachedKey, &t.Cached, &t.Storage); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -464,7 +464,7 @@ func (s *Service) readRecords(t title) records {
 		r.unchecked = "its records are not read: an episode's lie in its series' folder, and it has no series"
 		return r
 	}
-	dir := s.paths.ItemDir(library.Place{ID: t.ID, Type: t.Kind, SeriesID: t.SeriesID})
+	dir := s.paths.ItemDir(library.Place{ID: t.ID, Type: t.Kind, SeriesID: t.SeriesID, Storage: t.Storage})
 	source := ""
 	if t.Version != nil {
 		rel := "versions/" + *t.Version + "/" + library.PackageFile

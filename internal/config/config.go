@@ -16,6 +16,7 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/auth"
 	"github.com/zaentrum/katalog-manager/internal/model"
 	"github.com/zaentrum/katalog-manager/internal/processing"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 )
 
 type Config struct {
@@ -67,6 +68,10 @@ type Config struct {
 	// LibraryVolumes are the further volumes the libraries' folders may lie
 	// on, each name with the folder it is mounted at (volumes.go).
 	LibraryVolumes map[string]string // LIBRARY_VOLUMES
+	// Storages are the storages titles are kept on, as the catalog has them, the
+	// same for every copy of the configuration: none while there is one.
+	// internal/storageops fills it.
+	Storages *storage.Set
 
 	// TMDB
 	TMDBAPIKey   string // TMDB_API_KEY (blank -> enrichment disabled)
@@ -442,6 +447,7 @@ func Load() (Config, error) {
 		Share:        "/var/lib/katalog",
 
 		LibraryVolumes: volumes,
+		Storages:       &storage.Set{},
 
 		TMDBAPIKey:          envDefault(DefaultTMDBToken, "TMDB_API_KEY"),
 		TMDBLanguage:        envDefault("en-US", "TMDB_LANGUAGE"),

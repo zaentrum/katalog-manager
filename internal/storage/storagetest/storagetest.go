@@ -1,0 +1,232 @@
+// Package storagetest gives a test a catalog with a second storage, and takes a
+// storage away as it goes away in life: missing, empty, another's, or without
+// an answer.
+package storagetest
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/zaentrum/katalog-manager/internal/config"
+	"github.com/zaentrum/katalog-manager/internal/storage"
+	"github.com/zaentrum/katalog-manager/internal/store"
+	"github.com/zaentrum/katalog-manager/internal/store/storetest"
+)
+
+// Limit is how long a storage of a test may take to answer.
+const Limit = 250 * time.Millisecond
+
+// The ids of the two storages, and of the platform their marks name.
+const (
+	MediaID  = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+	FastID   = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+	Platform = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+)
+
+// GB is a gigabyte.
+const GB = int64(1) << 30
+
+// Two are the storages of a catalog that has two: media, the library's own, and
+// fast.
+type Two struct {
+	Set *storage.Set
+	// Media and Fast are their tops.
+	Media, Fast string
+
+	Stalls
+	mu   sync.Mutex
+	room map[string][2]int64
+}
+
+// Stalls has the accesses to a storage not come back. The zero value stalls
+// none.
+type Stalls struct {
+	mu    sync.Mutex
+	over  map[string]chan struct{}
+	ended bool
+}
+
+// Before is for storage.Hooks: it keeps an access to a storage that does not
+// answer for as long as that is so.
+func (s *Stalls) Before(_, path string) {
+	s.mu.Lock()
+	var over chan struct{}
+	for root, ch := range s.over {
+		if path == root || strings.HasPrefix(path, root+"/") {
+			over = ch
+		}
+	}
+	s.mu.Unlock()
+	if over == nil {
+		return
+	}
+	<-over
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ended { // the test's folders go: nothing is done there any more
+		runtime.Goexit()
+	}
+}
+
+// Stall has no access to the storage whose top is root come back, as those of a
+// share whose server is off: they block, and return no error. What it returns
+// has the storage answer again, those that wait too.
+func (s *Stalls) Stall(root string) (back func()) {
+	over := make(chan struct{})
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.over == nil {
+		s.over = map[string]chan struct{}{}
+	}
+	s.over[root] = over
+	return func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.over[root] == over {
+			delete(s.over, root)
+			close(over)
+		}
+	}
+}
+
+// End is called when the test ends: what still waits ends, and does nothing.
+func (s *Stalls) End() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ended = true
+	for root, over := range s.over {
+		delete(s.over, root)
+		close(over)
+	}
+}
+
+// New makes the second storage fast in the folder fast for the catalog st, whose
+// library is cfg's, and has cfg know both. Both answer. It is called before a
+// service is given cfg.
+func New(t testing.TB, st *store.Store, cfg *config.Config, fast string) *Two {
+	t.Helper()
+	media := filepath.Clean(cfg.Roots(true).Library)
+	s := &Two{Set: &storage.Set{}, Media: media, Fast: fast,
+		room: map[string][2]int64{media: {1000 * GB, 500 * GB}, fast: {1000 * GB, 500 * GB}}}
+	storage.Hook(t, storage.Hooks{Limit: Limit, OneCase: true, Before: s.Before, Room: func(root string) (int64, int64, error) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.room[root][0], s.room[root][1], nil
+	}})
+	for _, dir := range []string{media, fast + "/movies", fast + "/series", fast + "/.work/incoming", fast + "/.work/extras",
+		fast + "/.work/replace", fast + "/.work/trash"} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	all := []storage.Storage{{ID: MediaID, Name: storage.First, Root: media, NewTitles: true, LeaveFree: 1, WhenFull: storage.Wait},
+		{ID: FastID, Name: "fast", Root: fast, LeaveFree: 5, WhenFull: storage.Wait}}
+	for _, is := range all {
+		storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_storages (id, name, newtitles, leavefree, whenfull)
+			VALUES ($1, $2, $3, $4, $5)`, is.ID, is.Name, is.NewTitles, is.LeaveFree, is.WhenFull)
+		if _, err := storage.WriteMark(is.Root, storage.Mark{Platform: Platform, Storage: is.ID, Name: is.Name}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_settings (id, key, valuetext) VALUES ('platform', $1, $2)`,
+		store.PlatformSetting, Platform)
+	r := cfg.Roots(true)
+	s.Set.Put(Platform, all, cfg.Share, r.Work, r.Arrivals, r.Extras)
+	volumes := map[string]string{"fast": fast}
+	for name, at := range cfg.LibraryVolumes {
+		volumes[name] = at
+	}
+	cfg.Storages, cfg.LibraryVolumes = s.Set, volumes
+	s.Ask(t)
+	t.Cleanup(func() {
+		s.End()
+		s.Set.Put("", nil)
+	})
+	return s
+}
+
+// Ask asks both storages, as the service does every 15 seconds.
+func (s *Two) Ask(t testing.TB) {
+	t.Helper()
+	s.Set.AskAll(context.Background())
+}
+
+// Room has the storage whose top is root be of size bytes, with free of them
+// free.
+func (s *Two) Room(root string, size, free int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.room[root] = [2]int64{size, free}
+}
+
+// Ways are the ways a storage is away: each takes the one whose top is root away
+// and returns what brings it back, as it was.
+var Ways = []struct {
+	Name string
+	Take func(t testing.TB, s *Two, root string) (back func())
+}{
+	{"missing", func(t testing.TB, _ *Two, root string) func() { return aside(t, root) }},
+	{"empty", func(t testing.TB, _ *Two, root string) func() {
+		back := aside(t, root)
+		must(t, os.Mkdir(root, 0o755))
+		return func() { must(t, os.RemoveAll(root)); back() }
+	}},
+	{"another's", func(t testing.TB, _ *Two, root string) func() {
+		back := aside(t, root)
+		// Another platform's volume, with the folders of a library on it.
+		for _, dir := range []string{"/movies", "/series", "/.work/incoming", "/.work/trash"} {
+			must(t, os.MkdirAll(root+dir, 0o755))
+		}
+		if _, err := storage.WriteMark(root, storage.Mark{Platform: "another", Storage: FastID, Name: filepath.Base(root)}); err != nil {
+			t.Fatal(err)
+		}
+		return func() { must(t, os.RemoveAll(root)); back() }
+	}},
+	{"not answering", func(_ testing.TB, s *Two, root string) func() { return s.Stall(root) }},
+}
+
+// aside moves the storage's folder away, and back.
+func aside(t testing.TB, root string) func() {
+	must(t, os.Rename(root, root+".aside"))
+	return func() { must(t, os.Rename(root+".aside", root)) }
+}
+
+func must(t testing.TB, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Files is every file under root with what is in it, one a line: what a test
+// compares before and after. It asks the disk itself, also of a storage that
+// answers nobody else.
+func Files(t testing.TB, root string) string {
+	t.Helper()
+	var b strings.Builder
+	if err := filepath.WalkDir(root, func(path string, e os.DirEntry, err error) error {
+		if err != nil || e.IsDir() {
+			return err
+		}
+		rel, _ := filepath.Rel(root, path)
+		what := "a link"
+		if e.Type().IsRegular() {
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			what = string(raw)
+		}
+		b.WriteString(rel + ": " + what + "\n")
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return b.String()
+}

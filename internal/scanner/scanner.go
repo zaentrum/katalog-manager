@@ -577,6 +577,9 @@ func (s *Scanner) newItem(ctx context.Context, path, typ, title string, year *in
 	if err := store.NamedBy(ctx, tx, store.ByFile, itemID); err != nil {
 		return "", err
 	}
+	if err := library.PathsOf(s.cfg).KeptWith(ctx, tx, path, itemID); err != nil {
+		return "", err
+	}
 	cols, values, args = "id, item_id, path, sizebytes, isprimary", "gen_random_uuid()::varchar, $1, $2, $3, true", []any{itemID, path, size}
 	if marks {
 		cols, values = cols+", filemodifiedat", values+", $4"
@@ -996,6 +999,9 @@ func (s *Scanner) resolveSeriesParent(ctx context.Context, pool *pgxpool.Pool, x
 			return err
 		}
 		made = true
+		if err := library.PathsOf(s.cfg).KeptWith(ctx, tx, xs.root, id); err != nil {
+			return err
+		}
 		return store.NamedBy(ctx, tx, store.ByFile, id)
 	}); err != nil {
 		return "", false

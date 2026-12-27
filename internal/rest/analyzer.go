@@ -226,6 +226,9 @@ func (h *Handlers) getAnalyzeItem(w http.ResponseWriter, r *http.Request) {
 	}
 	it.SubtitleFiles = subtitles.files
 	if set.V2() {
+		if h.waitsForRoom(reqCtx(r), w, it.ID) {
+			return
+		}
 		if it.Library, err = h.itemLibraryOf(reqCtx(r), it.ID); errors.Is(err, library.ErrNoItem) {
 			http.NotFound(w, r) // removed since it was read
 			return

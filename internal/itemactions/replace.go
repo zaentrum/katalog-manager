@@ -20,6 +20,7 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/graph"
 	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/scanner"
+	"github.com/zaentrum/katalog-manager/internal/storageops"
 )
 
 // Reencoder encodes a title again with the pipeline's current settings, as
@@ -349,6 +350,12 @@ func (s *Service) replaceSource(ctx, asked context.Context, in graph.ReplaceSour
 	if src.itemID != id {
 		return res, graph.RefuseSource(codeSourceBusy, "the file %s changed hands meanwhile: ask again", itemPath)
 	}
+	// A title stays on its storage, and so does what replaces its file.
+	if no, err := library.PathsOf(s.cfg).Elsewhere(ctx, tx, id, path, library.Paths.ReplaceDir); err != nil {
+		return res, err
+	} else if no != nil {
+		return res, graph.RefuseSource(no.Code, "%s", no.Message)
+	}
 	// The file of an episode that covers others is theirs too: no replace
 	// of it is designed yet.
 	if covered, err := library.CoveredOf(ctx, tx, src.itemID); err != nil {
@@ -485,6 +492,9 @@ func (s *Service) replaceSource(ctx, asked context.Context, in graph.ReplaceSour
 			}
 			res.OldFileSuperseded = true
 		}
+	}
+	if err := storageops.Taken(ctx, tx, s.cfg, storageops.UseReplace, src.itemID, "", arrival, auth.Actor(ctx, ""), size); err != nil {
+		return res, err
 	}
 	if err := forgetTheOldFile(ctx, tx, src.itemID); err != nil {
 		return res, err
@@ -1040,6 +1050,8 @@ func (s *Service) sourceFile(path string, v2 bool, added []string) (int64, strin
 		return 0, "", graph.RefuseSource(codeSourceBusy, "%s cannot be read: %v", path, err)
 	case !inside(target, true):
 		return 0, "", graph.RefuseSource(codeSourceRefused, "%s leads out of %s", path, named)
+	case library.PathsOf(s.cfg).LeadsElsewhere(path, target):
+		return 0, "", graph.RefuseSource(codeSourceRefused, "%s", library.OtherStorage)
 	}
 	if why := scanner.NoTitleFile(path, added...); why != "" {
 		return 0, "", graph.RefuseSource(codeSourceRefused, "%s is no title's file to a scan: %s", path, why)

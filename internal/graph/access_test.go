@@ -87,6 +87,8 @@ func document(op string, f rootField) string {
 			v = "{}"
 		case a.Type.OfType.Name == "Int":
 			v = "1"
+		case a.Type.OfType.Name == "Float":
+			v = "1.5"
 		case a.Type.OfType.Name == "Boolean":
 			v = "true"
 		case a.Type.OfType.Kind == "ENUM" && len(a.Type.OfType.EnumValues) > 0:
@@ -125,9 +127,9 @@ func TestEveryRootFieldHasARule(t *testing.T) {
 }
 
 // Every root field is an admin's, triggerScan the service account's too, and
-// replaceSource the service account's and an addon's too: a viewer, an addon
-// (on anything but replaceSource), the service account (on anything but
-// those two) and a context without a caller are refused with FORBIDDEN
+// replaceSource and takePlace the service account's and an addon's too: a
+// viewer, an addon (on anything but those two), the service account (on
+// anything but those three) and a context without a caller are refused with FORBIDDEN
 // before the field reads or changes anything. The resolvers have no store and
 // no services here, so a field that did not refuse first would fail some
 // other way.

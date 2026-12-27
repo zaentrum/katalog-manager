@@ -181,6 +181,8 @@ the admin's sign-in, each one a GraphQL operation or a route of this service:
 | `zae catalog libraries set <id>`, `remove <id>` | `updateLibrary`, `deleteLibrary`; their plan `library` |
 | `zae catalog libraries add-folder <library> …`, `remove-folder <library> <folder>` | `addLibraryFolder`, `removeLibraryFolder`; their plan `library` |
 | `zae catalog move <title>… --library <id>` | `moveTitles`; its plan `library`, `titlesFingerprint` and `items` |
+| `zae catalog storages`, `storages add <volume>` | `storages`, `addStorage` |
+| `zae catalog storages set <name>`, `remove <name>` | `updateStorage`, `removeStorage`; their plan `storage` |
 | `zae catalog find <words>` | `items` |
 | `zae catalog scan [<library>…]` | `scanLibraries` |
 | `zae catalog scans` | `scans` |
@@ -255,6 +257,7 @@ account, whose token carries the addon role. Everyone else signed in is a
 | every GraphQL query and mutation (the catalog with its paths on disk, scan jobs, activity, settings, the deletion log, every change) | admin |
 | GraphQL `triggerScan` | admin, service account |
 | GraphQL `replaceSource` | admin, service account, an addon `library.replace.clients` names (`deleteOldFile: true` an admin's or such an addon's) |
+| GraphQL `takePlace` (where a file goes) | admin, service account, addon |
 | `GET /api/manage/stream` (the console's live stream) | admin |
 | `GET /api/manage/titles.csv` (and `/titles.csv`) | admin |
 | `GET /.well-known/zaentrum-capability-v2.json` (what the service declares to the CLI) | anyone, without a sign-in |
@@ -789,6 +792,11 @@ the base schema in the order of their numbers, and each is idempotent:
   its details file gave when it was read. No other value of a title changes. Applied at startup
   after 071; it locks the titles until it is committed, waiting for them a few seconds at a
   time. Without it no field says its source and no original title is kept.
+- `080_storages.sql` adds the [storages](#storages) titles are kept on: the table
+  `com_nalet_katalog_storages`, the column `storage_id` of the titles (null for the first storage),
+  and `com_nalet_katalog_storageplaces`, the room promised on them. It writes no row and no path: a
+  catalog with one storage has none in either table. Applied at startup, waiting for the titles a
+  few seconds at a time; without it the catalog has one storage and no second can be made.
 
 ## Track languages
 
@@ -3861,6 +3869,51 @@ episodes to one of the kind `shows`; an item of another type to none.
   names the added folders it does not read, and why.
 - **The scan mode** says when the catalog scans the library by itself: as its files change, on
   a schedule, or never ([Scans by themselves](#scans-by-themselves)).
+
+## Storages
+
+A storage is a mounted volume that keeps titles, with the layout `v2`: its own
+`movies/`, `series/` and `.work/` ([The
+library](https://github.com/zaentrum/zaentrum/blob/main/spec/catalog/library.md)).
+The first is the volume `media`. A catalog that has no other notices nothing of
+storages: no row, no file, no setting, and the paths it always had. One
+function says where a title's folder, the arrivals and the work folder lie
+(`library.PathsOf`, then `Of`, `OfTitle` or `Holding`), and
+`internal/library/paths_rule_test.go` fails where another place joins them.
+
+- **The operations** are `storages`, `addStorage`, `updateStorage`,
+  `removeStorage` (admins) and `takePlace` (who hands files over), and on the
+  command line `zae catalog storages`. This build refuses a second storage
+  (`UNAVAILABLE`): the rules of one that is away come first.
+- **Its mark** is the file `.storage.json` at a storage's top, one JSON object:
+  `platform`, the id of the catalog's platform (the setting
+  `storages.platform`, made with the first mark), `storage`, the storage's own
+  id, and `name`, its volume's name. All three have to be the expected ones:
+  a storage whose mark is missing, can't be read or names another is away. It
+  is written once, to another name first and then renamed, by `addStorage`;
+  `media` gets its own with the second storage, after a folder of one of its
+  titles was met there.
+- **A storage may not answer at all**, as a network share whose server is off:
+  every access waits, without an error. Each access of `internal/storage` has a
+  time limit (10 s) and one question at a time is open to a storage; none is
+  made in a transaction, and none by the health checks.
+- **Where a title is kept**: what a scan or a hand-over makes of a file, on that
+  file's storage; what is made by hand, on the one for new titles. Its new
+  file, its extras and its packages lie there too: a file for it on another
+  storage is refused (`STORAGE_OTHER`), and so is a link that leads to one.
+- **Room.** `takePlace` says where a file goes and promises the room it needs:
+  three times its size, then twice once it was handed over, until the package
+  is whole. What is free, less what is promised, less what is needed, may not
+  be less than what the storage leaves free. A place is renewed by its id
+  (`renew`), or by the same caller asking for as many bytes for the same: it
+  stays one promise, and holds while its storage has the room. One that ran full
+  answers `NO_ROOM`, and the promise is let go. A place nobody hands a file over
+  to ends after 6 hours. The room is asked for again before a worker is given a
+  title's folders: without room, or while the storage is away,
+  the record is answered with 503 and `{"error", "reason"}`, `reason` being
+  `no-room` or `storage-away`; the step waits without an attempt counted, and
+  is sent again by the sweep, the oldest first, 10 minutes after its worker
+  asked last.
 
 ## Collections
 

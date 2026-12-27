@@ -110,6 +110,9 @@ func (s *Service) fileAmong(path string, fileRoots func() (bool, []string, strin
 			strings.Replace(named, " or ", " and ", 1))
 	}
 	if v2 {
+		if library.PathsOf(s.cfg).LeadsElsewhere(path, real) {
+			return "", graph.Refused(http.StatusBadRequest, codeRefused, "%s", library.OtherStorage)
+		}
 		for _, r := range library.PathsOf(s.cfg).Holding(path).RecordTops() {
 			if within(r, path) || within(resolved(r), real) {
 				return "", graph.Refused(http.StatusBadRequest, codeRefused, "%s is in the library's record, which holds no original", path)

@@ -49,6 +49,8 @@ type Services struct {
 	Retirement Retirement
 	// Export gives a title back as one file.
 	Export *export.Service
+	// Storages are the operations on the storages titles are kept on.
+	Storages Storages
 }
 
 // RatingsBackfiller rates titles from TMDB's certifications (implemented by

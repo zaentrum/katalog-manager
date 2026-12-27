@@ -69,6 +69,7 @@ func (s step) is(statuses ...string) bool {
 type title struct {
 	ID, Kind string // movie or episode
 	SeriesID string // an episode's series, whose folder holds it
+	Storage  string // the id of the storage it is kept on, "" for the first
 	// Its file (its primary asset): where it is, its size, resolution,
 	// codec, bit rate and duration as the catalog's probe of it holds them,
 	// and its source's size, when the asset names one; a source being

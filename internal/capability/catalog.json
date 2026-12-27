@@ -4314,6 +4314,451 @@
       }
     },
     {
+      "name": "storages",
+      "summary": "the storages titles are kept on, the first one first",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "query Storages { storages { name newTitles state sizeBytes freeBytes promisedBytes leaveFree whenFull titles } }"
+      },
+      "output": {
+        "items": "storages",
+        "columns": [
+          {
+            "heading": "name",
+            "path": "name"
+          },
+          {
+            "heading": "new titles",
+            "path": "newTitles",
+            "values": {
+              "true": "yes",
+              "false": "no"
+            }
+          },
+          {
+            "heading": "state",
+            "path": "state",
+            "values": {
+              "CONNECTED": "connected",
+              "NEARLY_FULL": "nearly full",
+              "FULL": "full",
+              "AWAY": "away"
+            }
+          },
+          {
+            "heading": "size",
+            "path": "sizeBytes",
+            "format": "bytes"
+          },
+          {
+            "heading": "free",
+            "path": "freeBytes",
+            "format": "bytes"
+          },
+          {
+            "heading": "promised",
+            "path": "promisedBytes",
+            "format": "bytes"
+          },
+          {
+            "heading": "leaves free",
+            "path": "leaveFree"
+          },
+          {
+            "heading": "when full",
+            "path": "whenFull"
+          },
+          {
+            "heading": "titles",
+            "path": "titles",
+            "format": "count"
+          }
+        ]
+      }
+    },
+    {
+      "name": "storages add",
+      "summary": "makes a mounted volume a storage; new titles go to it once storages set says so",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "mutation AddStorage($volume: String!, $leaveFree: Int) { addStorage(volume: $volume, leaveFree: $leaveFree) { name newTitles state sizeBytes freeBytes leaveFree whenFull } }",
+        "variables": {
+          "volume": "{volume}",
+          "leaveFree": "{leaveFree}"
+        },
+        "result": "addStorage"
+      },
+      "params": [
+        {
+          "name": "volume",
+          "in": "body",
+          "type": "string",
+          "summary": "the mounted volume's name",
+          "required": true,
+          "positional": true
+        },
+        {
+          "name": "leaveFree",
+          "in": "body",
+          "type": "int",
+          "summary": "how much of it stays free, in per cent, from 1 to 50; 5 without"
+        }
+      ],
+      "confirm": {},
+      "output": {
+        "sections": [
+          {
+            "lines": [
+              {
+                "text": "Storage added"
+              }
+            ]
+          },
+          {
+            "fields": [
+              {
+                "label": "name",
+                "path": "name"
+              },
+              {
+                "label": "new titles",
+                "path": "newTitles",
+                "values": {
+                  "true": "yes",
+                  "false": "no"
+                }
+              },
+              {
+                "label": "state",
+                "path": "state",
+                "values": {
+                  "CONNECTED": "connected",
+                  "NEARLY_FULL": "nearly full",
+                  "FULL": "full",
+                  "AWAY": "away"
+                }
+              },
+              {
+                "label": "size",
+                "path": "sizeBytes",
+                "format": "bytes"
+              },
+              {
+                "label": "free",
+                "path": "freeBytes",
+                "format": "bytes"
+              },
+              {
+                "label": "leaves free",
+                "path": "leaveFree"
+              },
+              {
+                "label": "when full",
+                "path": "whenFull"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "storages set",
+      "summary": "changes what it is given of a storage",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "mutation SetStorage($name: String!, $newTitles: Boolean, $leaveFree: Int, $whenFull: String, $fingerprint: String) { updateStorage(name: $name, newTitles: $newTitles, leaveFree: $leaveFree, whenFull: $whenFull) { name newTitles leaveFree whenFull unchanged: unchangedSince(fingerprint: $fingerprint) } }",
+        "variables": {
+          "name": "{name}",
+          "newTitles": "{newTitles}",
+          "leaveFree": "{leaveFree}",
+          "whenFull": "{whenFull}",
+          "fingerprint": "{plan.storage.seen}"
+        },
+        "result": "updateStorage"
+      },
+      "params": [
+        {
+          "name": "name",
+          "in": "body",
+          "type": "string",
+          "summary": "the storage's name",
+          "required": true,
+          "positional": true
+        },
+        {
+          "name": "newTitles",
+          "in": "body",
+          "type": "bool",
+          "summary": "new titles go to it, and to no other storage"
+        },
+        {
+          "name": "leaveFree",
+          "in": "body",
+          "type": "int",
+          "summary": "how much of it stays free, in per cent, from 1 to 50"
+        },
+        {
+          "name": "whenFull",
+          "in": "body",
+          "type": "string",
+          "summary": "what new titles do while it is full: wait, or the name of the storage they go to"
+        }
+      ],
+      "confirm": {
+        "plan": {
+          "body": {
+            "query": "query Storage($name: String!) { storage(name: $name) { name newTitles state sizeBytes freeBytes promisedBytes leaveFree whenFull titles seen: fingerprint } }",
+            "variables": {
+              "name": "{name}"
+            }
+          },
+          "output": {
+            "sections": [
+              {
+                "when": {
+                  "path": "storage",
+                  "set": false
+                },
+                "lines": [
+                  {
+                    "text": "unknown storage: {input.name}"
+                  }
+                ]
+              },
+              {
+                "when": {
+                  "path": "storage",
+                  "set": true
+                },
+                "title": "now",
+                "fields": [
+                  {
+                    "label": "name",
+                    "path": "storage.name"
+                  },
+                  {
+                    "label": "new titles",
+                    "path": "storage.newTitles",
+                    "values": {
+                      "true": "yes",
+                      "false": "no"
+                    }
+                  },
+                  {
+                    "label": "state",
+                    "path": "storage.state",
+                    "values": {
+                      "CONNECTED": "connected",
+                      "NEARLY_FULL": "nearly full",
+                      "FULL": "full",
+                      "AWAY": "away"
+                    }
+                  },
+                  {
+                    "label": "size",
+                    "path": "storage.sizeBytes",
+                    "format": "bytes"
+                  },
+                  {
+                    "label": "free",
+                    "path": "storage.freeBytes",
+                    "format": "bytes"
+                  },
+                  {
+                    "label": "promised",
+                    "path": "storage.promisedBytes",
+                    "format": "bytes"
+                  },
+                  {
+                    "label": "leaves free",
+                    "path": "storage.leaveFree"
+                  },
+                  {
+                    "label": "when full",
+                    "path": "storage.whenFull"
+                  },
+                  {
+                    "label": "titles",
+                    "path": "storage.titles",
+                    "format": "count"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "stop": {
+          "path": "storage",
+          "set": false
+        }
+      },
+      "output": {
+        "sections": [
+          {
+            "lines": [
+              {
+                "text": "Storage saved",
+                "when": {
+                  "path": "unchanged",
+                  "is": [
+                    false
+                  ]
+                }
+              },
+              {
+                "text": "nothing to change",
+                "when": {
+                  "path": "unchanged",
+                  "is": [
+                    true
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "fields": [
+              {
+                "label": "name",
+                "path": "name"
+              },
+              {
+                "label": "new titles",
+                "path": "newTitles",
+                "values": {
+                  "true": "yes",
+                  "false": "no"
+                }
+              },
+              {
+                "label": "leaves free",
+                "path": "leaveFree"
+              },
+              {
+                "label": "when full",
+                "path": "whenFull"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "storages remove",
+      "summary": "takes a storage out that no title lies on; nothing else on its volume goes",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "mutation RemoveStorage($name: String!) { removeStorage(name: $name) }",
+        "variables": {
+          "name": "{name}"
+        }
+      },
+      "params": [
+        {
+          "name": "name",
+          "in": "body",
+          "type": "string",
+          "summary": "the storage's name",
+          "required": true,
+          "positional": true
+        }
+      ],
+      "confirm": {
+        "plan": {
+          "body": {
+            "query": "query Storage($name: String!) { storage(name: $name) { name newTitles state sizeBytes freeBytes promisedBytes titles } }",
+            "variables": {
+              "name": "{name}"
+            }
+          },
+          "output": {
+            "sections": [
+              {
+                "when": {
+                  "path": "storage",
+                  "set": false
+                },
+                "lines": [
+                  {
+                    "text": "unknown storage: {input.name}"
+                  }
+                ]
+              },
+              {
+                "when": {
+                  "path": "storage",
+                  "set": true
+                },
+                "fields": [
+                  {
+                    "label": "name",
+                    "path": "storage.name"
+                  },
+                  {
+                    "label": "new titles",
+                    "path": "storage.newTitles",
+                    "values": {
+                      "true": "yes",
+                      "false": "no"
+                    }
+                  },
+                  {
+                    "label": "state",
+                    "path": "storage.state",
+                    "values": {
+                      "CONNECTED": "connected",
+                      "NEARLY_FULL": "nearly full",
+                      "FULL": "full",
+                      "AWAY": "away"
+                    }
+                  },
+                  {
+                    "label": "size",
+                    "path": "storage.sizeBytes",
+                    "format": "bytes"
+                  },
+                  {
+                    "label": "free",
+                    "path": "storage.freeBytes",
+                    "format": "bytes"
+                  },
+                  {
+                    "label": "promised",
+                    "path": "storage.promisedBytes",
+                    "format": "bytes"
+                  },
+                  {
+                    "label": "titles",
+                    "path": "storage.titles",
+                    "format": "count"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "stop": {
+          "path": "storage",
+          "set": false
+        }
+      },
+      "output": {
+        "lines": [
+          {
+            "text": "Storage removed"
+          }
+        ]
+      }
+    },
+    {
       "name": "scan",
       "summary": "a full scan of the libraries named, or of every library; a library being scanned answers with its running scan",
       "method": "POST",

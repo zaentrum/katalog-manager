@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/zaentrum/katalog-manager/internal/processing"
+	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
 // One file of several episodes (migration 045, the published v2 contract): a
@@ -188,6 +189,10 @@ func Link(ctx context.Context, q Querier, holder, covered string) (bool, error) 
 		return false, err
 	}
 	if err := coverSteps(ctx, q, []string{covered}, processing.CoveredReason(holder)); err != nil {
+		return false, err
+	}
+	// It is kept where its file is.
+	if err := store.OnStorageOf(ctx, q, holder, covered); err != nil {
 		return false, err
 	}
 	if cur != nil && *cur == holder {

@@ -26,6 +26,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -43,6 +44,7 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/model"
 	"github.com/zaentrum/katalog-manager/internal/processing"
+	"github.com/zaentrum/katalog-manager/internal/storageops"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
@@ -150,6 +152,11 @@ func (s *Service) AddExtra(ctx context.Context, in graph.AddExtraRequest) (graph
 	if err != nil {
 		return res, err
 	}
+	if no, err := library.PathsOf(s.cfg).Elsewhere(ctx, s.st.Pool(), item.id, path, func(p library.Paths) string { return p.Extras }); err != nil {
+		return res, err
+	} else if no != nil {
+		return res, graph.Refused(no.Status, no.Code, "%s", no.Message)
+	}
 	if in.SeasonNumber != nil {
 		if item.typ != "series" {
 			return res, graph.Refused(http.StatusBadRequest, codeRefused, "a %s's extra names no season: only a series' does", item.typ)
@@ -195,6 +202,15 @@ func (s *Service) AddExtra(ctx context.Context, in graph.AddExtraRequest) (graph
 		return res, graph.Refused(http.StatusServiceUnavailable, codeNoTable, "no extra is taken in: %v", err)
 	case err != nil:
 		return res, err
+	}
+	if created && s.cfg.Storages.Several() {
+		// The place asked for it is the extra's from here on; one it does not get
+		// ends by itself.
+		if err := pgx.BeginFunc(ctx, s.st.Pool(), func(tx pgx.Tx) error {
+			return storageops.Taken(ctx, tx, s.cfg, storageops.UseExtra, item.id, x.ID, path, auth.Actor(ctx, ""), size)
+		}); err != nil {
+			log.Printf("extras: the room promised to extra %s could not be kept: %v", x.ID, err)
+		}
 	}
 	// The trigger goes now, also when the caller stops waiting; an extra
 	// taken in before, still waiting to be sent, goes too.

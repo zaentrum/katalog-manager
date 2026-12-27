@@ -1,0 +1,88 @@
+package storage
+
+import (
+	"fmt"
+	"net/http"
+)
+
+// The refusals of what is asked of storages, and why something waits for one
+// (the specification's section Words).
+const (
+	RefusedNotFound      = "NOT_FOUND"
+	RefusedVolumeUnknown = "VOLUME_UNKNOWN"
+	RefusedLayoutLegacy  = "LAYOUT_LEGACY"
+	RefusedInUse         = "STORAGE_IN_USE"
+	RefusedMarked        = "STORAGE_MARKED"
+	RefusedUnfit         = "STORAGE_UNFIT"
+	RefusedHoldsTitles   = "STORAGE_HOLDS_TITLES"
+	RefusedAway          = "STORAGE_AWAY"
+	RefusedOther         = "STORAGE_OTHER"
+	RefusedUnavailable   = "UNAVAILABLE"
+	RefusedBadInput      = "BAD_INPUT"
+
+	WaitsNoRoom = "no-room"
+	WaitsAway   = "storage-away"
+)
+
+// Refused is what was asked refused: its code, its sentence and the status a
+// REST route answers it with.
+type Refused struct {
+	Status        int
+	Code, Message string
+}
+
+func (e *Refused) Error() string { return e.Message }
+
+// Extensions are the GraphQL error's extensions: its code.
+func (e *Refused) Extensions() map[string]any { return map[string]any{"code": e.Code} }
+
+// Refuse is the refusal of the code, with its sentence.
+func Refuse(code string) *Refused {
+	r := sentences[code]
+	return &Refused{Status: r.status, Code: code, Message: r.text}
+}
+
+var sentences = map[string]struct {
+	status int
+	text   string
+}{
+	RefusedVolumeUnknown: {http.StatusBadRequest, "No volume with this name is mounted."},
+	RefusedLayoutLegacy:  {http.StatusConflict, "Storages need the library layout v2."},
+	RefusedInUse:         {http.StatusConflict, "The volume holds a library's folder or files of titles."},
+	RefusedMarked:        {http.StatusConflict, "The volume is a storage of another platform."},
+	RefusedUnavailable:   {http.StatusServiceUnavailable, "The catalog's storages can't be changed until its database is updated."},
+}
+
+// unfit is the end of STORAGE_UNFIT's sentence, by an Unfit's Why.
+var unfit = map[string]string{
+	CantWrite:  "it can't be written to.",
+	CantRename: "a file can't be renamed on it.",
+	NoCapitals: "it doesn't tell capitals from small letters.",
+}
+
+// RefuseUnfit refuses a volume that can't be a storage, by an Unfit's Why.
+func RefuseUnfit(why string) *Refused {
+	return &Refused{http.StatusBadRequest, RefusedUnfit, "The volume can't be a storage: " + unfit[why]}
+}
+
+// RefuseHolds refuses to take out a storage that n titles lie on.
+func RefuseHolds(n int) *Refused {
+	text := fmt.Sprintf("%d titles lie on this storage.", n)
+	if n == 1 {
+		text = "1 title lies on this storage."
+	}
+	return &Refused{http.StatusConflict, RefusedHoldsTitles, text}
+}
+
+// RefuseAway refuses what would change something on the storage of the name,
+// which is away.
+func RefuseAway(name string) *Refused {
+	return &Refused{http.StatusServiceUnavailable, RefusedAway, fmt.Sprintf("The storage “%s” is away. Nothing was changed.", name)}
+}
+
+// RefuseOther refuses a file for a title of the storage of the name that lies
+// on another: folder is where it has to be.
+func RefuseOther(name, folder string) *Refused {
+	return &Refused{http.StatusConflict, RefusedOther,
+		fmt.Sprintf("This title is kept on the storage “%s”. Put the file into its folder “%s”.", name, folder)}
+}

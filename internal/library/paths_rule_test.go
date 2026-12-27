@@ -23,6 +23,9 @@ var mayJoin = map[string]string{
 	"internal/library/guard.go":       "asks whether the first storage's record is there",
 	"internal/library/project.go":     "asks whether the first storage's record is there",
 	"internal/library/folderrules.go": "names the platform's own places to an admin",
+	"internal/storageops/service.go":  "says what the first storage's places are",
+	// a second storage for the tests
+	"internal/storage/storagetest/storagetest.go": "says what the first storage's places are",
 }
 
 // Where a title's folder, its arrivals or its work folder lie is worked out in

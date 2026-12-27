@@ -31,6 +31,7 @@ type Deps struct {
 	Chapters   ChapterReads     // nil: a chapters PUT keeps no read, GET /api/chapters/items/{id} and /api/chapters/claim answer 503
 	Captions   ClosedCaptions   // nil: /api/captions/* answers 503
 	Export     *export.Service  // nil: GET /api/manage/export/{itemId} answers 503
+	Storages   Rooms            // nil: no worker is kept waiting for room
 }
 
 // Analyses sends the analyzer the steps a series' reset left waiting, and the

@@ -127,6 +127,9 @@ type Item {
   # movie, series, season or episode, and on a catalog older than migration
   # 061.
   inLibrary: InLibrary
+  # the name of the storage it is kept on (see Storage); null while the catalog
+  # has one storage, and for an item that is no movie, series or episode
+  storage: String
   # the collections it is in (see Collection), by name; none on a catalog older
   # than migration 070.
   collections: [Collection!]!
@@ -2938,6 +2941,124 @@ extend type Mutation {
   # scanLibrary of each library of ids, or of every one, in their order (by name
   # without ids). Refused: NOT_FOUND, and none is started.
   scanLibraries(ids: [ID!]): [ScanJob!]!
+}
+
+# ---------------------------------------------------------------------------
+# The storages titles are kept on, with the layout v2: mounted volumes, each
+# with its own movies/, series/, arrivals and work folder. A title's file, its
+# package and its records lie on one. A catalog that has one storage, the volume
+# media, has no field and no state of it.
+# ---------------------------------------------------------------------------
+
+enum StorageState {
+  CONNECTED
+  # connected, and less than twice what it leaves free is free
+  NEARLY_FULL
+  # connected, and no more is free than it leaves free
+  FULL
+  # its own mark was not read in time
+  AWAY
+}
+
+type Storage {
+  # its volume's name; the first one's is media
+  name: String!
+  # The fields from here to since are null with one storage.
+  # whether new titles go to it: one storage has them
+  newTitles: Boolean
+  # how much of it stays free, in per cent of its size
+  leaveFree: Int
+  # what new titles do while it is full: wait, or the name of the storage they
+  # go to instead
+  whenFull: String
+  state: StorageState
+  # since when the state is so
+  since: Time
+  # its size and what of it is free, in bytes, as it said last; null where it
+  # never did
+  sizeBytes: Float
+  freeBytes: Float
+  # the room promised to the files and titles under way, in bytes; null with
+  # one storage
+  promisedBytes: Float
+  # how many of each lie on it
+  movies: Int!
+  series: Int!
+  episodes: Int!
+  # movies, series and episodes together
+  titles: Int!
+  # what an admin set of it, as one text: it changes with newTitles, leaveFree
+  # and whenFull alone
+  fingerprint: String!
+  # whether it still has the fingerprint; false without one
+  unchangedSince(fingerprint: String): Boolean!
+}
+
+# What a file is of that no title in the catalog has yet.
+enum PlaceKind {
+  MOVIE
+  SERIES
+  EPISODE
+  TRACK
+}
+
+# What a file is for: a new title or a further version, a file that takes the
+# place of a title's own, or an extra.
+enum PlaceUse {
+  NEW
+  REPLACE
+  EXTRA
+}
+
+# What a file waits for: its storage has no room for it, or is away.
+enum PlaceWaits {
+  NO_ROOM
+  STORAGE_AWAY
+}
+
+# Where a file goes, or what it waits for.
+type StoragePlace {
+  # the promise's id, to renew it with; null where none was made
+  id: ID
+  # the storage's name; null with one storage
+  storage: String
+  # the folder the file goes to; null while it waits
+  folder: String
+  waits: PlaceWaits
+}
+
+extend type Query {
+  # every storage, the first one first
+  storages: [Storage!]!
+  # the storage of the name; null for none
+  storage(name: String!): Storage
+}
+
+extend type Mutation {
+  # Makes a mounted volume a storage: the volume is tried, gets its folders and
+  # its mark, and takes no new titles yet. leaveFree is 5 without it. The first
+  # storage gets its mark with the second one.
+  # Refused: VOLUME_UNKNOWN, LAYOUT_LEGACY, STORAGE_IN_USE, STORAGE_MARKED,
+  # STORAGE_UNFIT, STORAGE_AWAY (the first storage), UNAVAILABLE.
+  addStorage(volume: String!, leaveFree: Int): Storage!
+  # Changes what it is given: newTitles, true alone, has the new titles go to
+  # it, and to no other; whenFull is wait or another storage's name.
+  # Refused: NOT_FOUND, STORAGE_AWAY (newTitles), UNAVAILABLE.
+  updateStorage(name: String!, newTitles: Boolean, leaveFree: Int, whenFull: String): Storage!
+  # Takes out a storage that no title lies on, and its mark. No other file of
+  # the volume goes. The first storage stays.
+  # Refused: NOT_FOUND, STORAGE_HOLDS_TITLES, STORAGE_AWAY, UNAVAILABLE.
+  removeStorage(name: String!): Boolean!
+  # Says where a file of bytes goes, and promises the room it and what is made
+  # of it need: of a new title of kind, or of the title itemId. promise false
+  # asks alone. renew is the id of a place that is still needed: its storage is
+  # asked for the room again, as it may be full since, and where the place ended
+  # another is taken. The same caller asking for a file of as many bytes for the
+  # same again has its place renewed without the id. A place nobody hands a file
+  # over to ends 6 hours after it was last renewed. With one storage it answers
+  # the folder alone.
+  # Refused: NOT_FOUND, BAD_INPUT.
+  takePlace(kind: PlaceKind, itemId: ID, use: PlaceUse!, bytes: Float!, promise: Boolean, renew: ID): StoragePlace!
 }
 
 extend type Query {

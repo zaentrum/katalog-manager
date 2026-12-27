@@ -439,6 +439,10 @@ func (h *Handlers) takeVersion(ctx context.Context, itemID string, in v2Payload)
 	if err := library.MarkCoveredChanged(ctx, tx, itemID); err != nil {
 		return nil, err
 	}
+	// Its package is whole: no room is promised to it any more.
+	if err := store.PlaceOver(ctx, tx, itemID, ""); err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
@@ -1186,6 +1190,11 @@ func (h *Handlers) takeExtra(ctx context.Context, x *model.Extra, in v2Payload) 
 		ep.SizeBytes = &n
 	}
 	done, err := h.d.Store.RecordExtraPackage(ctx, x.ID, ep, in.PackageID)
+	if err == nil {
+		if over := store.PlaceOver(ctx, pool, x.ItemID, x.ID); over != nil {
+			log.Printf("extraPackagingComplete: the room promised to %s ends by itself: %v", x.ID, over)
+		}
+	}
 	return done, pkg, err
 }
 

@@ -728,6 +728,9 @@ func (h *Handlers) takeEpisode(ctx context.Context, tx pgx.Tx, req *ingestReques
 		if to.series, err = makeSeriesOf(ctx, tx, req, in, within); err != nil {
 			return nil, err
 		}
+		if err := store.OnStorageOf(ctx, tx, it.id, to.series); err != nil {
+			return nil, err
+		}
 		to.parent = to.series
 		t.made = append(t.made, madeItem{to.series, "series"})
 	}

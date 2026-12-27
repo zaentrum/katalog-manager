@@ -33,6 +33,8 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/processing"
 	"github.com/zaentrum/katalog-manager/internal/rest"
 	"github.com/zaentrum/katalog-manager/internal/retry"
+	"github.com/zaentrum/katalog-manager/internal/storage"
+	"github.com/zaentrum/katalog-manager/internal/storageops"
 	"github.com/zaentrum/katalog-manager/internal/store"
 	"github.com/zaentrum/katalog-manager/internal/store/storetest"
 	"github.com/zaentrum/katalog-manager/internal/stream"
@@ -354,7 +356,8 @@ func newInstanceWired(t *testing.T, w wiring) *instance {
 	dir := t.TempDir()
 	cfg := config.Config{AdminRole: "zaentrum-admin", AddonRole: "zaentrum-addon", RolesClaim: auth.DefaultRolesClaim,
 		ServiceClients: []string{"zaentrum-manager"}, NFSRoot: dir + "/media", PackagesRoot: dir + "/packages",
-		LibraryRoot: dir + "/library", ExtrasRoot: dir + "/extras", LibraryVolumes: map[string]string{"archive": dir + "/archive"}}
+		LibraryRoot: dir + "/library", ExtrasRoot: dir + "/extras", LibraryVolumes: map[string]string{"archive": dir + "/archive"},
+		Storages: &storage.Set{}}
 	if err := os.MkdirAll(dir+"/archive/films", 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -413,6 +416,8 @@ func newInstanceWired(t *testing.T, w wiring) *instance {
 	}
 	exports := export.New(st, cfg)
 	services.Export, deps.Export = exports, exports
+	storages := storageops.New(st, cfg)
+	services.Storages, deps.Storages = storages, storages
 	schema := graph.MustSchema(graph.NewResolver(st, cfg, services))
 	r := chi.NewRouter()
 	routes(r, auth.NewMiddleware(jwt, sv).Handler, cfg.Policy(), schema, stream.NewBroker().Handler, rest.New(deps))
@@ -629,6 +634,31 @@ var operations = []struct{ doc, calls string }{
 	{`mutation { deleteCollection(id: "kept") }`, ""},
 	{`{ exportOptions(itemId: "m1") { itemId name package { available code } original { available } lacks } }`, ""},
 	{`mutation { requestExport(itemId: "m1", source: ORIGINAL) { url expiresAt } }`, ""},
+	{`{ storages { name titles sizeBytes freeBytes } }`, ""},
+	{`{ storage(name: "media") { name titles } }`, ""},
+	{`mutation { addStorage(volume: "archive") { name } }`, ""},
+	{`mutation { updateStorage(name: "archive", newTitles: true) { name } }`, ""},
+	{`mutation { removeStorage(name: "archive") }`, ""},
+	{`mutation { takePlace(kind: MOVIE, use: NEW, bytes: 100) { storage folder waits } }`, ""},
+}
+
+// answered is the code an operation that is done for its caller comes to here,
+// where the instance has nothing of the kind.
+var answered = map[string]string{
+	"addStorage":    storage.RefusedUnavailable,
+	"updateStorage": storage.RefusedNotFound,
+	"removeStorage": storage.RefusedNotFound,
+}
+
+// handsOver reports whether an operation is an addon's too, which hands files
+// over.
+func handsOver(doc string) bool {
+	return strings.Contains(doc, "replaceSource") || strings.Contains(doc, "takePlace")
+}
+
+// theServices reports whether an operation is the service account's too.
+func theServices(doc string) bool {
+	return strings.Contains(doc, "triggerScan") || strings.Contains(doc, "replaceSourceDone") || strings.Contains(doc, "takePlace")
 }
 
 // keptCollection is the collection "kept" of a series of films, with m1 in it.
@@ -721,11 +751,11 @@ func TestEveryOperationIsForWhomItIsFor(t *testing.T) {
 	for _, op := range operations {
 		var callers []struct{ name, token string }
 		for _, c := range refused {
-			if c.name != addon.name || !strings.Contains(op.doc, "replaceSource") {
+			if c.name != addon.name || !handsOver(op.doc) {
 				callers = append(callers, c)
 			}
 		}
-		if !strings.Contains(op.doc, "triggerScan") && !strings.Contains(op.doc, "replaceSourceDone") {
+		if !theServices(op.doc) {
 			callers = append(callers, struct{ name, token string }{"the service account", service})
 		}
 		for _, c := range callers {
@@ -748,14 +778,11 @@ func TestEveryOperationIsForWhomItIsFor(t *testing.T) {
 	}
 
 	for _, op := range operations {
-		callers := allowed
-		if strings.Contains(op.doc, "triggerScan") {
-			callers = append(slices.Clone(allowed), struct{ name, token string }{"the service account", service})
+		callers := slices.Clone(allowed)
+		if handsOver(op.doc) {
+			callers = append(callers, addon)
 		}
-		if strings.Contains(op.doc, "replaceSource") {
-			callers = append(slices.Clone(allowed), addon)
-		}
-		if strings.Contains(op.doc, "replaceSourceDone") {
+		if theServices(op.doc) {
 			callers = append(callers, struct{ name, token string }{"the service account", service})
 		}
 		for _, c := range callers {
@@ -763,7 +790,11 @@ func TestEveryOperationIsForWhomItIsFor(t *testing.T) {
 				storetest.Exec(t, in.st, sql)
 			}
 			code, a := in.gql(t, "/api/manage/query", c.token, op.doc)
-			if code != http.StatusOK || len(a.Errors) > 0 || len(a.Data) == 0 || string(a.Data) == "null" {
+			if why := answered[rootField.FindStringSubmatch(op.doc)[1]]; why != "" {
+				if len(a.Errors) != 1 || a.Errors[0].Extensions["code"] != why {
+					t.Errorf("%s: %s: %d %s %v, want %s", c.name, op.doc, code, a.Data, a.Errors, why)
+				}
+			} else if code != http.StatusOK || len(a.Errors) > 0 || len(a.Data) == 0 || string(a.Data) == "null" {
 				t.Errorf("%s: %s: %d %s %v, want it done", c.name, op.doc, code, a.Data, a.Errors)
 			}
 			if calls := strings.Join(in.f.take(), "; "); calls != op.calls {

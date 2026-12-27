@@ -45,13 +45,16 @@ func (s *Store) CreateItem(ctx context.Context, w ItemWrite) (*model.Item, error
 		if err := HoldParent(ctx, tx, w.ParentID); err != nil {
 			return err
 		}
-		return scanItemBase(tx.QueryRow(ctx, `INSERT INTO com_nalet_katalog_items
+		if err := scanItemBase(tx.QueryRow(ctx, `INSERT INTO com_nalet_katalog_items
 			(id, createdat, modifiedat, type, title, sorttitle, year, description, rating, durationms,
 			 parent_id, seasonnumber, episodenumber, tagline)
 			VALUES (gen_random_uuid()::varchar, now(), now(), $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 			RETURNING `+itemBaseCols,
 			*w.Type, *w.Title, w.SortTitle, w.Year, w.Description, w.Rating, w.DurationMs,
-			w.ParentID, w.SeasonNumber, w.EpisodeNumber, w.Tagline), &i)
+			w.ParentID, w.SeasonNumber, w.EpisodeNumber, w.Tagline), &i); err != nil {
+			return err
+		}
+		return s.onNewTitlesStorage(ctx, tx, i.ID)
 	})
 	if err != nil {
 		return nil, err

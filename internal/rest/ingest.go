@@ -15,11 +15,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/zaentrum/katalog-manager/internal/auth"
 	"github.com/zaentrum/katalog-manager/internal/events"
 	"github.com/zaentrum/katalog-manager/internal/extras"
 	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/model"
 	"github.com/zaentrum/katalog-manager/internal/processing"
+	"github.com/zaentrum/katalog-manager/internal/storageops"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
@@ -231,6 +233,12 @@ func (h *Handlers) ingest(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		req.Path = filepath.Clean(req.Path)
+		if h.d.Cfg.Storages.Several() {
+			if at, err := filepath.EvalSymlinks(req.Path); err == nil && h.paths().LeadsElsewhere(req.Path, at) {
+				writeError(w, http.StatusBadRequest, library.OtherStorage)
+				return
+			}
+		}
 		if id, done := h.ingestKnown(w, r, req.Path, &fix); done {
 			if id != "" {
 				h.ingestHeld(r.Context(), w, &req, in, id, true)
@@ -502,6 +510,17 @@ func (h *Handlers) writeNew(ctx context.Context, tx pgx.Tx, req *ingestRequest, 
 		return nil, nil, err
 	}
 	t.itemID = itemID
+	// What is made of a file is kept on the storage it lies on.
+	made := []string{itemID}
+	if t.seriesMade {
+		made = append(made, series)
+	}
+	if err := h.paths().KeptWith(ctx, tx, req.Path, made...); err != nil {
+		return nil, nil, fmt.Errorf("its storage could not be kept: %w", err)
+	}
+	if err := storageops.Taken(ctx, tx, h.d.Cfg, storageops.UseNew, itemID, "", req.Path, auth.Actor(ctx, ""), req.SizeBytes); err != nil {
+		return nil, nil, fmt.Errorf("its room could not be kept: %w", err)
+	}
 	if fix != nil {
 		src, err := h.paths().AddSource(ctx, tx, itemID, req.Path, fix.size, fix.qh1)
 		if err == nil {
@@ -896,6 +915,9 @@ func (h *Handlers) ingestKnown(w http.ResponseWriter, r *http.Request, path stri
 				}
 			}
 			switch err := h.paths().Follow(ctx, pool, k, path, was); {
+			case errors.Is(err, library.ErrOtherStorage):
+				h.otherStorage(ctx, w, k.ItemID, path)
+				return "", true
 			case errors.Is(err, library.ErrNotStill):
 				writeError(w, http.StatusConflict, "item "+k.ItemID+" does not follow its original to "+path+": "+err.Error())
 				return "", true
@@ -922,6 +944,17 @@ func (h *Handlers) ingestKnown(w http.ResponseWriter, r *http.Request, path stri
 		}
 	}
 	return "", false
+}
+
+// otherStorage refuses the file at path, which holds the original of the title
+// item, kept on another storage (STORAGE_OTHER).
+func (h *Handlers) otherStorage(ctx context.Context, w http.ResponseWriter, item, path string) {
+	no, err := h.paths().Elsewhere(ctx, h.d.Store.Pool(), item, path, func(p library.Paths) string { return p.Arrivals })
+	if err != nil || no == nil {
+		writeError(w, http.StatusServiceUnavailable, "the storage of item "+item+" could not be read: hand the file over again")
+		return
+	}
+	writeJSON(w, no.Status, map[string]any{"error": no.Message, "code": no.Code})
 }
 
 // keptAt reports whether k is an original the library keeps at path.

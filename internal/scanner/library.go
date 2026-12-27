@@ -2,6 +2,7 @@ package scanner
 
 import (
 	"context"
+	"errors"
 	"os"
 
 	"github.com/zaentrum/katalog-manager/internal/library"
@@ -105,7 +106,12 @@ func (s *Scanner) moved(ctx context.Context, lib library.Paths, k *library.Sourc
 	if k.ArrivalPath != nil {
 		old = *k.ArrivalPath
 	}
-	if err := lib.Follow(ctx, pool, k, path, was); err != nil {
+	if err := lib.Follow(ctx, pool, k, path, was); errors.Is(err, library.ErrOtherStorage) {
+		// No title moves from one storage to another: this is a copy.
+		logf("scanner: %s holds the original of item %s, which is kept on another storage, and is no title of its own", path, k.ItemID)
+		res.passes(ctx, path, model.ScanCopy, &k.ItemID)
+		return
+	} else if err != nil {
 		logf("scanner: the original of item %s moved to %s, and the item could not follow, the next scan sees what is there: %v",
 			k.ItemID, path, err)
 		return
