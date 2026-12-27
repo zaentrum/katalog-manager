@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/zaentrum/katalog-manager/internal/dblock"
 )
 
 // An original held only because a package of its title doesn't say numbers of
@@ -181,7 +183,7 @@ func (r *Retirer) refilled(ctx context.Context, p Paths) (int, error) {
 			continue
 		}
 		// a title's together: its retire step is one, and lets all of them go
-		for len(held) > 0 && ctx.Err() == nil {
+		for len(held) > 0 && ctx.Err() == nil && dblock.Lost(ctx) == nil {
 			i := 1
 			for i < len(held) && held[i].item == held[0].item && held[0].version != "" {
 				i++

@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/zaentrum/katalog-manager/internal/dblock"
 )
 
 // How a file leaves its place for good. A call of the system that moves one may
@@ -841,7 +843,7 @@ func (r *Retirer) strays(ctx context.Context, p Paths) (int, error) {
 			return 0, fmt.Errorf("the originals in the trash: %w", err)
 		}
 		for _, s := range list {
-			if ctx.Err() != nil || r.hangs(s.ID) {
+			if ctx.Err() != nil || r.hangs(s.ID) || dblock.Lost(ctx) != nil {
 				continue
 			}
 			n++
@@ -856,7 +858,7 @@ func (r *Retirer) strays(ctx context.Context, p Paths) (int, error) {
 			return n, fmt.Errorf("the extras' originals in the trash: %w", err)
 		}
 		for _, x := range list {
-			if ctx.Err() != nil || r.hangs(x.work()) {
+			if ctx.Err() != nil || r.hangs(x.work()) || dblock.Lost(ctx) != nil {
 				continue
 			}
 			n++

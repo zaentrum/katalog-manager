@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/zaentrum/katalog-manager/internal/dblock"
 )
 
 // ChecksumsJournal is the journal of a run of the schemas'
@@ -110,7 +112,7 @@ func readFilled(path string) ([]filledVersion, error) {
 // run whose folder holds no such journal notes nothing.
 func (m *Migration) Filled(ctx context.Context, only []string) (FilledReport, error) {
 	rep := FilledReport{Run: m.Run, Skipped: []FilledSkip{}}
-	release, err := m.lock(ctx)
+	ctx, release, err := m.lock(ctx)
 	if err != nil {
 		return rep, err
 	}
@@ -129,6 +131,10 @@ func (m *Migration) Filled(ctx context.Context, only []string) (FilledReport, er
 		if ctx.Err() != nil {
 			rep.Stopped = "the caller went away: the versions left are not noted"
 			return rep, nil
+		}
+		if err := dblock.Lost(ctx); err != nil {
+			rep.Stopped = "the run's lock is lost: the versions left are not noted"
+			return rep, err
 		}
 		noted, why, err := m.noteFilled(context.WithoutCancel(ctx), v)
 		switch {

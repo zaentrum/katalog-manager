@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/zaentrum/katalog-manager/internal/dblock"
 )
 
 // What the retire job cleans up besides originals (platform-library/1, 1.5
@@ -167,7 +169,7 @@ func (r *Retirer) removeVersions(ctx context.Context, p Paths, set Settings, now
 	}
 	var errs []error
 	for _, v := range r.inTurn(due, 4*n) {
-		if ctx.Err() != nil || done+failed >= n {
+		if ctx.Err() != nil || done+failed >= n || dblock.Lost(ctx) != nil {
 			break
 		}
 		if r.hangs("version:" + v.ID) {
@@ -345,6 +347,10 @@ func (r *Retirer) legacyPackages(ctx context.Context, p Paths, set Settings, now
 	again := r.legacyAgain
 	r.legacyAgain = nil
 	for n, s := range append(slices.Clone(again), batch...) {
+		if dblock.Lost(ctx) != nil {
+			r.legacyAgain = append(r.legacyAgain, again[min(n, len(again)):]...)
+			break
+		}
 		did, stays, err := r.legacyPackage(ctx, p, root, now, s)
 		if errors.Is(err, syscall.EXDEV) {
 			r.say("legacy", fmt.Sprintf("the legacy package folders are on another filesystem than the legacy folder %s: "+
@@ -499,6 +505,9 @@ func (r *Retirer) purge(ctx context.Context, p Paths, set Settings, now time.Tim
 			if day.Add(24 * time.Hour).Add(w.grace).After(now) {
 				continue
 			}
+			if dblock.Lost(ctx) != nil {
+				break
+			}
 			if w.dir == trash {
 				gone, err := r.purgeTrash(ctx, p, filepath.Join(trash, e.Name()), now.Add(-w.grace))
 				if gone {
@@ -540,6 +549,9 @@ func (r *Retirer) purgeTrash(ctx context.Context, p Paths, dir string, before ti
 	}
 	var errs []error
 	for _, e := range entries {
+		if dblock.Lost(ctx) != nil {
+			break
+		}
 		folder := filepath.Join(dir, e.Name())
 		if IsArtefact(e.Name()) {
 			_ = os.RemoveAll(folder)

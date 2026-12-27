@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/zaentrum/katalog-manager/internal/config"
+	"github.com/zaentrum/katalog-manager/internal/dblock"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
@@ -127,26 +128,24 @@ func (r *MigrationReport) add(u UnitResult) {
 }
 
 // lock holds the run's lock, one adopt, revert or names at a time, until
-// release.
-func (m *Migration) lock(ctx context.Context) (release func(), err error) {
-	conn, err := m.pool.Acquire(ctx)
+// release, on a connection of its own: the work asks the pool. The work runs
+// under the context answered, and stops between two units once the lock is
+// lost (dblock.Lost).
+func (m *Migration) lock(ctx context.Context) (under context.Context, release func(), err error) {
+	conn, err := dblock.Open(ctx, m.pool, dblock.Migration, dblock.Forever)
 	if err != nil {
-		return nil, err
+		return ctx, nil, err
 	}
-	key := "library-migration:" + m.Run
 	var locked bool
-	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(hashtext($1))`, key).Scan(&locked); err != nil {
-		conn.Release()
-		return nil, err
+	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(hashtext($1))`, "library-migration:"+m.Run).Scan(&locked); err != nil {
+		conn.Close()
+		return ctx, nil, err
 	}
 	if !locked {
-		conn.Release()
-		return nil, ErrMigrationBusy
+		conn.Close()
+		return ctx, nil, ErrMigrationBusy
 	}
-	return func() {
-		_, _ = conn.Exec(context.Background(), `SELECT pg_advisory_unlock(hashtext($1))`, key)
-		conn.Release()
-	}, nil
+	return dblock.Under(ctx, conn), conn.Close, nil
 }
 
 // open reads the run's units and opens its journal, and puts right what a
@@ -168,6 +167,10 @@ func (m *Migration) open(ctx context.Context) ([]*Unit, *Journal, error) {
 	for id, ij := range j.items() {
 		if len(ij.open) == 0 || ij.state() == StateAdopted || byID[id] == nil {
 			continue // nothing open, or an open revert: the next revert goes on with it
+		}
+		if err := dblock.Lost(ctx); err != nil {
+			_ = j.Close()
+			return nil, nil, err
 		}
 		var recorded *time.Time
 		if err := m.pool.QueryRow(ctx, `SELECT recordedat FROM com_nalet_katalog_items WHERE id = $1`, id).Scan(&recorded); err != nil &&
@@ -206,7 +209,7 @@ func (m *Migration) open(ctx context.Context) ([]*Unit, *Journal, error) {
 // its staged people.
 func (m *Migration) Adopt(ctx context.Context, only []string) (MigrationReport, error) {
 	rep := MigrationReport{Run: m.Run, Units: []UnitResult{}}
-	release, err := m.lock(ctx)
+	ctx, release, err := m.lock(ctx)
 	if err != nil {
 		return rep, err
 	}
@@ -225,9 +228,17 @@ func (m *Migration) Adopt(ctx context.Context, only []string) (MigrationReport, 
 			rep.Stopped = "the caller went away: the units left are not adopted"
 			return rep, nil
 		}
+		if err := dblock.Lost(ctx); err != nil {
+			rep.Stopped = "the run's lock is lost: the units left are not adopted"
+			return rep, err
+		}
 		rep.add(m.adoptUnit(context.WithoutCancel(ctx), j, items[u.ItemID], u))
 	}
 	if len(only) == 0 {
+		if err := dblock.Lost(ctx); err != nil {
+			rep.Stopped = "the run's lock is lost: the people are not adopted"
+			return rep, err
+		}
 		n, err := m.adoptPeople(context.WithoutCancel(ctx), j)
 		rep.People = n
 		if err != nil {
@@ -1297,7 +1308,7 @@ func (m *Migration) adoptPeople(ctx context.Context, j *Journal) (int, error) {
 // units is adopted any more.
 func (m *Migration) Revert(ctx context.Context, only []string) (MigrationReport, error) {
 	rep := MigrationReport{Run: m.Run, Units: []UnitResult{}}
-	release, err := m.lock(ctx)
+	ctx, release, err := m.lock(ctx)
 	if err != nil {
 		return rep, err
 	}
@@ -1333,6 +1344,10 @@ func (m *Migration) Revert(ctx context.Context, only []string) (MigrationReport,
 			rep.Stopped = "the caller went away: the units left are not reverted"
 			return rep, nil
 		}
+		if err := dblock.Lost(ctx); err != nil {
+			rep.Stopped = "the run's lock is lost: the units left are not reverted"
+			return rep, err
+		}
 		res := m.revertUnit(context.WithoutCancel(ctx), j, items[a.id], byID[a.id])
 		if res.State != StateReverted {
 			left++
@@ -1340,6 +1355,10 @@ func (m *Migration) Revert(ctx context.Context, only []string) (MigrationReport,
 		rep.add(res)
 	}
 	if left == 0 && len(only) == 0 {
+		if err := dblock.Lost(ctx); err != nil {
+			rep.Stopped = "the run's lock is lost: the people are not reverted"
+			return rep, err
+		}
 		n, err := m.revertPeople(context.WithoutCancel(ctx), j, items)
 		rep.People = n
 		if err != nil {

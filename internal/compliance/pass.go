@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/zaentrum/katalog-manager/internal/dblock"
 	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/model"
 	"github.com/zaentrum/katalog-manager/internal/store"
@@ -79,11 +80,15 @@ func (s *Service) Pass(ctx context.Context) (int, error) {
 	if why := s.ready(ctx); why != nil {
 		return 0, why
 	}
-	conn, err := s.pool.Acquire(ctx)
+	// The lock is held on a connection of its own: the pass asks the pool.
+	conn, err := dblock.Open(ctx, s.pool, dblock.Compliance, 0)
+	if errors.Is(err, dblock.ErrNoPlace) {
+		return 0, nil // this instance checks already
+	}
 	if err != nil {
 		return 0, err
 	}
-	defer conn.Release()
+	defer conn.Close()
 	var locked bool
 	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(`+passLock+`)`).Scan(&locked); err != nil {
 		return 0, err
@@ -96,6 +101,7 @@ func (s *Service) Pass(ctx context.Context) (int, error) {
 	}()
 	s.running.Store(true)
 	defer s.running.Store(false)
+	ctx = dblock.Under(ctx, conn)
 
 	rs, err := s.state(ctx)
 	if err != nil {
@@ -115,6 +121,9 @@ func (s *Service) Pass(ctx context.Context) (int, error) {
 	var bad unread
 	defer bad.say()
 	for ctx.Err() == nil {
+		if err := dblock.Lost(ctx); err != nil {
+			return checked, err
+		}
 		ids, err := s.due(ctx, covered, hash, since)
 		if err != nil {
 			return checked, err
@@ -134,7 +143,7 @@ func (s *Service) Pass(ctx context.Context) (int, error) {
 		}
 		checked += len(fresh)
 	}
-	if checked > 0 {
+	if checked > 0 && dblock.Lost(ctx) == nil {
 		if err := s.prune(ctx, covered); err != nil {
 			return checked, err
 		}

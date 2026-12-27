@@ -25,6 +25,7 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/chaptersdb"
 	"github.com/zaentrum/katalog-manager/internal/compliance"
 	"github.com/zaentrum/katalog-manager/internal/config"
+	"github.com/zaentrum/katalog-manager/internal/dblock"
 	"github.com/zaentrum/katalog-manager/internal/enrichgate"
 	"github.com/zaentrum/katalog-manager/internal/events"
 	"github.com/zaentrum/katalog-manager/internal/export"
@@ -71,6 +72,9 @@ func run() error {
 		return err
 	}
 	defer st.Close()
+	// Before that, the jobs end what they do under their locks, whose
+	// connections are none of the pool's.
+	defer dblock.Wait(st.Pool())
 
 	// The deletion log (migration 029). Item deletes record themselves there in
 	// their own transaction and fail without it, so a missing table must be loud;

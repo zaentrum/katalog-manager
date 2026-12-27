@@ -11,6 +11,8 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/zaentrum/katalog-manager/internal/dblock"
 )
 
 // SubtitlesPlan is the plan a migration's subtitles phase leaves in the run's
@@ -99,7 +101,7 @@ type packageSubtitle struct {
 // only narrows it to those items. A run with no plan writes nothing.
 func (m *Migration) Subtitles(ctx context.Context, only []string) (SubtitlesReport, error) {
 	rep := SubtitlesReport{Run: m.Run, Skipped: []SubtitlesSkip{}}
-	release, err := m.lock(ctx)
+	ctx, release, err := m.lock(ctx)
 	if err != nil {
 		return rep, err
 	}
@@ -138,6 +140,10 @@ func (m *Migration) Subtitles(ctx context.Context, only []string) (SubtitlesRepo
 		if ctx.Err() != nil {
 			rep.Stopped = "the caller went away: the items left are not written"
 			return rep, nil
+		}
+		if err := dblock.Lost(ctx); err != nil {
+			rep.Stopped = "the run's lock is lost: the items left are not written"
+			return rep, err
 		}
 		for _, o := range m.writeSubtitles(context.WithoutCancel(ctx), id, byItem[id]) {
 			switch o.state {

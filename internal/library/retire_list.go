@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/zaentrum/katalog-manager/internal/config"
+	"github.com/zaentrum/katalog-manager/internal/dblock"
 	"github.com/zaentrum/katalog-manager/internal/processing"
 )
 
@@ -315,6 +316,9 @@ func (l *RetireList) Start(ctx context.Context, req ListRequest) (ListRun, error
 		id, req.DryRun, fromRun, clip(req.By, 255)); err != nil {
 		var pg *pgconn.PgError
 		if errors.As(err, &pg) && pg.Code == "23505" {
+			// the refusal names the run that runs: asked once the
+			// transaction has given its connection back
+			_ = tx.Rollback(context.WithoutCancel(ctx))
 			return ListRun{}, l.refusedRunning(ctx)
 		}
 		return ListRun{}, err
@@ -591,19 +595,29 @@ func (l *RetireList) Work(ctx context.Context) error {
 	if ok, err := l.ready(ctx); err != nil || !ok {
 		return err
 	}
-	conn, err := l.pool.Acquire(ctx)
+	// The run's lock, and the retire job's, are held on a connection of their
+	// own: the run asks the pool.
+	conn, err := dblock.Open(ctx, l.pool, dblock.RetireList, 0)
+	if errors.Is(err, dblock.ErrNoPlace) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
-	defer conn.Release()
+	defer conn.Close()
 	var locked bool
 	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(`+listLock+`)`).Scan(&locked); err != nil || !locked {
 		return err
 	}
 	defer func() { _, _ = conn.Exec(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock(`+listLock+`)`) }()
+	ctx = dblock.Under(ctx, conn)
 	var p pace
 	var at runAt
 	for ctx.Err() == nil {
+		// between two titles: another instance may have the list by now
+		if err := dblock.Lost(ctx); err != nil {
+			return err
+		}
 		run, err := l.current(ctx)
 		if err != nil || run == nil {
 			return err
@@ -806,7 +820,7 @@ func (l *RetireList) finish(ctx context.Context, run, state, why string) error {
 // lockRetire waits for the retire job's locks on conn (retireLocks), which a
 // list holds while it checks and retires an original, so that the job runs no
 // pass meanwhile, and answers how to let them go; nil when ctx ended first.
-func (l *RetireList) lockRetire(ctx context.Context, conn *pgxpool.Conn) (func(), error) {
+func (l *RetireList) lockRetire(ctx context.Context, conn lockSession) (func(), error) {
 	for {
 		locked, err := tryRetireLocks(ctx, conn)
 		if err != nil {
@@ -849,7 +863,7 @@ func (l *RetireList) stillRuns(ctx context.Context, run *running) (bool, Setting
 // present again checked anew. Any other is checked (check) and, every
 // condition holding, retired, or in a dry run would be. An empty result: ctx
 // ended, or the run stopped, first.
-func (l *RetireList) title(ctx context.Context, conn *pgxpool.Conn, run *running, it *listItem, p *pace) (outcome, error) {
+func (l *RetireList) title(ctx context.Context, conn lockSession, run *running, it *listItem, p *pace) (outcome, error) {
 	set, err := ReadSettings(ctx, l.pool)
 	if err != nil {
 		return outcome{}, err

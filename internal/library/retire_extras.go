@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/zaentrum/katalog-manager/internal/dblock"
 )
 
 // An extra's original is deleted only where the deletion gate lets it go
@@ -104,7 +106,7 @@ func (r *Retirer) extras(ctx context.Context, p Paths, set Settings, now time.Ti
 	var errs []error
 	kept := map[string]int{}
 	for _, x := range due {
-		if ctx.Err() != nil || done+failed >= n {
+		if ctx.Err() != nil || done+failed >= n || dblock.Lost(ctx) != nil {
 			break
 		}
 		// the deletion gate first: what keeps it, nothing of it touched

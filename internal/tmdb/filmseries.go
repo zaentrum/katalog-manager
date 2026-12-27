@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/zaentrum/katalog-manager/internal/dblock"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
@@ -348,22 +349,23 @@ func (s *Service) FilmSeriesPass(ctx context.Context) error {
 	if ok, err := s.films.FilmSeriesReady(ctx); err != nil || !ok {
 		return err
 	}
-	conn, err := s.pool.Acquire(ctx)
+	// The lock is held on a connection of its own: the pass asks the pool.
+	conn, err := dblock.Open(ctx, s.pool, dblock.FilmSeries, 0)
+	if errors.Is(err, dblock.ErrNoPlace) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
-	defer conn.Release()
+	defer conn.Close()
 	var mine bool
 	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock($1, hashtext(current_schema()))`, filmSeriesLock).
 		Scan(&mine); err != nil || !mine {
 		return err
 	}
-	defer func() {
-		if _, err := conn.Exec(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock($1, hashtext(current_schema()))`,
-			filmSeriesLock); err != nil {
-			conn.Conn().Close(context.Background()) // never hand back a session that may still hold the lock
-		}
-	}()
+	// The pass asks between two films, or series, whether the lock is held
+	// still.
+	ctx = dblock.Under(ctx, conn)
 
 	if err := s.films.ForgetOldFilmSeries(ctx); err != nil {
 		return err
@@ -380,7 +382,7 @@ func (s *Service) FilmSeriesPass(ctx context.Context) error {
 		}
 		read := 0
 		for _, f := range films {
-			if !asks() {
+			if !asks() || dblock.Lost(ctx) != nil {
 				break
 			}
 			in, released, err := s.tmdb.filmSeriesOf(ctx, f.TmdbID)
@@ -410,11 +412,17 @@ func (s *Service) FilmSeriesPass(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		if err := dblock.Lost(ctx); err != nil {
+			return err
+		}
 		s.settleFilmSeries(ctx, series, false)
 	}
 	for i, series := range due {
 		if i == filmSeriesBatch || !asks() {
 			break
+		}
+		if err := dblock.Lost(ctx); err != nil {
+			return err
 		}
 		if s.settleFilmSeries(ctx, series, true) {
 			failures = 0

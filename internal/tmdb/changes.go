@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/zaentrum/katalog-manager/internal/dblock"
 )
 
 // Keeping people and titles fresh from TMDB's change lists. TMDB lists, per
@@ -87,30 +89,31 @@ func (s *Service) SyncChanges(ctx context.Context, now time.Time) ([]syncRun, er
 	if !s.peopleReady(ctx) {
 		return nil, errors.New("the people migration (db/migrations/030_people.sql) is not applied")
 	}
-	conn, err := s.pool.Acquire(ctx)
+	// The lock is held on a connection of its own: the run asks the pool.
+	conn, err := dblock.Open(ctx, s.pool, dblock.Changes, 0)
+	if errors.Is(err, dblock.ErrNoPlace) {
+		return nil, errSyncBusy
+	}
 	if err != nil {
 		return nil, err
 	}
+	defer conn.Close()
 	var mine bool
 	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock($1, hashtext(current_schema()))`, changeSyncLock).
 		Scan(&mine); err != nil || !mine {
-		conn.Release()
 		if err == nil {
 			err = errSyncBusy
 		}
 		return nil, err
 	}
-	defer func() {
-		if _, err := conn.Exec(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock($1, hashtext(current_schema()))`,
-			changeSyncLock); err != nil {
-			conn.Conn().Close(context.Background()) // never hand back a session that may still hold the lock
-		}
-		conn.Release()
-	}()
+	ctx = dblock.Under(ctx, conn)
 
 	today := utcDay(now)
 	var runs []syncRun
 	for _, kind := range changeKinds {
+		if err := dblock.Lost(ctx); err != nil {
+			return runs, err
+		}
 		run := s.syncKind(ctx, kind, today)
 		runs = append(runs, run)
 		msg := ""
@@ -152,6 +155,9 @@ func (s *Service) syncKind(ctx context.Context, kind string, today time.Time) sy
 	} else {
 		run.matched = len(hits)
 		for _, h := range hits {
+			if run.err = dblock.Lost(ctx); run.err != nil {
+				break
+			}
 			switch refreshed, err := s.refreshChanged(ctx, kind, h); {
 			case err != nil:
 				run.failed++
@@ -162,9 +168,12 @@ func (s *Service) syncKind(ctx context.Context, kind string, today time.Time) sy
 				run.skipped++
 			}
 		}
-		if run.failed > 0 {
+		if run.err == nil && run.failed > 0 {
 			run.err = fmt.Errorf("%d of %d refreshes failed", run.failed, run.matched)
 		}
+	}
+	if dblock.Lost(ctx) != nil {
+		return run // another instance may have the lists by now: the cursor is its to move
 	}
 
 	next := run.from

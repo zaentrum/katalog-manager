@@ -17,9 +17,11 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/zaentrum/katalog-manager/internal/config"
+	"github.com/zaentrum/katalog-manager/internal/dblock"
 	"github.com/zaentrum/katalog-manager/internal/processing"
 )
 
@@ -126,9 +128,15 @@ const (
 
 var retireLocks = []string{retireLockLegacy, retireLockKey}
 
+// lockSession is a connection whose session takes the retire job's locks.
+type lockSession interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
 // tryRetireLocks takes the retire job's locks on conn, both or neither: false
 // when another holds one of them.
-func tryRetireLocks(ctx context.Context, conn *pgxpool.Conn) (bool, error) {
+func tryRetireLocks(ctx context.Context, conn lockSession) (bool, error) {
 	for i, key := range retireLocks {
 		var locked bool
 		if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(`+key+`)`).Scan(&locked); err != nil || !locked {
@@ -147,7 +155,7 @@ const lockPoll = 50 * time.Millisecond
 // does, trying again for up to wait while another holds one of them: the
 // unscoped one is every catalog's of a database, and a pass of another
 // catalog holds it for a moment.
-func waitRetireLocks(ctx context.Context, conn *pgxpool.Conn, wait time.Duration) (bool, error) {
+func waitRetireLocks(ctx context.Context, conn lockSession, wait time.Duration) (bool, error) {
 	deadline := time.Now().Add(wait)
 	for {
 		locked, err := tryRetireLocks(ctx, conn)
@@ -162,7 +170,7 @@ func waitRetireLocks(ctx context.Context, conn *pgxpool.Conn, wait time.Duration
 
 // unlockRetire lets go of the first n of the retire job's locks on conn, the
 // last first.
-func unlockRetire(ctx context.Context, conn *pgxpool.Conn, n int) {
+func unlockRetire(ctx context.Context, conn lockSession, n int) {
 	for i := n - 1; i >= 0; i-- {
 		_, _ = conn.Exec(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock(`+retireLocks[i]+`)`)
 	}
@@ -481,15 +489,22 @@ func (r *Retirer) Pass(ctx context.Context) (Report, error) {
 	r.say("setting:"+SettingSupersededAccept, problem)
 	r.named()
 	defer r.named()
-	conn, err := r.pool.Acquire(ctx)
+	// The locks are held on a connection of their own: the pass asks the pool.
+	conn, err := dblock.Open(ctx, r.pool, dblock.Retire, r.lockWait)
+	if errors.Is(err, dblock.ErrNoPlace) {
+		return rep, nil
+	}
 	if err != nil {
 		return rep, err
 	}
-	defer conn.Release()
+	defer conn.Close()
 	if locked, err := waitRetireLocks(ctx, conn, r.lockWait); err != nil || !locked {
 		return rep, err
 	}
 	defer unlockRetire(ctx, conn, len(retireLocks))
+	// Each step asks, between two originals or folders, whether the locks are
+	// held still, and stops where they are not.
+	ctx = dblock.Under(ctx, conn)
 	p := PathsOf(r.cfg)
 	now := r.now().UTC()
 	var errs []error
@@ -522,6 +537,7 @@ func (r *Retirer) Pass(ctx context.Context) (Report, error) {
 	rep.Purged, err = r.cleaned(ctx, "the trash", func(ctx context.Context) (int, error) { return r.purge(ctx, p, set, now) })
 	errs = append(errs, err)
 	rep.Kept = r.named()
+	errs = append(errs, dblock.Lost(ctx))
 	return rep, errors.Join(errs...)
 }
 
@@ -606,7 +622,7 @@ func (r *Retirer) originals(ctx context.Context, p Paths, set Settings, now time
 	}
 	var errs []error
 	for _, s := range todo {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || dblock.Lost(ctx) != nil {
 			break
 		}
 		deleted, err := r.retire(ctx, p, set, now, s)

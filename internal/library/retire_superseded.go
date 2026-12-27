@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/zaentrum/katalog-manager/internal/dblock"
 	"github.com/zaentrum/katalog-manager/internal/processing"
 )
 
@@ -109,7 +110,7 @@ func (r *Retirer) supersededOriginals(ctx context.Context, p Paths, set Settings
 	}
 	var errs []error
 	for _, id := range ids {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || dblock.Lost(ctx) != nil {
 			break
 		}
 		s, err := SourceByID(ctx, r.pool, id)

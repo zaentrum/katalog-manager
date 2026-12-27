@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/zaentrum/katalog-manager/internal/config"
+	"github.com/zaentrum/katalog-manager/internal/dblock"
 )
 
 // The projector writes the library's projections from the database: an
@@ -116,7 +117,11 @@ func (p *Projector) heldAt(at time.Time) []string {
 // empty mount point it leaves. people/ alone does not make it the library: a
 // write into that mount point made one (MkdirAll refuses it now). A new or
 // emptied volume of a library with titles recorded needs movies/ made once.
-func (p *Projector) libraryThere(ctx context.Context) error {
+func (p *Projector) libraryThere(ctx context.Context) error { return p.libraryThereAs(ctx, p.pool) }
+
+// libraryThereAs is libraryThere as q reads the catalog: the pool, or the
+// transaction the caller has open, which asks through itself.
+func (p *Projector) libraryThereAs(ctx context.Context, q Querier) error {
 	root := PathsOf(p.cfg).Root
 	fi, err := os.Stat(root)
 	if err == nil && !fi.IsDir() {
@@ -141,7 +146,7 @@ func (p *Projector) libraryThere(ctx context.Context) error {
 	}
 	// A new library holds nothing yet.
 	var recorded bool
-	if err := p.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM com_nalet_katalog_items
+	if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM com_nalet_katalog_items
 		WHERE recordedat IS NOT NULL)`).Scan(&recorded); err != nil {
 		return err
 	}
@@ -193,18 +198,19 @@ func (p *Projector) Pass(ctx context.Context) (items, people int, err error) {
 	if err := p.libraryThere(ctx); err != nil {
 		return 0, 0, err
 	}
-	conn, err := p.pool.Acquire(ctx)
+	conn, err := dblock.Open(ctx, p.pool, dblock.Projector, 0)
+	if errors.Is(err, dblock.ErrNoPlace) {
+		return 0, 0, nil // this process projects already
+	}
 	if err != nil {
 		return 0, 0, err
 	}
-	defer conn.Release()
+	defer conn.Close()
 	var locked bool
 	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(`+projectorLock+`)`).Scan(&locked); err != nil || !locked {
 		return 0, 0, err
 	}
-	defer func() {
-		_, _ = conn.Exec(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock(`+projectorLock+`)`)
-	}()
+	ctx = dblock.Under(ctx, conn)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if items, err = p.items(ctx); err != nil {
@@ -245,6 +251,9 @@ func (p *Projector) items(ctx context.Context) (int, error) {
 			return done, err
 		}
 		for _, id := range ids {
+			if err := dblock.Lost(ctx); err != nil {
+				return done, err
+			}
 			ok, err := p.ProjectItem(ctx, id)
 			switch {
 			case ctx.Err() != nil:
@@ -359,7 +368,7 @@ func (p *Projector) render(ctx context.Context, q Querier, id, asOf, by string) 
 		if !errors.Is(err, fs.ErrNotExist) {
 			return nil, err
 		}
-		if err := p.libraryThere(ctx); err != nil {
+		if err := p.libraryThereAs(ctx, q); err != nil {
 			return nil, err
 		}
 		p.hold(id, heldNoRecord, fmt.Sprintf("library: item %s is recorded, and its folder %s holds no item.json: no projection of it is written until it does",
@@ -637,6 +646,9 @@ func (p *Projector) people(ctx context.Context) (int, error) {
 			return done, err
 		}
 		for _, id := range ids {
+			if err := dblock.Lost(ctx); err != nil {
+				return done, err
+			}
 			if err := p.libraryThere(ctx); err != nil {
 				return done, err
 			}
@@ -771,6 +783,9 @@ func (p *Projector) deleted(ctx context.Context) error {
 		if !ValidID(g.id) {
 			continue
 		}
+		if err := dblock.Lost(ctx); err != nil {
+			return err
+		}
 		dir := paths.PersonDir(g.id)
 		switch _, err := os.Stat(dir); {
 		case err == nil:
@@ -832,12 +847,15 @@ type RefreshReport struct {
 // (ErrProjectorBusy).
 func (p *Projector) Refresh(ctx context.Context, ids []string) (RefreshReport, error) {
 	rep := RefreshReport{Items: []RefreshResult{}}
-	conn, err := p.pool.Acquire(ctx)
+	deadline := time.Now().Add(refreshWait)
+	conn, err := dblock.Open(ctx, p.pool, dblock.Projector, refreshWait)
+	if errors.Is(err, dblock.ErrNoPlace) {
+		return rep, ErrProjectorBusy
+	}
 	if err != nil {
 		return rep, err
 	}
-	defer conn.Release()
-	deadline := time.Now().Add(refreshWait)
+	defer conn.Close()
 	for {
 		var locked bool
 		if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(`+projectorLock+`)`).Scan(&locked); err != nil {
@@ -855,9 +873,7 @@ func (p *Projector) Refresh(ctx context.Context, ids []string) (RefreshReport, e
 		case <-time.After(200 * time.Millisecond):
 		}
 	}
-	defer func() {
-		_, _ = conn.Exec(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock(`+projectorLock+`)`)
-	}()
+	ctx = dblock.Under(ctx, conn)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	all := len(ids) == 0
@@ -882,6 +898,9 @@ func (p *Projector) Refresh(ctx context.Context, ids []string) (RefreshReport, e
 	for _, id := range ids {
 		if ctx.Err() != nil {
 			return rep, ctx.Err()
+		}
+		if err := dblock.Lost(ctx); err != nil {
+			return rep, err
 		}
 		res := p.refresh(ctx, id)
 		switch res.State {

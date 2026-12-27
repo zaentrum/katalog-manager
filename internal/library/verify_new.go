@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/zaentrum/katalog-manager/internal/config"
+	"github.com/zaentrum/katalog-manager/internal/dblock"
 )
 
 // The verifier of new versions. A version the packager completed carries its
@@ -116,9 +117,10 @@ func (v *Verifier) Run(ctx context.Context) {
 }
 
 // Pass verifies the versions waiting, one at a time, until none is left, the
-// settings stop it (read again after each) or ctx ends (no error then), on
-// one connection, under the verifier's lock: another instance verifying,
-// this one does nothing.
+// settings stop it (read again after each) or ctx ends (no error then), under
+// the verifier's lock: another instance verifying, this one does nothing. It
+// asks all it asks through the lock's connection, which is none of the pool's
+// (a version may take hours to read), so a pass ends with it.
 func (v *Verifier) Pass(ctx context.Context) (VerifyReport, error) {
 	rep, err := v.pass(ctx)
 	if ctx.Err() != nil {
@@ -131,30 +133,31 @@ func (v *Verifier) pass(ctx context.Context) (VerifyReport, error) {
 	var rep VerifyReport
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	conn, err := v.pool.Acquire(ctx)
+	if on, err := v.on(ctx, v.pool); err != nil || !on {
+		return rep, err
+	}
+	conn, err := dblock.Open(ctx, v.pool, dblock.Verifier, 0)
+	if errors.Is(err, dblock.ErrNoPlace) {
+		return rep, nil // this process verifies already
+	}
 	if err != nil {
 		return rep, err
 	}
-	defer conn.Release()
-	if on, err := v.on(ctx, conn); err != nil || !on {
-		return rep, err
-	}
+	defer conn.Close()
 	var locked bool
 	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(`+verifyLock+`)`).Scan(&locked); err != nil || !locked {
 		return rep, err
 	}
-	defer func() {
-		_, _ = conn.Exec(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock(`+verifyLock+`)`)
-	}()
+	q := conn.Q()
 	for ctx.Err() == nil {
-		w, err := v.next(ctx, conn)
+		w, err := v.next(ctx, q)
 		if err != nil || w == nil {
 			return rep, err
 		}
-		if err := v.verify(ctx, conn, *w, &rep); err != nil {
+		if err := v.verify(ctx, q, *w, &rep); err != nil {
 			return rep, err
 		}
-		if on, err := v.on(ctx, conn); err != nil || !on {
+		if on, err := v.on(ctx, q); err != nil || !on {
 			return rep, err
 		}
 	}

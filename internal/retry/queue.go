@@ -27,6 +27,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/zaentrum/katalog-manager/internal/auth"
+	"github.com/zaentrum/katalog-manager/internal/dblock"
 	"github.com/zaentrum/katalog-manager/internal/graph"
 	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/processing"
@@ -474,11 +475,15 @@ func (s *Service) DrainQueue(ctx context.Context) (QueuePass, error) {
 		p.Idle = why
 		return p, nil
 	}
-	conn, err := s.st.Pool().Acquire(ctx)
+	// The lock is held on a connection of its own: the pass asks the pool.
+	conn, err := dblock.Open(ctx, s.st.Pool(), dblock.Queue, 0)
+	if errors.Is(err, dblock.ErrNoPlace) {
+		return p, nil
+	}
 	if err != nil {
 		return p, err
 	}
-	defer conn.Release()
+	defer conn.Close()
 	var locked bool
 	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(`+queueLock+`)`).Scan(&locked); err != nil {
 		return p, err
@@ -487,9 +492,7 @@ func (s *Service) DrainQueue(ctx context.Context) (QueuePass, error) {
 		// another instance sends the queue now
 		return p, nil
 	}
-	defer func() {
-		_, _ = conn.Exec(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock(`+queueLock+`)`)
-	}()
+	ctx = dblock.Under(ctx, conn)
 
 	if p.Done, p.Failed, err = s.finishSent(ctx); err != nil {
 		return p, err
@@ -623,6 +626,9 @@ func (s *Service) sendQueued(ctx context.Context, set library.Settings, p *Queue
 	var failed error
 	for _, r := range queued {
 		if len(reset) == budget {
+			break
+		}
+		if failed = dblock.Lost(ctx); failed != nil {
 			break
 		}
 		if w := why[r.item]; w.why != "" {

@@ -15,6 +15,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+
+	"github.com/zaentrum/katalog-manager/internal/dblock"
 )
 
 // The neutral names (the schemas' library-v2-neutral-names.py) give a tree
@@ -234,7 +236,7 @@ var namesColumns = []struct {
 // there are skipped, each with why.
 func (m *Migration) Names(ctx context.Context, only []string) (NamesReport, error) {
 	rep := NamesReport{Run: m.Run, Skipped: []NamesSkip{}}
-	release, err := m.lock(ctx)
+	ctx, release, err := m.lock(ctx)
 	if err != nil {
 		return rep, err
 	}
@@ -263,6 +265,10 @@ func (m *Migration) Names(ctx context.Context, only []string) (NamesReport, erro
 		if ctx.Err() != nil {
 			rep.Stopped = "the caller went away: the items left are not taken"
 			return rep, nil
+		}
+		if err := dblock.Lost(ctx); err != nil {
+			rep.Stopped = "the run's lock is lost: the items left are not taken"
+			return rep, err
 		}
 		it, id := items[rel], pathpkg.Base(rel)
 		if !it.done {

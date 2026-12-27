@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/zaentrum/katalog-manager/internal/auth"
+	"github.com/zaentrum/katalog-manager/internal/dblock"
 	"github.com/zaentrum/katalog-manager/internal/graph"
 	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/scanner"
@@ -728,12 +729,19 @@ func sameFile(a, b string) (bool, error) {
 }
 
 // hasFile reads again, after a commit that failed, whether the title has the
-// file at path as its own: whether the commit went through.
+// file at path as its own: whether the commit went through. It asks past the
+// replace's connection, which may be what broke, and takes none of the pool's,
+// which the replace holds one of: on a connection of its own.
 func (s *Service) hasFile(itemID, path string) (bool, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	conn, err := dblock.Open(ctx, s.st.Pool(), dblock.Check, dblock.Forever)
+	if err != nil {
+		return false, err
+	}
+	defer conn.Close()
 	var has bool
-	err := s.st.Pool().QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM com_nalet_katalog_playbackassets WHERE item_id = $1 AND path = $2
+	err = conn.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM com_nalet_katalog_playbackassets WHERE item_id = $1 AND path = $2
 		AND isprimary = true AND COALESCE(kind, 'primary') = 'primary')`, itemID, path).Scan(&has)
 	return has, err
 }
