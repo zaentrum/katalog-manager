@@ -11,6 +11,7 @@ import (
 	"golang.org/x/text/language"
 	"golang.org/x/text/language/display"
 
+	"github.com/zaentrum/katalog-manager/internal/codecs"
 	"github.com/zaentrum/katalog-manager/internal/graph"
 	"github.com/zaentrum/katalog-manager/internal/library"
 )
@@ -134,17 +135,15 @@ func sentence(s string) string {
 // codecName names a video codec as people know it, from a package's codec
 // string or a library's name for it: "H.264", "HEVC", "AV1".
 func codecName(codec string) string {
-	c := strings.ToLower(strings.TrimSpace(codec))
-	for _, f := range []struct{ prefix, name string }{{"avc1", "H.264"}, {"avc3", "H.264"}, {"h264", "H.264"},
-		{"hev1", "HEVC"}, {"hvc1", "HEVC"}, {"dvh1", "HEVC"}, {"dvhe", "HEVC"}, {"hevc", "HEVC"}, {"h265", "HEVC"},
-		{"av01", "AV1"}, {"av1", "AV1"}, {"vp09", "VP9"}, {"vp9", "VP9"}, {"mp4v", "MPEG" + nbhy + "4"},
-		{"mpeg2", "MPEG" + nbhy + "2"}} {
-		if strings.HasPrefix(c, f.prefix) {
-			return f.name
-		}
+	if name, known := codecs.Video(codec); known {
+		return unbroken(name)
 	}
 	return codec
 }
+
+// unbroken writes a name of the codecs' table as a column of the report has
+// it: its hyphens break no line.
+func unbroken(name string) string { return strings.ReplaceAll(name, "-", nbhy) }
 
 // formName names a form of image subtitles: "PGS", "VobSub".
 func formName(form string) string {
@@ -173,15 +172,8 @@ func formNames(forms []string) []string {
 // audioCodecName names the codec of a track the packager makes as people
 // know it: "E-AC-3", "AAC".
 func audioCodecName(codec string) string {
-	switch strings.ToLower(strings.TrimSpace(codec)) {
-	case "eac3", "ec-3":
-		return "E" + nbhy + "AC" + nbhy + "3"
-	case "ac3", "ac-3":
-		return "AC" + nbhy + "3"
-	case "aac", "mp4a":
-		return "AAC"
-	case "opus":
-		return "Opus"
+	if name, known := codecs.Audio(codec, ""); known {
+		return unbroken(name)
 	}
 	return codec
 }
@@ -192,66 +184,16 @@ func audioCodecName(codec string) string {
 // ("DTS-HD MA", "Dolby TrueHD + Dolby Atmos"): "E‑AC‑3", "AAC",
 // "TrueHD Atmos", "DTS‑HD MA"; "" for none.
 func audioFormatName(codec, profile string) string {
-	c := strings.ToLower(strings.TrimSpace(codec))
-	p := strings.ToLower(profile)
-	name := ""
-	switch {
-	case c == "":
-		return ""
-	case c == "eac3" || strings.HasPrefix(c, "ec-3"):
-		name = "E" + nbhy + "AC" + nbhy + "3"
-	case c == "ac3" || strings.HasPrefix(c, "ac-3"):
-		name = "AC" + nbhy + "3"
-	case c == "truehd" || c == "mlp":
-		name = "TrueHD"
-	case c == "dts" || c == "dca":
-		switch {
-		case strings.Contains(p, "ma"):
-			name = "DTS" + nbhy + "HD MA"
-		case strings.Contains(p, "hra"):
-			name = "DTS" + nbhy + "HD HRA"
-		case strings.Contains(p, "express"):
-			name = "DTS Express"
-		case strings.Contains(p, "es"):
-			name = "DTS" + nbhy + "ES"
-		default:
-			name = "DTS"
-		}
-		if strings.Contains(p, "dts:x") {
-			name += " + DTS:X"
-		}
-	case c == "aac" || strings.HasPrefix(c, "mp4a.40.2") || strings.HasPrefix(c, "mp4a.40.5") || c == "mp4a":
-		name = "AAC"
-	case c == "mp3" || c == "mp4a.40.34" || c == "mp4a.6b":
-		name = "MP3"
-	case c == "flac":
-		name = "FLAC"
-	case c == "opus":
-		name = "Opus"
-	case c == "vorbis":
-		name = "Vorbis"
-	case strings.HasPrefix(c, "pcm"):
-		name = "PCM"
-	default:
-		name = strings.ToUpper(strings.TrimSpace(codec))
+	if name, known := codecs.Audio(codec, profile); known {
+		return unbroken(name)
 	}
-	if strings.Contains(p, "atmos") && (strings.HasPrefix(name, "E") || name == "TrueHD") {
-		name += " Atmos"
-	}
-	return name
+	return strings.ToUpper(strings.TrimSpace(codec))
 }
 
 // layoutText is a count of channels as its layout: "2.0", "5.1", "7.1";
 // "" for none.
 func layoutText(channels float64) string {
-	n := int(channels)
-	if layout, ok := map[int]string{1: "1.0", 2: "2.0", 3: "2.1", 4: "4.0", 5: "5.0", 6: "5.1", 7: "6.1", 8: "7.1"}[n]; ok {
-		return layout
-	}
-	if n > 0 {
-		return strconv.Itoa(n) + " channels"
-	}
-	return ""
+	return codecs.Layout(int(channels))
 }
 
 // trackText is an audio track as the report's columns write it, its layout
