@@ -387,6 +387,7 @@ func TestK_C40_TheSeriesByTheirMissingEpisodes(t *testing.T) {
 // said.
 func TestK_C40_ASeriesSaysWhichEpisodesItLacks(t *testing.T) {
 	st := storetest.Open(t)
+	withItemView(t, st)
 	listedShows(t, st)
 	for id, want := range map[string]string{
 		"pellam": "3 READ read; S01E03 Slack " + past + " true; S02E02 The Sluice Gate " + past + " true; " +

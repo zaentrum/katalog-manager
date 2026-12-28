@@ -520,6 +520,7 @@ var operations = []struct{ doc, calls string }{
 		library { recorded hold dir versions { id state } sources { id state } events { id kind } } } }`, ""},
 	{`{ items(limit: 5) { id } }`, ""},
 	{`{ titles(first: 5) { total nextCursor rows { id match } } }`, ""},
+	{`{ episodeGaps(first: 5) { total unknownSeries nextCursor rows { series { id } airDate } } }`, ""},
 	{`{ movies { id } }`, ""},
 	{`{ series { id } }`, ""},
 	{`{ episodes { id } }`, ""},

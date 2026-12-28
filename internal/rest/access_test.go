@@ -112,6 +112,8 @@ var routes = []route{
 	{http.MethodGet, "/scans/scan1/files.csv", "", "admin"},
 	{http.MethodGet, "/api/manage/titles.csv", "", "admin"},
 	{http.MethodGet, "/titles.csv", "", "admin"},
+	{http.MethodGet, "/api/manage/gaps.csv", "", "admin"},
+	{http.MethodGet, "/gaps.csv", "", "admin"},
 }
 
 // Every route answers whom it is for, and refuses everyone else before it

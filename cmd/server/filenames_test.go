@@ -169,6 +169,8 @@ var notJSON = map[string]string{
 	"GET /titles.csv":                                          "a person's table, with storage and path",
 	"GET /api/manage/scans/{id}/files.csv":                     "a person's table, with storage and path",
 	"GET /scans/{id}/files.csv":                                "a person's table, with storage and path",
+	"GET /api/manage/gaps.csv":                                 "a person's table of episodes that have no file",
+	"GET /gaps.csv":                                            "a person's table of episodes that have no file",
 }
 
 // Every route is asked for names here, by its pattern and in front of an answer of

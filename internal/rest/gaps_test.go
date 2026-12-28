@@ -18,6 +18,7 @@ import (
 // series lacks, empty where that is unknown, and takes gaps and sort GAPS.
 func TestK_C40_TheSeriesCSVSaysHowManyAreMissing(t *testing.T) {
 	st := storetest.Open(t)
+	storetest.StatusView(t, st)
 	for _, id := range []string{"none", "two", "unread"} {
 		storetest.AddItem(t, st, id, "series", id, "")
 	}
