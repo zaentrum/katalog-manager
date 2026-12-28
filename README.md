@@ -4033,7 +4033,9 @@ function says where a title's folder, the arrivals and the work folder lie
 - **Where a title is kept**: what a scan or a hand-over makes of a file, on that
   file's storage; what is made by hand, on the one for new titles. Its new
   file, its extras and its packages lie there too: a file for it on another
-  storage is refused (`STORAGE_OTHER`), and so is a link that leads to one. A
+  storage is refused (`STORAGE_OTHER`), and so is a link that leads to one. The
+  refusal names the folder the file belongs in, by its path and then by its
+  name: `Put the file into its folder “…”. Its name is “media:/…”.` A
   scan that meets the original of a title kept on another storage, where it is
   gone, lists it as `wrong-storage` with the folder it belongs in: it may be the
   only one, and is no `copy`.
@@ -4082,6 +4084,13 @@ zaentrum/schemas, `files/v1`).
   `POST /api/extras`, `replaceSource`, `addExtra`, and the workers' reports. What begins with
   `/` is a full path; anything else has to be a name, and becomes this service's full path
   before anything compares it. The records have the same bytes either way.
+  A full path is one in this service's container, and there is no date on which
+  that ends.
+- **Who hands a file over** needs no mount at this service's place: `takePlace` answers
+  `folderName` beside `folder`, the folder by its name, with or without the header, and `null`
+  where the folder lies on no volume. Asked with the header, `folder` is that name too. A
+  refusal that names the folder a file belongs in says its name as well, and says it once
+  where the path was already answered as a name.
 
 | Code | Status | |
 | --- | --- | --- |

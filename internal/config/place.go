@@ -121,7 +121,8 @@ func (c Config) InText(text string, write func(volume, within string) string) st
 		name := namedFirst.FindString(rest)
 		return name, len(name)
 	})
-	return text
+	// A folder said by its path and its name is said by the name once.
+	return storage.SaidOnce(text)
 }
 
 var namedFirst = regexp.MustCompile(`^[a-z][a-z0-9-]*`)

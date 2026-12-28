@@ -44,7 +44,8 @@ func (p Paths) Elsewhere(ctx context.Context, q Querier, itemID, path string, fo
 		}
 		return storage.RefuseAway(name), nil
 	}
-	return storage.RefuseOther(d.Name, folder(own)), nil
+	at := folder(own)
+	return storage.RefuseOther(d.Name, at, p.Config().NameOf(at)), nil
 }
 
 // AwayOf asks the storage of the title itemID for its mark, and refuses what

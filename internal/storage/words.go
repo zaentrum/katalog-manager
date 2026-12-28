@@ -3,6 +3,7 @@ package storage
 import (
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 )
 
@@ -105,8 +106,26 @@ func RefuseAwayLeft(name, path string) *Refused {
 }
 
 // RefuseOther refuses a file for a title of the storage of the name that lies
-// on another: folder is where it has to be.
-func RefuseOther(name, folder string) *Refused {
-	return &Refused{http.StatusConflict, RefusedOther,
-		fmt.Sprintf("This title is kept on the storage “%s”. Put the file into its folder “%s”.", name, folder)}
+// on another: folder is where it has to be, and folderName its name,
+// volume:/path, said after it (L.C41); "" for a folder that has none. An addon
+// reads the folder out of the first two sentences, which stay as they are.
+func RefuseOther(name, folder, folderName string) *Refused {
+	text := fmt.Sprintf("This title is kept on the storage “%s”. Put the file into its folder “%s”.", name, folder)
+	if folderName != "" {
+		text += fmt.Sprintf(" Its name is “%s”.", folderName)
+	}
+	return &Refused{http.StatusConflict, RefusedOther, text}
+}
+
+var saidTwice = regexp.MustCompile(`“([^“”]*)”\. Its name is “([^“”]*)”\.`)
+
+// SaidOnce leaves out of a sentence the name RefuseOther says after a folder
+// that is said by that name itself, as one whose paths are written as names is.
+func SaidOnce(text string) string {
+	return saidTwice.ReplaceAllStringFunc(text, func(said string) string {
+		if m := saidTwice.FindStringSubmatch(said); m[1] == m[2] {
+			return "“" + m[1] + "”."
+		}
+		return said
+	})
 }
