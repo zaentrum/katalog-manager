@@ -11,12 +11,20 @@ import (
 // Report is what the handler tells of the answer to one request, for a caller
 // that has to know whether an operation that failed did something.
 type Report struct {
+	// Bare asks that an error without a code of its own be answered with the
+	// code Failed and nothing else.
+	Bare bool
 	// BrokeOff: the operation answered errors, and not all of them say that
 	// nothing was done.
 	BrokeOff bool
 	// Errors are the messages of an operation that broke off.
 	Errors []string
+	// Withheld are the messages a bare answer left out.
+	Withheld []string
 }
+
+// Failed is the code of an error that a bare answer says nothing else of.
+const Failed = "failed"
 
 type reportKey struct{}
 
@@ -25,6 +33,10 @@ func Watched(ctx context.Context) (context.Context, *Report) {
 	r := &Report{}
 	return context.WithValue(ctx, reportKey{}, r), r
 }
+
+// IsWatched reports whether the operation served under ctx is watched: its
+// caller has to know whether it did something.
+func IsWatched(ctx context.Context) bool { return reportOf(ctx) != nil }
 
 func reportOf(ctx context.Context) *Report {
 	r, _ := ctx.Value(reportKey{}).(*Report)
@@ -50,6 +62,21 @@ func (r *Report) judge(res *graphql.Response) {
 		for _, e := range res.Errors {
 			r.Errors = append(r.Errors, e.Message)
 		}
+	}
+}
+
+// withhold takes the text out of every error without a code, where the answer
+// is to be bare: what such an error says is about the inside of the service.
+func (r *Report) withhold(res *graphql.Response) {
+	if !r.Bare {
+		return
+	}
+	for _, e := range res.Errors {
+		if code, _ := e.Extensions["code"].(string); code != "" {
+			continue
+		}
+		r.Withheld = append(r.Withheld, e.Message)
+		e.Message, e.Extensions = Failed, map[string]any{"code": Failed}
 	}
 }
 

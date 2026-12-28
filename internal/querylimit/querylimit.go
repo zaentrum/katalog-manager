@@ -181,6 +181,7 @@ func (h *Handler) answer(ctx context.Context, p params) *graphql.Response {
 	res := h.Schema.Exec(run, doc.floats(p.Query), p.OperationName, p.Variables)
 	if report != nil {
 		report.judge(res)
+		report.withhold(res)
 	}
 	// Ran out of time: the library drops what it had and says only that the
 	// context ended.

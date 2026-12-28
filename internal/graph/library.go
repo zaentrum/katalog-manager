@@ -16,6 +16,7 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/auth"
 	"github.com/zaentrum/katalog-manager/internal/config"
 	"github.com/zaentrum/katalog-manager/internal/library"
+	"github.com/zaentrum/katalog-manager/internal/querylimit"
 	"github.com/zaentrum/katalog-manager/internal/storage"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
@@ -457,7 +458,14 @@ func (r *Resolver) HoldOriginal(ctx context.Context, args struct {
 	if err := r.setHold(ctx, id, args.Hold); err != nil {
 		return nil, err
 	}
-	return libraryOf(ctx, r.store, r.lib, id)
+	out, err := libraryOf(ctx, r.store, r.lib, id)
+	if err != nil && querylimit.IsWatched(ctx) {
+		// The hold is written. A call with a key answers it as done, from its
+		// own write: a library that can't be read now makes no error of it.
+		log.Printf("catalog: the library of %s after its hold was written: %v", id, err)
+		return &itemLibraryResolver{cfg: r.lib.Config(), hold: args.Hold}, nil
+	}
+	return out, err
 }
 
 // setHold sets or releases the hold of id and says who did: a hold names who

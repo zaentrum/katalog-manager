@@ -233,16 +233,16 @@ func (g *Gate) once(w http.ResponseWriter, r *http.Request, next http.Handler, k
 	}()
 	rec := &recorder{header: http.Header{}}
 	run, report := querylimit.Watched(ctx)
+	report.Bare = k.Caller == callerAutomation
 	if !carriedOut(next, rec, r.WithContext(run)) || report.BrokeOff {
 		// Said so now, as at every further call of the key: nothing says it
 		// failed with nothing done, and it is not made again.
-		for _, e := range report.Errors {
-			log.Printf("%s: it failed: %q", said, e)
-		}
+		logFailed(said, report.Errors)
 		refuse(w, http.StatusInternalServerError, CodeKeyBrokenOff,
 			"the call broke off: what it did is not known, and it is not carried out again")
 		return
 	}
+	logFailed(said, report.Withheld)
 	answered = true
 
 	short, cancel := context.WithTimeout(ctx, keyKeep)
@@ -261,6 +261,13 @@ func (g *Gate) once(w http.ResponseWriter, r *http.Request, next http.Handler, k
 	}
 	w.WriteHeader(a.Status)
 	_, _ = w.Write(a.Body)
+}
+
+// logFailed writes what a call failed with to the log, named as said names it.
+func logFailed(said string, messages []string) {
+	for _, m := range messages {
+		log.Printf("%s: it failed: %q", said, m)
+	}
 }
 
 // carriedOut makes the call and reports whether it came to an end: a panic

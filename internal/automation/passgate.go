@@ -99,7 +99,10 @@ func (g *Gate) automation(w http.ResponseWriter, r *http.Request, next http.Hand
 	}
 	if reads {
 		log.Printf("%s: read", said)
-		next.ServeHTTP(w, r)
+		run, report := querylimit.Watched(r.Context())
+		report.Bare = true
+		next.ServeHTTP(w, r.WithContext(run))
+		logFailed(said, report.Withheld)
 		return
 	}
 	g.once(w, r, next, store.CommandKey{Caller: callerAutomation, Key: key, Request: p.request,
