@@ -880,6 +880,11 @@ the base schema in the order of their numbers, and each is idempotent:
   ([Files by name](#files-by-name)). No path of any other table changes. Applied at startup before
   anything reads a path; whoever may read the titles may read it. Without it katalog-api names
   files by full paths.
+- `084_episode_lists.sql` makes two empty tables for the [episode lists](#episode-lists):
+  `com_nalet_katalog_episodelists`, a series' list with the match it was read of, when, and
+  whether the series has ended, and `com_nalet_katalog_listedepisodes`, its episodes. A series
+  removed takes its list with it. Applied at startup, waiting for the titles a few seconds at a
+  time; without it no series' episode list is kept.
 
 ## Track languages
 
@@ -4195,6 +4200,23 @@ catalog makes a collection of every series it holds two films of.
   (`tmdbCollection`) and, while the film is in the collection of it, the
   collection's name and the film's place (`order`); null for a film of no
   series. Where a film left, its place can stay empty.
+
+## Episode lists
+
+Of each matched series the catalog keeps the episodes TMDB lists: of every
+season of number 1 or more, each with its season, number, title and day
+(migration 084). A listed episode is never an item: no view, count, collection
+or export of the catalog shows one.
+
+- **Read** when a series is matched, and each time it is read anew.
+- **Read again** daily for a series that runs, every 30 days for one TMDB has
+  as ended or cancelled, and once more where the series has an episode the list
+  doesn't have. One instance reads one series after another, looking for what
+  is due every few minutes; nothing but TMDB and the catalog is read. With
+  `TMDB_REFRESH_INTERVAL` 0, or without a TMDB key, there is no such pass.
+- **A read that fails** leaves the list and its day as they are and is tried
+  again a day later. A list is replaced as a whole or not at all. A series that
+  is given another match has the list of the new one, or none until it is read.
 
 ## One file, several episodes
 

@@ -62,6 +62,9 @@ type Service struct {
 	// films keeps the series films belong to and makes the collections of them
 	// (filmseries.go); nil: none is kept.
 	films filmSeriesStore
+	// lists keeps the episode lists of the series (episodelists.go); nil: none
+	// is kept.
+	lists episodeListStore
 	// filmsAgain is when a pass looks for films to ask about again, as Unix
 	// nanoseconds (FilmSeriesPass).
 	filmsAgain atomic.Int64
@@ -129,6 +132,9 @@ func New(st storePool, cfg config.Config, steps *processing.Steps, ch *chaptersd
 	}
 	if fs, ok := st.(filmSeriesStore); ok {
 		s.films = fs
+	}
+	if ls, ok := st.(episodeListStore); ok {
+		s.lists = ls
 	}
 	roles := cfg.CreditRoles
 	if len(roles) == 0 {
@@ -601,6 +607,12 @@ func (s *Service) enrichSeries(ctx context.Context, id, title string, year *int,
 	s.omdbGapFill(ctx, id, imdbID, t.Overview != "", t.VoteAverage > 0, posterURL != "")
 
 	s.enrichEpisodesOf(ctx, id, tmdbID, replace)
+
+	// The list of the match's episodes, after the episodes were read. It
+	// failing fails nothing of the enrichment: the pass tries again.
+	if err := s.readEpisodeList(ctx, id, strconv.FormatInt(tmdbID, 10), tmdbID, &t.List); err != nil {
+		log.Printf("tmdb: the episode list of series %s (TMDB %d) could not be read: %v", id, tmdbID, err)
+	}
 
 	s.markStatus(ctx, id, "done", nil)
 	return statusDone, ""

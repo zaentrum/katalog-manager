@@ -199,7 +199,7 @@ func TestWaitIsUntilEveryLockIsLetGo(t *testing.T) {
 
 // What the package comment, AGENTS.md and the service's connection budget say.
 func TestTheMostThereAre(t *testing.T) {
-	if n := dblock.Most(); n != 11 {
-		t.Errorf("one process opens %d connections of this package at most, documented are 11", n)
+	if n := dblock.Most(); n != 12 {
+		t.Errorf("one process opens %d connections of this package at most, documented are 12", n)
 	}
 }

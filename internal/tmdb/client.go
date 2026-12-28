@@ -94,6 +94,7 @@ type tmdbTv struct {
 	PosterPath       string
 	BackdropPath     string
 	Genres           []string
+	List             tvList // what it says of its list of episodes
 }
 
 type tmdbEpisode struct {
@@ -422,6 +423,7 @@ func (c *client) tv(ctx context.Context, id int64) (*tmdbTv, *tmdbCredits, error
 			Name string `json:"name"`
 		} `json:"created_by"`
 		AggregateCredits *tvAggregateJSON `json:"aggregate_credits"`
+		tvListJSON
 	}
 	if err := json.Unmarshal(body, &n); err != nil {
 		return nil, nil, err
@@ -452,6 +454,7 @@ func (c *client) tv(ctx context.Context, id int64) (*tmdbTv, *tmdbCredits, error
 		PosterPath:       deref(n.PosterPath),
 		BackdropPath:     deref(n.BackdropPath),
 		Genres:           genreNames(n.Genres),
+		List:             n.tvListJSON.list(),
 	}, credits, nil
 }
 

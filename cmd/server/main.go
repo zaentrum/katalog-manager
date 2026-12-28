@@ -354,6 +354,11 @@ func run() error {
 	if err := st.EnsureStorages(bgCtx); err != nil {
 		log.Printf("catalog: migration db/migrations/080_storages.sql is missing and could not be applied: %v; the catalog has one storage until it is", err)
 	}
+	// The episodes each matched series has, as the reference database lists
+	// them (migration 084).
+	if err := st.EnsureEpisodeLists(bgCtx); err != nil {
+		log.Printf("catalog: migration db/migrations/084_episode_lists.sql is missing and could not be applied: %v; no series' episode list is kept until it is", err)
+	}
 	if err := storageops.New(st, cfg).Load(bgCtx); err != nil {
 		log.Printf("catalog: %v; the titles of a further storage count as away until they are", err)
 	}
@@ -667,6 +672,10 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store) (*service, er
 		// films matched before the catalog kept their series are asked for it,
 		// a few a minute.
 		go enricher.RunFilmSeries(ctx)
+		// The episode lists of the matched series are read, and read again as
+		// they age, one series after another in one instance at a time; not at
+		// all with TMDB_REFRESH_INTERVAL 0.
+		go enricher.RunEpisodeLists(ctx, cfg.TMDBRefreshInterval)
 		go retries.Run(ctx)
 		// The scans of more than 90 days ago go, in small steps.
 		go scan.DropOldScans(ctx)

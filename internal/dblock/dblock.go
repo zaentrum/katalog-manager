@@ -47,6 +47,8 @@ var (
 	Changes = Kind{"change lists", 1}
 	// FilmSeries is a pass over the series of films.
 	FilmSeries = Kind{"series of films", 1}
+	// EpisodeLists is a pass that reads the episode lists of the series.
+	EpisodeLists = Kind{"episode lists", 1}
 	// Queue is the sending of the titles queued to be encoded again.
 	Queue = Kind{"re-encode queue", 1}
 	// Migration is an adopt, revert, names, checksums or subtitles of a
@@ -57,7 +59,8 @@ var (
 )
 
 // kinds are all the kinds there are, which Most counts.
-var kinds = []Kind{Projector, Verifier, Retire, RetireList, Compliance, Changes, FilmSeries, Queue, Migration, Check}
+var kinds = []Kind{Projector, Verifier, Retire, RetireList, Compliance, Changes, FilmSeries, EpisodeLists, Queue,
+	Migration, Check}
 
 // Most is how many connections of this package one process has open at once at
 // the most, beside its pool.
