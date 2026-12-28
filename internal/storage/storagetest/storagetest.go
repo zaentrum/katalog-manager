@@ -181,10 +181,13 @@ func (s *Two) HangFrom(root string, nth int) *Hang {
 }
 
 // Over has the storage answer again, and is how many accesses there were, which
-// one was the first not to come back, and how long that was ago.
+// one was the first not to come back, and how long that was ago: "" and 0 where
+// there were fewer, as who asks for a mark at once with another has one answer.
 func (h *Hang) Over() (n int, at string, ago time.Duration) {
 	h.mu.Lock()
-	n, at, ago = h.n, h.at, time.Since(h.began)
+	if n, at = h.n, h.at; at != "" {
+		ago = time.Since(h.began)
+	}
 	h.mu.Unlock()
 	h.back()
 	return n, at, ago
