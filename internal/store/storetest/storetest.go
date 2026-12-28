@@ -151,6 +151,9 @@ func OpenInTimeZone(t testing.TB, tz string) *store.Store {
 	if err := st.EnsureVolumes(context.Background()); err != nil {
 		t.Fatalf("apply the volumes migration: %v", err)
 	}
+	if err := st.EnsureEpisodeLists(context.Background()); err != nil {
+		t.Fatalf("apply the episode lists migration: %v", err)
+	}
 	return st
 }
 
