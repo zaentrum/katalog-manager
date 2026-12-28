@@ -188,8 +188,9 @@ func TestK_C36_SeriesAndEpisodesFromATerminal(t *testing.T) {
 		}
 	}
 	csv("series csv", "sort="+word("series csv", "sort", "episodes"),
-		"title,year,library,match,seasons,episodes,ready,files_gone,size_bytes,status,added,id", 2)
-	csv("series csv", "missing=true", "title,year,library,match,seasons,episodes,ready,files_gone,size_bytes,status,added,id", 1)
+		"title,year,library,match,seasons,episodes,ready,files_gone,size_bytes,status,added,id,missing_episodes", 2)
+	csv("series csv", "missing=true",
+		"title,year,library,match,seasons,episodes,ready,files_gone,size_bytes,status,added,id,missing_episodes", 1)
 	csv("titles csv", "view="+word("titles csv", "view", "movies"),
 		"title,year,library,match,has_original,original_bytes,package_bytes,packaged,status,added,id", 1)
 	csv("titles csv", "view="+word("titles csv", "view", "other"),

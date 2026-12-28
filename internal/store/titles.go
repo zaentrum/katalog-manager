@@ -193,6 +193,8 @@ type titleQuery struct {
 	sources, covers, libraries bool
 	// parts is what a view's titles are read from (titleParts).
 	parts titleParts
+	// gaps is what the series' missing episodes are worked out from.
+	gaps gapParts
 
 	sort       string
 	descending bool
@@ -285,9 +287,10 @@ func (s *Store) titleQueryOf(ctx context.Context, f TitleFilter, o TitleOrder) (
 		}
 	}
 
-	var gaps gapParts
-	if f.Gaps != "" || q.sort == TitlesByGaps {
-		if gaps, err = s.gapParts(ctx); err != nil {
+	// What the series' gaps are worked out from: the view of the series has
+	// them in its CSV.
+	if f.View == ViewSeries || f.Gaps != "" || q.sort == TitlesByGaps {
+		if q.gaps, err = s.gapParts(ctx); err != nil {
 			return nil, err
 		}
 	}
@@ -296,7 +299,7 @@ func (s *Store) titleQueryOf(ctx context.Context, f TitleFilter, o TitleOrder) (
 	if !ok {
 		var number bool
 		if q.sort == TitlesByGaps {
-			key, number = gapsSortKey(gaps), true
+			key, number = gapsSortKey(q.gaps), true
 		} else {
 			key, number = seriesSortKey(q.sort, q.parts)
 		}
@@ -400,7 +403,7 @@ func (s *Store) titleQueryOf(ctx context.Context, f TitleFilter, o TitleOrder) (
 		if f.View != ViewSeries {
 			return nil, refusedTitles("gaps is %q: with view SERIES alone", f.Gaps)
 		}
-		q.where = append(q.where, "i.id IN (WITH "+gaps.ctes("")+" SELECT series_id FROM gap_state WHERE "+picked+")")
+		q.where = append(q.where, "i.id IN (WITH "+q.gaps.ctes("")+" SELECT series_id FROM gap_state WHERE "+picked+")")
 	}
 	return q, nil
 }
@@ -652,6 +655,9 @@ type TitleRecord struct {
 	// The numbers of a series (SeriesNumbers), read with ViewSeries alone.
 	Seasons, Episodes, Ready, Gone *int32
 	SizeBytes                      *int64
+	// Gaps is how many of a series' episodes are missing, with ViewSeries
+	// alone; nil where that is unknown.
+	Gaps *int32
 }
 
 // recordsSQL is the query of every title of q, in its order.
@@ -668,11 +674,14 @@ func (q *titleQuery) recordsSQL() string {
 	// With a view the status is the title's: of a series that of its numbers.
 	// Those are read once, whatever the filter leaves (MATERIALIZED).
 	sn, status, numbers := "", "st.overallstatus", "NULL::int, NULL::int, NULL::int, NULL::int, NULL::bigint"
+	gp, missing := "", "NULL::int"
 	switch q.filter.View {
 	case ViewSeries:
 		status, numbers = "sn.status", "sn.seasons::int, sn.episodes::int, sn.ready::int, sn.gone::int, sn.bytes"
 		sn = `sn AS MATERIALIZED (` + q.parts.seriesNumbersSQL("") + `)`
 		from += ` LEFT JOIN sn ON sn.id = i.id`
+		gp, missing = `gp AS MATERIALIZED (WITH `+q.gaps.ctes("")+` SELECT series_id, gaps FROM gap_state)`, "gp.gaps::int"
+		from += ` LEFT JOIN gp ON gp.series_id = i.id`
 	case ViewMovies, ViewOther:
 		status = statusNameSQL(statusRankSQL("st", q.parts.goneSQL("i")))
 		fallthrough
@@ -681,10 +690,10 @@ func (q *titleQuery) recordsSQL() string {
 	}
 	from += q.once
 	file := func(of string) string { return `CASE WHEN ` + mayHaveFile("i") + ` THEN ` + of + ` END` }
-	return withSQL(q.with, sn) + `SELECT i.id, i.type, i.title, i.year, ` + library + `, ` + matchValue + `, ` +
+	return withSQL(q.with, sn, gp) + `SELECT i.id, i.type, i.title, i.year, ` + library + `, ` + matchValue + `, ` +
 		file(hasOriginalOf("i", q.sources, q.covers)) + `, ` + file(originalBytesOf("i.id", q.sources)) + `, ` +
 		file(packageBytesOf("i.id")) + `, ` + packagedSQL("i.type", "i.id") + `, ` + status + `, i.createdat, ` +
-		numbers + from + q.whereSQL() + q.orderSQL(q.key, q.tie, "i.id")
+		numbers + `, ` + missing + from + q.whereSQL() + q.orderSQL(q.key, q.tie, "i.id")
 }
 
 // EachTitle reads every title f picks, in the order o, one at a time and all
@@ -717,7 +726,7 @@ func (s *Store) EachTitle(ctx context.Context, f TitleFilter, o TitleOrder, star
 		var t TitleRecord
 		if err := rows.Scan(&t.ID, &t.Type, &t.Title, &t.Year, &t.Library, &t.Match, &t.HasOriginal, &t.OriginalBytes,
 			&t.PackageBytes, &t.Packaged, &t.Status, &t.Added, &t.Seasons, &t.Episodes, &t.Ready, &t.Gone,
-			&t.SizeBytes); err != nil {
+			&t.SizeBytes, &t.Gaps); err != nil {
 			return err
 		}
 		if !started {

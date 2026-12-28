@@ -2,6 +2,7 @@ package rest
 
 import (
 	"context"
+	"encoding/csv"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -12,6 +13,59 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/store"
 	"github.com/zaentrum/katalog-manager/internal/store/storetest"
 )
+
+// K.C40: the titles' CSV of the view SERIES ends in how many episodes each
+// series lacks, empty where that is unknown, and takes gaps and sort GAPS.
+func TestK_C40_TheSeriesCSVSaysHowManyAreMissing(t *testing.T) {
+	st := storetest.Open(t)
+	for _, id := range []string{"none", "two", "unread"} {
+		storetest.AddItem(t, st, id, "series", id, "")
+	}
+	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_itemexternalids (id, item_id, source, externalid)
+		VALUES ('x', 'two', 'tmdb', '20'), ('y', 'none', 'tmdb', '21'), ('z', 'unread', 'tmdb', '22')`)
+	for series, l := range map[string]struct {
+		tmdb string
+		days []string
+	}{"two": {"20", []string{"2021-03-01", "2021-03-08"}}, "none": {"21", []string{"2200-01-01"}}} {
+		var episodes []store.ListedEpisode
+		for i, day := range l.days {
+			episodes = append(episodes, store.ListedEpisode{Season: 1, Episode: int32(i + 1), AirDate: day})
+		}
+		if err := st.SaveEpisodeList(context.Background(), series, l.tmdb, false, episodes, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := New(Deps{Store: st})
+	// The id and the last column of each row.
+	for query, want := range map[string]string{
+		"view=SERIES&sort=title":            "id=missing_episodes none=0 two=2 unread=",
+		"view=SERIES&sort=gaps":             "id=missing_episodes two=2 none=0 unread=",
+		"view=SERIES&gaps=some":             "id=missing_episodes two=2",
+		"view=SERIES&gaps=UNKNOWN&sort=GAPS": "id=missing_episodes unread=",
+	} {
+		w := httptest.NewRecorder()
+		h.getTitlesCSV(w, httptest.NewRequest(http.MethodGet, "/api/manage/titles.csv?"+query, nil))
+		rows, err := csv.NewReader(strings.NewReader(w.Body.String())).ReadAll()
+		var got []string
+		for _, r := range rows {
+			got = append(got, r[len(r)-2]+"="+r[len(r)-1])
+		}
+		if w.Code != http.StatusOK || err != nil || strings.Join(got, " ") != want {
+			t.Errorf("?%s: %d %v %q, want %q", query, w.Code, err, strings.Join(got, " "), want)
+		}
+	}
+	for query, says := range map[string]string{
+		"gaps=some":             `gaps is \"SOME\": with view SERIES alone`,
+		"view=SERIES&gaps=many": `gaps is \"MANY\": SOME, NONE or UNKNOWN`,
+		"sort=GAPS":             `sort is \"GAPS\": an order of the series, with view SERIES alone`,
+	} {
+		w := httptest.NewRecorder()
+		h.getTitlesCSV(w, httptest.NewRequest(http.MethodGet, "/api/manage/titles.csv?"+query, nil))
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), says) {
+			t.Errorf("?%s: %d %s, want 400 %s", query, w.Code, w.Body.String(), says)
+		}
+	}
+}
 
 // K.C40: gaps.csv is every missing episode the filters match, in the order
 // asked, named by when it was made; a title a spreadsheet would take for a

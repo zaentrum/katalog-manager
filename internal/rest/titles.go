@@ -28,7 +28,7 @@ var (
 	movieColumns = []string{"title", "year", "library", "match", "has_original", "original_bytes",
 		"package_bytes", "packaged", "status", "added", "id"}
 	seriesColumns = []string{"title", "year", "library", "match", "seasons", "episodes", "ready", "files_gone",
-		"size_bytes", "status", "added", "id"}
+		"size_bytes", "status", "added", "id", "missing_episodes"}
 )
 
 // titleCSV is how the CSV of a view is written: the file's name before the time
@@ -53,7 +53,7 @@ const titlesFlushEvery = 500
 
 // titleParameters are the query parameters of the titles' CSV.
 var titleParameters = []string{"search", "type", "genre", "year", "hasOriginal", "missing", "library", "match",
-	"sort", "descending", "view"}
+	"sort", "descending", "view", "gaps"}
 
 // getTitlesCSV serves GET /api/manage/titles.csv, for admins, as GraphQL's
 // titles is: every title the filters match, not a page, in the order asked, as
@@ -61,10 +61,13 @@ var titleParameters = []string{"search", "type", "genre", "year", "hasOriginal",
 // as it is read, all of one reading of the catalog. The query is that of titles,
 // by the names of its arguments: search, type, genre, year, hasOriginal,
 // missing, library, match (MATCHED, NOT_MATCHED or BY_HAND), view (MOVIES,
-// SERIES or OTHER), sort (ADDED, TITLE, YEAR, ORIGINAL_SIZE or PACKAGE_SIZE,
-// with view SERIES also SEASONS, EPISODES, READY_EPISODES, GONE_EPISODES and
-// EPISODES_SIZE; ADDED without) and descending; one that is empty is as one
-// left out. The file is named after the view and when it was made, in UTC
+// SERIES or OTHER), gaps (SOME, NONE or UNKNOWN, with view SERIES), sort (ADDED,
+// TITLE, YEAR, ORIGINAL_SIZE or PACKAGE_SIZE, with view SERIES also SEASONS,
+// EPISODES, READY_EPISODES, GONE_EPISODES, EPISODES_SIZE and GAPS; ADDED
+// without) and descending; one that is empty is as one left out. The file of
+// view SERIES ends in missing_episodes, the series' GraphQL gapCount, empty
+// where the number is unknown. The file is named after the view and when it was
+// made, in UTC
 // (Content-Disposition, "titles-2026-11-15T1343Z.csv", "series-…"). With a
 // view the status is the title's (GraphQL Item.catalogStatus), without one the
 // pipeline's. A fact a title does not have is empty; numbers are whole, a time
@@ -87,7 +90,7 @@ func (h *Handlers) getTitlesCSV(w http.ResponseWriter, r *http.Request) {
 	}
 	f := store.TitleFilter{Search: q.Get("search"), Type: q.Get("type"), Genre: q.Get("genre"),
 		Library: q.Get("library"), Match: strings.ToUpper(strings.TrimSpace(q.Get("match"))),
-		View: strings.ToUpper(strings.TrimSpace(q.Get("view")))}
+		View: strings.ToUpper(strings.TrimSpace(q.Get("view"))), Gaps: strings.ToUpper(strings.TrimSpace(q.Get("gaps")))}
 	o := store.TitleOrder{Sort: strings.ToUpper(strings.TrimSpace(q.Get("sort")))}
 	if v := strings.TrimSpace(q.Get("year")); v != "" {
 		n, err := strconv.ParseInt(v, 10, 32)
@@ -204,5 +207,5 @@ func seriesRecord(t store.TitleRecord) []string {
 	// title, type, year, library, match, …, status, added, id
 	all := titleRecord(t)
 	return append(append([]string{all[0]}, all[2:5]...), count(t.Seasons), count(t.Episodes), count(t.Ready),
-		count(t.Gone), size, all[9], all[10], all[11])
+		count(t.Gone), size, all[9], all[10], all[11], count(t.Gaps))
 }

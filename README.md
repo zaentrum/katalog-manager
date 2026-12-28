@@ -3813,8 +3813,12 @@ title's (`catalogStatus`, below) in place of the pipeline's:
 |---|---|---|
 | left out | `title`, `type`, `year`, `library`, `match`, `has_original`, `original_bytes`, `package_bytes`, `packaged`, `status`, `added`, `id` | `titles-…` |
 | `MOVIES` | `title`, `year`, `library`, `match`, `has_original`, `original_bytes`, `package_bytes`, `packaged`, `status`, `added`, `id` | `movies-…` |
-| `SERIES` | `title`, `year`, `library`, `match`, `seasons`, `episodes`, `ready`, `files_gone`, `size_bytes`, `status`, `added`, `id` | `series-…` |
+| `SERIES` | `title`, `year`, `library`, `match`, `seasons`, `episodes`, `ready`, `files_gone`, `size_bytes`, `status`, `added`, `id`, `missing_episodes` | `series-…` |
 | `OTHER` | as left out | `other-…` |
+
+With view `SERIES` it takes `gaps` too, and `sort=GAPS`; `missing_episodes` is
+the series' `gapCount`, empty where the number is unknown ([Episode
+lists](#episode-lists)).
 
 An item says more of itself, read for a page of items at once:
 

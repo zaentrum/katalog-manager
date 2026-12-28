@@ -29,10 +29,10 @@ func TestK_C33_TheTitlesCSVOfEachView(t *testing.T) {
 			"Kite,2001,Movies,NOT_MATCHED,true,7,,false,FAILED,2026-01-02T00:00:00Z,m2\r\n" +
 			"Über alles,2001,Movies,NOT_MATCHED,false,,,false,PARTLY_FAILED,2026-01-03T00:00:00Z,m4\r\n"},
 		"view=series&sort=EPISODES": {"series", "title,year,library,match,seasons,episodes,ready,files_gone,size_bytes," +
-			"status,added,id\r\n" +
-			"Lantern,2010,Shows,MATCHED,2,4,2,1,5000,FILE_GONE,2026-01-04T00:00:00Z,s1\r\n" +
-			"Orchard,2010,Shows,NOT_MATCHED,1,2,0,0,500,DONE,2026-01-10T00:00:00Z,s3\r\n" +
-			"Meadow,2015,Shows,NOT_MATCHED,0,0,0,0,,FAILED,2026-01-09T00:00:00Z,s2\r\n"},
+			"status,added,id,missing_episodes\r\n" +
+			"Lantern,2010,Shows,MATCHED,2,4,2,1,5000,FILE_GONE,2026-01-04T00:00:00Z,s1,\r\n" +
+			"Orchard,2010,Shows,NOT_MATCHED,1,2,0,0,500,DONE,2026-01-10T00:00:00Z,s3,\r\n" +
+			"Meadow,2015,Shows,NOT_MATCHED,0,0,0,0,,FAILED,2026-01-09T00:00:00Z,s2,\r\n"},
 		"view=OTHER&descending=false": {"other", "title,type,year,library,match,has_original,original_bytes,package_bytes," +
 			"packaged,status,added,id\r\n" +
 			"Lost season,season,,Shows,,,,,false,WAITING,2026-01-13T00:00:00Z,sx\r\n" +
@@ -41,10 +41,10 @@ func TestK_C33_TheTitlesCSVOfEachView(t *testing.T) {
 			"Songs,album,1990,,,,,,false,WAITING,2026-01-16T00:00:00Z,al\r\n" +
 			"Song one,track,,,,true,9,,false,WAITING,2026-01-17T00:00:00Z,tr\r\n"},
 		"view=SERIES&search=second&missing=true": {"series", "title,year,library,match,seasons,episodes,ready," +
-			"files_gone,size_bytes,status,added,id\r\n" +
-			"Lantern,2010,Shows,MATCHED,2,4,2,1,5000,FILE_GONE,2026-01-04T00:00:00Z,s1\r\n"},
+			"files_gone,size_bytes,status,added,id,missing_episodes\r\n" +
+			"Lantern,2010,Shows,MATCHED,2,4,2,1,5000,FILE_GONE,2026-01-04T00:00:00Z,s1,\r\n"},
 		"view=SERIES&search=nothing": {"series", "title,year,library,match,seasons,episodes,ready,files_gone," +
-			"size_bytes,status,added,id\r\n"},
+			"size_bytes,status,added,id,missing_episodes\r\n"},
 	} {
 		w := get(query)
 		named := regexp.MustCompile(`^attachment; filename=` + c.name + `-\d{4}-\d\d-\d\dT\d{4}Z\.csv$`)
