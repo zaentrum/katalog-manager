@@ -16,6 +16,10 @@ const Path = "/.well-known/zaentrum-capability-v2.json"
 //go:embed catalog.json
 var descriptor []byte
 
+// Descriptor is the descriptor as it is served. The service itself holds an
+// automation's call to what it declares (package automation).
+func Descriptor() []byte { return descriptor }
+
 // Handler serves the descriptor.
 func Handler(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "application/json")

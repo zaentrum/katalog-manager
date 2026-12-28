@@ -18,6 +18,7 @@ type selection struct {
 	spread string       // a fragment spread: the fragment's name
 	sub    []*selection // a field's or an inline fragment's selections
 	field  bool
+	name   string // a field's name, not its alias
 }
 
 type operation struct {
@@ -278,10 +279,10 @@ func (r *reader) selection() *selection {
 		return &selection{sub: r.selectionSet()}
 	}
 	s := &selection{field: true}
-	r.ident()
+	s.name = r.ident()
 	if r.next == ':' {
 		r.advance()
-		r.ident()
+		s.name = r.ident()
 	}
 	if r.next == '(' {
 		r.parens()
