@@ -7,6 +7,7 @@ import (
 	graphql "github.com/graph-gophers/graphql-go"
 	"github.com/zaentrum/katalog-manager/internal/auth"
 	"github.com/zaentrum/katalog-manager/internal/config"
+	"github.com/zaentrum/katalog-manager/internal/filenames"
 	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/model"
 	"github.com/zaentrum/katalog-manager/internal/store"
@@ -33,14 +34,17 @@ func (r *playbackAssetResolver) Storage() *string {
 	return on
 }
 
-func (r *playbackAssetResolver) StoragePath() string {
+func (r *playbackAssetResolver) StoragePath(ctx context.Context) (string, error) {
 	_, within := onStorage(r.cfg, r.m.Path)
-	return within
+	return filenames.Within(ctx, "PlaybackAsset.storagePath", r.m.Path, within)
+}
+
+func (r *playbackAssetResolver) Path(ctx context.Context) (string, error) {
+	return filenames.Path(ctx, "PlaybackAsset.path", r.m.Path)
 }
 
 func (r *playbackAssetResolver) ID() graphql.ID             { return gid(r.m.ID) }
 func (r *playbackAssetResolver) ItemID() graphql.ID         { return gid(r.m.ItemID) }
-func (r *playbackAssetResolver) Path() string               { return r.m.Path }
 func (r *playbackAssetResolver) Codec() *string             { return r.m.Codec }
 func (r *playbackAssetResolver) Resolution() *string        { return r.m.Resolution }
 func (r *playbackAssetResolver) BitrateKbps() *int32        { return r.m.BitrateKbps }
@@ -61,9 +65,12 @@ func (r *playbackAssetResolver) SizeMB() *float64           { return i64ptrToFlo
 
 type subtitleAssetResolver struct{ m *model.SubtitleAsset }
 
+func (r *subtitleAssetResolver) Path(ctx context.Context) (string, error) {
+	return filenames.Path(ctx, "SubtitleAsset.path", r.m.Path)
+}
+
 func (r *subtitleAssetResolver) ID() graphql.ID     { return gid(r.m.ID) }
 func (r *subtitleAssetResolver) ItemID() graphql.ID { return gid(r.m.ItemID) }
-func (r *subtitleAssetResolver) Path() string       { return r.m.Path }
 func (r *subtitleAssetResolver) Format() *string    { return r.m.Format }
 func (r *subtitleAssetResolver) Lang() *string      { return r.m.Lang }
 func (r *subtitleAssetResolver) Label() *string     { return r.m.Label }
@@ -109,7 +116,9 @@ func (r *processingStepResolver) StartedAt() *graphql.Time  { return gtime(r.m.S
 func (r *processingStepResolver) FinishedAt() *graphql.Time { return gtime(r.m.FinishedAt) }
 func (r *processingStepResolver) Attempts() *int32          { return r.m.Attempts }
 func (r *processingStepResolver) Error() *string            { return sentenceOf(r.cfg, r.m.Error) }
-func (r *processingStepResolver) Details() *string          { return r.m.Details }
+func (r *processingStepResolver) Details(ctx context.Context) *string {
+	return filenames.TextOf(ctx, "ItemProcessingStep.details", r.m.Details)
+}
 func (r *processingStepResolver) StatusCriticality() *int32 { return r.m.StatusCriticality }
 func (r *processingStepResolver) Failures() int32           { return r.m.Failures }
 func (r *processingStepResolver) LastError() *string        { return sentenceOf(r.cfg, r.m.LastError) }
@@ -301,7 +310,9 @@ func (r *trailerLinkResolver) Title() *string              { return r.m.Title }
 func (r *trailerLinkResolver) DurationSec() *int32         { return r.m.DurationSec }
 func (r *trailerLinkResolver) PublishedAt() *graphql.Time  { return gtime(r.m.PublishedAt) }
 func (r *trailerLinkResolver) DownloadedAt() *graphql.Time { return gtime(r.m.DownloadedAt) }
-func (r *trailerLinkResolver) LocalPath() *string          { return r.m.LocalPath }
+func (r *trailerLinkResolver) LocalPath(ctx context.Context) (*string, error) {
+	return filenames.PathOf(ctx, "ItemTrailerLink.localPath", r.m.LocalPath)
+}
 
 // ---- ItemDiagnostics ----
 
@@ -315,20 +326,31 @@ func (r *diagnosticsResolver) SourceStorage() *string {
 	return on
 }
 
-func (r *diagnosticsResolver) SourceStoragePath() *string {
-	_, within := onStorageOf(r.cfg, r.m.SourcePath)
-	return within
+func (r *diagnosticsResolver) SourceStoragePath(ctx context.Context) (*string, error) {
+	return withinStorage(ctx, r.cfg, "ItemDiagnostics.sourceStoragePath", r.m.SourcePath)
+}
+
+func (r *diagnosticsResolver) SourcePath(ctx context.Context) (*string, error) {
+	return filenames.PathOf(ctx, "ItemDiagnostics.sourcePath", r.m.SourcePath)
+}
+
+func (r *diagnosticsResolver) FfprobeData(ctx context.Context) *string {
+	return filenames.TextOf(ctx, "ItemDiagnostics.ffprobeData", r.m.FfprobeData)
+}
+
+func (r *diagnosticsResolver) FolderListing(ctx context.Context) *string {
+	return filenames.TextOf(ctx, "ItemDiagnostics.folderListing", r.m.FolderListing)
+}
+
+func (r *diagnosticsResolver) Notes(ctx context.Context) *string {
+	return filenames.TextOf(ctx, "ItemDiagnostics.notes", r.m.Notes)
 }
 
 func (r *diagnosticsResolver) ID() graphql.ID             { return gid(r.m.ID) }
 func (r *diagnosticsResolver) ItemID() graphql.ID         { return gid(r.m.ItemID) }
 func (r *diagnosticsResolver) GeneratedAt() *graphql.Time { return gtime(r.m.GeneratedAt) }
-func (r *diagnosticsResolver) SourcePath() *string        { return r.m.SourcePath }
 func (r *diagnosticsResolver) SourceSize() *float64       { return i64ptrToFloat(r.m.SourceSize) }
 func (r *diagnosticsResolver) SourceMtime() *graphql.Time { return gtime(r.m.SourceMtime) }
-func (r *diagnosticsResolver) FfprobeData() *string       { return r.m.FfprobeData }
-func (r *diagnosticsResolver) FolderListing() *string     { return r.m.FolderListing }
-func (r *diagnosticsResolver) Notes() *string             { return r.m.Notes }
 
 // ---- ScanJob ----
 
@@ -361,9 +383,15 @@ func (r *scanJobResolver) Report() []*scanNoteResolver {
 type scanNoteResolver struct{ m model.ScanNote }
 
 func (r *scanNoteResolver) Kind() string        { return r.m.Kind }
-func (r *scanNoteResolver) Path() string        { return r.m.Path }
 func (r *scanNoteResolver) ItemID() *graphql.ID { return gidptr(r.m.ItemID) }
-func (r *scanNoteResolver) Reason() string      { return r.m.Reason }
+
+func (r *scanNoteResolver) Path(ctx context.Context) (string, error) {
+	return filenames.Path(ctx, "ScanNote.path", r.m.Path)
+}
+
+func (r *scanNoteResolver) Reason(ctx context.Context) string {
+	return filenames.Text(ctx, "ScanNote.reason", r.m.Reason)
+}
 
 // ---- ActivityEvent ----
 

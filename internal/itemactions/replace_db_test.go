@@ -399,7 +399,9 @@ func TestWhatIsNotReplaced(t *testing.T) {
 		says string
 	}{
 		{nil, graph.ReplaceSourceRequest{ItemID: bunny}, "SOURCE_REFUSED", "path is required"},
-		{nil, graph.ReplaceSourceRequest{ItemID: bunny, Path: "media/Big Buck Bunny (2008).mov"}, "SOURCE_REFUSED", "is no absolute path"},
+		{nil, graph.ReplaceSourceRequest{ItemID: bunny, Path: "media/Big Buck Bunny (2008).mov"}, "FILE_NAME", "is named by its volume and a path"},
+		{nil, graph.ReplaceSourceRequest{ItemPath: "media:Gone.mp4", Path: f.cur}, "FILE_NAME", "is named by its volume and a path"},
+		{nil, graph.ReplaceSourceRequest{ItemID: bunny, Path: "elsewhere:/Gone.mp4"}, "VOLUME_UNKNOWN", ""},
 		{nil, graph.ReplaceSourceRequest{Path: f.cur}, "SOURCE_REFUSED", "name the title one way: itemId, or itemPath"},
 		{nil, graph.ReplaceSourceRequest{ItemID: bunny, ItemPath: f.old, Path: f.cur}, "SOURCE_REFUSED", "name the title one way"},
 		{nil, graph.ReplaceSourceRequest{ItemID: "nope", Path: f.cur}, "NOT_FOUND", "unknown item: nope"},
@@ -724,7 +726,7 @@ func TestEveryReplaceIsLoggedWithWhoAskedIt(t *testing.T) {
 				"ifIdle false: refused (FORBIDDEN): forbidden: replaceSource requires the zaentrum-admin role, or an addon whose client " +
 				"the setting library.replace.clients names (it names example-addon, and not another-addon)"},
 		{context.Background(), "nobody signed in", graph.ReplaceSourceRequest{Path: "relative.mkv"},
-			"item - (?), old file -, new file relative.mkv, deleteOldFile false, reencode false, ifIdle false: refused (SOURCE_REFUSED): relative.mkv is no absolute path"},
+			"item - (?), old file -, new file relative.mkv, deleteOldFile false, reencode false, ifIdle false: refused (FILE_NAME): A file is named by its volume and a path"},
 	} {
 		logged.Reset()
 		_, _ = svc.ReplaceSource(tc.ctx, tc.in)

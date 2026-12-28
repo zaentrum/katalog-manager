@@ -7,6 +7,7 @@ import (
 	graphql "github.com/graph-gophers/graphql-go"
 
 	"github.com/zaentrum/katalog-manager/internal/config"
+	"github.com/zaentrum/katalog-manager/internal/filenames"
 	"github.com/zaentrum/katalog-manager/internal/model"
 )
 
@@ -192,6 +193,18 @@ type extraResolver struct {
 	cfg config.Config
 }
 
+func (r *extraResolver) SourcePath(ctx context.Context) (*string, error) {
+	return filenames.PathOf(ctx, "Extra.sourcePath", r.m.SourcePath)
+}
+
+func (r *extraResolver) RecordPath(ctx context.Context) (*string, error) {
+	return filenames.PathOf(ctx, "Extra.recordPath", r.m.RecordPath)
+}
+
+func (r *extraResolver) PackagePath(ctx context.Context) (*string, error) {
+	return filenames.PathOf(ctx, "Extra.packagePath", r.m.PackagePath)
+}
+
 func (r *extraResolver) ID() graphql.ID              { return gid(r.m.ID) }
 func (r *extraResolver) ItemID() graphql.ID          { return gid(r.m.ItemID) }
 func (r *extraResolver) Kind() string                { return r.m.Kind }
@@ -199,10 +212,8 @@ func (r *extraResolver) Title() string               { return r.m.Title }
 func (r *extraResolver) Label() *string              { return r.m.Label }
 func (r *extraResolver) Language() *string           { return r.m.Language }
 func (r *extraResolver) SeasonNumber() *int32        { return r.m.SeasonNumber }
-func (r *extraResolver) SourcePath() *string         { return r.m.SourcePath }
 func (r *extraResolver) SourceSize() *float64        { return i64ptrToFloat(r.m.SourceSize) }
 func (r *extraResolver) SourceQh1() *string          { return r.m.SourceQH1 }
-func (r *extraResolver) RecordPath() *string         { return r.m.RecordPath }
 func (r *extraResolver) RegisteredBy() string        { return r.m.RegisteredBy }
 func (r *extraResolver) SortOrder() *int32           { return r.m.SortOrder }
 func (r *extraResolver) Hidden() bool                { return r.m.Hidden }
@@ -213,7 +224,6 @@ func (r *extraResolver) Failures() int32             { return r.m.Failures }
 func (r *extraResolver) NextRetryAt() *graphql.Time  { return gtime(r.m.NextRetryAt) }
 func (r *extraResolver) DispatchedAt() *graphql.Time { return gtime(r.m.DispatchedAt) }
 func (r *extraResolver) HeartbeatAt() *graphql.Time  { return gtime(r.m.HeartbeatAt) }
-func (r *extraResolver) PackagePath() *string        { return r.m.PackagePath }
 func (r *extraResolver) PackagedAt() *graphql.Time   { return gtime(r.m.PackagedAt) }
 func (r *extraResolver) DurationMs() *float64        { return i64ptrToFloat(r.m.DurationMs) }
 func (r *extraResolver) VideoCodec() *string         { return r.m.VideoCodec }

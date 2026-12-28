@@ -8,6 +8,7 @@ import (
 	graphql "github.com/graph-gophers/graphql-go"
 
 	"github.com/zaentrum/katalog-manager/internal/auth"
+	"github.com/zaentrum/katalog-manager/internal/filenames"
 )
 
 // SourceReplacer gives a title another file, its source, and keeps the title
@@ -178,8 +179,6 @@ func (r *Resolver) refusedReplace(ctx context.Context, itemID *graphql.ID, itemP
 type replaceSourceResultResolver struct{ m ReplaceSourceResult }
 
 func (r *replaceSourceResultResolver) ItemID() graphql.ID      { return gid(r.m.ItemID) }
-func (r *replaceSourceResultResolver) OldPath() string         { return r.m.OldPath }
-func (r *replaceSourceResultResolver) Path() string            { return r.m.Path }
 func (r *replaceSourceResultResolver) Replaced() bool          { return r.m.Replaced }
 func (r *replaceSourceResultResolver) OldFileDeleted() bool    { return r.m.OldFileDeleted }
 func (r *replaceSourceResultResolver) OldFileSuperseded() bool { return r.m.OldFileSuperseded }
@@ -191,7 +190,19 @@ func (r *replaceSourceResultResolver) FileState() *string {
 	return &r.m.FileState
 }
 func (r *replaceSourceResultResolver) OldSidecars() int32 { return r.m.OldSidecars }
-func (r *replaceSourceResultResolver) Message() string    { return r.m.Message }
+
+func (r *replaceSourceResultResolver) Message(ctx context.Context) string {
+	return filenames.Text(ctx, "ReplaceSourceResult.message", r.m.Message)
+}
+
+func (r *replaceSourceResultResolver) OldPath(ctx context.Context) (string, error) {
+	return filenames.Path(ctx, "ReplaceSourceResult.oldPath", r.m.OldPath)
+}
+
+func (r *replaceSourceResultResolver) Path(ctx context.Context) (string, error) {
+	return filenames.Path(ctx, "ReplaceSourceResult.path", r.m.Path)
+}
+
 func (r *replaceSourceResultResolver) Reencode() *reencodeResultResolver {
 	if r.m.Reencode == nil {
 		return nil

@@ -6,6 +6,7 @@ import (
 
 	graphql "github.com/graph-gophers/graphql-go"
 
+	"github.com/zaentrum/katalog-manager/internal/filenames"
 	"github.com/zaentrum/katalog-manager/internal/model"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
@@ -30,8 +31,11 @@ func (r *itemResolver) SidecarFiles(ctx context.Context) ([]*sidecarFileResolver
 type sidecarFileResolver struct{ m store.SidecarFile }
 
 func (r *sidecarFileResolver) Role() string         { return strings.ToUpper(r.m.Role) }
-func (r *sidecarFileResolver) Path() string         { return r.m.Path }
 func (r *sidecarFileResolver) ReadAt() graphql.Time { return graphql.Time{Time: r.m.ReadAt.UTC()} }
+
+func (r *sidecarFileResolver) Path(ctx context.Context) (string, error) {
+	return filenames.Path(ctx, "SidecarFile.path", r.m.Path)
+}
 
 // Reason is the words of the scan's list for a file that can't be read.
 func (r *sidecarFileResolver) Reason() *string {

@@ -10,6 +10,7 @@ import (
 
 	"github.com/zaentrum/katalog-manager/internal/auth"
 	"github.com/zaentrum/katalog-manager/internal/config"
+	"github.com/zaentrum/katalog-manager/internal/filenames"
 	"github.com/zaentrum/katalog-manager/internal/library"
 )
 
@@ -177,7 +178,9 @@ func (r *retireItemResolver) Title() *string         { return r.m.Title }
 func (r *retireItemResolver) SourceID() *graphql.ID  { return gidp(r.m.SourceID) }
 func (r *retireItemResolver) VersionID() *graphql.ID { return gidp(r.m.VersionID) }
 func (r *retireItemResolver) Result() *string        { return resultName(r.m.Result) }
-func (r *retireItemResolver) Reason() *string        { return r.m.Reason }
+func (r *retireItemResolver) Reason(ctx context.Context) *string {
+	return filenames.TextOf(ctx, "RetireItem.reason", r.m.Reason)
+}
 func (r *retireItemResolver) Bytes() *float64 {
 	if r.m.Bytes == nil {
 		return nil

@@ -1,6 +1,11 @@
 package graph
 
-import "github.com/zaentrum/katalog-manager/internal/config"
+import (
+	"context"
+
+	"github.com/zaentrum/katalog-manager/internal/config"
+	"github.com/zaentrum/katalog-manager/internal/filenames"
+)
 
 // What the API says of a file beside the path the catalog keeps (K.C39): the
 // storage it lies on and its path within it, and in a sentence, where one text
@@ -23,6 +28,20 @@ func onStorageOf(cfg config.Config, path *string) (*string, *string) {
 	}
 	on, within := onStorage(cfg, *path)
 	return on, &within
+}
+
+// withinStorage is the field that says the path on its storage of the file at
+// path, of which there may be none.
+func withinStorage(ctx context.Context, cfg config.Config, field string, path *string) (*string, error) {
+	_, within := onStorageOf(cfg, path)
+	if within == nil {
+		return nil, nil
+	}
+	said, err := filenames.Within(ctx, field, *path, *within)
+	if err != nil {
+		return nil, err
+	}
+	return &said, nil
 }
 
 // inOneText is the file at path in one text, media:/movies/…, and path as it is

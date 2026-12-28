@@ -1,0 +1,236 @@
+> POST /api/ingest {"path":"{media}/.work/incoming/A Film (2010)/A Film (2010).mkv","title":"A Film","type":"movie","year":2010}
+< 200 Content-Type=application/json
+{"created":true,"itemId":"{id1}"}
+
+> POST /api/ingest {"path":"{media}/.work/incoming/A Film (2010)/A Film (2010).mkv","title":"A Film","type":"movie","year":2010}
+< 200 Content-Type=application/json
+{"created":false,"itemId":"{id1}"}
+
+> POST /api/ingest {"path":"{media}/media/Elsewhere.mkv","title":"Elsewhere","type":"movie","year":2011}
+< 400 Content-Type=application/json
+{"error":"path must be under the arrivals' root (ARRIVALS_ROOT)"}
+
+> POST /api/ingest {"path":"{media}/.work/incoming/Nothing.mkv","title":"Nothing","type":"movie","year":2011}
+< 400 Content-Type=application/json
+{"error":"there is no file to take in at {media}/.work/incoming/Nothing.mkv: open {media}/.work/incoming/Nothing.mkv: no such file or directory"}
+
+> POST /api/ingest {"path":"{media}/.work/incoming/Disc.iso","title":"Disc","type":"movie","year":2011}
+< 400 Content-Type=application/json
+{"error":"Disc.iso is a disc image: convert it to a single file"}
+
+> POST /api/ingest {"path":"{media}/.work/incoming/Another Film (2012).mkv","title":"Another Film","type":"movie","year":2012}
+< 200 Content-Type=application/json
+{"created":true,"itemId":"{id2}"}
+
+> GET /api/analyze/items/{id1} 
+< 200 Content-Type=application/json
+{"id":"{id1}","type":"movie","title":"A Film","year":2010,"durationMs":null,"path":"{media}/.work/incoming/A Film (2010)/A Film (2010).mkv","seasonNumber":null,"episodeNumber":null,"seriesTitle":null,"seriesTmdbId":null,"movieTmdbId":null,"hasOwnPoster":false,"hasOwnBackdrop":false,"subtitleFiles":[{"id":"s-en","path":"{media}/.work/incoming/A Film (2010)/A Film (2010).en.srt","language":"eng","label":"English","forced":false}],"library":{"contract":1,"root":"{media}","itemDir":"{media}/movies/{aa}/{id1}","blocked":null,"source":{"sourceId":"{id3}","recorded":false,"recordDir":"{media}/movies/{aa}/{id1}/sources/{id3}","libraryPath":"A Film (2010)/A Film (2010).mkv","sizeBytes":104000,"qh1":"sha256:{hash}"},"inboxDir":"{media}/.work/inbox/{id1}","build":{"versionId":"{id4}","stagingDir":"{media}/.work/staging/{id4}","versionDir":"{media}/movies/{aa}/{id1}/versions/{id4}","mode":"establish","originalName":"original.mkv","createdBy":"katalog-manager","chapters":[],"chaptersFrom":null,"segments":[]},"current":null}}
+
+> GET /api/analyze/items/{id1}/steps 
+< 200 Content-Type=application/json
+{"itemId":"{id1}","steps":{"scan":"done"},"takesUnstoredSteps":true}
+
+> PUT /api/analyze/items/{id1}/steps/chapter {"status":"in_progress"}
+< 200 Content-Type=application/json
+{"itemId":"{id1}","status":"in_progress","step":"chapter"}
+
+> PUT /api/analyze/items/{id1}/steps/chapter {"details":"read","status":"done"}
+< 200 Content-Type=application/json
+{"itemId":"{id1}","status":"done","step":"chapter"}
+
+> PUT /api/picture/items/{id1} {"area":{"height":804,"width":1920,"x":0,"y":138},"frame":{"height":1080,"width":1920},"informative":288,"method":"picture/1","path":"{media}/.work/incoming/A Film (2010)/A Film (2010).mkv","samples":300}
+< 200 Content-Type=application/json
+{"id":"{id1}","kind":"item","itemId":"{id1}","state":"measured","current":true,"frame":{"width":1920,"height":1080},"area":{"x":0,"y":138,"width":1920,"height":804},"path":"{media}/.work/incoming/A Film (2010)/A Film (2010).mkv","sourceId":"{id3}","versionId":null,"packageId":null,"measuredOn":"original","fileSize":null,"method":"picture/1","samples":300,"informative":288,"bytesRead":null,"reason":null,"measuredAt":"{time}","attempts":0,"failures":0,"releases":0,"costlyRuns":0,"nextAttemptAt":null,"claimedAt":null}
+
+> GET /api/picture/items/{id1} 
+< 200 Content-Type=application/json
+{"id":"{id1}","kind":"item","itemId":"{id1}","state":"measured","current":true,"frame":{"width":1920,"height":1080},"area":{"x":0,"y":138,"width":1920,"height":804},"path":"{media}/.work/incoming/A Film (2010)/A Film (2010).mkv","sourceId":"{id3}","versionId":null,"packageId":null,"measuredOn":"original","fileSize":null,"method":"picture/1","samples":300,"informative":288,"bytesRead":null,"reason":null,"measuredAt":"{time}","attempts":0,"failures":0,"releases":0,"costlyRuns":0,"nextAttemptAt":null,"claimedAt":null}
+
+> POST /api/picture/claim {"limit":1,"worker":"a"}
+< 200 Content-Type=application/json
+{"items":[{"kind":"item","id":"{id2}","itemId":"{id2}","type":"movie","path":"{media}/.work/incoming/Another Film (2012).mkv","durationMs":null,"token":"{id5}","costlyRuns":0,"last":false}],"deadline":"{time}"}
+
+> PUT /api/chapters/items/{id1} {"chapters":[{"endMs":60000,"startMs":0,"title":"The Start"}],"read":{"found":1,"path":"{media}/.work/incoming/A Film (2010)/A Film (2010).mkv","probe":"a probe","seconds":0.5}}
+< 200 Content-Type=application/json
+{"itemId":"{id1}","read":{"state":"read","readFrom":"header","confirmed":false,"sourceId":"{id3}","rowsSourceId":"{id3}","replaced":null,"path":"{media}/.work/incoming/A Film (2010)/A Film (2010).mkv","fileSize":104000,"found":1,"written":1,"probe":"a probe","seconds":0.5,"reason":null,"readAt":"{time}","recordSourceId":null,"recordAt":null,"recordNote":null,"attempts":0,"failures":0,"transients":0,"nextAttemptAt":"{time}","claimedAt":null,"acceptedAt":null,"acceptedBy":null},"written":1}
+
+> GET /api/chapters/items/{id1} 
+< 200 Content-Type=application/json
+{"chapters":[{"startMs":0,"endMs":60000,"title":"The Start","ordinal":1}],"itemId":"{id1}","missing":false,"read":{"state":"read","readFrom":"header","confirmed":false,"sourceId":"{id3}","rowsSourceId":"{id3}","replaced":null,"path":"{media}/.work/incoming/A Film (2010)/A Film (2010).mkv","fileSize":104000,"found":1,"written":1,"probe":"a probe","seconds":0.5,"reason":null,"readAt":"{time}","recordSourceId":null,"recordAt":null,"recordNote":null,"attempts":0,"failures":0,"transients":0,"nextAttemptAt":"{time}","claimedAt":null,"acceptedAt":null,"acceptedBy":null}}
+
+> POST /api/chapters/claim {"limit":5,"worker":"a"}
+< 200 Content-Type=application/json
+{"items":[{"id":"{id2}","type":"movie","path":"{media}/.work/incoming/Another Film (2012).mkv","sourceId":"{id6}","durationMs":null,"token":"{id7}"}],"deadline":"{time}"}
+
+> POST /query {"query":"query ($id: ID!) {\n  item(id: $id) {\n    id title storage\n    assets { kind path storage storagePath }\n    subtitles { path }\n    pictureArea { state path }\n    sidecarFiles { path }\n    trailerLinks { localPath }\n    diagnostics { sourcePath sourceStorage sourceStoragePath folderListing notes ffprobeData }\n    processingSteps { step status error details }\n    extras { id sourcePath recordPath packagePath error }\n    library { dir versions { state dir } sources { state filename arrivalPath libraryPath error } }\n  }\n  defaultFolder\n  libraries { name folders { name volume path } folderNames }\n  leftovers { total unread unreadFolders rows { path storage storagePath detail } }\n  scanJobs { errorMessage report { path reason } }\n}","variables":{"id":"{id1}"}}
+< 200 Content-Type=application/json
+{"data":{"item":{"id":"{id1}","title":"A Film","storage":null,"assets":[{"kind":"primary","path":"{media}/.work/incoming/A Film (2010)/A Film (2010).mkv","storage":"media","storagePath":".work/incoming/A Film (2010)/A Film (2010).mkv"}],"subtitles":[{"path":"{media}/.work/incoming/A Film (2010)/A Film (2010).en.srt"}],"pictureArea":{"state":"measured","path":"{media}/.work/incoming/A Film (2010)/A Film (2010).mkv"},"sidecarFiles":[{"path":"{media}/.work/incoming/A Film (2010)/movie.nfo"}],"trailerLinks":[{"localPath":"{media}/packages/trailers/t.mp4"}],"diagnostics":{"sourcePath":"{media}/.work/incoming/A Film (2010)/A Film (2010).mkv","sourceStorage":"media","sourceStoragePath":".work/incoming/A Film (2010)/A Film (2010).mkv","folderListing":"{media}/.work/incoming/A Film (2010)/A Film (2010).mkv 104000\n","notes":"read","ffprobeData":"{\"format\": {\"filename\": \"{media}/.work/incoming/A Film (2010)/A Film (2010).mkv\", \"nb_streams\": 2}}"},"processingSteps":[{"step":"scan","status":"done","error":null,"details":null},{"step":"chapter","status":"done","error":null,"details":"read {media}/.work/incoming/A Film (2010)/A Film (2010).mkv"}],"extras":[],"library":{"dir":"{media}/movies/{aa}/{id1}","versions":[{"state":"building","dir":null}],"sources":[{"state":"present","filename":"A Film (2010).mkv","arrivalPath":"{media}/.work/incoming/A Film (2010)/A Film (2010).mkv","libraryPath":"A Film (2010)/A Film (2010).mkv","error":null}]}},"defaultFolder":"media:/.work/incoming","libraries":[{"name":"Movies","folders":[{"name":"media:/.work/incoming","volume":"media","path":"/.work/incoming"}],"folderNames":["media:/.work/incoming"]}],"leftovers":{"total":0,"unread":[],"unreadFolders":[],"rows":[]},"scanJobs":[{"errorMessage":null,"report":[{"path":"{media}/.work/incoming/Disc.iso","reason":"no file of {media}/.work/incoming/Disc.iso is read"}]}]}}
+
+> PUT /api/analyze/items/{id1}/steps/transcode {"status":"in_progress"}
+< 200 Content-Type=application/json
+{"itemId":"{id1}","status":"in_progress","step":"transcode"}
+
+> PUT /api/analyze/items/{id1}/steps/transcode {"status":"done"}
+< 200 Content-Type=application/json
+{"itemId":"{id1}","status":"done","step":"transcode"}
+
+> GET /api/analyze/items/{id1} 
+< 200 Content-Type=application/json
+{"id":"{id1}","type":"movie","title":"A Film","year":2010,"durationMs":null,"path":"{media}/.work/incoming/A Film (2010)/A Film (2010).mkv","seasonNumber":null,"episodeNumber":null,"seriesTitle":null,"seriesTmdbId":null,"movieTmdbId":null,"hasOwnPoster":false,"hasOwnBackdrop":false,"subtitleFiles":[{"id":"s-en","path":"{media}/.work/incoming/A Film (2010)/A Film (2010).en.srt","language":"eng","label":"English","forced":false}],"library":{"contract":1,"root":"{media}","itemDir":"{media}/movies/{aa}/{id1}","blocked":null,"source":{"sourceId":"{id3}","recorded":false,"recordDir":"{media}/movies/{aa}/{id1}/sources/{id3}","libraryPath":"A Film (2010)/A Film (2010).mkv","sizeBytes":104000,"qh1":"sha256:{hash}"},"inboxDir":"{media}/.work/inbox/{id1}","build":{"versionId":"{id4}","stagingDir":"{media}/.work/staging/{id4}","versionDir":"{media}/movies/{aa}/{id1}/versions/{id4}","mode":"establish","originalName":"original.mkv","createdBy":"katalog-manager","chapters":[{"startMs":0,"endMs":60000,"title":"The Start"}],"chaptersFrom":"original-file","segments":[]},"current":null}}
+
+> POST /api/items/{id1}/packaging-complete {"complete":"sha256:{hash}","layout":"v2","original":{"name":"original.mkv","path":"{media}/movies/{aa}/{id1}/versions/{id4}/original.mkv"},"package":{},"packageId":"4f1d0000-0000-4000-8000-000000000005","sidecars":[{"path":"subs/0.vtt","rendition":"sub0","subtitleAssetId":"s-en"}],"source":{"bitRate":5000000,"codec":"h264","durationMs":600100,"height":818,"width":1920},"sourceId":"{id3}","sourceRecorded":true,"versionDir":"{media}/movies/{aa}/{id1}/versions/{id4}","versionId":"{id4}"}
+< 200 Content-Type=application/json
+{"audioTracks":0,"current":true,"itemId":"{id1}","packagedAssetWritten":true,"subtitlesWritten":0,"superseded":null,"versionId":"{id4}"}
+
+> POST /api/items/{id1}/packaging-complete {"complete":"sha256:{hash}","layout":"v2","original":{"name":"original.mkv","path":"{media}/movies/{aa}/{id1}/versions/{id4}/original.mkv"},"package":{},"packageId":"4f1d0000-0000-4000-8000-000000000005","sidecars":[{"path":"subs/0.vtt","rendition":"sub0","subtitleAssetId":"s-en"}],"source":{"bitRate":5000000,"codec":"h264","durationMs":600100,"height":818,"width":1920},"sourceId":"{id3}","sourceRecorded":true,"versionDir":"{media}/movies/{aa}/{id1}/versions/{id4}","versionId":"{id4}"}
+< 200 Content-Type=application/json
+{"audioTracks":0,"current":true,"itemId":"{id1}","packagedAssetWritten":true,"subtitlesWritten":0,"superseded":null,"versionId":"{id4}"}
+
+> PUT /api/analyze/items/{id1}/steps/package {"status":"done"}
+< 200 Content-Type=application/json
+{"itemId":"{id1}","status":"done","step":"package"}
+
+> GET /api/analyze/items/{id1} 
+< 200 Content-Type=application/json
+{"id":"{id1}","type":"movie","title":"A Film","year":2010,"durationMs":null,"path":"{media}/movies/{aa}/{id1}/versions/{id4}/original.mkv","seasonNumber":null,"episodeNumber":null,"seriesTitle":null,"seriesTmdbId":null,"movieTmdbId":null,"hasOwnPoster":false,"hasOwnBackdrop":false,"library":{"contract":1,"root":"{media}","itemDir":"{media}/movies/{aa}/{id1}","blocked":null,"source":{"sourceId":"{id3}","recorded":true,"recordDir":"{media}/movies/{aa}/{id1}/sources/{id3}","libraryPath":null,"sizeBytes":104000,"qh1":"sha256:{hash}"},"inboxDir":"{media}/.work/inbox/{id1}","build":{"versionId":"{id8}","stagingDir":"{media}/.work/staging/{id8}","versionDir":"{media}/movies/{aa}/{id1}/versions/{id8}","mode":"repackage","originalName":null,"createdBy":"katalog-manager","chapters":[{"startMs":0,"endMs":60000,"title":"The Start"}],"chaptersFrom":"original-file","segments":[]},"current":{"versionId":"{id4}","dir":"{media}/movies/{aa}/{id1}/versions/{id4}"}}}
+
+> GET /api/library/items/{id1}/subtitles 
+< 200 Content-Type=application/json
+{"attachable":true,"itemId":"{id1}","subtitles":[{"id":"s-en","language":"en","label":"English","format":"srt","forced":false,"sdh":false,"origin":null,"attached":false}],"type":"movie","versionId":"{id4}"}
+
+> POST /query {"query":"mutation ($id: ID!) { validateItem(id: $id) { code message sourcePath packagePath sourceStorage packageStorage findings { code message } } }","variables":{"id":"{id1}"}}
+< 200 Content-Type=application/json
+{"data":{"validateItem":{"code":"findings","message":"1 hygiene finding(s); see findings[] for detail.","sourcePath":"{media}/movies/{aa}/{id1}/versions/{id4}/original.mkv","packagePath":"{media}/movies/{aa}/{id1}/versions/{id4}","sourceStorage":"media","packageStorage":"media","findings":[{"code":"stray_small_file","message":"asset {id9} kind=packaged path=media:/movies/{aa}/{id1}/versions/{id4}/package.json sizeBytes=300 thresholdMb=5"}]}}}
+
+> POST /api/extras {"itemPath":"{media}/movies/{aa}/{id1}/versions/{id4}/original.mkv","kind":"trailer","path":"{media}/.work/extras/a-film/trailer.mov"}
+< 201 Content-Type=application/json
+{"created":true,"extraId":"{id10}","itemId":"{id1}","kind":"trailer","state":"pending","title":"Trailer"}
+
+> POST /api/extras {"itemId":"{id2}","kind":"trailer","path":"{media}/.work/extras/a-film/trailer.mov"}
+< 409 Content-Type=application/json
+{"code":"EXTRA_CONFLICT","error":"{media}/.work/extras/a-film/trailer.mov is extra {id10} of item {id1} already","extraId":"{id10}","itemId":"{id1}"}
+
+> POST /api/extras {"itemPath":"{media}/.work/extras/a-film/trailer.mov","kind":"trailer","path":"{media}/.work/extras/a-film/trailer.mov"}
+< 404 Content-Type=application/json
+{"code":"NOT_FOUND","error":"no item has the file {media}/.work/extras/a-film/trailer.mov"}
+
+> POST /api/extras {"itemId":"{id2}","kind":"trailer","path":"{media}/media/Elsewhere.mkv.gone"}
+< 400 Content-Type=application/json
+{"code":"EXTRA_REFUSED","error":"{media}/media/Elsewhere.mkv.gone is not under ARRIVALS_ROOT or EXTRAS_ROOT (or is under the package store)"}
+
+> GET /api/analyze/extras/{id10} 
+< 200 Content-Type=application/json
+{"id":"{id10}","type":"extra","parentId":"{id1}","parentType":"movie","parentTitle":"A Film","kind":"trailer","title":"Trailer","language":null,"seasonNumber":null,"path":"{media}/.work/extras/a-film/trailer.mov","state":"pending","library":{"contract":1,"itemDir":"{media}/movies/{aa}/{id1}","inboxDir":"{media}/.work/inbox/extra-{id10}","stagingDir":"{media}/.work/staging/extra-{id10}","extraDir":"{media}/movies/{aa}/{id1}/extras/{id10}","recorded":false,"record":{"kind":"trailer","title":"Trailer","localizedTitles":{},"language":null,"seasonNumber":null,"origin":null,"createdAt":"{time}","createdBy":"katalog-manager/api"},"original":{"name":"trailer.mov","sizeBytes":40000,"qh1":"sha256:{hash}"}}}
+
+> POST /api/extras/{id10}/packaging-complete {"complete":"sha256:{hash}","extraDir":"{media}/movies/{aa}/{id1}/extras/{id10}","extraId":"{id10}","layout":"v2","package":{},"packageId":"5e1d0000-0000-4000-8000-000000000001","source":{}}
+< 200 Content-Type=application/json
+{"durationMs":52000,"extraId":"{id10}","itemId":"{id1}","packaged":true}
+
+> POST /api/extras/{id10}/packaging-complete {"complete":"sha256:{hash}","extraDir":"{media}/movies/{aa}/{id1}/extras/{id10}x","extraId":"{id10}","layout":"v2","package":{},"packageId":"5e1d0000-0000-4000-8000-000000000001","source":{}}
+< 409 Content-Type=application/json
+{"error":"extraDir is {media}/movies/{aa}/{id1}/extras/{id10}x, and the extra's folder is {media}/movies/{aa}/{id1}/extras/{id10}"}
+
+> PUT /api/picture/extras/{id10} {"area":{"height":720,"width":1280,"x":0,"y":0},"frame":{"height":720,"width":1280},"method":"picture/1","path":"{media}/.work/extras/a-film/trailer.mov"}
+< 200 Content-Type=application/json
+{"id":"{id10}","kind":"extra","itemId":"{id1}","state":"measured","current":false,"frame":{"width":1280,"height":720},"area":{"x":0,"y":0,"width":1280,"height":720},"path":"{media}/.work/extras/a-film/trailer.mov","sourceId":null,"versionId":null,"packageId":null,"measuredOn":"original","fileSize":null,"method":"picture/1","samples":null,"informative":null,"bytesRead":null,"reason":null,"measuredAt":"{time}","attempts":0,"failures":0,"releases":0,"costlyRuns":0,"nextAttemptAt":null,"claimedAt":null}
+
+> GET /api/picture/extras/{id10} 
+< 200 Content-Type=application/json
+{"id":"{id10}","kind":"extra","itemId":"{id1}","state":"measured","current":false,"frame":{"width":1280,"height":720},"area":{"x":0,"y":0,"width":1280,"height":720},"path":"{media}/.work/extras/a-film/trailer.mov","sourceId":null,"versionId":null,"packageId":null,"measuredOn":"original","fileSize":null,"method":"picture/1","samples":null,"informative":null,"bytesRead":null,"reason":null,"measuredAt":"{time}","attempts":0,"failures":0,"releases":0,"costlyRuns":0,"nextAttemptAt":null,"claimedAt":null}
+
+> POST /query {"query":"mutation ($at: String!, $path: String!) { replaceSource(itemPath: $at, path: $path, key: \"k1\", deleteOldFile: true) {\n\t\toldPath path replaced oldFileSuperseded message } }","variables":{"at":"{media}/movies/{aa}/{id1}/versions/{id4}/original.mkv","path":"{media}/media/Elsewhere.mkv"}}
+< 200 Content-Type=application/json
+{"errors":[{"message":"media:/media/Elsewhere.mkv is not under ARRIVALS_ROOT or .work/replace (or is under the package store)","path":["replaceSource"],"extensions":{"code":"SOURCE_REFUSED"}}],"data":null}
+
+> POST /query {"query":"mutation ($at: String!, $path: String!) { replaceSource(itemPath: $at, path: $path, key: \"k1\", deleteOldFile: true) {\n\t\toldPath path replaced oldFileSuperseded message } }","variables":{"at":"{media}/movies/{aa}/{id1}/versions/{id4}/original.mkv","path":"{media}/.work/incoming/Another Film (2012).mkv"}}
+< 200 Content-Type=application/json
+{"errors":[{"message":"media:/.work/incoming/Another Film (2012).mkv is an original of item {id2} already (present)","path":["replaceSource"],"extensions":{"code":"SOURCE_CONFLICT","itemId":"{id2}"}}],"data":null}
+
+> POST /query {"query":"mutation ($at: String!, $path: String!) { replaceSource(itemPath: $at, path: $path, key: \"k1\", deleteOldFile: true) {\n\t\toldPath path replaced oldFileSuperseded message } }","variables":{"at":"{media}/movies/{aa}/{id1}/versions/{id4}/original.mkv","path":"{media}/.work/incoming/A Film (2010) better.mkv"}}
+< 200 Content-Type=application/json
+{"data":{"replaceSource":{"oldPath":"{media}/movies/{aa}/{id1}/versions/{id4}/original.mkv","path":"{media}/.work/incoming/A Film (2010) better.mkv","replaced":true,"oldFileSuperseded":true,"message":"the title's file is {media}/.work/incoming/A Film (2010) better.mkv now, in place of {media}/movies/{aa}/{id1}/versions/{id4}/original.mkv; the old file stays where it lies, superseded: the retire job moves it into the library's trash once a version of the title made of the new file is complete and verified, and only while that version carries everything of it the master spec keeps (each language's tracks, the subtitles, the HDR): until it does, the old file is kept, and what keeps it is said in the retire job's report, in the title's library sources (supersededHold) and when this replace is asked about again by its key (replaceSourceDone); the title's folder records it (note {id11}); the old file's marks and chapters are gone, but a mark set by hand stays as it is; its analysis waits, unsent: no event bus: a retry sends the step's trigger event again, and KAFKA_BROKERS is not set; cannot re-encode: no event bus: a retry sends the step's trigger event again, and KAFKA_BROKERS is not set"}}}
+
+> POST /query {"query":"query ($id: ID!) { replaceSourceDone(itemId: $id, key: \"k1\") { oldPath path fileState message } }","variables":{"id":"{id1}"}}
+< 200 Content-Type=application/json
+{"data":{"replaceSourceDone":{"oldPath":"{media}/movies/{aa}/{id1}/versions/{id4}/original.mkv","path":"{media}/.work/incoming/A Film (2010) better.mkv","fileState":"present","message":"a replace asked with the key \"k1\" gave the title its file A Film (2010) better.mkv at {time} already (source {id12}, at {media}/.work/incoming/A Film (2010) better.mkv): nothing changed; the old file is kept, superseded, until a version made of the new file is complete, verified and carries everything of it the master spec keeps"}}}
+
+> POST /query {"query":"mutation ($at: String!, $path: String!) { addExtra(itemPath: $at, path: $path, kind: \"featurette\") {\n\t\tcreated extra { sourcePath recordPath packagePath } } }","variables":{"at":"{media}/.work/incoming/A Film (2010) better.mkv","path":"{media}/.work/extras/a-film/trailer.mov"}}
+< 200 Content-Type=application/json
+{"data":{"addExtra":{"created":false,"extra":{"sourcePath":"{media}/.work/extras/a-film/trailer.mov","recordPath":"{media}/movies/{aa}/{id1}/extras/{id10}","packagePath":"{media}/movies/{aa}/{id1}/extras/{id10}"}}}}
+
+> GET /api/analyze/items/{id1} 
+< 200 Content-Type=application/json
+{"id":"{id1}","type":"movie","title":"A Film","year":2010,"durationMs":null,"path":"{media}/.work/incoming/A Film (2010) better.mkv","seasonNumber":null,"episodeNumber":null,"seriesTitle":null,"seriesTmdbId":null,"movieTmdbId":null,"hasOwnPoster":false,"hasOwnBackdrop":false,"subtitleFiles":[{"id":"s-en","path":"{media}/.work/incoming/A Film (2010)/A Film (2010).en.srt","language":"eng","label":"English","forced":false}],"library":{"contract":1,"root":"{media}","itemDir":"{media}/movies/{aa}/{id1}","blocked":null,"source":{"sourceId":"{id12}","recorded":false,"recordDir":"{media}/movies/{aa}/{id1}/sources/{id12}","libraryPath":"A Film (2010) better.mkv","sizeBytes":68000,"qh1":"sha256:{hash}"},"inboxDir":"{media}/.work/inbox/{id1}","build":{"versionId":"{id8}","stagingDir":"{media}/.work/staging/{id8}","versionDir":"{media}/movies/{aa}/{id1}/versions/{id8}","mode":"establish","originalName":"original.mkv","createdBy":"katalog-manager","chapters":[],"chaptersFrom":null,"segments":[]},"current":{"versionId":"{id4}","dir":"{media}/movies/{aa}/{id1}/versions/{id4}"}}}
+
+> POST /query {"query":"query ($id: ID!) {\n  item(id: $id) {\n    id title storage\n    assets { kind path storage storagePath }\n    subtitles { path }\n    pictureArea { state path }\n    sidecarFiles { path }\n    trailerLinks { localPath }\n    diagnostics { sourcePath sourceStorage sourceStoragePath folderListing notes ffprobeData }\n    processingSteps { step status error details }\n    extras { id sourcePath recordPath packagePath error }\n    library { dir versions { state dir } sources { state filename arrivalPath libraryPath error } }\n  }\n  defaultFolder\n  libraries { name folders { name volume path } folderNames }\n  leftovers { total unread unreadFolders rows { path storage storagePath detail } }\n  scanJobs { errorMessage report { path reason } }\n}","variables":{"id":"{id1}"}}
+< 200 Content-Type=application/json
+{"data":{"item":{"id":"{id1}","title":"A Film","storage":null,"assets":[{"kind":"primary","path":"{media}/.work/incoming/A Film (2010) better.mkv","storage":"media","storagePath":".work/incoming/A Film (2010) better.mkv"},{"kind":"packaged","path":"{media}/movies/{aa}/{id1}/versions/{id4}/package.json","storage":"media","storagePath":"movies/{aa}/{id1}/versions/{id4}/package.json"}],"subtitles":[{"path":"{media}/.work/incoming/A Film (2010)/A Film (2010).en.srt"}],"pictureArea":{"state":"measured","path":"{media}/.work/incoming/A Film (2010)/A Film (2010).mkv"},"sidecarFiles":[{"path":"{media}/.work/incoming/A Film (2010)/movie.nfo"}],"trailerLinks":[{"localPath":"{media}/packages/trailers/t.mp4"}],"diagnostics":null,"processingSteps":[{"step":"scan","status":"done","error":null,"details":null},{"step":"tidb","status":"pending","error":null,"details":"new file"},{"step":"chapter","status":"pending","error":null,"details":"new file"},{"step":"blackframe","status":"pending","error":null,"details":"new file"},{"step":"silence","status":"pending","error":null,"details":"new file"},{"step":"subtitle","status":"pending","error":null,"details":"new file"},{"step":"transcode","status":"done","error":null,"details":null},{"step":"package","status":"done","error":null,"details":"subs_left_out=A Film (2010).en.srt"}],"extras":[{"id":"{id10}","sourcePath":"{media}/.work/extras/a-film/trailer.mov","recordPath":"{media}/movies/{aa}/{id1}/extras/{id10}","packagePath":"{media}/movies/{aa}/{id1}/extras/{id10}","error":null}],"library":{"dir":"{media}/movies/{aa}/{id1}","versions":[{"state":"building","dir":null},{"state":"complete","dir":"{media}/movies/{aa}/{id1}/versions/{id4}"}],"sources":[{"state":"superseded","filename":"original.mkv","arrivalPath":"{media}/movies/{aa}/{id1}/versions/{id4}/original.mkv","libraryPath":null,"error":null},{"state":"present","filename":"A Film (2010) better.mkv","arrivalPath":"{media}/.work/incoming/A Film (2010) better.mkv","libraryPath":"A Film (2010) better.mkv","error":null}]}},"defaultFolder":"media:/.work/incoming","libraries":[{"name":"Movies","folders":[{"name":"media:/.work/incoming","volume":"media","path":"/.work/incoming"}],"folderNames":["media:/.work/incoming"]}],"leftovers":{"total":0,"unread":[],"unreadFolders":[],"rows":[]},"scanJobs":[{"errorMessage":null,"report":[{"path":"{media}/.work/incoming/Disc.iso","reason":"no file of {media}/.work/incoming/Disc.iso is read"}]}]}}
+
+> POST /api/items/{id1}/packaging-complete {"complete":"sha256:{hash}","layout":"v2","original":{"name":"original.mkv","path":"{media}/movies/{aa}/{id1}/versions/{id4}/original.mkv"},"package":{},"packageId":"4f1d0000-0000-4000-8000-000000000005","sidecars":[{"path":"subs/0.vtt","rendition":"sub0","subtitleAssetId":"s-en"}],"source":{"bitRate":5000000,"codec":"h264","durationMs":600100,"height":818,"width":1920},"sourceId":"{id3}","sourceRecorded":true,"versionDir":"{media}/movies/{aa}/{id1}/versions/{id4}-elsewhere","versionId":"{id4}"}
+< 409 Content-Type=application/json
+{"error":"versionDir is {media}/movies/{aa}/{id1}/versions/{id4}-elsewhere, and the version's folder is {media}/movies/{aa}/{id1}/versions/{id4}"}
+
+> POST /query {"query":"query ($id: ID!) {\n  item(id: $id) {\n    id title storage\n    assets { kind path storage storagePath }\n    subtitles { path }\n    pictureArea { state path }\n    sidecarFiles { path }\n    trailerLinks { localPath }\n    diagnostics { sourcePath sourceStorage sourceStoragePath folderListing notes ffprobeData }\n    processingSteps { step status error details }\n    extras { id sourcePath recordPath packagePath error }\n    library { dir versions { state dir } sources { state filename arrivalPath libraryPath error } }\n  }\n  defaultFolder\n  libraries { name folders { name volume path } folderNames }\n  leftovers { total unread unreadFolders rows { path storage storagePath detail } }\n  scanJobs { errorMessage report { path reason } }\n}","variables":{"id":"{id1}"}}
+< 200 Content-Type=application/json
+{"data":{"item":{"id":"{id1}","title":"A Film","storage":null,"assets":[{"kind":"primary","path":"{media}/.work/incoming/A Film (2010) better.mkv","storage":"media","storagePath":".work/incoming/A Film (2010) better.mkv"},{"kind":"packaged","path":"{media}/movies/{aa}/{id1}/versions/{id4}/package.json","storage":"media","storagePath":"movies/{aa}/{id1}/versions/{id4}/package.json"}],"subtitles":[{"path":"{media}/.work/incoming/A Film (2010)/A Film (2010).en.srt"}],"pictureArea":{"state":"measured","path":"{media}/.work/incoming/A Film (2010)/A Film (2010).mkv"},"sidecarFiles":[{"path":"{media}/.work/incoming/A Film (2010)/movie.nfo"}],"trailerLinks":[{"localPath":"{media}/packages/trailers/t.mp4"}],"diagnostics":null,"processingSteps":[{"step":"scan","status":"done","error":null,"details":null},{"step":"tidb","status":"pending","error":null,"details":"new file"},{"step":"chapter","status":"pending","error":null,"details":"new file"},{"step":"blackframe","status":"pending","error":null,"details":"new file"},{"step":"silence","status":"pending","error":null,"details":"new file"},{"step":"subtitle","status":"pending","error":null,"details":"new file"},{"step":"transcode","status":"done","error":null,"details":null},{"step":"package","status":"done","error":null,"details":"subs_left_out=A Film (2010).en.srt"}],"extras":[{"id":"{id10}","sourcePath":"{media}/.work/extras/a-film/trailer.mov","recordPath":"{media}/movies/{aa}/{id1}/extras/{id10}","packagePath":"{media}/movies/{aa}/{id1}/extras/{id10}","error":null}],"library":{"dir":"{media}/movies/{aa}/{id1}","versions":[{"state":"building","dir":null},{"state":"complete","dir":"{media}/movies/{aa}/{id1}/versions/{id4}"}],"sources":[{"state":"superseded","filename":"original.mkv","arrivalPath":"{media}/movies/{aa}/{id1}/versions/{id4}/original.mkv","libraryPath":null,"error":null},{"state":"present","filename":"A Film (2010) better.mkv","arrivalPath":"{media}/.work/incoming/A Film (2010) better.mkv","libraryPath":"A Film (2010) better.mkv","error":null}]}},"defaultFolder":"media:/.work/incoming","libraries":[{"name":"Movies","folders":[{"name":"media:/.work/incoming","volume":"media","path":"/.work/incoming"}],"folderNames":["media:/.work/incoming"]}],"leftovers":{"total":0,"unread":[],"unreadFolders":[],"rows":[]},"scanJobs":[{"errorMessage":null,"report":[{"path":"{media}/.work/incoming/Disc.iso","reason":"no file of {media}/.work/incoming/Disc.iso is read"}]}]}}
+
+> POST /query {"query":"mutation ($id: ID!) { deleteItem(id: $id, deleteFiles: false, deletePackages: true) { deleted } }","variables":{"id":"{id2}"}}
+< 200 Content-Type=application/json
+{"data":{"deleteItem":{"deleted":true}}}
+
+> POST /query {"query":"query ($id: ID!) {\n  item(id: $id) {\n    id title storage\n    assets { kind path storage storagePath }\n    subtitles { path }\n    pictureArea { state path }\n    sidecarFiles { path }\n    trailerLinks { localPath }\n    diagnostics { sourcePath sourceStorage sourceStoragePath folderListing notes ffprobeData }\n    processingSteps { step status error details }\n    extras { id sourcePath recordPath packagePath error }\n    library { dir versions { state dir } sources { state filename arrivalPath libraryPath error } }\n  }\n  defaultFolder\n  libraries { name folders { name volume path } folderNames }\n  leftovers { total unread unreadFolders rows { path storage storagePath detail } }\n  scanJobs { errorMessage report { path reason } }\n}","variables":{"id":"{id1}"}}
+< 200 Content-Type=application/json
+{"data":{"item":{"id":"{id1}","title":"A Film","storage":null,"assets":[{"kind":"primary","path":"{media}/.work/incoming/A Film (2010) better.mkv","storage":"media","storagePath":".work/incoming/A Film (2010) better.mkv"},{"kind":"packaged","path":"{media}/movies/{aa}/{id1}/versions/{id4}/package.json","storage":"media","storagePath":"movies/{aa}/{id1}/versions/{id4}/package.json"}],"subtitles":[{"path":"{media}/.work/incoming/A Film (2010)/A Film (2010).en.srt"}],"pictureArea":{"state":"measured","path":"{media}/.work/incoming/A Film (2010)/A Film (2010).mkv"},"sidecarFiles":[{"path":"{media}/.work/incoming/A Film (2010)/movie.nfo"}],"trailerLinks":[{"localPath":"{media}/packages/trailers/t.mp4"}],"diagnostics":null,"processingSteps":[{"step":"scan","status":"done","error":null,"details":null},{"step":"tidb","status":"pending","error":null,"details":"new file"},{"step":"chapter","status":"pending","error":null,"details":"new file"},{"step":"blackframe","status":"pending","error":null,"details":"new file"},{"step":"silence","status":"pending","error":null,"details":"new file"},{"step":"subtitle","status":"pending","error":null,"details":"new file"},{"step":"transcode","status":"done","error":null,"details":null},{"step":"package","status":"done","error":null,"details":"subs_left_out=A Film (2010).en.srt"}],"extras":[{"id":"{id10}","sourcePath":"{media}/.work/extras/a-film/trailer.mov","recordPath":"{media}/movies/{aa}/{id1}/extras/{id10}","packagePath":"{media}/movies/{aa}/{id1}/extras/{id10}","error":null}],"library":{"dir":"{media}/movies/{aa}/{id1}","versions":[{"state":"building","dir":null},{"state":"complete","dir":"{media}/movies/{aa}/{id1}/versions/{id4}"}],"sources":[{"state":"superseded","filename":"original.mkv","arrivalPath":"{media}/movies/{aa}/{id1}/versions/{id4}/original.mkv","libraryPath":null,"error":null},{"state":"present","filename":"A Film (2010) better.mkv","arrivalPath":"{media}/.work/incoming/A Film (2010) better.mkv","libraryPath":"A Film (2010) better.mkv","error":null}]}},"defaultFolder":"media:/.work/incoming","libraries":[{"name":"Movies","folders":[{"name":"media:/.work/incoming","volume":"media","path":"/.work/incoming"}],"folderNames":["media:/.work/incoming"]}],"leftovers":{"total":1,"unread":[],"unreadFolders":[],"rows":[{"path":"{media}/.work/inbox/{id2}","storage":"media","storagePath":".work/inbox/{id2}","detail":"media:/.work/inbox/{id2} was written at {time}"}]},"scanJobs":[{"errorMessage":null,"report":[{"path":"{media}/.work/incoming/Disc.iso","reason":"no file of {media}/.work/incoming/Disc.iso is read"}]}]}}
+
+> POST /query {"query":"mutation { takePlace(kind: MOVIE, use: NEW, bytes: 1000) { storage folder waits } }","variables":null}
+< 200 Content-Type=application/json
+{"data":{"takePlace":{"storage":null,"folder":"{media}/.work/incoming","waits":null}}}
+
+> POST /api/library/migrations/gone/subtitles {"items":["{id1}"]}
+< 404 Content-Type=application/json
+{"error":"there is no migration run at {media}/.work/migration/gone"}
+
+> POST /api/library/migrations/gone/names {"items":["{id1}"]}
+< 404 Content-Type=application/json
+{"error":"there is no migration run at {media}/.work/migration/gone"}
+
+> POST /api/library/migrations/gone/checksums {"items":["{id1}"]}
+< 404 Content-Type=application/json
+{"error":"there is no migration run at {media}/.work/migration/gone"}
+
+> POST /api/library/migrations/gone/adopt {"items":["{id1}"]}
+< 404 Content-Type=application/json
+{"error":"there is no migration run at {media}/.work/migration/gone"}
+
+> POST /api/library/migrations/gone/revert {"items":["{id1}"]}
+< 404 Content-Type=application/json
+{"error":"there is no migration run at {media}/.work/migration/gone"}
+
+> POST /api/library/migrations/r1/subtitles {"items":["{id1}"]}
+< 200 Content-Type=application/json
+{"run":"r1","rows":0,"unchanged":0,"skipped":[{"itemId":"{id1}","path":"movies/{aa}/{id1}/x.vtt","reason":"it lies in no version's folder: the scanner writes a sidecar's row, not this"},{"itemId":"{id1}","path":"/elsewhere/y.vtt","reason":"/elsewhere/y.vtt lies outside the library"}]}
+
+> POST /api/library/migrations/r1/names {"items":["{id1}"]}
+< 200 Content-Type=application/json
+{"run":"r1","items":0,"rows":0,"skipped":[{"itemId":"{id1}","reason":"the run's journal names no folder of it"}]}
+
+> POST /api/library/migrations/r1/checksums {"items":["{id1}"]}
+< 200 Content-Type=application/json
+{"run":"r1","versions":0,"unchanged":0,"skipped":[]}
+
+> POST /api/library/migrations/r1/adopt {"items":["{id1}"]}
+< 200 Content-Type=application/json
+{"run":"r1","adopted":0,"reverted":0,"skipped":0,"stale":0,"busy":0,"refused":0,"failed":0,"people":0,"peopleDeleted":0,"units":[]}
+
+> POST /api/library/migrations/r1/revert {"items":["{id1}"]}
+< 200 Content-Type=application/json
+{"run":"r1","adopted":0,"reverted":0,"skipped":0,"stale":0,"busy":0,"refused":0,"failed":0,"people":0,"peopleDeleted":0,"units":[]}
+
+> POST /api/library/styled {"items":["{id1}"]}
+< 200 Content-Type=application/json
+{"items":1,"subtitles":0,"fonts":0,"left":0,"skipped":[]}
+
+> POST /api/library/projections {"items":["{id1}"]}
+< 200 Content-Type=application/json
+{"projected":1,"unchanged":0,"failed":0,"items":[{"itemId":"{id1}","state":"projected","reason":"behind"}]}
+

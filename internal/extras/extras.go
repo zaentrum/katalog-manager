@@ -253,7 +253,10 @@ func (s *Service) item(ctx context.Context, in graph.AddExtraRequest) (title, er
 			return t, graph.Refused(http.StatusNotFound, codeNotFound, "unknown item: %s", id)
 		}
 	case strings.TrimSpace(in.ItemPath) != "":
-		path := strings.TrimSpace(in.ItemPath)
+		path, refused := s.named(in.ItemPath)
+		if refused != nil {
+			return t, refused
+		}
 		ids, err = titles(ctx, s.st, `SELECT DISTINCT i.id, i.type FROM com_nalet_katalog_playbackassets p
 			JOIN com_nalet_katalog_items i ON i.id = p.item_id
 			WHERE p.path = $1 AND p.isprimary = true ORDER BY i.id`, path)

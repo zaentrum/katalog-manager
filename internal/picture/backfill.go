@@ -44,6 +44,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/zaentrum/katalog-manager/internal/config"
+	"github.com/zaentrum/katalog-manager/internal/filenames"
 	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/processing"
 	"github.com/zaentrum/katalog-manager/internal/storage"
@@ -399,29 +400,21 @@ func (s *Service) Claim(ctx context.Context, worker string, limit int, method st
 	}
 	n := min(max(limit, 1), set.Inflight-inflight, set.Rate-recent)
 
-	rows, err := tx.Query(ctx, candidatesSQL(there), now, n*candidates, clip(strings.TrimSpace(method), 32),
-		now.Add(-UnknownAgain), now.Add(-MeasureAgainAfter))
-	if err != nil {
-		return Claim{}, err
-	}
 	type candidate struct {
 		kind, id, itemID, typ string
 		duration              *int64
 		costly                int32
 	}
-	var cs []candidate
-	for rows.Next() {
-		var c candidate
-		if err := rows.Scan(&c.kind, &c.id, &c.itemID, &c.typ, &c.duration, &c.costly); err != nil {
-			rows.Close()
-			return Claim{}, err
+	cs := filenames.NewTurns(n*candidates, func(c candidate) string { return c.id }, func(limit int) ([]candidate, error) {
+		rows, err := tx.Query(ctx, candidatesSQL(there), now, limit, clip(strings.TrimSpace(method), 32),
+			now.Add(-UnknownAgain), now.Add(-MeasureAgainAfter))
+		if err != nil {
+			return nil, err
 		}
-		cs = append(cs, c)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return Claim{}, err
-	}
+		return pgx.CollectRows(rows, func(row pgx.CollectableRow) (c candidate, err error) {
+			return c, row.Scan(&c.kind, &c.id, &c.itemID, &c.typ, &c.duration, &c.costly)
+		})
+	})
 	// the runs' deadline: the lease's end, or the window's when it comes
 	// first (a run cut short so is no measure of its cost)
 	deadline := now.Add(set.Lease)
@@ -430,7 +423,7 @@ func (s *Service) Claim(ctx context.Context, worker string, limit int, method st
 		deadline, whole = closes, false
 	}
 	out := Claim{Items: []Job{}}
-	for _, c := range cs {
+	for c := range cs.All() {
 		if len(out.Items) == n {
 			break
 		}
@@ -449,6 +442,9 @@ func (s *Service) Claim(ctx context.Context, worker string, limit int, method st
 			}
 			continue
 		}
+		if cs.Lacks(ctx, c, path) {
+			continue
+		}
 		var token string
 		if err := tx.QueryRow(ctx, `INSERT INTO `+store.PictureAreasTable+`
 				(id, kind, item_id, state, claimedat, claimedby, claimtoken, lastclaimedat, attempts, createdat, modifiedat)
@@ -462,14 +458,20 @@ func (s *Service) Claim(ctx context.Context, worker string, limit int, method st
 		out.Items = append(out.Items, Job{Kind: c.kind, ID: c.id, ItemID: c.itemID, Type: c.typ, Path: path,
 			DurationMs: c.duration, Token: token, CostlyRuns: c.costly, Last: whole && c.costly+1 >= CostlyRuns})
 	}
+	if cs.Err != nil {
+		return Claim{}, cs.Err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return Claim{}, err
 	}
 	if len(out.Items) == 0 {
-		if len(cs) == 0 {
-			return idle("every title has a picture area of what it plays now", time.Hour), nil
+		switch {
+		case cs.Seen > 0:
+			return idle("the titles looked at had nothing to measure", time.Minute), nil
+		case cs.Lacking > 0:
+			return idle("the files of the titles left have no name", time.Hour), nil
 		}
-		return idle("the titles looked at had nothing to measure", time.Minute), nil
+		return idle("every title has a picture area of what it plays now", time.Hour), nil
 	}
 	out.Deadline = &deadline
 	return out, nil

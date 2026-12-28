@@ -190,7 +190,13 @@ func (h *Handlers) ingest(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
-	req.Path = strings.TrimSpace(req.Path)
+	path, err := h.d.Cfg.FilePath(req.Path)
+	var no *storage.Refused
+	if errors.As(err, &no) {
+		writeJSON(w, no.Status, map[string]any{"error": no.Message, "code": no.Code})
+		return
+	}
+	req.Path = path
 	req.Type = strings.TrimSpace(req.Type)
 	req.Title = strings.TrimSpace(req.Title)
 	if req.Path == "" || req.Type == "" || req.Title == "" {

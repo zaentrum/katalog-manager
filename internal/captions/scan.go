@@ -270,12 +270,14 @@ func claimScan(ctx context.Context, tx pgx.Tx, there string, since time.Time, se
 	}
 	// the window's end alone is the scan's deadline: its lease moves (Hold)
 	left, opened, closes := set.Window.room(now)
-	cs, err := readCandidates(ctx, tx, scanCandidatesSQL(there), now, left, opened, candidates, library.ClosedCaptionsUntold,
-		library.CaptionsUnscanned)
-	if err != nil {
-		return Claim{}, nil, err
-	}
-	for _, c := range cs {
+	cs := turns(candidates, func(limit int) ([]candidate, error) {
+		return readCandidates(ctx, tx, scanCandidatesSQL(there), now, left, opened, limit, library.ClosedCaptionsUntold,
+			library.CaptionsUnscanned)
+	})
+	for c := range cs.All() {
+		if cs.Lacks(ctx, c, c.path) {
+			continue
+		}
 		// nothing of the file is read for a reason its disk or its records
 		// give already
 		wait, none := scanFor(c)
@@ -312,7 +314,10 @@ func claimScan(ctx context.Context, tx pgx.Tx, there string, since time.Time, se
 			return Claim{}, nil, err
 		}
 	}
-	if len(cs) > 0 {
+	if cs.Err != nil {
+		return Claim{}, nil, cs.Err
+	}
+	if cs.Seen > 0 {
 		return idle("none of the originals looked at can be scanned", time.Minute), nil, nil
 	}
 	return idle("no original waits for a scan now", time.Hour), nil, nil

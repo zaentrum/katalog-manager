@@ -327,7 +327,7 @@ func TestAddExtraRefusesWhatIsNoExtra(t *testing.T) {
 		{graph.AddExtraRequest{ItemID: series, Path: video, Kind: "trailer", SeasonNumber: season(-1)}, "a season is 0 or more"},
 		{graph.AddExtraRequest{ItemID: film, Path: video, Kind: "clip"}, `an extra's kind is one of featurette, behind-the-scenes`},
 		{graph.AddExtraRequest{ItemID: film, Path: video, Kind: "trailer", Language: lang("English")}, `not "English"`},
-		{graph.AddExtraRequest{ItemID: film, Path: "extras/x/trailer.mkv", Kind: "trailer"}, "is no absolute path"},
+		{graph.AddExtraRequest{ItemID: film, Path: "extras/x/trailer.mkv", Kind: "trailer"}, "is named by its volume and a path"},
 		{graph.AddExtraRequest{ItemID: film, Path: "", Kind: "trailer"}, "path is required"},
 		{graph.AddExtraRequest{ItemID: film, Path: outside, Kind: "trailer"}, "is not under the media root, LIBRARY_ROOT or EXTRAS_ROOT"},
 		{graph.AddExtraRequest{ItemID: film, Path: f.cfg.ExtrasRoot + "/../elsewhere/secret.mkv", Kind: "trailer"}, "is not under"},
@@ -340,7 +340,11 @@ func TestAddExtraRefusesWhatIsNoExtra(t *testing.T) {
 		{graph.AddExtraRequest{ItemID: film, Path: f.cfg.NFSRoot + "/BigBuckBunny_320x180.mp4", Kind: "trailer"}, "is the file of item " + film},
 	} {
 		_, err := f.svc.AddExtra(ctx, c.req)
-		if r := refusal(t, err); r.Status != http.StatusBadRequest || r.Code != "EXTRA_REFUSED" || !strings.Contains(r.Message, c.says) {
+		code := "EXTRA_REFUSED"
+		if strings.HasPrefix(c.req.Path, "extras/") {
+			code = "FILE_NAME" // it says no file, in no form
+		}
+		if r := refusal(t, err); r.Status != http.StatusBadRequest || r.Code != code || !strings.Contains(r.Message, c.says) {
 			t.Errorf("%+v: %d %s %q, want 400 saying %q", c.req, r.Status, r.Code, r.Message, c.says)
 		}
 	}

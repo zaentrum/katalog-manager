@@ -1,9 +1,12 @@
 package graph
 
 import (
+	"context"
+
 	graphql "github.com/graph-gophers/graphql-go"
 
 	"github.com/zaentrum/katalog-manager/internal/config"
+	"github.com/zaentrum/katalog-manager/internal/filenames"
 	"github.com/zaentrum/katalog-manager/internal/sourceprobe"
 	"github.com/zaentrum/katalog-manager/internal/sourcetracks"
 )
@@ -238,19 +241,24 @@ type validateResultResolver struct {
 	cfg config.Config
 }
 
-func (r *validateResultResolver) Code() string         { return r.m.Code }
-func (r *validateResultResolver) Message() string      { return sentence(r.cfg, r.m.Message) }
-func (r *validateResultResolver) SourcePath() *string  { return r.m.SourcePath }
-func (r *validateResultResolver) PackagePath() *string { return r.m.PackagePath }
+func (r *validateResultResolver) Code() string    { return r.m.Code }
+func (r *validateResultResolver) Message() string { return sentence(r.cfg, r.m.Message) }
+
+func (r *validateResultResolver) SourcePath(ctx context.Context) (*string, error) {
+	return filenames.PathOf(ctx, "ValidateResult.sourcePath", r.m.SourcePath)
+}
+
+func (r *validateResultResolver) PackagePath(ctx context.Context) (*string, error) {
+	return filenames.PathOf(ctx, "ValidateResult.packagePath", r.m.PackagePath)
+}
 
 func (r *validateResultResolver) SourceStorage() *string {
 	on, _ := onStorageOf(r.cfg, r.m.SourcePath)
 	return on
 }
 
-func (r *validateResultResolver) SourceStoragePath() *string {
-	_, within := onStorageOf(r.cfg, r.m.SourcePath)
-	return within
+func (r *validateResultResolver) SourceStoragePath(ctx context.Context) (*string, error) {
+	return withinStorage(ctx, r.cfg, "ValidateResult.sourceStoragePath", r.m.SourcePath)
 }
 
 func (r *validateResultResolver) PackageStorage() *string {
@@ -258,9 +266,8 @@ func (r *validateResultResolver) PackageStorage() *string {
 	return on
 }
 
-func (r *validateResultResolver) PackageStoragePath() *string {
-	_, within := onStorageOf(r.cfg, r.m.PackagePath)
-	return within
+func (r *validateResultResolver) PackageStoragePath(ctx context.Context) (*string, error) {
+	return withinStorage(ctx, r.cfg, "ValidateResult.packageStoragePath", r.m.PackagePath)
 }
 
 func (r *validateResultResolver) Findings() []*validateFindingResolver {

@@ -60,18 +60,37 @@ func asRefused(r *storage.Refused) *graph.ExtraRefused {
 	return graph.Refused(r.Status, r.Code, "%s", r.Message)
 }
 
-// file checks that path names a file an extra may be, and answers it clean:
-// an absolute path of an existing regular video file, inside a root of the
-// layout (fileRoots) and outside the package store, as written and with its
-// links followed (a link inside a root that leads out of it is refused).
-func (s *Service) file(ctx context.Context, path string) (string, *graph.ExtraRefused) {
-	return s.fileAmong(path, func() (bool, []string, string, error) { return s.fileRoots(ctx) })
+// named is the full path here of the file value names, which is one, or a name
+// by its volume.
+func (s *Service) named(value string) (string, *graph.ExtraRefused) {
+	path, err := s.cfg.FilePath(value)
+	var no *storage.Refused
+	if errors.As(err, &no) {
+		return "", asRefused(no)
+	}
+	return path, nil
 }
 
-// fileAmong is file with the answer of fileRoots from fileRoots, for one who
-// may not ask the database where they are: asked before.
+// file checks that value names a file an extra may be, and answers its path
+// clean: an existing regular video file, inside a root of the layout
+// (fileRoots) and outside the package store, as written and with its links
+// followed (a link inside a root that leads out of it is refused).
+func (s *Service) file(ctx context.Context, value string) (string, *graph.ExtraRefused) {
+	path, refused := s.named(value)
+	if refused != nil {
+		return "", refused
+	}
+	return s.fileAt(path, func() (bool, []string, string, error) { return s.fileRoots(ctx) })
+}
+
+// fileAmong is file of a path the catalog keeps, with the answer of fileRoots
+// from fileRoots, for one who may not ask the database where they are: asked
+// before.
 func (s *Service) fileAmong(path string, fileRoots func() (bool, []string, string, error)) (string, *graph.ExtraRefused) {
-	path = strings.TrimSpace(path)
+	return s.fileAt(strings.TrimSpace(path), fileRoots)
+}
+
+func (s *Service) fileAt(path string, fileRoots func() (bool, []string, string, error)) (string, *graph.ExtraRefused) {
 	if path == "" {
 		return "", graph.Refused(http.StatusBadRequest, codeRefused, "an extra needs its file: path is required")
 	}

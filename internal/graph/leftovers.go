@@ -6,6 +6,7 @@ import (
 
 	graphql "github.com/graph-gophers/graphql-go"
 	"github.com/zaentrum/katalog-manager/internal/config"
+	"github.com/zaentrum/katalog-manager/internal/filenames"
 )
 
 // LeftoverKeeper lists and removes what lies on disk of titles and extras the
@@ -94,15 +95,18 @@ func (r *leftoverResolver) Storage() *string {
 	return on
 }
 
-func (r *leftoverResolver) StoragePath() string {
+func (r *leftoverResolver) StoragePath(ctx context.Context) (string, error) {
 	_, within := onStorage(r.cfg, r.m.Path)
-	return within
+	return filenames.Within(ctx, "Leftover.storagePath", r.m.Path, within)
+}
+
+func (r *leftoverResolver) Path(ctx context.Context) (string, error) {
+	return filenames.Path(ctx, "Leftover.path", r.m.Path)
 }
 
 func (r *leftoverResolver) TitleID() graphql.ID { return graphql.ID(r.m.TitleID) }
 func (r *leftoverResolver) Title() *string      { return r.m.Title }
 func (r *leftoverResolver) Kind() string        { return r.m.Kind }
-func (r *leftoverResolver) Path() string        { return r.m.Path }
 func (r *leftoverResolver) State() string       { return r.m.State }
 func (r *leftoverResolver) Detail() *string     { return sentenceOf(r.cfg, r.m.Detail) }
 
@@ -129,13 +133,17 @@ func leftoverResolvers(cfg config.Config, of []Leftover) []*leftoverResolver {
 	return out
 }
 
-// writtenAll are folders, each in one text.
-func writtenAll(cfg config.Config, paths []string) []string {
+// writtenAll are the folders of the field, each in one text.
+func writtenAll(ctx context.Context, cfg config.Config, field string, paths []string) ([]string, error) {
 	out := make([]string, 0, len(paths))
 	for _, p := range paths {
-		out = append(out, inOneText(cfg, p))
+		said, err := filenames.Within(ctx, field, p, inOneText(cfg, p))
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, said)
 	}
-	return out
+	return out, nil
 }
 
 type leftoverPageResolver struct {
@@ -145,8 +153,14 @@ type leftoverPageResolver struct {
 
 func (r *leftoverPageResolver) Rows() []*leftoverResolver { return leftoverResolvers(r.cfg, r.m.Rows) }
 func (r *leftoverPageResolver) Total() int32              { return r.m.Total }
-func (r *leftoverPageResolver) Unread() []string          { return append([]string{}, r.m.Unread...) }
-func (r *leftoverPageResolver) UnreadFolders() []string   { return writtenAll(r.cfg, r.m.Unread) }
+
+func (r *leftoverPageResolver) Unread(ctx context.Context) ([]string, error) {
+	return filenames.Paths(ctx, "LeftoverPage.unread", r.m.Unread)
+}
+
+func (r *leftoverPageResolver) UnreadFolders(ctx context.Context) ([]string, error) {
+	return writtenAll(ctx, r.cfg, "LeftoverPage.unreadFolders", r.m.Unread)
+}
 
 type leftoverRemovalResolver struct {
 	m   LeftoverRemoval
@@ -158,5 +172,11 @@ func (r *leftoverRemovalResolver) Bytes() float64 { return float64(r.m.Bytes) }
 func (r *leftoverRemovalResolver) Kept() []*leftoverResolver {
 	return leftoverResolvers(r.cfg, r.m.Kept)
 }
-func (r *leftoverRemovalResolver) Unread() []string        { return append([]string{}, r.m.Unread...) }
-func (r *leftoverRemovalResolver) UnreadFolders() []string { return writtenAll(r.cfg, r.m.Unread) }
+
+func (r *leftoverRemovalResolver) Unread(ctx context.Context) ([]string, error) {
+	return filenames.Paths(ctx, "LeftoverRemoval.unread", r.m.Unread)
+}
+
+func (r *leftoverRemovalResolver) UnreadFolders(ctx context.Context) ([]string, error) {
+	return writtenAll(ctx, r.cfg, "LeftoverRemoval.unreadFolders", r.m.Unread)
+}

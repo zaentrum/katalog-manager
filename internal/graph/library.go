@@ -15,6 +15,7 @@ import (
 
 	"github.com/zaentrum/katalog-manager/internal/auth"
 	"github.com/zaentrum/katalog-manager/internal/config"
+	"github.com/zaentrum/katalog-manager/internal/filenames"
 	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/querylimit"
 	"github.com/zaentrum/katalog-manager/internal/storage"
@@ -104,7 +105,10 @@ type itemLibraryResolver struct {
 
 func (r *itemLibraryResolver) Recorded() *graphql.Time { return utcTime(r.recorded) }
 func (r *itemLibraryResolver) Hold() bool              { return r.hold }
-func (r *itemLibraryResolver) Dir() *string            { return r.dir }
+
+func (r *itemLibraryResolver) Dir(ctx context.Context) (*string, error) {
+	return filenames.PathOf(ctx, "ItemLibrary.dir", r.dir)
+}
 
 func (r *itemLibraryResolver) Versions() []*libraryVersionResolver {
 	out := make([]*libraryVersionResolver, 0, len(r.versions))
@@ -132,10 +136,13 @@ func (r *itemLibraryResolver) Events() []*libraryEventResolver {
 
 type libraryVersionResolver struct{ m *library.Version }
 
+func (r *libraryVersionResolver) Dir(ctx context.Context) (*string, error) {
+	return filenames.PathOf(ctx, "LibraryVersion.dir", r.m.Dir)
+}
+
 func (r *libraryVersionResolver) ID() graphql.ID              { return gid(r.m.ID) }
 func (r *libraryVersionResolver) State() string               { return r.m.State }
 func (r *libraryVersionResolver) PackageID() *graphql.ID      { return gidp(r.m.PackageID) }
-func (r *libraryVersionResolver) Dir() *string                { return r.m.Dir }
 func (r *libraryVersionResolver) CompletedAt() *graphql.Time  { return utcTime(r.m.CompletedAt) }
 func (r *libraryVersionResolver) VerifiedAt() *graphql.Time   { return utcTime(r.m.VerifiedAt) }
 func (r *libraryVersionResolver) VerifiedLevel() *string      { return r.m.VerifiedLevel }
@@ -312,10 +319,13 @@ func orNothing(names []string) string {
 	return strings.Join(names, ", ")
 }
 
+func (r *librarySourceResolver) ArrivalPath(ctx context.Context) (*string, error) {
+	return filenames.PathOf(ctx, "LibrarySource.arrivalPath", r.m.ArrivalPath)
+}
+
 func (r *librarySourceResolver) ID() graphql.ID             { return gid(r.m.ID) }
 func (r *librarySourceResolver) Filename() string           { return r.m.Filename }
 func (r *librarySourceResolver) State() string              { return r.m.State }
-func (r *librarySourceResolver) ArrivalPath() *string       { return r.m.ArrivalPath }
 func (r *librarySourceResolver) LibraryPath() *string       { return r.m.LibraryPath }
 func (r *librarySourceResolver) SizeBytes() float64         { return float64(r.m.SizeBytes) }
 func (r *librarySourceResolver) Qh1() *string               { return r.m.QH1 }
@@ -362,7 +372,10 @@ func (r *libraryEventResolver) VersionID() *graphql.ID { return r.id("versionId"
 func (r *libraryEventResolver) SourceID() *graphql.ID  { return r.id("sourceId") }
 func (r *libraryEventResolver) PackageID() *graphql.ID { return r.id("packageId") }
 func (r *libraryEventResolver) ExtraID() *graphql.ID   { return r.id("extraId") }
-func (r *libraryEventResolver) Reason() *string        { return r.str("reason") }
+
+func (r *libraryEventResolver) Reason(ctx context.Context) *string {
+	return filenames.TextOf(ctx, "LibraryEvent.reason", r.str("reason"))
+}
 
 // SupersededBy is the version a package-superseded event names as the one
 // that took over.

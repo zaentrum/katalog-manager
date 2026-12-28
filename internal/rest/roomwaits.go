@@ -2,6 +2,7 @@ package rest
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log"
 	"net/http"
@@ -151,7 +152,16 @@ func (h *Handlers) waitForStorage(ctx context.Context, itemID, waits string, ste
 // report. The report counts neither an attempt nor a failure then.
 func (h *Handlers) waitsNow(ctx context.Context, itemID, step, status string, details *string) (string, error) {
 	paths := h.paths()
-	if !paths.Set().Several() || step != "transcode" && step != "package" && !slices.Contains(readingSteps, step) {
+	if step != "transcode" && step != "package" && !slices.Contains(readingSteps, step) {
+		return "", nil
+	}
+	// The volume a worker lacks may be a library's folder, also with one storage.
+	if status == processing.StatusPending && details != nil {
+		if waits := store.SaysNotMounted(*details); waits != "" {
+			return waits, nil
+		}
+	}
+	if !paths.Set().Several() {
 		return "", nil
 	}
 	switch status {
@@ -170,22 +180,26 @@ func (h *Handlers) waitsNow(ctx context.Context, itemID, step, status string, de
 }
 
 // extraWaitsNow is waitsNow of the step of the extra id, which it puts back
-// (store.ExtraSentBack): whether it did, and the report counts nothing then.
-func (h *Handlers) extraWaitsNow(ctx context.Context, id, step, status string) (bool, error) {
-	if !h.d.Cfg.Storages.Several() || status != processing.StatusFailed && status != processing.StatusPending ||
+// (store.ExtraSentBack): the state it is in then, and the report counts nothing;
+// "" for any other report.
+func (h *Handlers) extraWaitsNow(ctx context.Context, id, step, status string, details json.RawMessage) (string, error) {
+	var said string
+	_ = json.Unmarshal(details, &said) // details may be anything: only a text says a wait
+	lacks := status == processing.StatusPending && store.SaysNotMounted(said) != ""
+	if !h.d.Cfg.Storages.Several() && !lacks || status != processing.StatusFailed && status != processing.StatusPending ||
 		step != store.ExtraStepTranscode && step != store.ExtraStepPackage {
-		return false, nil
+		return "", nil
 	}
 	x, _, err := h.liveExtra(ctx, id)
 	if err != nil || x == nil {
-		return false, err
+		return "", err
 	}
 	if status == processing.StatusFailed {
 		if away, err := h.paths().AwayLately(ctx, h.d.Store.Pool(), x.ItemID); err != nil || !away {
-			return false, err
+			return "", err
 		}
 	}
-	return h.d.Store.ExtraSentBack(ctx, id, store.WaitsAskAgain)
+	return h.d.Store.ExtraSentBack(ctx, id, step, store.WaitsAskAgain)
 }
 
 // extraWaitsForRoom is waitsForRoom of an extra. One that waits for its

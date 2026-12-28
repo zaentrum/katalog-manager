@@ -9,6 +9,7 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/auth"
 	"github.com/zaentrum/katalog-manager/internal/capability"
 	"github.com/zaentrum/katalog-manager/internal/export"
+	"github.com/zaentrum/katalog-manager/internal/filenames"
 	"github.com/zaentrum/katalog-manager/internal/graph"
 	"github.com/zaentrum/katalog-manager/internal/querylimit"
 	"github.com/zaentrum/katalog-manager/internal/rest"
@@ -29,6 +30,8 @@ func routes(r chi.Router, authn func(http.Handler) http.Handler, pol auth.Policy
 	}))
 	r.Group(func(pr chi.Router) {
 		pr.Use(authn)
+		// Who asks for file names gets them (L.C38).
+		pr.Use(filenames.Answers(api.Config()))
 		// Within the limits of a request's size, of what its document asks for
 		// and of a query's time (querylimit). What an error says of a file
 		// leaves with its volume and the path within it (K.C39); the REST

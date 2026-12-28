@@ -7,6 +7,7 @@ import (
 
 	"github.com/graph-gophers/graphql-go"
 
+	"github.com/zaentrum/katalog-manager/internal/filenames"
 	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/picture"
 	"github.com/zaentrum/katalog-manager/internal/store"
@@ -53,13 +54,20 @@ func (r *pictureAreaResolver) Y() *int32              { return r.measured(r.m.Y)
 func (r *pictureAreaResolver) Width() *int32          { return r.measured(r.m.Width) }
 func (r *pictureAreaResolver) Height() *int32         { return r.measured(r.m.Height) }
 func (r *pictureAreaResolver) Full() bool             { return r.m.Full() }
-func (r *pictureAreaResolver) Path() *string          { return r.m.Path }
 func (r *pictureAreaResolver) SourceID() *graphql.ID  { return gidptr(r.m.SourceID) }
 func (r *pictureAreaResolver) VersionID() *graphql.ID { return gidptr(r.m.VersionID) }
 func (r *pictureAreaResolver) Method() *string        { return r.m.Method }
 func (r *pictureAreaResolver) Samples() *int32        { return r.m.Samples }
 func (r *pictureAreaResolver) Informative() *int32    { return r.m.Informative }
-func (r *pictureAreaResolver) Reason() *string        { return r.m.Reason }
+
+func (r *pictureAreaResolver) Path(ctx context.Context) (*string, error) {
+	return filenames.PathOf(ctx, "PictureArea.path", r.m.Path)
+}
+
+func (r *pictureAreaResolver) Reason(ctx context.Context) *string {
+	return filenames.TextOf(ctx, "PictureArea.reason", r.m.Reason)
+}
+
 func (r *pictureAreaResolver) MeasuredAt() *graphql.Time {
 	return gtimeUTC(r.m.MeasuredAt)
 }

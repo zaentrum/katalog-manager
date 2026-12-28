@@ -875,6 +875,11 @@ the base schema in the order of their numbers, and each is idempotent:
 - `082_hold_owners.sql` keeps [who set a hold](#automations) on a title's originals, and clears
   the name when a hold is released. Applied at startup after 040, waiting for the titles a few
   seconds at a time; without it no automation holds or releases a title.
+- `083_volumes.sql` adds `com_nalet_katalog_volumes`, where each volume is mounted here (`name`,
+  `place`, `since`), for the services that mount nothing and read the records' full paths
+  ([Files by name](#files-by-name)). No path of any other table changes. Applied at startup before
+  anything reads a path; whoever may read the titles may read it. Without it katalog-api names
+  files by full paths.
 
 ## Track languages
 
@@ -3854,7 +3859,7 @@ episodes to one of the kind `shows`; an item of another type to none.
   no episode is passed over (`no-episode-number`). A series is found by its
   name within its library. The folder may lie inside the default folder or
   outside it, on the `media` volume (`/var/lib/katalog`) or on a further one
-  (`LIBRARY_VOLUMES`); with the v2 layout only inside the arrivals. No volume may
+  (`MEDIA_VOLUMES`, `LIBRARY_VOLUMES`); with the v2 layout only inside the arrivals. No volume may
   mount a part of another one: the folders above that part are not seen there, so
   a folder in it is not known to lie in the other volume's folder. One that is
   or holds the default folder says nothing. A file the catalog knows keeps its
@@ -4001,7 +4006,7 @@ function says where a title's folder, the arrivals and the work folder lie
   hand-over there are refused with `STORAGE_AWAY`; leftovers name it under
   `unread`. The passes for chapters, picture areas and captions hand out none of
   its titles, and what failed there within the last hour counts as no failure.
-  A volume that is taken out of `LIBRARY_VOLUMES` is such a storage too.
+  A volume that is taken out of `MEDIA_VOLUMES` or `LIBRARY_VOLUMES` is such a storage too.
 - **No original of a further storage is retired**, by itself or by a list: the
   catalog has no setting yet that would allow it.
 - **A worker** is given no title of a storage that is away. The record it is
@@ -4038,6 +4043,60 @@ function says where a title's folder, the arrivals and the work folder lie
   last. On each storage the oldest goes first: while it has no room, no younger
   one gets any, and a step that asks for the first time waits behind those that
   wait.
+
+## Files by name
+
+The catalog's records keep the full path of every file in this service's container.
+Another service mounts the same volumes where it likes, so to it a file is named by its
+volume and the path on it, `media:/movies/3f/…`: a volume's name, `:/`, and the path as it
+is, byte for byte, with nothing escaped (`internal/names`, a copy of the rule in
+zaentrum/schemas, `files/v1`).
+
+- **Where the volumes are**: `MEDIA_VOLUMES`
+  (`media=/var/lib/katalog,fast=/var/lib/katalog-volumes/fast`). Unset, it is `media` at
+  `/var/lib/katalog` and what `LIBRARY_VOLUMES` names. No place may lie in another. With both
+  set, each volume of `LIBRARY_VOLUMES` has to be in `MEDIA_VOLUMES` at the same place. The
+  roots nobody sets lie on `media`.
+- **An answer has names for who asks**: with the header `Zaentrum-File-Names: 1` every field
+  that is a full path otherwise is a name, the sentences have names in them, and the answer
+  carries the same header, on every route that answers JSON and on GraphQL. Without the header
+  an answer is what it always was. The fields are listed in `internal/filenames/fields.go`; a
+  test fails for a route or a field that is on no list. A call with a
+  [key](#the-key-of-a-call) is answered full paths and no header, as its answer is kept for
+  every further call of the key.
+- **A report takes either form**, from everybody, without a header: `POST /api/ingest`,
+  `POST /api/extras`, `replaceSource`, `addExtra`, and the workers' reports. What begins with
+  `/` is a full path; anything else has to be a name, and becomes this service's full path
+  before anything compares it. The records have the same bytes either way.
+
+| Code | Status | |
+| --- | --- | --- |
+| `FILE_NAME` | 400 | what was said is neither a full path nor a name |
+| `VOLUME_UNKNOWN` | 400; 503 to a worker's report | the volume is not mounted here; it says nothing of the title |
+| `NO_VOLUME` | 500 | asked for names, the file lies on no volume that is mounted; the path is not said |
+
+- **The places are kept** in `com_nalet_katalog_volumes`: at its start the service writes a line
+  for each volume that has none. That of a volume that is mounted no more stays, as titles may
+  lie there. A line that names another place than now, or one that another volume lies at, in or
+  around, is put right, or deleted where its volume is not mounted, and the log says what it
+  was. With a record that names a file at that place the service does not start instead, and says
+  how many there are: mount the volume there again. The columns that count are in
+  `internal/store/recordpaths.go`; a test fails for a column that may hold a path and is on no
+  list. Where the table is missing or this role may not write it, the log says so, and the
+  service starts.
+- **A root outside every volume** (`SCANNER_NFS_ROOT`, `ARRIVALS_ROOT`, …) leaves its files
+  without names: the service says so at its start, writes no line, and answers full paths to
+  everybody. Give that place a volume in `MEDIA_VOLUMES`.
+- **A worker that has not mounted a title's volume** reports the step as `pending` with the
+  details `waits_for=not-mounted:<volume>`. That is no attempt and no failure: the sweep sends
+  the step again 10 minutes after the worker was heard of last, as often as it takes, and an extra
+  likewise. An extra that is encoded stays `transcoded` when its packager says so, or fails while
+  the storage is away: its transcoder is sent a trigger then that is no retry, and announces it
+  again.
+- **A title whose file has no name**, as its name on the disk is no UTF-8, is not handed out by the
+  claims of the pictures, the chapters and the captions to a worker that asks for names. Those
+  behind it are, nothing is noted of it, and the log says its id once. A worker that does not ask
+  is handed it with the full path.
 
 ## Collections
 
@@ -5662,10 +5721,11 @@ never walks). With the library's v2 layout the roots are the library's:
 `<LIBRARY_ROOT>/.work`), `ARRIVALS_ROOT` (default `<WORK_ROOT>/incoming`, the
 scan root) and `EXTRAS_ROOT` (default `<WORK_ROOT>/extras`). A root the
 environment sets wins in either layout, and the layout is read where a root
-is used, so switching it needs no restart. `LIBRARY_VOLUMES` names the
+is used, so switching it needs no restart. `MEDIA_VOLUMES` names every volume with
+the folder it is mounted at ([Files by name](#files-by-name)). `LIBRARY_VOLUMES` names the
 further volumes the libraries' folders may lie on, each with the folder it is
 mounted at (`archive=/var/lib/katalog-volumes/archive,films=/var/lib/katalog-volumes/films`;
-none when unset); the volume `media` is the share, and none may mount a part
+none when unset); the volume `media` is the share, and none may lie in the place
 of another ([Libraries](#libraries)). The extras' topics are `<KAFKA_TOPIC_PREFIX>catalog.extra.queued`,
 `.transcoded` and `.packaged`; where the broker creates no topic by itself
 they must be provisioned.

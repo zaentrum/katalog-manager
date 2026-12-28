@@ -34,6 +34,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/zaentrum/katalog-manager/internal/config"
+	"github.com/zaentrum/katalog-manager/internal/filenames"
 	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/picture"
 	"github.com/zaentrum/katalog-manager/internal/processing"
@@ -415,27 +416,19 @@ func (s *Service) handOut(ctx context.Context, there, worker string, limit int, 
 	}
 	n := min(max(limit, 1), set.Inflight-inflight, set.Rate-recent)
 
-	rows, err := tx.Query(ctx, handOutSQL(there), now, n*candidates, set.Records == 0)
-	if err != nil {
-		return Claim{}, err
-	}
 	type candidate struct {
 		id, typ, source string
 		duration        *int64
 	}
-	var cs []candidate
-	for rows.Next() {
-		var c candidate
-		if err := rows.Scan(&c.id, &c.typ, &c.source, &c.duration); err != nil {
-			rows.Close()
-			return Claim{}, err
+	cs := filenames.NewTurns(n*candidates, func(c candidate) string { return c.id }, func(limit int) ([]candidate, error) {
+		rows, err := tx.Query(ctx, handOutSQL(there), now, limit, set.Records == 0)
+		if err != nil {
+			return nil, err
 		}
-		cs = append(cs, c)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return Claim{}, err
-	}
+		return pgx.CollectRows(rows, func(row pgx.CollectableRow) (c candidate, err error) {
+			return c, row.Scan(&c.id, &c.typ, &c.source, &c.duration)
+		})
+	})
 	// the reads' deadline: the lease's end, or the window's when it comes
 	// first (the backfill reads nothing in the quiet hours)
 	deadline := now.Add(set.Lease)
@@ -446,7 +439,7 @@ func (s *Service) handOut(ctx context.Context, there, worker string, limit int, 
 	// unanswered: why the storage said nothing of an original looked for
 	var unanswered error
 looking:
-	for _, c := range cs {
+	for c := range cs.All() {
 		if len(out.Items) == n {
 			break
 		}
@@ -473,6 +466,9 @@ looking:
 			}
 			continue
 		}
+		if cs.Lacks(ctx, c, path) {
+			continue
+		}
 		var token string
 		if err := tx.QueryRow(ctx, `INSERT INTO `+store.ChapterReadsTable+`
 				(item_id, state, claimedat, claimedby, claimtoken, lastclaimedat, attempts, createdat, modifiedat)
@@ -488,6 +484,9 @@ looking:
 		}
 		out.Items = append(out.Items, Job{ID: c.id, Type: c.typ, Path: path, SourceID: c.source,
 			DurationMs: c.duration, Token: token})
+	}
+	if cs.Err != nil {
+		return Claim{}, cs.Err
 	}
 	var missing int
 	if len(out.Items) == 0 {
@@ -506,8 +505,10 @@ looking:
 			return idle("no title is handed out now: "+unanswered.Error(), time.Minute), nil
 		case missing == 0:
 			return idle("no title misses its chapters", time.Hour), nil
-		case len(cs) > 0:
+		case cs.Seen > 0:
 			return idle("the titles looked at had no original to read", time.Minute), nil
+		case cs.Lacking > 0:
+			return idle("the files of the titles left have no name", time.Hour), nil
 		}
 		return idle(fmt.Sprintf("%d titles miss their chapters, none to hand out now (their records not read yet, "+
 			"claimed, waiting their backoff, unreadable, or held for an admin)", missing), 15*time.Minute), nil

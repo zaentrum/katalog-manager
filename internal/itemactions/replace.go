@@ -157,15 +157,19 @@ func (s *Service) ReplaceSource(ctx context.Context, in graph.ReplaceSourceReque
 		s.callerOf(ctx), orDash(strings.TrimSpace(in.ItemID+in.ItemPath)), orDash(strings.TrimSpace(in.Path)), in.DeleteOldFile,
 		in.Reencode, in.IfIdle, orDash(strings.TrimSpace(in.Key)))
 	defer func() { s.logReplace(ctx, in, res, err) }()
-	path := strings.TrimSpace(in.Path)
+	path, err := s.named(in.Path)
 	switch {
+	case err != nil:
+		return res, err
 	case path == "":
 		return res, graph.RefuseSource(codeSourceRefused, "a title is given a file by its path: path is required")
-	case !filepath.IsAbs(path):
-		return res, graph.RefuseSource(codeSourceRefused, "%s is no absolute path", path)
 	}
 	path = filepath.Clean(path)
-	itemID, itemPath := strings.TrimSpace(in.ItemID), strings.TrimSpace(in.ItemPath)
+	itemPath, err := s.named(in.ItemPath)
+	if err != nil {
+		return res, err
+	}
+	itemID := strings.TrimSpace(in.ItemID)
 	if (itemID == "") == (itemPath == "") {
 		return res, graph.RefuseSource(codeSourceRefused,
 			"name the title one way: itemId, or itemPath (the path of the file replaced)")
@@ -244,6 +248,17 @@ func (s *Service) addonMay(ctx context.Context, set library.Settings) error {
 	return &auth.Forbidden{Operation: "replaceSource", Role: pol.AdminRole,
 		Requires: "the " + pol.AdminRole + " role, or an addon whose client the setting " + library.SettingReplaceClients +
 			" names (it " + named + ", and not " + orDash(p.Client) + ")"}
+}
+
+// named is the full path here of the file value names, which is one, or a name
+// by its volume.
+func (s *Service) named(value string) (string, error) {
+	path, err := s.cfg.FilePath(value)
+	var no *storage.Refused
+	if errors.As(err, &no) {
+		return "", graph.RefuseSource(no.Code, "%s", no.Message)
+	}
+	return path, nil
 }
 
 // logReplace logs a replace, whatever came of it: who asked it — the token's

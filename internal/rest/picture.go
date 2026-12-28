@@ -128,6 +128,9 @@ func (h *Handlers) putPictureArea(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "the body is no report of a measurement: "+err.Error())
 		return
 	}
+	if h.inThisContainer(w, &rep.Path) {
+		return
+	}
 	kind, id := pictureKind(r), chi.URLParam(r, "id")
 	a, err := h.d.Picture.Record(reqCtx(r), kind, id, rep)
 	if pictureError(w, err) {

@@ -11,6 +11,7 @@ import (
 	graphql "github.com/graph-gophers/graphql-go"
 
 	"github.com/zaentrum/katalog-manager/internal/auth"
+	"github.com/zaentrum/katalog-manager/internal/filenames"
 	"github.com/zaentrum/katalog-manager/internal/storage"
 	"github.com/zaentrum/katalog-manager/internal/storageops"
 	"github.com/zaentrum/katalog-manager/internal/store"
@@ -110,7 +111,9 @@ func (p *storagePlaceResolver) ID() *graphql.ID {
 	return &id
 }
 func (p *storagePlaceResolver) Storage() *string { return filled(p.m.Storage) }
-func (p *storagePlaceResolver) Folder() *string  { return filled(p.m.Folder) }
+func (p *storagePlaceResolver) Folder(ctx context.Context) (*string, error) {
+	return filenames.PathOf(ctx, "StoragePlace.folder", filled(p.m.Folder))
+}
 func (p *storagePlaceResolver) Waits() *string {
 	return filled(strings.ToUpper(strings.ReplaceAll(p.m.Waits, "-", "_")))
 }

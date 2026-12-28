@@ -303,6 +303,12 @@ func (s *Service) Sweep(ctx context.Context) (reaped, sent int, err error) {
 		log.Printf("retry: the steps that wait for their storage: %v", err)
 	}
 	sent += back
+	// And those whose worker lacks the title's volume (notmounted.go).
+	unmounted, err := s.sendUnmounted(ctx)
+	if err != nil {
+		log.Printf("retry: the steps whose worker lacks a volume: %v", err)
+	}
+	sent += unmounted
 	for {
 		rows, err := s.claimDue(ctx)
 		if err != nil {

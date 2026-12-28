@@ -44,6 +44,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/zaentrum/katalog-manager/internal/config"
+	"github.com/zaentrum/katalog-manager/internal/filenames"
 	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/picture"
 	"github.com/zaentrum/katalog-manager/internal/storage"
@@ -422,10 +423,9 @@ func (s *Service) Ask(ctx context.Context, a Asker) (Claim, error) {
 	}
 	n := min(max(a.Limit, 1), places-(inflight-scans), set.Rate-recent)
 
-	cs, err := readCandidates(ctx, tx, candidatesSQL(there), now, n*candidates)
-	if err != nil {
-		return Claim{}, err
-	}
+	cs := turns(n*candidates, func(limit int) ([]candidate, error) {
+		return readCandidates(ctx, tx, candidatesSQL(there), now, limit)
+	})
 	// the reads' deadline: the lease's end, or the window's when it comes
 	// first (where a window is set, nothing is handed out outside it)
 	deadline := now.Add(set.Lease)
@@ -433,9 +433,12 @@ func (s *Service) Ask(ctx context.Context, a Asker) (Claim, error) {
 		deadline = closes
 	}
 	out := Claim{Items: []Job{}}
-	for _, c := range cs {
+	for c := range cs.All() {
 		if len(out.Items) == n {
 			break
+		}
+		if cs.Lacks(ctx, c, c.path) {
+			continue
 		}
 		// where it lies, as the catalog says: a stat, nothing of it read
 		if fi, err := storage.Stat(c.path); library.StorageAway(err) != nil {
@@ -467,8 +470,11 @@ func (s *Service) Ask(ctx context.Context, a Asker) (Claim, error) {
 			return idle("no original is handed out now: "+away.Error(), time.Minute), nil // the claim is taken back
 		}
 	}
+	if cs.Err != nil {
+		return Claim{}, cs.Err
+	}
 	const allRead = "every original on disk has its closed captions read, or waits its backoff"
-	if len(cs) == 0 && a.Scan && set.Scan {
+	if cs.Seen == 0 && a.Scan && set.Scan {
 		// nothing waits to be read: the scans' turn
 		scan, away, err := claimScan(ctx, tx, there, since, set, a.Worker, now)
 		if err != nil {
@@ -486,10 +492,13 @@ func (s *Service) Ask(ctx context.Context, a Asker) (Claim, error) {
 		return Claim{}, err
 	}
 	if len(out.Items) == 0 {
-		if len(cs) == 0 {
-			return idle(allRead, time.Hour), nil
+		switch {
+		case cs.Seen > 0:
+			return idle("the originals looked at were not on disk, or their records can't be read", time.Minute), nil
+		case cs.Lacking > 0:
+			return idle("the originals left have no name", time.Hour), nil
 		}
-		return idle("the originals looked at were not on disk, or their records can't be read", time.Minute), nil
+		return idle(allRead, time.Hour), nil
 	}
 	out.Deadline = &deadline
 	return out, nil
@@ -507,6 +516,11 @@ type candidate struct {
 	size           int64
 	qh1, dir       *string
 	recorded       *time.Time
+}
+
+// turns are the originals a claim looks at (filenames.Turns).
+func turns(most int, list func(limit int) ([]candidate, error)) *filenames.Turns[candidate] {
+	return filenames.NewTurns(most, func(c candidate) string { return c.id }, list)
 }
 
 func readCandidates(ctx context.Context, tx pgx.Tx, sql string, args ...any) ([]candidate, error) {

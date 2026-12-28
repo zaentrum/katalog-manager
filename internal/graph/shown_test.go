@@ -1,6 +1,7 @@
 package graph
 
 import (
+	"context"
 	"testing"
 
 	"github.com/zaentrum/katalog-manager/internal/library"
@@ -89,9 +90,18 @@ func TestK_C39_AnErrorThatNamesAFile(t *testing.T) {
 	}
 }
 
+// given is a field's value, which is given without an error.
+func given[T any](v T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return v
+}
+
 // The leftovers, the checks and the removal say their files so too, and a
 // sentence writes a path as a library's folder is written.
 func TestK_C39_TheOtherAnswersThatNameAFile(t *testing.T) {
+	ctx := context.Background() // of who asks for no names
 	cfg := testConfig
 	cfg.Share = "/var/lib/katalog"
 	p := cfg.Share + "/" + aVersion
@@ -106,23 +116,23 @@ func TestK_C39_TheOtherAnswersThatNameAFile(t *testing.T) {
 	said := "package: media:/" + aVersion + " stays"
 	for name, got := range map[string][2]string{
 		"leftover storage":  {*row.Storage(), "media"},
-		"leftover path":     {row.StoragePath(), aVersion},
+		"leftover path":     {given(row.StoragePath(ctx)), aVersion},
 		"leftover detail":   {*row.Detail(), said},
-		"unread":            {page.UnreadFolders()[0], "media:/" + aVersion},
+		"unread":            {given(page.UnreadFolders(ctx))[0], "media:/" + aVersion},
 		"check message":     {check.Message(), "no file at media:/" + anOriginal},
 		"check finding":     {check.Findings()[0].Message(), "media:/" + anOriginal},
 		"check storage":     {*check.SourceStorage(), "media"},
-		"check path":        {*check.SourceStoragePath(), anOriginal},
+		"check path":        {*given(check.SourceStoragePath(ctx)), anOriginal},
 		"removal kept":      {preview.Kept()[0], said},
 		"removal refused":   {*preview.Refused(), said},
 		"delete errors":     {deleted.Errors()[0], said},
-		"the raw path kept": {*check.SourcePath(), source},
+		"the raw path kept": {*given(check.SourcePath(ctx)), source},
 	} {
 		if got[0] != got[1] {
 			t.Errorf("%s: %q, want %q", name, got[0], got[1])
 		}
 	}
-	if check.PackageStorage() != nil || check.PackageStoragePath() != nil {
+	if check.PackageStorage() != nil || given(check.PackageStoragePath(ctx)) != nil {
 		t.Error("no package path, and yet a storage or a path of one")
 	}
 }

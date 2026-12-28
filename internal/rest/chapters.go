@@ -119,6 +119,9 @@ func (h *Handlers) putChapters(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "the body is no report of a read: "+err.Error())
 		return
 	}
+	if meta.Read != nil && h.inThisContainer(w, &meta.Read.Path) {
+		return
+	}
 	rows, present, why := chapterRows(body)
 	if why != "" {
 		writeError(w, http.StatusBadRequest, why)

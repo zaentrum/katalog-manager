@@ -37,6 +37,29 @@ func libraryAway(w http.ResponseWriter, what string, err error) bool {
 	return true
 }
 
+// inThisContainer makes each path of a worker's report, which names a file in
+// either form, the full path here (config.FullPath), before anything compares
+// it. It answers a name that says none, and reports whether it did: 400 for one
+// that is no name, and 503 for one on a volume that is not mounted here, which
+// says nothing of the title: the worker reports again.
+func (h *Handlers) inThisContainer(w http.ResponseWriter, paths ...*string) bool {
+	for _, p := range paths {
+		path, err := h.d.Cfg.FullPath(*p)
+		var no *storage.Refused
+		if errors.As(err, &no) {
+			status := no.Status
+			if no.Code == storage.RefusedVolumeUnknown {
+				status = http.StatusServiceUnavailable
+			}
+			log.Printf("a report names a file that can't be told: %s", no.Code)
+			writeJSON(w, status, map[string]any{"error": no.Message, "code": no.Code})
+			return true
+		}
+		*p = path
+	}
+	return false
+}
+
 // reqCtx returns the request context (handlers carry no per-request deadline of
 // their own; the server's timeouts govern). Centralised so swapping in a
 // per-handler timeout later is a one-line change.

@@ -209,6 +209,9 @@ func (h *Handlers) packagingCompleteV2(w http.ResponseWriter, r *http.Request, i
 		writeError(w, http.StatusBadRequest, "the v2 payload of a version taken in names no original")
 		return
 	}
+	if h.inThisContainer(w, &in.VersionDir) || in.Original != nil && h.inThisContainer(w, &in.Original.Path) {
+		return
+	}
 	began := time.Now()
 	answer, err := h.takeVersion(ctx, itemID, in)
 	err = h.unlessAway(ctx, itemID, began, err)
@@ -1096,6 +1099,9 @@ func (h *Handlers) extraPackagingCompleteV2(w http.ResponseWriter, r *http.Reque
 			writeError(w, http.StatusBadRequest, "the v2 payload names no "+f[0])
 			return
 		}
+	}
+	if h.inThisContainer(w, &in.ExtraDir) {
+		return
 	}
 	began := time.Now()
 	done, pkg, err := h.takeExtra(ctx, x, in)

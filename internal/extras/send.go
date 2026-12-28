@@ -95,10 +95,59 @@ func (s *Service) publish(ctx context.Context, msgs []events.ExtraMessage) (int,
 }
 
 // SendDue sends every extra due to be sent (Send): those taken in or
-// packaged again whose trigger has not gone, and the retries due.
+// packaged again whose trigger has not gone, and the retries due. The encoded
+// ones whose packager could not run then are announced to it again.
 func (s *Service) SendDue(ctx context.Context) (int, error) {
 	n, _, err := s.Send(ctx, nil, "")
-	return n, err
+	if err != nil || !s.bus() {
+		return n, err
+	}
+	again, err := s.announceDue(ctx)
+	return n + again, err
+}
+
+// announceDue announces the encoded extras that were put back to wait for a
+// packager that can run (store.ExtraSentBack) and are due, as Reap does. One
+// whose trigger could not be sent is due again a backoff later. It returns the
+// triggers sent.
+func (s *Service) announceDue(ctx context.Context) (int, error) {
+	sent := 0
+	for {
+		claimed, err := s.st.ClaimAnnouncedAgain(ctx, library.PathsOf(s.cfg).TitleThere(ctx, "x.item_id"), batch)
+		if errors.Is(err, store.ErrNoExtras) {
+			return sent, nil
+		}
+		if err != nil {
+			return sent, fmt.Errorf("claim the encoded extras to announce again: %w", err)
+		}
+		msgs := make([]events.ExtraMessage, len(claimed))
+		for i, c := range claimed {
+			msgs[i] = announced(c)
+		}
+		n, failed := s.publish(ctx, msgs)
+		sent += n
+		if len(failed) > 0 {
+			back := make([]string, len(failed))
+			for i, f := range failed {
+				back[i] = f.id
+			}
+			log.Printf("extras: %d encoded extras could not be announced again: %v", len(back), failed[0].err)
+			if err := s.st.AnnounceLater(context.WithoutCancel(ctx), back, s.pol.Backoff); err != nil {
+				log.Printf("extras: %d encoded extras whose trigger could not be sent could not be put back either: %v", len(back), err)
+			}
+		}
+		if len(claimed) < batch || len(failed) > 0 || ctx.Err() != nil {
+			return sent, ctx.Err()
+		}
+	}
+}
+
+// announced is the trigger that has the transcoder announce the encoded extra c
+// again: it is no retry, which would encode it once more.
+func announced(c store.ClaimedExtra) events.ExtraMessage {
+	ev := events.NewExtraEvent(c.ID, c.ItemID, c.Kind)
+	ev.Source = "reaper"
+	return events.ExtraMessage{Topic: events.TopicExtraQueued, Event: ev}
 }
 
 // Reap takes the extras stuck in their packaging for failed runs
@@ -129,9 +178,7 @@ func (s *Service) Reap(ctx context.Context) (int, error) {
 		var msgs []events.ExtraMessage
 		for _, r := range rs {
 			if r.Was == "transcoded" && r.State == "transcoded" {
-				ev := events.NewExtraEvent(r.ID, r.ItemID, r.Kind)
-				ev.Source = "reaper"
-				msgs = append(msgs, events.ExtraMessage{Topic: events.TopicExtraQueued, Event: ev})
+				msgs = append(msgs, announced(r.ClaimedExtra))
 			}
 		}
 		_, failed := s.publish(ctx, msgs)

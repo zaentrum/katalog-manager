@@ -64,7 +64,9 @@ func (h *Handlers) saidNoMore(ctx context.Context, itemID string) error {
 		return err
 	}
 	_, err := h.d.Store.Pool().Exec(ctx, `UPDATE com_nalet_katalog_itemprocessingsteps SET details = NULL
-		WHERE item_id = $1 AND step IN ('package', 'takein') AND starts_with(details, $2) AND NOT starts_with(details, $3)`,
-		itemID, waitsFor, waitsFor+storage.WaitsAway) // one that waits for its storage is sent once that is there
+		WHERE item_id = $1 AND step IN ('package', 'takein') AND starts_with(details, $2) AND NOT starts_with(details, $3)
+			AND NOT starts_with(details, $4)`,
+		// one that waits for its storage, or for a worker that has its volume, is sent by what it says
+		itemID, waitsFor, waitsFor+storage.WaitsAway, store.WaitsNotMounted)
 	return err
 }
