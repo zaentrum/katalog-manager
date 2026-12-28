@@ -702,7 +702,7 @@ func TestASupersededOriginalIsHeldByItsTracksCounted(t *testing.T) {
 // for that stream of the title's source with who and when, is that stream's
 // language for the gate: a package track labelled so carries it. Without
 // the record, or with one of another stream, one that doesn't say who set
-// it, or one set before the original was recorded (of the file the title had
+// it, or one set before the original arrived (of the file the title had
 // before), the label differs and keeps the original, and the retire job's
 // report names it with both labels, that an admin sees what to record.
 func TestATrackLanguageAnAdminCorrectedIsTheStreamsLanguage(t *testing.T) {
@@ -728,11 +728,17 @@ func TestATrackLanguageAnAdminCorrectedIsTheStreamsLanguage(t *testing.T) {
 		{"not corrected", "", false},
 		{"another stream corrected", `('audio', 0, 'ger', 'an-admin', now())`, false},
 		{"corrected by no one said", `('audio', 1, 'ger', NULL, now())`, false},
-		// of the file the title had before: the original was recorded an hour ago
-		{"corrected before the original was recorded", `('audio', 1, 'ger', 'an-admin', now() - interval '365 days')`, false},
+		// after the file arrived (two hours ago), before the first version was
+		// recorded (an hour ago): the file's own language
+		{"corrected after arrival, before the first version", `('audio', 1, 'ger', 'an-admin', now() - interval '90 minutes')`, true},
+		// of the file the title had before: the original arrived two hours ago
+		{"corrected before the original arrived", `('audio', 1, 'ger', 'an-admin', now() - interval '365 days')`, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newRetireFixtureOf(t, full, full)
+			// the original arrived two hours ago; its first version was recorded an hour ago
+			storetest.Exec(t, f.st, `UPDATE com_nalet_katalog_itemsources SET createdat = now() - interval '2 hours'
+				WHERE id = $1`, rtSource)
 			f.rewriteSource(t, full, streams)
 			librarytest.WriteVersion(t, f.versionDir, librarytest.Version{VersionID: rtVersion, PackageID: rtPackage,
 				SourceIDs: []string{rtSource}, CreatedAt: "2026-10-06T10:00:00Z", Package: pkg})
