@@ -60,7 +60,7 @@ func TestTheServiceKeepsTheKeyOfACall(t *testing.T) {
 	}
 	var document string
 	for _, c := range declared.Commands {
-		if c.Name == "retry all" {
+		if c.Name == "rework" {
 			document = c.Body.Query
 		}
 	}
@@ -71,7 +71,7 @@ func TestTheServiceKeepsTheKeyOfACall(t *testing.T) {
 	call := func(key string) (int, string) {
 		t.Helper()
 		req, err := http.NewRequest(http.MethodPost, srv.URL+"/api/manage/query",
-			strings.NewReader(`{"query":`+string(quoted)+`,"variables":{}}`))
+			strings.NewReader(`{"query":`+string(quoted)+`,"variables":{"items":["m1"]}}`))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -88,28 +88,27 @@ func TestTheServiceKeepsTheKeyOfACall(t *testing.T) {
 		b, _ := io.ReadAll(resp.Body)
 		return resp.StatusCode, string(b)
 	}
-	failed := func() {
-		storetest.Exec(t, st, `UPDATE com_nalet_katalog_itemprocessingsteps SET status = 'failed' WHERE item_id = 'm1'`)
-	}
-	storetest.AddItem(t, st, "m1", "movie", "A Film That Failed", "")
-	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_itemprocessingsteps (id, item_id, step, status, attempts, createdat, modifiedat)
-		VALUES ('s1', 'm1', 'enrich', 'failed', 1, now(), now())`)
+	// done empties the queue, as the pipeline does once it has taken it.
+	done := func() { storetest.Exec(t, st, `DELETE FROM com_nalet_katalog_reencodequeue`) }
+	storetest.AddItem(t, st, "m1", "movie", "A Film", "")
+	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_playbackassets (id, item_id, path, isprimary)
+		VALUES ('a-m1', 'm1', '/media/a-film.mkv', true)`)
 
 	code, first := call("k1")
-	if code != http.StatusOK || !strings.Contains(first, `"retried":1`) {
+	if code != http.StatusOK || !strings.Contains(first, `"queued":1`) {
 		t.Fatalf("the first call: %d %s", code, first)
 	}
-	failed()
+	done()
 	if code, again := call("k1"); code != http.StatusOK || again != first {
 		t.Errorf("made again with the key: %d %s", code, again)
 	}
-	if n := storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_itemprocessingsteps WHERE status = 'failed'`); n != 1 {
-		t.Errorf("the second call retried: %d steps are failed", n)
+	if n := storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_reencodequeue`); n != 0 {
+		t.Errorf("the second call queued the title again: %d", n)
 	}
 	for range 2 {
-		if code, b := call(""); code != http.StatusOK || !strings.Contains(b, `"retried":1`) {
+		if code, b := call(""); code != http.StatusOK || !strings.Contains(b, `"queued":1`) {
 			t.Errorf("without a key: %d %s", code, b)
 		}
-		failed()
+		done()
 	}
 }
