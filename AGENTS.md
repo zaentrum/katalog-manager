@@ -77,9 +77,16 @@ and `referencing` (`pip install "jsonschema[format-nongpl]>=4.23"
 referencing`; `KATALOG_TEST_PYTHON` names another python). Without them
 they are skipped, except in CI (`CI` set), where they fail. The two longest
 comparisons, `TestThePortAnswersAsTheContract` and the second differential,
-have a job of their own there (`comparisons`), beside the job `build`, which
-runs every other test and gives each package 20 minutes (`go test -timeout
-20m -skip …`): the first differential takes 10 to 13 of them. All of them
+have a job of their own there (`comparisons`). Every other test runs in the
+job `test`, in groups that run beside each other (`.github/testgroups.py`):
+the slow packages each apart, `internal/library` and `internal/itemactions` in
+parts by the checksum of a test's name, and every other package in `others`,
+so a new test or package is in a group without being named. Each package gets
+20 minutes (`go test -timeout 20m`); the first differential takes 10 to 13 of
+them. The check `build` is green only if every group is and the tests that ran,
+with those of `comparisons` and `speed`, are each test `go test -list` names,
+once. A test has to pass in any part of its package: it sets up what it needs
+itself. All of them
 together, as `go test ./...` runs them, need more than go test's 10 minutes
 for the library (`-timeout 40m`). CI runs both differentials once
 more on an arm64 runner (the job `fused`),

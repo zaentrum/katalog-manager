@@ -7,12 +7,12 @@ on:
 
 env:
   # The two longest comparisons of the library's tests with the schemas' own
-  # tools, which the job comparisons runs and the job build leaves out. One
-  # that is renamed runs in build again.
+  # tools, which the job comparisons runs and the groups of the job test leave
+  # out. One that is renamed runs in a group again.
   LONG_COMPARISONS: ^(TestThePortAnswersAsTheContract|TestTheRecordCheckTakesNoSourceRecordTheValidatorRefuses)$
   # The test that times the pages of the list of titles over a large catalog,
-  # which the job speed runs by itself and the job build leaves out: beside
-  # the other packages' tests it would time those too.
+  # which the job speed runs by itself and the groups of the job test leave
+  # out: beside the other packages' tests it would time those too.
   SPEED_TEST: ^TestK_C33_APageOfEveryViewIsAnsweredWithinASecond$
 
 jobs:
@@ -22,8 +22,22 @@ jobs:
       contents: read
     uses: zaentrum/.github/.github/workflows/neutrality.yml@v1
 
-  build:
+  # The tests, in groups that run beside each other (.github/testgroups.py):
+  # each on a runner and a Postgres of its own.
+  test:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        group:
+          - library-1of3
+          - library-2of3
+          - library-3of3
+          - itemactions-1of2
+          - itemactions-2of2
+          - captions
+          - rest
+          - others
     # The tests that read and write a catalog run against this Postgres; each
     # makes a schema of its own (internal/store/storetest). Without
     # KATALOG_TEST_DATABASE_URL they are skipped.
@@ -64,8 +78,6 @@ jobs:
           sudo docker cp "$id:/usr/local/bin/ffmpeg" /usr/local/bin/ffmpeg
           sudo docker cp "$id:/usr/local/bin/ffprobe" /usr/local/bin/ffprobe
           docker rm "$id"
-      - run: go build ./...
-      - run: go vet ./...
       # The runner's disk a second time, as two volumes on one disk are: no
       # link joins the two paths of a folder (storetest.MountedTwice).
       - run: sudo mkdir -p "$KATALOG_TEST_MOUNTED_AGAIN" && sudo mount --bind / "$KATALOG_TEST_MOUNTED_AGAIN"
@@ -82,10 +94,68 @@ jobs:
           sudo mount -t nfs -o vers=4.2 127.0.0.1:/srv/served /srv/share
       # A test makes a user namespace, in which it sets the limits of inotify.
       - run: sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0
-      # Each package's tests get 20 minutes, not go test's default 10: the
-      # differential (internal/captions) takes 10 to 13 minutes on this runner,
-      # and its full input set stays.
-      - run: go test -timeout 20m -skip "$LONG_COMPARISONS|$SPEED_TEST" ./...
+      # Each package's tests get 20 minutes, not go test's default 10. The
+      # longest group is the differential (internal/captions), one test with
+      # its full input set.
+      - run: python3 .github/testgroups.py run "$GROUP" "$RUNNER_TEMP/ran-$GROUP.json"
+        env:
+          GROUP: ${{ matrix.group }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ran-${{ matrix.group }}
+          path: ${{ runner.temp }}/ran-${{ matrix.group }}.json
+          if-no-files-found: error
+          overwrite: true
+
+  # The code builds and is vetted, and every test there is gets noted, for
+  # build to hold the groups against.
+  list:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+      - run: go build ./...
+      - run: go vet ./...
+      - run: python3 .github/testgroups.py list "$RUNNER_TEMP/listed.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: listed
+          path: ${{ runner.temp }}/listed.json
+          if-no-files-found: error
+          overwrite: true
+
+  # The check a merge looks at. It runs whatever became of the others, since a
+  # skipped check counts as passed, and is green only where list and every
+  # group of test succeeded and each listed test ran exactly once, here or in
+  # the jobs comparisons and speed.
+  build:
+    if: always()
+    needs: [list, test]
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo "list: $LIST, test: $TEST"
+          [ "$LIST" = success ] && [ "$TEST" = success ]
+        env:
+          LIST: ${{ needs.list.result }}
+          TEST: ${{ needs.test.result }}
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+          cache: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: listed
+          path: ${{ runner.temp }}/listed
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ran-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/ran
+      - run: python3 .github/testgroups.py check "$RUNNER_TEMP/listed/listed.json" "$RUNNER_TEMP/ran"
 
   # A page of each view of the list of titles in under a second at 60,000
   # episodes and 8,000 movies (K.C33), against a catalog of its own and nothing
