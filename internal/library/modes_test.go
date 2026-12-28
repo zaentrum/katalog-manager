@@ -2,6 +2,7 @@ package library
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -97,6 +98,65 @@ func TestTheModeOfARun(t *testing.T) {
 	s, _ = SourceByID(ctx, st.Pool(), src)
 	if got := p.ArrivalOf(s); got != arrival {
 		t.Errorf("an original among the arrivals arrived at %q, want %q", got, arrival)
+	}
+}
+
+// A run's original is looked for in the folder it builds its version in and in
+// that one put aside, the run having ended: the first first, by either name in
+// its note, or by its size and quick hash.
+func TestAStagedOriginalOfARunThatEnded(t *testing.T) {
+	const arrival = "/lib/.work/incoming/A Film.mkv"
+	film := filepath.Join(t.TempDir(), "film")
+	librarytest.Write(t, film, []byte("the film"))
+	size, hash, err := QH1(film)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct {
+		films []string // the folders the film lies in
+		other string   // the folder another file of its name lies in
+		note  string   // the folder the run's note names, "" for no note
+		known bool     // the source has a quick hash
+		want  string   // the folder it is found in, "" for none
+	}{
+		"in the folder it is built in":      {films: []string{"version"}, note: "version", want: "version"},
+		"put aside, the note saying so":     {films: []string{"version.ended"}, note: "version.ended", want: "version.ended"},
+		"put aside after its note":          {films: []string{"version.ended"}, note: "version", want: "version.ended"},
+		"noted and not put aside yet":       {films: []string{"version"}, note: "version.ended", want: "version"},
+		"put aside, by its hash":            {films: []string{"version.ended"}, known: true, want: "version.ended"},
+		"put aside, another in its place":   {films: []string{"version.ended"}, other: "version", known: true, want: "version.ended"},
+		"in both":                           {films: []string{"version", "version.ended"}, known: true, want: "version"},
+		"in both, the note naming one":      {films: []string{"version", "version.ended"}, note: "version.ended", want: "version.ended"},
+		"put aside, nothing saying whose":   {films: []string{"version.ended"}},
+		"in a folder no film is moved in":   {films: []string{"source.ended"}, note: "version", known: true},
+		"noted in a folder it is not in":    {films: []string{"version.ended"}, note: "source.ended"},
+		"put aside, its place in another":   {films: []string{"version.ended"}, note: "elsewhere/version"},
+		"not there, a note of it left over": {note: "version.ended", known: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			for _, in := range c.films {
+				librarytest.Write(t, filepath.Join(dir, in, "original.mkv"), []byte("the film"))
+			}
+			if c.other != "" {
+				librarytest.Write(t, filepath.Join(dir, c.other, "original.mkv"), []byte("another"))
+			}
+			if c.note != "" {
+				librarytest.Write(t, filepath.Join(dir, ".original"),
+					[]byte(fmt.Sprintf(`{"from":%q,"to":%q}`, arrival, filepath.Join(dir, c.note, "original.mkv"))))
+			}
+			s := &Source{SizeBytes: size}
+			if c.known {
+				s.QH1 = &hash
+			}
+			want := ""
+			if c.want != "" {
+				want = filepath.Join(dir, c.want, "original.mkv")
+			}
+			if got, err := StagedOriginalIn(dir, dir, s, arrival); err != nil || got != want {
+				t.Errorf("StagedOriginalIn: %q, %v; want %q", got, err, want)
+			}
+		})
 	}
 }
 

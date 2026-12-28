@@ -53,9 +53,11 @@ var (
 	episodeFile = regexp.MustCompile(`^episodes/[^/]+/(.+)$`)
 
 	// The packager's notes of its run beside what it builds, and the folders it
-	// builds: each becomes a folder of the title's in the record.
+	// builds: each becomes a folder of the title's in the record. One of a run
+	// that ended is put aside under its name with library.StagedEnded while it
+	// is taken apart.
 	stagingFile   = regexp.MustCompile(`^\.(packaging|original)$`)
-	stagingFolder = regexp.MustCompile(`^(version|extra|source)/`)
+	stagingFolder = regexp.MustCompile(`^(version|extra|source)(?:\.ended)?/`)
 
 	// An entry of a package the packager replaced keeps for a while, and what
 	// is being written: the packager's, the catalog's.

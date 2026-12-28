@@ -409,6 +409,10 @@ func TestTheFolderAVersionIsBuiltInGoesWithItsTitle(t *testing.T) {
 		{".packaging", false}, {".packaging.tmp", false}, {".original", false}, {"source/source.json", false},
 		{"version/version.json", false}, {"version/hls/master.m3u8", false}, {"extra/extra.json", false},
 		{"version/original.mkv", true}, {"holiday.mkv", true}, {"source/holiday.mkv", true}, {"another/version.json", true},
+		// and a folder of a run that ended, put aside
+		{"version.ended/version.json", false}, {"version.ended/hls/master.m3u8", false}, {"source.ended/source.json", false},
+		{"extra.ended/extra.json", false}, {"version.ended/original.mkv", true}, {"source.ended/holiday.mkv", true},
+		{"extra.ended/holiday.mkv", true},
 	} {
 		r := newRemoving(t, "v2")
 		storetest.Exec(t, r.st, `INSERT INTO com_nalet_katalog_itemversions (id, item_id, sourceids, state)

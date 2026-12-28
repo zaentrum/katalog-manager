@@ -34,6 +34,9 @@ var inFolders = map[string]func(t *testing.T, r *removing) string{
 		return r.inVersion(t, rmSeasonal, r.original[rmSeasonal], r.pkg[rmSeasonal])
 	},
 	"the staging": func(t *testing.T, r *removing) string { return r.staged(t, rmSeasonal, r.original[rmSeasonal]) },
+	"the staging of a run that ended": func(t *testing.T, r *removing) string {
+		return r.ended(t, rmSeasonal, r.original[rmSeasonal], "version.ended")
+	},
 }
 
 // An original put back where it arrived takes no other file's place, also not
@@ -211,6 +214,11 @@ func TestAFolderLeftAsideIsSaid(t *testing.T) {
 			setAside(t, filepath.Dir(filepath.Dir(at)))
 			return filepath.Dir(filepath.Dir(at)), at
 		}, true},
+		{"the staging of a run that ended, with its original", rmSeasonal, func(t *testing.T, r *removing) (string, string) {
+			at := inFolders["the staging of a run that ended"](t, r)
+			setAside(t, filepath.Dir(filepath.Dir(at)))
+			return filepath.Dir(filepath.Dir(at)), at
+		}, true},
 		{"with a file that may be an original", rmRetired, func(t *testing.T, r *removing) (string, string) {
 			at := filepath.Join(r.itemDir(rmRetired), stray)
 			librarytest.Write(t, at, []byte("a stray"))
@@ -230,7 +238,7 @@ func TestAFolderLeftAsideIsSaid(t *testing.T) {
 				} else {
 					packages = 0 // it stays with a file the catalog does not know
 				}
-				if c.name == "the staging, with its original" {
+				if strings.HasPrefix(c.name, "the staging") {
 					packages = 2 // and the title's folder
 				}
 				plan, err := r.svc.PreviewRemoval(ctx, c.id)

@@ -108,7 +108,8 @@ func (o owned) anothers(rel string) bool {
 var workersFolders = []string{"episodes", "events", "extras", "metadata", "sources", "versions", // the record's
 	"hls", "subs", "trickplay", ".next", // a package's
 	"first", "again", // a handoff's
-	"version", "extra", "source"} // the staging's
+	"version", "extra", "source", // the staging's,
+	"version" + library.StagedEnded, "extra" + library.StagedEnded, "source" + library.StagedEnded} // and put aside
 
 // around is the folder no worker makes, a season's say, that what lies at rel is
 // in, "" when it is in none: such a one is named by itself.

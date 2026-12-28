@@ -181,11 +181,18 @@ func unrecordedOriginal(itemDir string, s *Source, versionsOf func() ([]*Version
 
 // StagedVersion is the folder a run of the packager builds the version's in,
 // in its staging folder; the run's note of the original it moves in there
-// (originalNote) lies beside it.
+// (originalNote) lies beside it. StagedEnded ends the name a folder of a run
+// that has ended has while the packager takes it apart.
 const (
 	StagedVersion = "version"
+	StagedEnded   = ".ended"
 	originalNote  = ".original"
 )
+
+// StagedVersions are the folders of a staging folder in which a run's original
+// may lie, in the order they are looked in: the one it builds its version in,
+// and that one put aside, the run having ended.
+var StagedVersions = []string{StagedVersion, StagedVersion + StagedEnded}
 
 // StagedOriginal finds the original of the source s, which arrived at arrival,
 // where a run of the packager moved it and its version was not placed yet: in
@@ -213,30 +220,42 @@ func (p Paths) StagedOriginal(ctx context.Context, q Querier, s *Source, arrival
 }
 
 // StagedOriginalIn is StagedOriginal of the one staging folder whose place is
-// place, looked at in dir, where it is.
+// place, looked at in dir, where it is: in each of StagedVersions. The note
+// may name a file in the other of them than it lies in, a folder being put
+// aside with what it holds after the note is written; it says nothing of a
+// file while another lies where it names it.
 func StagedOriginalIn(dir, place string, s *Source, arrival string) (string, error) {
-	names, err := MayBeOriginals(filepath.Join(dir, StagedVersion))
-	if err != nil {
-		return "", err
-	}
 	var note struct{ From, To string }
 	if b, err := storage.ReadFile(filepath.Join(dir, originalNote)); err == nil {
 		_ = json.Unmarshal(b, &note) // one that cannot be read says nothing
 	}
-	for _, n := range names {
-		path := filepath.Join(dir, StagedVersion, n)
-		fi, err := storage.Lstat(path)
-		if err != nil || !fi.Mode().IsRegular() {
-			continue
+	for _, folder := range StagedVersions {
+		names, err := MayBeOriginals(filepath.Join(dir, folder))
+		if err != nil {
+			return "", err
 		}
-		if note.To == filepath.Join(place, StagedVersion, n) && note.From != "" && filepath.Clean(note.From) == filepath.Clean(arrival) {
-			return path, nil
-		}
-		if s.QH1 == nil || fi.Size() != s.SizeBytes {
-			continue
-		}
-		if _, qh1, err := QH1(path); err == nil && qh1 == *s.QH1 {
-			return path, nil
+		for _, n := range names {
+			path := filepath.Join(dir, folder, n)
+			fi, err := storage.Lstat(path)
+			if err != nil || !fi.Mode().IsRegular() {
+				continue
+			}
+			noted := slices.ContainsFunc(StagedVersions, func(in string) bool {
+				if note.To != filepath.Join(place, in, n) {
+					return false
+				}
+				_, err := storage.Lstat(filepath.Join(dir, in, n))
+				return in == folder || NotThere(err)
+			})
+			if noted && note.From != "" && filepath.Clean(note.From) == filepath.Clean(arrival) {
+				return path, nil
+			}
+			if s.QH1 == nil || fi.Size() != s.SizeBytes {
+				continue
+			}
+			if _, qh1, err := QH1(path); err == nil && qh1 == *s.QH1 {
+				return path, nil
+			}
 		}
 	}
 	return "", nil

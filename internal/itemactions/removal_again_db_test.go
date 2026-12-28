@@ -36,56 +36,95 @@ func (r *removing) staged(t *testing.T, id, from string) string {
 	return at
 }
 
+// ended is staged with that run over: the folder it built the version in is put
+// aside with the film and what else it held, beside what it built of the source
+// and of an extra, and the run's note (from, "" for none) names the film in
+// the folder noted.
+func (r *removing) ended(t *testing.T, id, from, noted string) string {
+	t.Helper()
+	built := filepath.Dir(r.staged(t, id, ""))
+	staging := filepath.Dir(built)
+	aside := filepath.Join(staging, "version.ended")
+	if err := os.Rename(built, aside); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"version.ended/hls/master.m3u8", "version.ended/version.json", "source.ended/source.json",
+		"extra.ended/extra.json"} {
+		librarytest.Write(t, filepath.Join(staging, filepath.FromSlash(name)), []byte("{}"))
+	}
+	if from != "" {
+		librarytest.Write(t, filepath.Join(staging, ".original"),
+			[]byte(fmt.Sprintf(`{"from":%q,"to":%q}`, from, filepath.Join(staging, noted, "original.mkv"))))
+	}
+	return filepath.Join(aside, "original.mkv")
+}
+
+// stagings are the ways a run that died leaves an original it had moved: in the
+// folder it builds a version in, or in that one put aside, its note naming
+// either.
+var stagings = map[string]func(t *testing.T, r *removing, id, from string) string{
+	"built": func(t *testing.T, r *removing, id, from string) string { return r.staged(t, id, from) },
+	"put aside": func(t *testing.T, r *removing, id, from string) string {
+		return r.ended(t, id, from, "version.ended")
+	},
+	"put aside after its note": func(t *testing.T, r *removing, id, from string) string {
+		return r.ended(t, id, from, "version")
+	},
+}
+
 // An original the packager had just moved into the folder it builds a version
-// in is the title's: a removal that keeps the files puts it back where the
-// packager's note says it came from, and keeps the folder when there is no such
-// note, or another place in it, or the place is taken. One that deletes the
-// files deletes it, whether or not the packages go.
+// in is the title's, also once that folder is put aside: a removal that keeps
+// the files puts it back where the packager's note says it came from, and keeps
+// the folder when there is no such note, or another place in it, or the place
+// is taken. One that deletes the files deletes it, whether or not the packages
+// go.
 func TestAnOriginalThePackagerWasMovingIsKept(t *testing.T) {
 	ctx := context.Background()
-	for name, c := range map[string]struct {
-		note  func(r *removing) string
-		taken bool
-		says  string
-	}{
-		"noted":           {func(r *removing) string { return r.original[rmSeasonal] }, false, ""},
-		"its place taken": {func(r *removing) string { return r.original[rmSeasonal] }, true, "may be an original"},
-		"not noted":       {func(*removing) string { return "" }, false, "may be an original"},
-		"another place":   {func(r *removing) string { return filepath.Join(r.root(), "elsewhere.mkv") }, false, "may be an original"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			r := newRemoving(t, "v2")
-			at := r.staged(t, rmSeasonal, c.note(r))
-			if c.taken {
-				librarytest.Write(t, r.original[rmSeasonal], []byte("another file"))
-			}
-			res, err := r.svc.RemoveItem(ctx, series, false, true, "")
-			if err != nil || res.ItemsRemoved != 6 || res.FilesRemoved != 0 {
-				t.Fatalf("RemoveItem: %+v, %v", res, err)
-			}
-			said := strings.Join(res.Errors, "\n")
-			if c.says == "" {
-				if said != "" || !there(r.original[rmSeasonal]) || there(filepath.Dir(filepath.Dir(at))) {
-					t.Errorf("%q; the original is where it arrived: %v; the staging is there: %v", said, there(r.original[rmSeasonal]),
-						there(filepath.Dir(filepath.Dir(at))))
+	for stage, staged := range stagings {
+		for name, c := range map[string]struct {
+			note  func(r *removing) string
+			taken bool
+			says  string
+		}{
+			"noted":           {func(r *removing) string { return r.original[rmSeasonal] }, false, ""},
+			"its place taken": {func(r *removing) string { return r.original[rmSeasonal] }, true, "may be an original"},
+			"not noted":       {func(*removing) string { return "" }, false, "may be an original"},
+			"another place":   {func(r *removing) string { return filepath.Join(r.root(), "elsewhere.mkv") }, false, "may be an original"},
+		} {
+			t.Run(stage+", "+name, func(t *testing.T) {
+				r := newRemoving(t, "v2")
+				at := staged(t, r, rmSeasonal, c.note(r))
+				if c.taken {
+					librarytest.Write(t, r.original[rmSeasonal], []byte("another file"))
 				}
-				return
-			}
-			if !there(at) || !strings.Contains(said, c.says) || !strings.Contains(said, "stays") {
-				t.Errorf("the original is in the staging: %v; %q does not say %q", there(at), said, c.says)
-			}
-		})
-	}
-	for _, packages := range []bool{true, false} {
-		r := newRemoving(t, "v2")
-		at := r.staged(t, rmSeasonal, r.original[rmSeasonal])
-		plan, err := r.svc.PreviewRemoval(ctx, rmSeasonal)
-		if err != nil || plan.Files != 1 || len(plan.OnlyCopies) != 0 {
-			t.Errorf("PreviewRemoval: %+v, %v; want its file, which is an original", plan, err)
+				res, err := r.svc.RemoveItem(ctx, series, false, true, "")
+				if err != nil || res.ItemsRemoved != 6 || res.FilesRemoved != 0 {
+					t.Fatalf("RemoveItem: %+v, %v", res, err)
+				}
+				said := strings.Join(res.Errors, "\n")
+				if c.says == "" {
+					if said != "" || !there(r.original[rmSeasonal]) || there(filepath.Dir(filepath.Dir(at))) {
+						t.Errorf("%q; the original is where it arrived: %v; the staging is there: %v", said, there(r.original[rmSeasonal]),
+							there(filepath.Dir(filepath.Dir(at))))
+					}
+					return
+				}
+				if !there(at) || !strings.Contains(said, c.says) || !strings.Contains(said, "stays") {
+					t.Errorf("the original is in the staging: %v; %q does not say %q", there(at), said, c.says)
+				}
+			})
 		}
-		res, err := r.svc.RemoveItem(ctx, rmSeasonal, true, packages, "")
-		if err != nil || res.FilesRemoved != 1 || there(at) || len(res.Errors) != 0 {
-			t.Errorf("RemoveItem with the files, packages %v: %+v, %v; the original is there: %v", packages, res, err, there(at))
+		for _, packages := range []bool{true, false} {
+			r := newRemoving(t, "v2")
+			at := staged(t, r, rmSeasonal, r.original[rmSeasonal])
+			plan, err := r.svc.PreviewRemoval(ctx, rmSeasonal)
+			if err != nil || plan.Files != 1 || len(plan.OnlyCopies) != 0 {
+				t.Errorf("%s: PreviewRemoval: %+v, %v; want its file, which is an original", stage, plan, err)
+			}
+			res, err := r.svc.RemoveItem(ctx, rmSeasonal, true, packages, "")
+			if err != nil || res.FilesRemoved != 1 || there(at) || len(res.Errors) != 0 {
+				t.Errorf("%s: RemoveItem with the files, packages %v: %+v, %v; the original is there: %v", stage, packages, res, err, there(at))
+			}
 		}
 	}
 }

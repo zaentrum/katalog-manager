@@ -1451,9 +1451,9 @@ func putBack(root string, recorded []recordedOriginal, deleteFiles bool) (string
 }
 
 // strays says why the folder dir, whose place is root, stays, "" when it may
-// go: a file in a version's folder in it, one of the record or the one the
-// packager builds in its staging folder, may be an original
-// (library.MayBeOriginals), or such a folder cannot be read.
+// go: a file in a version's folder in it, one of the record or one the
+// packager builds in its staging folder, also put aside (library.StagedVersions),
+// may be an original (library.MayBeOriginals), or such a folder cannot be read.
 func strays(dir, root string) string {
 	originals, unread, err := originalsIn(dir)
 	if len(originals) > 0 {
@@ -1496,7 +1496,8 @@ func originalsIn(dir string) (originals []string, unread string, err error) {
 			return fs.SkipDir
 		}
 		above, name := filepath.Split(path)
-		if (filepath.Base(above) != "versions" || !library.ValidID(name)) && path != filepath.Join(dir, library.StagedVersion) {
+		staged := slices.ContainsFunc(library.StagedVersions, func(in string) bool { return path == filepath.Join(dir, in) })
+		if (filepath.Base(above) != "versions" || !library.ValidID(name)) && !staged {
 			return nil
 		}
 		names, err := library.MayBeOriginals(path)
