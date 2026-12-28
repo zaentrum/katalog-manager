@@ -6,6 +6,25 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/auth"
 )
 
+// An automation retires by one command alone: a retry that names the retire
+// step refuses it before anything is asked or written, whatever its command's
+// document asks for.
+func TestAnAutomationIsRefusedARetryOfRetire(t *testing.T) {
+	a := auth.Automation{Name: "ops.nightly", Run: "r1", Step: "s1", Call: 1,
+		Fields: map[string]bool{"Mutation.retryStep": true, "Mutation.retryFailed": true}}
+	// With no pipeline to ask: a call that came further would say so.
+	schema := MustSchema(NewResolver(nil, testConfig, Services{}))
+	for _, q := range []string{
+		`mutation { retryStep(itemId: "m1", step: "retire") { message } }`,
+		`mutation { retryFailed(step: "retire") { message } }`,
+	} {
+		resp := schema.Exec(as(a.Principal()), q, "", nil)
+		if len(resp.Errors) != 1 || resp.Errors[0].Extensions["code"] != "refused" {
+			t.Errorf("%s: %v", q, resp.Errors)
+		}
+	}
+}
+
 // Behind the gate, which lets an automation send its command's own document
 // and no other, its call is answered the root fields that document asks for
 // and refused every other one.

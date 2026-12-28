@@ -2,10 +2,13 @@ package graph
 
 import (
 	"context"
+	"net/http"
 	"time"
 
 	graphql "github.com/graph-gophers/graphql-go"
+	"github.com/zaentrum/katalog-manager/internal/auth"
 	"github.com/zaentrum/katalog-manager/internal/config"
+	"github.com/zaentrum/katalog-manager/internal/processing"
 )
 
 // Pipeline retries the processing steps, encodes a title again, and says
@@ -183,12 +186,25 @@ func (r *Resolver) RetryPolicy(ctx context.Context) (*retryPolicyResolver, error
 	return &retryPolicyResolver{m: p}, nil
 }
 
+// retiresByRetry refuses an automation the retry of the retire step, which
+// starts a retirement: `retire due` is the one command by which an automation
+// retires. It is asked before anything is read or written.
+func retiresByRetry(ctx context.Context, step string) error {
+	if p, _ := auth.PrincipalFrom(ctx); p != nil && p.Automation != nil && step == processing.StepRetire {
+		return Refused(http.StatusForbidden, "refused", "an automation does not retry retire")
+	}
+	return nil
+}
+
 // RetryStep retries a step of an item now.
 func (r *Resolver) RetryStep(ctx context.Context, args struct {
 	ItemID graphql.ID
 	Step   string
 }) (*retryStepResultResolver, error) {
 	if err := r.allow(ctx, "Mutation.retryStep"); err != nil {
+		return nil, err
+	}
+	if err := retiresByRetry(ctx, args.Step); err != nil {
 		return nil, err
 	}
 	if r.svc.Pipeline == nil {
@@ -204,6 +220,9 @@ func (r *Resolver) RetryStep(ctx context.Context, args struct {
 // RetryFailed retries every failed step, of one step when given.
 func (r *Resolver) RetryFailed(ctx context.Context, args struct{ Step *string }) (*retryFailedResultResolver, error) {
 	if err := r.allow(ctx, "Mutation.retryFailed"); err != nil {
+		return nil, err
+	}
+	if err := retiresByRetry(ctx, strDeref(args.Step)); err != nil {
 		return nil, err
 	}
 	if r.svc.Pipeline == nil {
