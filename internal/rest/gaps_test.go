@@ -38,9 +38,9 @@ func TestK_C40_TheSeriesCSVSaysHowManyAreMissing(t *testing.T) {
 	h := New(Deps{Store: st})
 	// The id and the last column of each row.
 	for query, want := range map[string]string{
-		"view=SERIES&sort=title":            "id=missing_episodes none=0 two=2 unread=",
-		"view=SERIES&sort=gaps":             "id=missing_episodes two=2 none=0 unread=",
-		"view=SERIES&gaps=some":             "id=missing_episodes two=2",
+		"view=SERIES&sort=title":             "id=missing_episodes none=0 two=2 unread=",
+		"view=SERIES&sort=gaps":              "id=missing_episodes two=2 none=0 unread=",
+		"view=SERIES&gaps=some":              "id=missing_episodes two=2",
 		"view=SERIES&gaps=UNKNOWN&sort=GAPS": "id=missing_episodes unread=",
 	} {
 		w := httptest.NewRecorder()
@@ -109,14 +109,14 @@ func TestK_C40_TheMissingEpisodesCSV(t *testing.T) {
 	quay := "'=Ostrow Harbour,2,10,Quay,2021-03-05,'@Shows,o\r\n"
 	arrival := "Pellam Bay,1,1,\"'+Arrival, \"\"one\"\"\",2021-03-01,'@Shows,p\r\n"
 	for query, want := range map[string]string{
-		"":                                 header + ebb + quay + arrival,
-		"descending=false":                 header + arrival + quay + ebb,
-		"sort=series&search=&descending=":  header + quay + arrival + ebb,
-		"series=p":                         header + ebb + arrival,
-		"search=quay":                      header + quay,
-		"library=shows&sort=AIRED":         header + ebb + quay + arrival,
-		"search=nothing":                   header,
-		"series=nothing&descending=false":  header,
+		"":                                header + ebb + quay + arrival,
+		"descending=false":                header + arrival + quay + ebb,
+		"sort=series&search=&descending=": header + quay + arrival + ebb,
+		"series=p":                        header + ebb + arrival,
+		"search=quay":                     header + quay,
+		"library=shows&sort=AIRED":        header + ebb + quay + arrival,
+		"search=nothing":                  header,
+		"series=nothing&descending=false": header,
 	} {
 		if got := get(query); got.Code != http.StatusOK || got.Body.String() != want {
 			t.Errorf("?%s: %d\n%q\nwant\n%q", query, got.Code, got.Body.String(), want)

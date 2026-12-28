@@ -142,13 +142,13 @@ func TestK_C42_MissingEpisodesFromATerminal(t *testing.T) {
 		given map[string]any
 		want  string
 	}{
-		"(none)":              {map[string]any{}, "3 2"},
-		"--descending=false":  {map[string]any{"descending": false}, "2 3"},
-		"--sort series":       {map[string]any{"sort": word("missing", "sort", "series")}, "2 3"},
-		"--sort aired":        {map[string]any{"sort": word("missing", "sort", "aired")}, "3 2"},
-		"--search ebb":        {map[string]any{"search": "ebb"}, "2"},
-		"--series o":          {map[string]any{"series": "o"}, ""},
-		"--library shows":     {map[string]any{"library": "shows"}, "3 2"},
+		"(none)":             {map[string]any{}, "3 2"},
+		"--descending=false": {map[string]any{"descending": false}, "2 3"},
+		"--sort series":      {map[string]any{"sort": word("missing", "sort", "series")}, "2 3"},
+		"--sort aired":       {map[string]any{"sort": word("missing", "sort", "aired")}, "3 2"},
+		"--search ebb":       {map[string]any{"search": "ebb"}, "2"},
+		"--series o":         {map[string]any{"series": "o"}, ""},
+		"--library shows":    {map[string]any{"library": "shows"}, "3 2"},
 	} {
 		if got := numbers(c.given); got != c.want {
 			t.Errorf("missing %s: %q, want %q", typed, got, c.want)
