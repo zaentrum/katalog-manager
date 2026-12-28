@@ -2898,7 +2898,8 @@ enum ScanOutcome {
 # path is that folder. kind is added; changed, back (its file was gone) or moved;
 # gone; or, of one passed over, still-changing, unsupported, not-linked,
 # no-episode-number, unreadable, copy, already-held, superseded, extra-unplaced,
-# details-unreadable (a details file beside a title that can't be read) or
+# details-unreadable (a details file beside a title that can't be read),
+# wrong-storage (the file of a title that is kept on another storage) or
 # folder-unavailable. reason says it in a sentence. itemId is its title, also
 # one that is deleted since, and title that title's name now.
 type ScanFile {

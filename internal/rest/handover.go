@@ -7,16 +7,19 @@ import (
 	"log"
 	"maps"
 	"net/http"
+	"os"
 	"slices"
 	"sort"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/zaentrum/katalog-manager/internal/auth"
 	"github.com/zaentrum/katalog-manager/internal/details"
 	"github.com/zaentrum/katalog-manager/internal/events"
 	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/processing"
+	"github.com/zaentrum/katalog-manager/internal/storageops"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
@@ -108,6 +111,10 @@ func (h *Handlers) ingestHeld(ctx context.Context, w http.ResponseWriter, req *i
 		log.Printf("ingest: that the file of item %s is back is not kept, the next scan does: %v", held, err)
 	}
 	if !in.byIdentity() && req.EpisodeEnd == nil && req.Type != "episode" {
+		if err := h.placeTakenAgain(ctx, req, held); err != nil {
+			writeError(w, http.StatusInternalServerError, "ingest failed: "+err.Error())
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"itemId": held, "created": false})
 		return
 	}
@@ -141,7 +148,32 @@ func (h *Handlers) ingestHeld(ctx context.Context, w http.ResponseWriter, req *i
 		return
 	}
 	h.announce(context.WithoutCancel(ctx), t)
+	if id, _ := answer["itemId"].(string); id != "" {
+		held = id
+	}
+	if err := h.placeTakenAgain(ctx, req, held); err != nil {
+		writeError(w, http.StatusInternalServerError, "ingest failed: "+err.Error())
+		return
+	}
 	writeJSON(w, http.StatusOK, answer)
+}
+
+// placeTakenAgain gives the title held the place that was asked for its file,
+// which would else stay promised beside what the title holds for its steps.
+func (h *Handlers) placeTakenAgain(ctx context.Context, req *ingestRequest, held string) error {
+	if !h.d.Cfg.Storages.Several() {
+		return nil
+	}
+	size := req.SizeBytes
+	if fi, err := os.Stat(req.Path); err == nil && fi.Mode().IsRegular() {
+		size = fi.Size()
+	}
+	if err := pgx.BeginFunc(ctx, h.d.Store.Pool(), func(tx pgx.Tx) error {
+		return storageops.TakenAgain(ctx, tx, h.d.Cfg, held, req.Path, auth.Actor(ctx, ""), size)
+	}); err != nil {
+		return fmt.Errorf("its room could not be kept: %w", err)
+	}
+	return nil
 }
 
 // heldIn is ingestHeld in tx: the answer, or a refusal, with which nothing is to

@@ -657,6 +657,17 @@ func Taken(ctx context.Context, tx pgx.Tx, cfg config.Config, use, item, extra, 
 		extra, 2*bytes)
 }
 
+// TakenAgain is Taken of a new title's file that the title item plays already,
+// as a scan came before the hand-over (store.PlaceTakenAgain).
+func TakenAgain(ctx context.Context, tx pgx.Tx, cfg config.Config, item, path, by string, bytes int64) error {
+	d := cfg.Storages.Holding(path)
+	if d == nil {
+		return nil
+	}
+	return store.PlaceTakenAgain(ctx, tx, store.StoragePlace{Storage: d.ID, ItemID: item, AskedFor: UseNew, AskedBy: by, Bytes: 3 * bytes},
+		2*bytes)
+}
+
 // StepRoom asks for the room the next step of the title item needs, before a
 // worker is given its folders: what it waits for, "" where it has it, and the
 // step that waits. A transcode needs the hand-off and the package, twice the
@@ -715,7 +726,8 @@ func (s *Service) ExtraRoom(ctx context.Context, item, extra string, bytes int64
 }
 
 // roomFor promises the room that needs bytes on the storage of the title item,
-// for what askedFor says: "" where it is there, else what it waits for.
+// for what askedFor says: "" where it is there, else what it waits for. A
+// title's step waits behind those that wait longer (store.WaitsBehind).
 func (s *Service) roomFor(ctx context.Context, item, askedFor string, needs int64) (waits string, err error) {
 	on, err := store.StorageOf(ctx, s.st.Pool(), item)
 	if err != nil {
@@ -730,6 +742,13 @@ func (s *Service) roomFor(ctx context.Context, item, askedFor string, needs int6
 			return "", ctx.Err()
 		}
 		return storage.WaitsAway, nil
+	}
+	if askedFor == "" {
+		if behind, err := s.st.WaitsBehind(ctx, item); err != nil {
+			return "", err
+		} else if behind {
+			return storage.WaitsNoRoom, nil
+		}
 	}
 	_, fits, err := s.st.Promise(ctx, store.StoragePlace{Storage: d.ID, ItemID: item, AskedFor: askedFor,
 		AskedBy: "katalog-manager", Bytes: needs}, "", true, s.room(d, needs))

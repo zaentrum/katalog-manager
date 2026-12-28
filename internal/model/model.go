@@ -403,6 +403,9 @@ const (
 	ScanSuperseded        = "superseded"
 	ScanExtraUnplaced     = "extra-unplaced"
 	ScanFolderUnavailable = "folder-unavailable"
+	// The original of a title that is kept on another storage, where it is gone:
+	// its reason names that storage and its folder.
+	ScanWrongStorage      = "wrong-storage"
 	ScanDetailsUnreadable = "details-unreadable"
 )
 

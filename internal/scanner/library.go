@@ -107,9 +107,16 @@ func (s *Scanner) moved(ctx context.Context, lib library.Paths, k *library.Sourc
 		old = *k.ArrivalPath
 	}
 	if err := lib.Follow(ctx, pool, k, path, was); errors.Is(err, library.ErrOtherStorage) {
-		// No title moves from one storage to another: this is a copy.
+		// No title moves from one storage to another. Its own file is gone, so this
+		// may be the only one there is: it is listed with where it belongs, and is
+		// no copy that could go.
 		logf("scanner: %s holds the original of item %s, which is kept on another storage, and is no title of its own", path, k.ItemID)
-		res.passes(ctx, path, model.ScanCopy, &k.ItemID)
+		no, err := lib.Elsewhere(ctx, pool, k.ItemID, path, func(p library.Paths) string { return p.Arrivals })
+		if err != nil || no == nil {
+			logf("scanner: the storage of item %s could not be read, the next scan lists %s: %v", k.ItemID, path, err)
+			return
+		}
+		res.lists(ctx, path, model.ScanPassed, model.ScanWrongStorage, &k.ItemID, &no.Message)
 		return
 	} else if err != nil {
 		logf("scanner: the original of item %s moved to %s, and the item could not follow, the next scan sees what is there: %v",

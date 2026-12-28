@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/zaentrum/katalog-manager/db/migrations"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 )
 
 // The storages titles are kept on (change L.C20 of the specification) and the
@@ -342,6 +343,16 @@ func StorageOf(ctx context.Context, q Querier, id string) (string, error) {
 	return on, err
 }
 
+// StorageName is the name of the storage id, "" where the catalog has none of
+// that id.
+func StorageName(ctx context.Context, q Querier, id string) (name string, err error) {
+	err = q.QueryRow(ctx, `SELECT name FROM `+storagesTable+` WHERE id = $1`, id).Scan(&name)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return name, err
+}
+
 // StoragesOf are the names of the storages the items ids are kept on; an item
 // that is no movie, series or episode has none, and with one storage none has.
 func (s *Store) StoragesOf(ctx context.Context, ids []string) (map[string]string, error) {
@@ -436,6 +447,23 @@ func (s *Store) Promise(ctx context.Context, p StoragePlace, renew string, keep 
 	return id, there, err
 }
 
+// WaitsBehind reports whether another title's step waits for room on the
+// storage of the title item that comes before this one's: any where the title's
+// does not wait yet, and the older ones where it does. A title that has its room
+// promised waits behind none.
+func (s *Store) WaitsBehind(ctx context.Context, item string) (behind bool, err error) {
+	err = s.pool.QueryRow(ctx, `SELECT NOT EXISTS (SELECT 1 FROM `+placesTable+` p WHERE p.item_id = $1 AND p.askedfor IS NULL)
+		AND EXISTS (SELECT 1 FROM com_nalet_katalog_itemprocessingsteps o JOIN com_nalet_katalog_items i ON i.id = o.item_id
+			WHERE o.status = 'pending' AND o.dispatchedat IS NULL AND o.step IN ('transcode', 'package') AND o.details = $2
+			AND o.item_id <> $1
+			AND i.storage_id IS NOT DISTINCT FROM (SELECT m.storage_id FROM com_nalet_katalog_items m WHERE m.id = $1)
+			AND NOT EXISTS (SELECT 1 FROM com_nalet_katalog_itemprocessingsteps w WHERE w.item_id = $1 AND w.status = 'pending'
+				AND w.step IN ('transcode', 'package') AND w.details = ANY($3::text[])
+				AND (w.createdat, w.item_id) < (o.createdat, o.item_id)))`,
+		item, WaitsFor+storage.WaitsNoRoom, []string{WaitsFor + storage.WaitsNoRoom, WaitsFor + storage.WaitsAway}).Scan(&behind)
+	return behind, err
+}
+
 // PlaceStorage is the storage of the place that p, asked for a new title, asks
 // for again (Promise), "" for none.
 func (s *Store) PlaceStorage(ctx context.Context, p StoragePlace, renew string) (storage string, err error) {
@@ -457,22 +485,52 @@ func ExtraPlace(id string) string { return extraPlace + id }
 // PlaceTaken gives the title p.ItemID, whose file was handed over in tx, the
 // place that was asked for it: of the caller's for that use, the nearest in
 // size. It holds what the title needs from here on, still bytes, for the title
-// or for the extra named. A file nobody asked a place for gets none: the room
-// is asked for before its first step.
+// or for the extra named, in place of one it had. A file nobody asked a place
+// for gets none, and leaves the title the one it has: the room is asked for
+// before its first step.
 func PlaceTaken(ctx context.Context, tx pgx.Tx, p StoragePlace, extra string, still int64) error {
 	askedFor := ""
 	if extra != "" {
 		askedFor = extraPlace + extra
 	}
+	var id string
+	err := tx.QueryRow(ctx, `SELECT id FROM `+placesTable+` WHERE storage_id = $1 AND (item_id IS NULL OR item_id = $2) AND askedfor = $3
+				AND COALESCE(askedby, '') = $4 AND abs(bytes - $5) <= $5 / 100
+			ORDER BY abs(bytes - $5), renewedat LIMIT 1 FOR UPDATE SKIP LOCKED`,
+		p.Storage, p.ItemID, p.AskedFor, p.AskedBy, p.Bytes).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	} else if err != nil {
+		return err
+	}
 	if _, err := tx.Exec(ctx, `DELETE FROM `+placesTable+` WHERE item_id = $1 AND COALESCE(askedfor, '') = $2`,
 		p.ItemID, askedFor); err != nil {
 		return err
 	}
-	_, err := tx.Exec(ctx, `UPDATE `+placesTable+` SET item_id = $2, askedfor = NULLIF($6, ''), bytes = $7, renewedat = now()
-		WHERE id = (SELECT id FROM `+placesTable+` WHERE storage_id = $1 AND (item_id IS NULL OR item_id = $2) AND askedfor = $3
-				AND COALESCE(askedby, '') = $4 AND abs(bytes - $5) <= $5 / 100
-			ORDER BY abs(bytes - $5), renewedat LIMIT 1 FOR UPDATE SKIP LOCKED)`,
-		p.Storage, p.ItemID, p.AskedFor, p.AskedBy, p.Bytes, askedFor, still)
+	_, err = tx.Exec(ctx, `UPDATE `+placesTable+` SET item_id = $2, askedfor = NULLIF($3, ''), bytes = $4, renewedat = now() WHERE id = $1`,
+		id, p.ItemID, askedFor, still)
+	return err
+}
+
+// PlaceTakenAgain is PlaceTaken of a file that is the title's already, as a scan
+// took it in first. A title that has the caller's place had this file handed
+// over before: none is taken for it a second time, which would be another
+// file's. Once its package is whole it needs none, and the place asked for just
+// this file ends.
+func PlaceTakenAgain(ctx context.Context, tx pgx.Tx, p StoragePlace, still int64) error {
+	var had, whole bool
+	if err := tx.QueryRow(ctx, `SELECT
+			EXISTS (SELECT 1 FROM `+placesTable+` WHERE item_id = $1 AND askedfor IS NULL AND COALESCE(askedby, '') = $2),
+			EXISTS (SELECT 1 FROM com_nalet_katalog_itemprocessingsteps WHERE item_id = $1 AND step = 'package'
+				AND status IN ('done', 'skipped', 'not_applicable'))`, p.ItemID, p.AskedBy).Scan(&had, &whole); err != nil || had {
+		return err
+	}
+	if !whole {
+		return PlaceTaken(ctx, tx, p, "", still)
+	}
+	_, err := tx.Exec(ctx, `DELETE FROM `+placesTable+` WHERE id = (SELECT id FROM `+placesTable+` WHERE storage_id = $1
+			AND item_id IS NULL AND askedfor = $2 AND COALESCE(askedby, '') = $3 AND bytes = $4
+			ORDER BY renewedat LIMIT 1 FOR UPDATE SKIP LOCKED)`, p.Storage, p.AskedFor, p.AskedBy, p.Bytes)
 	return err
 }
 

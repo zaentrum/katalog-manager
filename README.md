@@ -3900,7 +3900,10 @@ function says where a title's folder, the arrivals and the work folder lie
 - **Where a title is kept**: what a scan or a hand-over makes of a file, on that
   file's storage; what is made by hand, on the one for new titles. Its new
   file, its extras and its packages lie there too: a file for it on another
-  storage is refused (`STORAGE_OTHER`), and so is a link that leads to one.
+  storage is refused (`STORAGE_OTHER`), and so is a link that leads to one. A
+  scan that meets the original of a title kept on another storage, where it is
+  gone, lists it as `wrong-storage` with the folder it belongs in: it may be the
+  only one, and is no `copy`.
 - **Room.** `takePlace` says where a file goes and promises the room it needs:
   three times its size, then twice once it was handed over, until the package
   is whole. What is free, less what is promised, less what is needed, may not
@@ -3911,9 +3914,11 @@ function says where a title's folder, the arrivals and the work folder lie
   to ends after 6 hours. The room is asked for again before a worker is given a
   title's folders: without room, or while the storage is away,
   the record is answered with 503 and `{"error", "reason"}`, `reason` being
-  `no-room` or `storage-away`; the step waits without an attempt counted, and
-  is sent again by the sweep, the oldest first, 10 minutes after its worker
-  asked last.
+  `no-room` or `storage-away`; the step waits, pending, without an attempt
+  counted, and is sent again by the sweep, 10 minutes after its worker asked
+  last. On each storage the oldest goes first: while it has no room, no younger
+  one gets any, and a step that asks for the first time waits behind those that
+  wait.
 
 ## Collections
 

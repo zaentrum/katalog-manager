@@ -419,6 +419,7 @@ func TestTheDocumentIsReadAsTheLibraryReadsIt(t *testing.T) {
 		"commas":                        "mutation ,,, {,a: touch,b: touch,c: touch,d: touch,e: touch,}",
 		"brackets in a string":          `mutation { x: touch(v: ["}) {"])` + over + " }",
 		"a block string before a name":  `mutation($ """ a " ) { """ v: [String!]) { x: touch(v: $v)` + over + " }",
+		"no block string as a value":    `mutation { x: touch(v: ["""}"])` + over + ` y: touch(v: ["{"""]) }`,
 		"a directive with arguments":    `mutation { x: touch @include(if: true)` + over + " }",
 		"inline fragments":              "mutation { ... { ... on Mutation {" + over + " } } }",
 		"fields after a spread's close": "mutation { ...F" + over + " } fragment F on Mutation { touch }",
@@ -471,6 +472,25 @@ func TestAWholeNumberNoIntHolds_L_C21(t *testing.T) {
 		a := ask(t, h, query)
 		if len(a.Errors) != 1 || strings.Contains(a.Errors[0].Message, "panic") || r.calls.Load() != 0 {
 			t.Errorf("%s: %s %v, want it refused", query, a.Data, a.Errors)
+		}
+	}
+}
+
+// What stands in a block string is text, also a number, and also after three
+// quotes that are escaped in it. A number behind it is one.
+func TestL_C22_ANumberInABlockStringStaysAsItIs(t *testing.T) {
+	for _, text := range []string{
+		`"""5000000000 copies"""`,
+		`"""say "5000000000" now"""`,
+		`"""a 12" record, 5000000000 copies, "x"""`,
+		`"""a \""" 5000000000 "b" 5000000000 """`,
+		`"""a \""""""`,
+		`""""""`,
+		`"say \"5000000000\" now"`,
+	} {
+		query := `mutation { touch(v: [` + text + `]) weigh(bytes: 5000000000) }`
+		if got, want := Floats(query), strings.Replace(query, "bytes: 5000000000", "bytes: 5000000000.0", 1); got != want {
+			t.Errorf("%s\nis given on as\n%s", query, got)
 		}
 	}
 }

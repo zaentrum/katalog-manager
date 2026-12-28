@@ -281,6 +281,7 @@ func TestL_C20_TheSentences(t *testing.T) {
 		"12 titles lie on this storage.":                                                                 RefuseHolds(12),
 		"1 title lies on this storage.":                                                                  RefuseHolds(1),
 		"The storage “fast” is away. Nothing was changed.":                                               RefuseAway("fast"),
+		"The storage of this title is away.":                                                             RefuseAway(""),
 		"This title is kept on the storage “fast”. Put the file into its folder “/fast/.work/incoming”.": RefuseOther("fast", "/fast/.work/incoming"),
 	} {
 		if got.Message != want || got.Status < 400 || got.Code == "" {

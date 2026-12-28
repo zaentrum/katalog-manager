@@ -48,16 +48,18 @@ func (h *Handlers) waitsForRoom(ctx context.Context, w http.ResponseWriter, item
 	return true
 }
 
-// stepWaits says on the item's step what it waits for: it is not sent any more,
-// and heard of now, so that nobody takes it for silent. A step there is not yet
-// is made, waiting.
+// stepWaits says on the item's step what it waits for: it is pending, also one a
+// worker began, as that one is given no folder and does nothing, and its start
+// counts no attempt; it is not sent any more, and heard of now, so that nobody
+// takes it for silent. A step there is not yet is made, waiting.
 func (h *Handlers) stepWaits(ctx context.Context, itemID, step, details string) error {
-	_, err := h.d.Store.Pool().Exec(ctx, `INSERT INTO com_nalet_katalog_itemprocessingsteps
+	_, err := h.d.Store.Pool().Exec(ctx, `INSERT INTO com_nalet_katalog_itemprocessingsteps AS t
 			(id, createdat, modifiedat, item_id, step, status, attempts, details)
 		SELECT gen_random_uuid()::varchar, now(), now(), i.id, $2::text, 'pending', 0, $3::text
 		FROM (SELECT id FROM com_nalet_katalog_items WHERE id = $1 FOR KEY SHARE) i
-		ON CONFLICT (item_id, step) DO UPDATE SET details = excluded.details, modifiedat = now(), dispatchedat = NULL
-			WHERE com_nalet_katalog_itemprocessingsteps.status IN ('pending', 'in_progress')`, itemID, step, details)
+		ON CONFLICT (item_id, step) DO UPDATE SET status = 'pending', startedat = NULL, details = excluded.details,
+				attempts = GREATEST(t.attempts - CASE WHEN t.status = 'in_progress' THEN 1 ELSE 0 END, 0), modifiedat = now(), dispatchedat = NULL
+			WHERE t.status IN ('pending', 'in_progress')`, itemID, step, details)
 	return err
 }
 

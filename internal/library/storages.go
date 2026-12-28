@@ -33,8 +33,12 @@ func (p Paths) Elsewhere(ctx context.Context, q Querier, itemID, path string, fo
 		return nil, err
 	}
 	d := p.Set().ByID(own.storage)
-	if d == nil {
-		return storage.RefuseAway(own.storage), nil
+	if d == nil { // this instance does not know it yet
+		name, err := store.StorageName(ctx, q, own.storage)
+		if err != nil {
+			return nil, err
+		}
+		return storage.RefuseAway(name), nil
 	}
 	return storage.RefuseOther(d.Name, folder(own)), nil
 }

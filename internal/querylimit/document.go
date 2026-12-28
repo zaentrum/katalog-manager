@@ -48,14 +48,43 @@ func (d *document) floats(query string) string {
 var errUnread = errors.New("not a document")
 
 type reader struct {
-	sc   scanner.Scanner
-	next rune
-	wide []int
+	query string
+	sc    scanner.Scanner
+	next  rune
+	wide  []int
+	block int // where the last block string ends
+}
+
+// blockString notes where the block string that begins at the token read ends,
+// which is an empty string to the scanner with a quote behind it: at the first
+// three quotes no backslash stands before. The library knows none as a value and
+// reads what is in it token by token, and so it is counted; but it is text.
+func (r *reader) blockString() {
+	begins := r.sc.Position.Offset
+	if begins < r.block || r.sc.TokenText() != `""` || r.sc.Peek() != '"' {
+		return
+	}
+	for at := begins + 3; ; {
+		n := strings.Index(r.query[at:], `"""`)
+		if n < 0 {
+			r.block = len(r.query)
+			return
+		}
+		if at += n; r.query[at-1] != '\\' {
+			r.block = at + 3
+			return
+		}
+		at += 3
+	}
 }
 
 // number keeps where the number that was read ends, when it is a whole one no
-// Int holds; minus says that a minus sign stands before it.
+// Int holds and lies in no block string; minus says that a minus sign stands
+// before it.
 func (r *reader) number(minus bool) {
+	if r.sc.Position.Offset < r.block {
+		return
+	}
 	text := r.sc.TokenText()
 	if strings.Trim(text, "0123456789") != "" {
 		return // written in another way, as 0x10, and no number of GraphQL's
@@ -69,7 +98,7 @@ func (r *reader) number(minus bool) {
 }
 
 func parse(query string) (doc *document, err error) {
-	r := &reader{}
+	r := &reader{query: query}
 	r.sc.Init(strings.NewReader(query))
 	r.sc.Mode = scanner.ScanIdents | scanner.ScanInts | scanner.ScanFloats | scanner.ScanStrings
 	r.sc.Error = func(*scanner.Scanner, string) { panic(errUnread) }
@@ -92,6 +121,8 @@ func (r *reader) advance() {
 		minus := r.next == '-'
 		r.next = r.sc.Scan()
 		switch r.next {
+		case scanner.String:
+			r.blockString()
 		case scanner.Int:
 			r.number(minus)
 		case ',':
