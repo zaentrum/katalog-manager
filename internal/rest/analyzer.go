@@ -196,8 +196,12 @@ func (h *Handlers) getAnalyzeItem(w http.ResponseWriter, r *http.Request) {
 	}
 	// No title on a storage that is away is handed to a worker, and none whose
 	// next step has no room.
-	if set.V2() && h.waitsForRoom(reqCtx(r), w, it.ID) {
-		return
+	next := "" // the title's next step, where the room check named one
+	if set.V2() {
+		var answered bool
+		if next, answered = h.waitsForRoom(reqCtx(r), w, it.ID); answered {
+			return
+		}
 	}
 	source := ""
 	if it.Path != nil {
@@ -231,7 +235,15 @@ func (h *Handlers) getAnalyzeItem(w http.ResponseWriter, r *http.Request) {
 	}
 	it.SubtitleFiles = subtitles.files
 	if set.V2() {
-		if it.Library, err = h.itemLibraryOf(reqCtx(r), it.ID); errors.Is(err, library.ErrNoItem) {
+		it.Library, err = h.itemLibraryOf(reqCtx(r), it.ID)
+		// The storage may have gone since the room check: the title waits as
+		// if that had found it away.
+		if kept := h.keepsLibraryAway(reqCtx(r), it.ID, next, err); kept != nil {
+			log.Printf("getAnalyzeItem: that %s waits could not be kept: %v", it.ID, kept)
+			http.Error(w, "item lookup failed", http.StatusInternalServerError)
+			return
+		}
+		if errors.Is(err, library.ErrNoItem) {
 			http.NotFound(w, r) // removed since it was read
 			return
 		} else if libraryAway(w, "getAnalyzeItem: the library of "+it.ID, err) {

@@ -57,7 +57,7 @@ func (k *kafkaRecorder) take() map[string][]kafka.Message {
 
 // extrasServer is server with an event bus that writes into k, for the
 // extras' triggers and their packaged announcements.
-func extrasServer(t *testing.T, st *store.Store, cfg config.Config, k *kafkaRecorder) (http.Handler, *authtest.Issuer) {
+func extrasServer(t *testing.T, st *store.Store, cfg config.Config, k *kafkaRecorder, with ...func(*Deps)) (http.Handler, *authtest.Issuer) {
 	t.Helper()
 	events.Configure("stube.")
 	iss := authtest.NewIssuer(t)
@@ -76,8 +76,12 @@ func extrasServer(t *testing.T, st *store.Store, cfg config.Config, k *kafkaReco
 	r := chi.NewRouter()
 	r.Group(func(pr chi.Router) {
 		pr.Use(auth.NewMiddleware(jwt, stream).Handler)
-		New(Deps{Store: st, Cfg: cfg, Steps: steps, Events: prod, Extras: extras.New(st, cfg, steps.Policy(), prod),
-			Storages: storageops.New(st, cfg)}).Register(pr)
+		deps := Deps{Store: st, Cfg: cfg, Steps: steps, Events: prod, Extras: extras.New(st, cfg, steps.Policy(), prod),
+			Storages: storageops.New(st, cfg)}
+		for _, change := range with {
+			change(&deps)
+		}
+		New(deps).Register(pr)
 	})
 	return r, iss
 }

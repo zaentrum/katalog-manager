@@ -2,10 +2,12 @@ package rest
 
 import (
 	"context"
+	"errors"
 	"log"
 	"net/http"
 	"slices"
 
+	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/model"
 	"github.com/zaentrum/katalog-manager/internal/processing"
 	"github.com/zaentrum/katalog-manager/internal/storage"
@@ -24,19 +26,16 @@ type Rooms interface {
 // record of a title whose storage has no room for its next step, or is away:
 // the step waits, no attempt is counted, and the sweep sends it again once the
 // room is there (retry.SendWaiting) where the worker asks no more. It reports
-// whether it answered.
-func (h *Handlers) waitsForRoom(ctx context.Context, w http.ResponseWriter, itemID string) bool {
+// whether it answered, and the step it found the title's next, "" where it named
+// none.
+func (h *Handlers) waitsForRoom(ctx context.Context, w http.ResponseWriter, itemID string) (step string, answered bool) {
 	if h.d.Storages == nil || !h.d.Cfg.Storages.Several() {
-		return false
+		return "", false
 	}
 	step, waits, err := h.d.Storages.StepRoom(ctx, itemID)
 	if err == nil && waits != "" {
 		log.Printf("getAnalyzeItem: %s is not handed out, its %s waits: %s", itemID, step, waits)
-		if step != "" {
-			err = h.stepWaits(ctx, itemID, step, waitsFor+waits)
-		} else {
-			err = h.waitForAnalysis(ctx, itemID, waits, readingSteps)
-		}
+		err = h.keepWait(ctx, itemID, step, waits)
 	} else if err == nil && step != "" {
 		_, err = h.d.Store.Pool().Exec(ctx, `UPDATE com_nalet_katalog_itemprocessingsteps SET details = NULL
 			WHERE item_id = $1 AND step = $2 AND details = ANY($3::text[])`, itemID, step,
@@ -45,13 +44,34 @@ func (h *Handlers) waitsForRoom(ctx context.Context, w http.ResponseWriter, item
 	if err != nil {
 		log.Printf("getAnalyzeItem: the room of %s: %v", itemID, err)
 		http.Error(w, "item lookup failed", http.StatusInternalServerError)
-		return true
+		return step, true
 	}
 	if waits == "" {
-		return false
+		return step, false
 	}
 	sayWaits(w, waits)
-	return true
+	return step, true
+}
+
+// keepWait keeps that the title, whose record is refused, waits for waits: on
+// its next step where StepRoom named one, else as waitForAnalysis does.
+func (h *Handlers) keepWait(ctx context.Context, itemID, step, waits string) error {
+	if step != "" {
+		return h.stepWaits(ctx, itemID, step, waitsFor+waits)
+	}
+	return h.waitForAnalysis(ctx, itemID, waits, readingSteps)
+}
+
+// keepsLibraryAway is keepWait where err, from reading the title's library after
+// waitsForRoom found its storage there, says that the storage has gone since. It
+// asks no storage. With one storage, and for any other error, it keeps nothing.
+func (h *Handlers) keepsLibraryAway(ctx context.Context, itemID, step string, err error) error {
+	var refused *storage.Refused
+	gone := errors.As(err, &refused) && refused.Code == storage.RefusedAway || library.StorageAway(err) != nil
+	if !gone || !h.d.Cfg.Storages.Several() {
+		return nil
+	}
+	return h.keepWait(ctx, itemID, step, storage.WaitsAway)
 }
 
 // stepWaits says on the item's step what it waits for: it is pending, also one a

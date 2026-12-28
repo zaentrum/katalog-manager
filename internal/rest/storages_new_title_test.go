@@ -221,6 +221,65 @@ func TestL_C23_ARefusedRecordMakesNoStepForAnOlderTitle(t *testing.T) {
 	}
 }
 
+// goingAway is a room check after which a storage is away.
+type goingAway struct {
+	Rooms
+	after func()
+	asked *int
+}
+
+func (g goingAway) StepRoom(ctx context.Context, id string) (string, string, error) {
+	step, waits, err := g.Rooms.StepRoom(ctx, id)
+	*g.asked++
+	g.after()
+	return step, waits, err
+}
+
+// A storage that goes away between the room check and the read of the title's
+// library refuses the record, and the title waits as it does where the check
+// finds it away. Where that can't be kept, the answer has the worker ask again.
+func TestL_C23_AStorageThatGoesWhileTheRecordIsReadKeepsTheWait(t *testing.T) {
+	for name, c := range map[string]struct {
+		before func(t *testing.T, f *keeping, id string)
+		code   int
+		want   string
+	}{
+		"a new title": {code: http.StatusServiceUnavailable, want: "tidb pending 0 unsent waits_for=storage-away"},
+		"a title to be transcoded": {before: func(t *testing.T, f *keeping, id string) {
+			f.sent(t, id, "transcode", "pending", "")
+		}, code: http.StatusServiceUnavailable, want: "transcode pending 1 unsent waits_for=storage-away"},
+		"the wait can't be kept": {before: func(t *testing.T, f *keeping, id string) {
+			storetest.Exec(t, f.st, `CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS
+				$$ BEGIN RAISE EXCEPTION 'no step is written'; END $$`)
+			storetest.Exec(t, f.st, `CREATE TRIGGER refuse BEFORE INSERT ON com_nalet_katalog_itemprocessingsteps
+				FOR EACH ROW EXECUTE FUNCTION refuse()`)
+		}, code: http.StatusInternalServerError, want: "none"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newKeeping(t)
+			id := f.newTitle(t)
+			if c.before != nil {
+				c.before(t, f, id)
+			}
+			asked, back := 0, func() {}
+			h, iss := extrasServer(t, f.st, f.cfg, f.k, func(d *Deps) {
+				d.Storages = goingAway{d.Storages, func() { back = f.two.Stall(f.two.Fast) }, &asked}
+			})
+			defer func() { back() }()
+			w := do(h, http.MethodGet, "/api/analyze/items/"+id, "", iss.Service(t, "zaentrum-manager"))
+			if w.Code != c.code {
+				t.Errorf("the record: %d %s, want %d", w.Code, w.Body, c.code)
+			}
+			if got := f.pipeline(t, id); got != c.want {
+				t.Errorf("the steps are %s, want %s", got, c.want)
+			}
+			if asked != 1 {
+				t.Errorf("the room was asked for %d times", asked)
+			}
+		})
+	}
+}
+
 // No step that waits for its storage is made for a title whose removal has not
 // committed.
 func TestL_C23_NoWaitingStepIsMadeForATitleBeingRemoved(t *testing.T) {
