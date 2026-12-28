@@ -125,6 +125,44 @@ func TestKeysThatCannotBeReadRefuseNobodyForGood(t *testing.T) {
 	}
 }
 
+// A key that is not held is one portal-api doesn't have only once a read of
+// its keys made since the pass came lacks it: until then the pass is refused
+// for now, not for good.
+func TestAKeyIsUnknownOnlyOnceTheKeysWereReadSinceThePassCame(t *testing.T) {
+	portal := passtest.New(t)
+	keys := NewKeys(portal.URL)
+	at := time.Now()
+	keys.now = func() time.Time { return at }
+	claims := passtest.Claims("catalog hold", "POST", "/query", "{}")
+	if _, err := checkPass(context.Background(), keys, portal.Sign(t, claims), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	other := passtest.SignWith(t, jose.ES256, passtest.NewKey(t), "pass-2", PassType, claims)
+	for _, step := range []struct {
+		what  string
+		later time.Duration
+		down  bool
+		want  error
+		reads int32
+	}{
+		{"within 10 s of the read", time.Second, false, errKeysUnread, 1},
+		{"portal-api away", keysRefetch, true, errKeysUnread, 2},
+		{"again within 10 s", time.Second, false, errKeysUnread, 2},
+		{"read anew", keysRefetch, false, errUnknownKey, 3},
+		{"within 10 s of that read, a pass that came after it", time.Second, false, errKeysUnread, 3},
+		{"the held keys past their 5 minutes, portal-api away", keysAge, true, errKeysUnread, 4},
+	} {
+		at = at.Add(step.later)
+		portal.Down.Store(step.down)
+		if _, err := checkPass(context.Background(), keys, other, time.Now()); !errors.Is(err, step.want) {
+			t.Errorf("%s: %v, want %v", step.what, err, step.want)
+		}
+		if n := portal.Reads.Load(); n != step.reads {
+			t.Errorf("%s: %d reads of the keys, want %d", step.what, n, step.reads)
+		}
+	}
+}
+
 func TestARequestWithAPassIsThePassesAlone(t *testing.T) {
 	portal := passtest.New(t)
 	raw := portal.Sign(t, passtest.Claims("catalog hold", "POST", "/query", "{}"))

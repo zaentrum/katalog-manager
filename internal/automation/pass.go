@@ -228,27 +228,29 @@ func NewKeys(portal string) *Keys {
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 }
 
+// key is the key of the id kid. A key is unknown only where keys read since
+// the pass came here don't have it: until then nothing is said of the pass,
+// which was made before it came.
 func (k *Keys) key(ctx context.Context, kid string) (jose.JSONWebKey, error) {
+	came := k.now()
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	now := k.now()
-	fresh := !k.fetched.IsZero() && now.Sub(k.fetched) < keysAge
-	if fresh {
+	if !k.fetched.IsZero() && now.Sub(k.fetched) < keysAge {
 		if found := k.keys.Key(kid); len(found) > 0 {
 			return found[0], nil
 		}
 	}
-	refused := errKeysUnread
-	if fresh {
-		refused = errUnknownKey
-	}
 	if !k.tried.IsZero() && now.Sub(k.tried) < keysRefetch {
-		return jose.JSONWebKey{}, refused
+		if !k.fetched.IsZero() && !k.fetched.Before(came) {
+			return jose.JSONWebKey{}, errUnknownKey
+		}
+		return jose.JSONWebKey{}, errKeysUnread
 	}
 	k.tried = now
 	keys, err := k.fetch(context.WithoutCancel(ctx))
 	if err != nil {
-		return jose.JSONWebKey{}, fmt.Errorf("%w: %v", refused, err)
+		return jose.JSONWebKey{}, fmt.Errorf("%w: %v", errKeysUnread, err)
 	}
 	k.keys, k.fetched = keys, now
 	if found := k.keys.Key(kid); len(found) > 0 {
