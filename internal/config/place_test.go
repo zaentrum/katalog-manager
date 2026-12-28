@@ -22,7 +22,8 @@ func TestK_C39_APathIsAVolumeAndAPathWithinIt(t *testing.T) {
 		cfg        Config
 		path, want string
 	}{
-		{one, "/var/lib/katalog/movies/a3/film/original.mkv", "media|movies/a3/film/original.mkv"},
+		{one, "/var/lib/katalog/movies/3f/3f0c2a9e-5b41-4d7a-9c1e-8a2b4c6d0e11/versions/91ab7c34-2d58-4e0f-b6a1-5c3e9f7d2a40/original.mkv",
+			"media|movies/3f/3f0c2a9e-5b41-4d7a-9c1e-8a2b4c6d0e11/versions/91ab7c34-2d58-4e0f-b6a1-5c3e9f7d2a40/original.mkv"},
 		{one, "/var/lib/katalog", "media|"},
 		{one, "/var/lib/katalog/media/../movies/x", "media|movies/x"},
 		{two, "/var/lib/katalog-volumes/archive/films/x.mkv", "archive|films/x.mkv"},
