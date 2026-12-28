@@ -333,6 +333,7 @@ func (r *diagnosticsResolver) Notes() *string             { return r.m.Notes }
 // ---- ScanJob ----
 
 type scanJobResolver struct {
+	cfg    config.Config
 	m      *model.ScanJob
 	s      *store.Store
 	access auth.Policy
@@ -343,7 +344,7 @@ func (r *scanJobResolver) Source() string            { return r.m.Source }
 func (r *scanJobResolver) Status() string            { return r.m.Status }
 func (r *scanJobResolver) StartedAt() *graphql.Time  { return gtime(r.m.StartedAt) }
 func (r *scanJobResolver) FinishedAt() *graphql.Time { return gtime(r.m.FinishedAt) }
-func (r *scanJobResolver) ErrorMessage() *string     { return r.m.ErrorMessage }
+func (r *scanJobResolver) ErrorMessage() *string     { return sentenceOf(r.cfg, r.m.ErrorMessage) }
 func (r *scanJobResolver) FilesSeen() *int32         { return r.m.FilesSeen }
 func (r *scanJobResolver) ItemsInserted() *int32     { return r.m.ItemsInserted }
 func (r *scanJobResolver) ItemsUpdated() *int32      { return r.m.ItemsUpdated }

@@ -52,6 +52,9 @@ type Handlers struct {
 
 func New(d Deps) *Handlers { return &Handlers{d: d} }
 
+// Config is the configuration the routes answer by.
+func (h *Handlers) Config() config.Config { return h.d.Cfg }
+
 // Register mounts the KEEP-REST routes onto r, behind the authentication
 // middleware, each for those who may call it (auth.Policy):
 //

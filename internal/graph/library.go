@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/zaentrum/katalog-manager/internal/auth"
+	"github.com/zaentrum/katalog-manager/internal/config"
 	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/storage"
 	"github.com/zaentrum/katalog-manager/internal/store"
@@ -51,7 +52,7 @@ func libraryOf(ctx context.Context, s *store.Store, lib library.Paths, id string
 	if ok, err := ready(ctx, s); err != nil || !ok {
 		return nil, err
 	}
-	out := &itemLibraryResolver{}
+	out := &itemLibraryResolver{cfg: lib.Config()}
 	err := s.Pool().QueryRow(ctx, `SELECT recordedat, retirehold, type FROM com_nalet_katalog_items WHERE id = $1`, id).
 		Scan(&out.recorded, &out.hold, &out.itemType)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -89,6 +90,7 @@ func libraryOf(ctx context.Context, s *store.Store, lib library.Paths, id string
 }
 
 type itemLibraryResolver struct {
+	cfg        config.Config
 	recorded   *time.Time
 	hold       bool
 	itemType   string
@@ -114,7 +116,7 @@ func (r *itemLibraryResolver) Versions() []*libraryVersionResolver {
 func (r *itemLibraryResolver) Sources() []*librarySourceResolver {
 	out := make([]*librarySourceResolver, 0, len(r.sources))
 	for _, s := range r.sources {
-		out = append(out, &librarySourceResolver{m: s, x: r.superseded[s.ID], held: r.hold})
+		out = append(out, &librarySourceResolver{m: s, x: r.superseded[s.ID], held: r.hold, cfg: r.cfg})
 	}
 	return out
 }
@@ -157,6 +159,8 @@ type librarySourceResolver struct {
 	x *library.Superseded
 	// held is whether its title's originals are held.
 	held bool
+	// cfg writes the files its lines name
+	cfg config.Config
 }
 
 func (r *librarySourceResolver) SupersededBy() *graphql.ID {
@@ -175,7 +179,7 @@ func (r *librarySourceResolver) Hold() *string {
 	if r.x == nil {
 		return nil
 	}
-	return r.x.Hold
+	return sentenceOf(r.cfg, r.x.Hold)
 }
 func (r *librarySourceResolver) HoldFor() *graphql.ID {
 	if r.x == nil {
@@ -215,13 +219,16 @@ func (r *librarySourceResolver) DecidedAt() *graphql.Time {
 }
 
 // supersededOriginalResolver is a superseded original as an admin lists it.
-type supersededOriginalResolver struct{ m *library.SupersededOriginal }
+type supersededOriginalResolver struct {
+	m   *library.SupersededOriginal
+	cfg config.Config
+}
 
 func (r *supersededOriginalResolver) ItemID() graphql.ID { return gid(r.m.ItemID) }
 func (r *supersededOriginalResolver) Title() string      { return r.m.Title }
 func (r *supersededOriginalResolver) Source() *librarySourceResolver {
 	return &librarySourceResolver{m: &library.Source{ID: r.m.SourceID, ItemID: r.m.ItemID, Filename: r.m.Filename,
-		ArrivalPath: r.m.Path, State: r.m.State, SizeBytes: r.m.SizeBytes}, x: &r.m.Superseded}
+		ArrivalPath: r.m.Path, State: r.m.State, SizeBytes: r.m.SizeBytes}, x: &r.m.Superseded, cfg: r.cfg}
 }
 
 // SupersededOriginals lists the superseded originals, those waiting for an
@@ -246,7 +253,7 @@ func (r *Resolver) SupersededOriginals(ctx context.Context, args struct {
 	}
 	out := make([]*supersededOriginalResolver, 0, len(list))
 	for _, x := range list {
-		out = append(out, &supersededOriginalResolver{x})
+		out = append(out, &supersededOriginalResolver{x, r.cfg})
 	}
 	return out, nil
 }
@@ -286,10 +293,10 @@ func (r *Resolver) DecideSupersededOriginal(ctx context.Context, args struct {
 	}
 	for _, o := range list {
 		if o.SourceID == x.SourceID {
-			return &supersededOriginalResolver{o}, nil
+			return &supersededOriginalResolver{o, r.cfg}, nil
 		}
 	}
-	return &supersededOriginalResolver{&library.SupersededOriginal{Superseded: *x}}, nil
+	return &supersededOriginalResolver{&library.SupersededOriginal{Superseded: *x}, r.cfg}, nil
 }
 
 // orNothing writes names for a log: "nothing", or the names; "what no record
@@ -315,7 +322,7 @@ func (r *librarySourceResolver) RecordedAt() *graphql.Time  { return utcTime(r.m
 func (r *librarySourceResolver) RetireEventID() *graphql.ID { return gidp(r.m.RetireEventID) }
 func (r *librarySourceResolver) DeletedAt() *graphql.Time   { return utcTime(r.m.DeletedAt) }
 func (r *librarySourceResolver) DeletedBy() *string         { return r.m.DeletedBy }
-func (r *librarySourceResolver) Error() *string             { return r.m.Error }
+func (r *librarySourceResolver) Error() *string             { return sentenceOf(r.cfg, r.m.Error) }
 
 // Lost is what the deletion of the original gave up (the deletion gate it
 // accepted), none while it is kept.

@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/zaentrum/katalog-manager/internal/storage"
 )
@@ -70,27 +72,63 @@ func (c Config) OnVolume(path string) (volume, within string, ok bool) {
 }
 
 // InText is a sentence with each path of a volume in it written by write, from
-// the volume's name and the path within it.
+// the volume's name and the path within it. A mount's folder is one only where
+// no path goes on before it or after it: not within a longer path or an address,
+// and not where a name only begins like it.
 func (c Config) InText(text string, write func(volume, within string) string) string {
 	if !strings.Contains(text, "/") {
 		return text
 	}
-	// the folder of a mount, alone or with what follows it: a name that only
-	// begins like it is another folder
-	replace := func(root string, volume func(found []string) string) {
-		re := regexp.MustCompile(root + `(/|[^A-Za-z0-9_./-]|\.(?:\s|$)|$)`)
-		text = re.ReplaceAllStringFunc(text, func(found string) string {
-			parts := re.FindStringSubmatch(found)
-			after := parts[len(parts)-1]
-			if after == "/" {
-				after = ""
+	// name reads the volume's name from what follows root, and says how long
+	// it is
+	replace := func(root string, name func(rest string) (volume string, n int)) {
+		var out strings.Builder
+		done := 0
+		for from := 0; ; {
+			i := strings.Index(text[from:], root)
+			if i < 0 {
+				break
 			}
-			return write(volume(parts), "") + after
-		})
+			at := from + i
+			from = at + 1
+			if before, size := utf8.DecodeLastRuneInString(text[:at]); size > 0 && inAPath(before) {
+				continue
+			}
+			volume, n := name(text[at+len(root):])
+			end := at + len(root) + n
+			rest := text[end:]
+			next, _ := utf8.DecodeRuneInString(rest)
+			switch {
+			case volume == "":
+				continue
+			case strings.HasPrefix(rest, "/"):
+				end++
+			case rest == "" || !inAPath(next):
+			case next == '.' && (len(rest) == 1 || unicode.IsSpace(rune(rest[1]))):
+				// the full stop of the sentence
+			default:
+				continue
+			}
+			out.WriteString(text[done:at])
+			out.WriteString(write(volume, ""))
+			done, from = end, end
+		}
+		out.WriteString(text[done:])
+		text = out.String()
 	}
 	for _, m := range c.mounts() {
-		replace(regexp.QuoteMeta(m.root), func([]string) string { return m.volume })
+		replace(m.root, func(string) (string, int) { return m.volume, 0 })
 	}
-	replace(regexp.QuoteMeta(volumesFolder+"/")+`([a-z][a-z0-9-]*)`, func(found []string) string { return found[1] })
+	replace(volumesFolder+"/", func(rest string) (string, int) {
+		name := namedFirst.FindString(rest)
+		return name, len(name)
+	})
 	return text
+}
+
+var namedFirst = regexp.MustCompile(`^[a-z][a-z0-9-]*`)
+
+// inAPath is whether a path goes on with r.
+func inAPath(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune("/.-_+~", r)
 }

@@ -6,6 +6,7 @@ import (
 
 	graphql "github.com/graph-gophers/graphql-go"
 
+	"github.com/zaentrum/katalog-manager/internal/config"
 	"github.com/zaentrum/katalog-manager/internal/model"
 )
 
@@ -88,13 +89,13 @@ func (r *itemResolver) Extras(ctx context.Context, args struct{ Removed *bool })
 	if err != nil {
 		return nil, err
 	}
-	return extraResolvers(xs), nil
+	return extraResolvers(r.lib.Config(), xs), nil
 }
 
-func extraResolvers(xs []*model.Extra) []*extraResolver {
+func extraResolvers(cfg config.Config, xs []*model.Extra) []*extraResolver {
 	out := make([]*extraResolver, 0, len(xs))
 	for _, x := range xs {
-		out = append(out, &extraResolver{m: x})
+		out = append(out, &extraResolver{m: x, cfg: cfg})
 	}
 	return out
 }
@@ -133,7 +134,7 @@ func (r *Resolver) AddExtra(ctx context.Context, in struct {
 	if err != nil {
 		return nil, err
 	}
-	return &addExtraResultResolver{m: res}, nil
+	return &addExtraResultResolver{m: res, cfg: r.cfg}, nil
 }
 
 // RemoveExtra removes an extra; nil when there is none.
@@ -151,7 +152,7 @@ func (r *Resolver) RemoveExtra(ctx context.Context, args struct {
 	if err != nil || x == nil {
 		return nil, err
 	}
-	return &extraResolver{m: x}, nil
+	return &extraResolver{m: x, cfg: r.cfg}, nil
 }
 
 // PackageExtra packages an extra again with the pipeline's current settings.
@@ -166,7 +167,7 @@ func (r *Resolver) PackageExtra(ctx context.Context, args struct{ ID graphql.ID 
 	if err != nil {
 		return nil, err
 	}
-	return &extraPackagingResultResolver{m: res}, nil
+	return &extraPackagingResultResolver{m: res, cfg: r.cfg}, nil
 }
 
 // PackageExtras packages every extra of a title again.
@@ -181,12 +182,15 @@ func (r *Resolver) PackageExtras(ctx context.Context, args struct{ ItemID graphq
 	if err != nil {
 		return nil, err
 	}
-	return &extraPackagingResultResolver{m: res}, nil
+	return &extraPackagingResultResolver{m: res, cfg: r.cfg}, nil
 }
 
 // ---- Extra ----
 
-type extraResolver struct{ m *model.Extra }
+type extraResolver struct {
+	m   *model.Extra
+	cfg config.Config
+}
 
 func (r *extraResolver) ID() graphql.ID              { return gid(r.m.ID) }
 func (r *extraResolver) ItemID() graphql.ID          { return gid(r.m.ItemID) }
@@ -203,7 +207,7 @@ func (r *extraResolver) RegisteredBy() string        { return r.m.RegisteredBy }
 func (r *extraResolver) SortOrder() *int32           { return r.m.SortOrder }
 func (r *extraResolver) Hidden() bool                { return r.m.Hidden }
 func (r *extraResolver) State() string               { return r.m.State }
-func (r *extraResolver) Error() *string              { return r.m.Error }
+func (r *extraResolver) Error() *string              { return sentenceOf(r.cfg, r.m.Error) }
 func (r *extraResolver) Attempts() int32             { return r.m.Attempts }
 func (r *extraResolver) Failures() int32             { return r.m.Failures }
 func (r *extraResolver) NextRetryAt() *graphql.Time  { return gtime(r.m.NextRetryAt) }
@@ -226,15 +230,25 @@ func (r *extraResolver) CreatedBy() *string          { return r.m.CreatedBy }
 func (r *extraResolver) ModifiedAt() graphql.Time    { return graphql.Time{Time: r.m.ModifiedAt} }
 func (r *extraResolver) ModifiedBy() *string         { return r.m.ModifiedBy }
 
-type addExtraResultResolver struct{ m AddExtraResult }
+type addExtraResultResolver struct {
+	m   AddExtraResult
+	cfg config.Config
+}
 
-func (r *addExtraResultResolver) Created() bool         { return r.m.Created }
-func (r *addExtraResultResolver) Extra() *extraResolver { return &extraResolver{m: r.m.Extra} }
+func (r *addExtraResultResolver) Created() bool { return r.m.Created }
+func (r *addExtraResultResolver) Extra() *extraResolver {
+	return &extraResolver{m: r.m.Extra, cfg: r.cfg}
+}
 
-type extraPackagingResultResolver struct{ m ExtraPackagingResult }
+type extraPackagingResultResolver struct {
+	m   ExtraPackagingResult
+	cfg config.Config
+}
 
-func (r *extraPackagingResultResolver) Extras() []*extraResolver { return extraResolvers(r.m.Extras) }
-func (r *extraPackagingResultResolver) Queued() int32            { return r.m.Queued }
-func (r *extraPackagingResultResolver) Busy() int32              { return r.m.Busy }
-func (r *extraPackagingResultResolver) NotSent() int32           { return r.m.NotSent }
-func (r *extraPackagingResultResolver) Message() string          { return r.m.Message }
+func (r *extraPackagingResultResolver) Extras() []*extraResolver {
+	return extraResolvers(r.cfg, r.m.Extras)
+}
+func (r *extraPackagingResultResolver) Queued() int32   { return r.m.Queued }
+func (r *extraPackagingResultResolver) Busy() int32     { return r.m.Busy }
+func (r *extraPackagingResultResolver) NotSent() int32  { return r.m.NotSent }
+func (r *extraPackagingResultResolver) Message() string { return r.m.Message }

@@ -91,7 +91,7 @@ func (r *librarySourceResolver) StateName() string {
 
 func (r *librarySourceResolver) StateLine() *string {
 	_, line := r.shown()
-	return nonEmpty(line)
+	return sentenceOf(r.cfg, nonEmpty(line))
 }
 
 // shown is the version's state, and the line under it ("" for none).
@@ -144,5 +144,5 @@ func (r *Resolver) Extra(ctx context.Context, args struct{ ID graphql.ID }) (*ex
 	if err != nil || x == nil || x.RemovedAt != nil {
 		return nil, err
 	}
-	return &extraResolver{m: x}, nil
+	return &extraResolver{m: x, cfg: r.cfg}, nil
 }

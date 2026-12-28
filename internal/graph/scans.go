@@ -98,7 +98,7 @@ func (r *Resolver) scanJob(ctx context.Context, id string) (*scanJobResolver, er
 	if err != nil || j == nil {
 		return nil, err
 	}
-	return &scanJobResolver{m: j, s: r.store, access: r.access}, nil
+	return &scanJobResolver{m: j, s: r.store, access: r.access, cfg: r.cfg}, nil
 }
 
 // ---- Library ----
@@ -113,7 +113,7 @@ func (l *libraryOpResolver) scan(ctx context.Context, running bool) (*scanJobRes
 	if err != nil || j == nil {
 		return nil, err
 	}
-	return &scanJobResolver{m: j, s: l.r.store, access: l.r.access}, nil
+	return &scanJobResolver{m: j, s: l.r.store, access: l.r.access, cfg: l.r.cfg}, nil
 }
 
 func (l *libraryOpResolver) RunningScan(ctx context.Context) (*scanJobResolver, error) {
@@ -325,7 +325,7 @@ func (r *Resolver) Scans(ctx context.Context, args struct {
 	}
 	p := &scanPageResolver{rows: make([]*scanJobResolver, 0, len(jobs)), total: total, next: next}
 	for _, j := range jobs {
-		p.rows = append(p.rows, &scanJobResolver{m: j, s: r.store, access: r.access})
+		p.rows = append(p.rows, &scanJobResolver{m: j, s: r.store, access: r.access, cfg: r.cfg})
 	}
 	return p, nil
 }

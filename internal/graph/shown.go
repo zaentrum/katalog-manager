@@ -35,6 +35,12 @@ func inOneText(cfg config.Config, path string) string {
 	return folderName(&volume, "/"+within)
 }
 
+// Said is how an error's message leaves the service towards a person: the
+// paths in it written so.
+func Said(cfg config.Config) func(string) string {
+	return func(text string) string { return sentence(cfg, text) }
+}
+
 // sentence is a sentence with the paths in it written so.
 func sentence(cfg config.Config, text string) string {
 	return cfg.InText(text, func(volume, within string) string { return folderName(&volume, "/"+within) })

@@ -80,6 +80,14 @@ func TestK_C39_ThePathsInASentence(t *testing.T) {
 		"the file of /var/lib/katalog-volumes/gone/films/x.mkv":              "the file of gone:/films/x.mkv",
 		"/var/lib/katalog-old/x is another folder, /var/lib/katalog.bak too": "/var/lib/katalog-old/x is another folder, /var/lib/katalog.bak too",
 		"3 of 4 titles": "3 of 4 titles",
+		// within an address or a longer path it is not the mount
+		"https://example.org/var/lib/katalog/x": "https://example.org/var/lib/katalog/x",
+		"/mnt/backup/var/lib/katalog/x":         "/mnt/backup/var/lib/katalog/x",
+		"/var/lib/katalog+old/x":                "/var/lib/katalog+old/x",
+		"at /mnt/var/lib/katalog-volumes/a/x":   "at /mnt/var/lib/katalog-volumes/a/x",
+		// after a bracket, a quote or a colon it is
+		`("/var/lib/katalog/x"), path:/var/lib/katalog`: `("media:/x"), path:media:/`,
+		"/var/lib/katalog /var/lib/katalog":             "media:/ media:/",
 	} {
 		if got := c.InText(text, write); got != want {
 			t.Errorf("%q\n got  %q\n want %q", text, got, want)

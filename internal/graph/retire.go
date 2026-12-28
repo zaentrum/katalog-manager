@@ -9,6 +9,7 @@ import (
 	graphql "github.com/graph-gophers/graphql-go"
 
 	"github.com/zaentrum/katalog-manager/internal/auth"
+	"github.com/zaentrum/katalog-manager/internal/config"
 	"github.com/zaentrum/katalog-manager/internal/library"
 )
 
@@ -70,7 +71,7 @@ func (r *Resolver) RetireOriginals(ctx context.Context, args struct {
 	if err != nil {
 		return nil, err
 	}
-	return &retireRunResolver{m: run, svc: r.svc.Retirement}, nil
+	return &retireRunResolver{m: run, svc: r.svc.Retirement, cfg: r.cfg}, nil
 }
 
 // StopRetireRun stops the run of retireOriginals that runs once the title it
@@ -87,7 +88,7 @@ func (r *Resolver) StopRetireRun(ctx context.Context) (*retireRunResolver, error
 	if err != nil || run == nil {
 		return nil, err
 	}
-	return &retireRunResolver{m: *run, svc: r.svc.Retirement}, nil
+	return &retireRunResolver{m: *run, svc: r.svc.Retirement, cfg: r.cfg}, nil
 }
 
 // RetireRun is the run of retireOriginals begun last; nil when none ever ran.
@@ -102,7 +103,7 @@ func (r *Resolver) RetireRun(ctx context.Context) (*retireRunResolver, error) {
 	if err != nil || run == nil {
 		return nil, err
 	}
-	return &retireRunResolver{m: *run, svc: r.svc.Retirement}, nil
+	return &retireRunResolver{m: *run, svc: r.svc.Retirement, cfg: r.cfg}, nil
 }
 
 // The results of a list's title, by their GraphQL names, as the library
@@ -126,6 +127,7 @@ func resultName(result *string) *string {
 type retireRunResolver struct {
 	m   library.ListRun
 	svc Retirement
+	cfg config.Config
 }
 
 func (r *retireRunResolver) ID() graphql.ID          { return graphql.ID(r.m.ID) }
@@ -137,7 +139,7 @@ func (r *retireRunResolver) StartedAt() graphql.Time { return graphql.Time{Time:
 func (r *retireRunResolver) FinishedAt() *graphql.Time {
 	return utcTime(r.m.FinishedAt)
 }
-func (r *retireRunResolver) Error() *string     { return r.m.Error }
+func (r *retireRunResolver) Error() *string     { return sentenceOf(r.cfg, r.m.Error) }
 func (r *retireRunResolver) Total() int32       { return int32(r.m.Total) }
 func (r *retireRunResolver) Pending() int32     { return int32(r.m.Pending) }
 func (r *retireRunResolver) Retired() int32     { return int32(r.m.Retired) }

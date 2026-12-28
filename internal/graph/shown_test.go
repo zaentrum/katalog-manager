@@ -3,6 +3,9 @@ package graph
 import (
 	"testing"
 
+	"github.com/zaentrum/katalog-manager/internal/library"
+	"github.com/zaentrum/katalog-manager/internal/model"
+	"github.com/zaentrum/katalog-manager/internal/store"
 	"github.com/zaentrum/katalog-manager/internal/store/storetest"
 )
 
@@ -51,6 +54,39 @@ func TestK_C39_AFileOnASecondStorageNamesItAlsoWhileItIsAway(t *testing.T) {
 	f.want(t, shownFiles, want)
 	defer f.two.Stall(f.two.Fast)()
 	f.want(t, shownFiles, want)
+}
+
+// What failed is told with its file written so: a step, a failed step, the
+// activity, the compliance queue, an original, an extra, a scan and a run of
+// the deletion of originals.
+func TestK_C39_AnErrorThatNamesAFile(t *testing.T) {
+	cfg := testConfig
+	cfg.Share = "/var/lib/katalog"
+	why := "no file at " + cfg.Share + "/" + anOriginal
+	said := "no file at media:/" + anOriginal
+	source := &librarySourceResolver{cfg: cfg, m: &library.Source{State: library.SourcePresent, Error: &why},
+		x: &library.Superseded{Hold: &why}}
+	replaced := &librarySourceResolver{cfg: cfg, m: &library.Source{State: library.SourceSuperseded},
+		x: &library.Superseded{Hold: &why}}
+	step := &processingStepResolver{cfg: cfg, m: &model.ItemProcessingStep{Error: &why, LastError: &why}}
+	for name, got := range map[string]*string{
+		"step error":          step.Error(),
+		"step last error":     step.LastError(),
+		"failed step":         (&failedStepResolver{cfg: cfg, m: FailedStep{LastError: &why}}).LastError(),
+		"activity":            (&activityEventResolver{cfg: cfg, m: &store.ActivityRow{Error: &why}}).Error(),
+		"compliance queue":    (&complianceRowResolver{cfg: cfg, m: ComplianceRow{QueueDetail: &why}}).QueueDetail(),
+		"original's error":    source.Error(),
+		"original's line":     source.StateLine(),
+		"original waiting":    replaced.StateLine(),
+		"original held for":   replaced.Hold(),
+		"extra":               (&extraResolver{cfg: cfg, m: &model.Extra{Error: &why}}).Error(),
+		"scan":                (&scanJobResolver{cfg: cfg, m: &model.ScanJob{ErrorMessage: &why}}).ErrorMessage(),
+		"deletion's last run": (&retireRunResolver{cfg: cfg, m: library.ListRun{Error: &why}}).Error(),
+	} {
+		if got == nil || *got != said {
+			t.Errorf("%s: %v, want %q", name, strDeref(got), said)
+		}
+	}
 }
 
 // The leftovers, the checks and the removal say their files so too, and a

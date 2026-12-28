@@ -78,6 +78,9 @@ func refusal(limit string, max any, format string, args ...any) *gqlerrors.Query
 type Handler struct {
 	Schema *graphql.Schema
 	Limits Limits
+	// Said is how the message of an error leaves towards whoever asked; nil:
+	// as it is.
+	Said func(string) string
 }
 
 type params struct {
@@ -112,7 +115,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	write(w, http.StatusOK, brief(h.answer(r.Context(), p)))
+	res := brief(h.answer(r.Context(), p))
+	if h.Said != nil {
+		for _, e := range res.Errors {
+			e.Message = h.Said(e.Message)
+		}
+	}
+	write(w, http.StatusOK, res)
 }
 
 // MaxErrors is how many errors an answer says at most: a list of bad values
