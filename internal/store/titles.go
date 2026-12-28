@@ -193,8 +193,12 @@ type titleQuery struct {
 	sources, covers, libraries bool
 	// parts is what a view's titles are read from (titleParts).
 	parts titleParts
-	// gaps is what the series' missing episodes are worked out from.
-	gaps gapParts
+	// gaps is what the series' missing episodes are worked out from, picked
+	// the parameter of the series TitleFilter.Gaps picks, 0 for none, and
+	// numbers the WITH entry of the CSV's numbers of them (readGaps).
+	gaps    gapParts
+	picked  int
+	numbers string
 
 	sort       string
 	descending bool
@@ -299,7 +303,7 @@ func (s *Store) titleQueryOf(ctx context.Context, f TitleFilter, o TitleOrder) (
 	if !ok {
 		var number bool
 		if q.sort == TitlesByGaps {
-			key, number = gapsSortKey(q.gaps), true
+			key, number = gapsSortKey, true
 		} else {
 			key, number = seriesSortKey(q.sort, q.parts)
 		}
@@ -396,14 +400,14 @@ func (s *Store) titleQueryOf(ctx context.Context, f TitleFilter, o TitleOrder) (
 		return nil, refusedTitles("match is %q: MATCHED, NOT_MATCHED or BY_HAND", f.Match)
 	}
 	if f.Gaps != "" {
-		picked, ok := gapsPicked[f.Gaps]
-		if !ok {
+		if _, ok := gapsPicked[f.Gaps]; !ok {
 			return nil, refusedTitles("gaps is %q: SOME, NONE or UNKNOWN", f.Gaps)
 		}
 		if f.View != ViewSeries {
 			return nil, refusedTitles("gaps is %q: with view SERIES alone", f.Gaps)
 		}
-		q.where = append(q.where, "i.id IN (WITH "+q.gaps.ctes("")+" SELECT series_id FROM gap_state WHERE "+picked+")")
+		q.where = append(q.where, "i.id = ANY("+q.arg([]string{})+"::text[])")
+		q.picked = len(q.args)
 	}
 	return q, nil
 }
@@ -593,6 +597,9 @@ func (s *Store) Titles(ctx context.Context, f TitleFilter, o TitleOrder, first i
 			return out, err
 		}
 	}
+	if err := q.readGaps(ctx, tx, false); err != nil {
+		return out, err
+	}
 	var total int64
 	together := f.View == ViewSeries && after == ""
 	if !together {
@@ -680,7 +687,7 @@ func (q *titleQuery) recordsSQL() string {
 		status, numbers = "sn.status", "sn.seasons::int, sn.episodes::int, sn.ready::int, sn.gone::int, sn.bytes"
 		sn = `sn AS MATERIALIZED (` + q.parts.seriesNumbersSQL("") + `)`
 		from += ` LEFT JOIN sn ON sn.id = i.id`
-		gp, missing = `gp AS MATERIALIZED (WITH `+q.gaps.ctes("")+` SELECT series_id, gaps FROM gap_state)`, "gp.gaps::int"
+		gp, missing = q.numbers, "gp.n::int"
 		from += ` LEFT JOIN gp ON gp.series_id = i.id`
 	case ViewMovies, ViewOther:
 		status = statusNameSQL(statusRankSQL("st", q.parts.goneSQL("i")))
@@ -706,12 +713,17 @@ func (s *Store) EachTitle(ctx context.Context, f TitleFilter, o TitleOrder, star
 	}
 	query := s.pool.Query
 	if f.View != "" {
-		tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+		// The series' numbers of missing episodes are read before the rows
+		// are, both of one view of the catalog.
+		tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 		if err != nil {
 			return err
 		}
 		defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 		if err := noJIT(ctx, tx); err != nil {
+			return err
+		}
+		if err := q.readGaps(ctx, tx, f.View == ViewSeries); err != nil {
 			return err
 		}
 		query = tx.Query

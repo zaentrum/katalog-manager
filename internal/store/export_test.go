@@ -22,6 +22,9 @@ func (s *Store) ExplainTitles(ctx context.Context, f TitleFilter, o TitleOrder, 
 		return "", err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if err := q.readGaps(ctx, tx, false); err != nil {
+		return "", err
+	}
 	for _, off := range []string{"enable_seqscan", "enable_bitmapscan", "enable_sort"} {
 		if _, err := tx.Exec(ctx, "SET LOCAL "+off+" = off"); err != nil {
 			return "", err

@@ -115,19 +115,77 @@ const (
 	GapsUnknown = "UNKNOWN"
 )
 
-// gapsPicked is the condition over gap_state of each TitleFilter.Gaps.
-var gapsPicked = map[string]string{GapsSome: "gaps > 0", GapsNone: "gaps = 0", GapsUnknown: "gaps IS NULL"}
+// gapsPicked is which numbers of missing episodes each TitleFilter.Gaps picks;
+// nil is unknown.
+var gapsPicked = map[string]func(n *int64) bool{
+	GapsSome:    func(n *int64) bool { return n != nil && *n > 0 },
+	GapsNone:    func(n *int64) bool { return n != nil && *n == 0 },
+	GapsUnknown: func(n *int64) bool { return n == nil },
+}
 
 // TitlesByGaps orders the series by how many of their episodes are missing
 // (Item.gapCount).
 const TitlesByGaps = "GAPS"
 
 // gapsSortKey is the key of TitlesByGaps. A series whose number is unknown
-// comes last either way.
-func gapsSortKey(g gapParts) titleSortKey {
-	return titleSortKey{expr: "sk.n", typ: "bigint", last: "'9223372036854775807'::bigint",
-		lastDescending: "'-1'::bigint", join: ` LEFT JOIN sk ON sk.series_id = i.id`,
-		with: `sk AS MATERIALIZED (WITH ` + g.ctes("") + ` SELECT series_id, gaps AS n FROM gap_state)`}
+// comes last either way. readGaps says what sk holds.
+var gapsSortKey = titleSortKey{expr: "sk.n", typ: "bigint", last: "'9223372036854775807'::bigint",
+	lastDescending: "'-1'::bigint", join: ` LEFT JOIN sk ON sk.series_id = i.id`}
+
+// numbers reads, in tx, every series and how many of its episodes are missing,
+// nil where that is unknown.
+func (g gapParts) numbers(ctx context.Context, tx pgx.Tx) ([]string, []*int64, error) {
+	rows, err := tx.Query(ctx, `WITH `+g.ctes("")+` SELECT series_id, gaps::bigint FROM gap_state`)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	ids, numbers := []string{}, []*int64{}
+	for rows.Next() {
+		var id string
+		var n *int64
+		if err := rows.Scan(&id, &n); err != nil {
+			return nil, nil, err
+		}
+		ids, numbers = append(ids, id), append(numbers, n)
+	}
+	return ids, numbers, rows.Err()
+}
+
+// readGaps reads, in tx, what q needs of every series' missing episodes, once
+// for the request: the series its filter picks, the numbers its order goes by
+// and, with every, those the CSV says. Working them out again for each of the
+// three, and for the count, is what would take long. It goes before the query
+// is run, after the conditions of the cursor.
+func (q *titleQuery) readGaps(ctx context.Context, tx pgx.Tx, every bool) error {
+	sorted := q.sort == TitlesByGaps
+	if q.picked == 0 && !sorted && !every {
+		return nil
+	}
+	ids, numbers, err := q.gaps.numbers(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if q.picked > 0 {
+		picked := []string{}
+		for i, n := range numbers {
+			if gapsPicked[q.filter.Gaps](n) {
+				picked = append(picked, ids[i])
+			}
+		}
+		q.args[q.picked-1] = picked
+	}
+	if sorted || every {
+		of := `SELECT series_id, n FROM unnest(` + q.arg(ids) + `::text[], ` + q.arg(numbers) + `::bigint[])
+			AS u(series_id, n)`
+		if sorted {
+			q.with = `sk AS MATERIALIZED (` + of + `)`
+		}
+		if every {
+			q.numbers = `gp AS MATERIALIZED (` + of + `)`
+		}
+	}
+	return nil
 }
 
 // SeriesGaps are a series' episode list in short: its state, when the list of
