@@ -143,7 +143,7 @@ func (h *Handlers) migrate(w http.ResponseWriter, r *http.Request,
 	}
 	rep, err := act(reqCtx(r), m, body.Items)
 	switch {
-	case errors.Is(err, library.ErrMigrationBusy):
+	case errors.Is(err, library.ErrMigrationBusy), errors.Is(err, library.ErrSeveralStorages):
 		writeError(w, http.StatusConflict, "run "+m.Run+": "+err.Error())
 	case errors.Is(err, library.ErrNamesRefused):
 		writeError(w, http.StatusUnprocessableEntity, "run "+m.Run+": "+err.Error())

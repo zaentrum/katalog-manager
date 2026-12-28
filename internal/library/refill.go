@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/zaentrum/katalog-manager/internal/dblock"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 )
 
 // An original held only because a package of its title doesn't say numbers of
@@ -31,13 +32,13 @@ const notForNumbers = "-"
 // where one can't be read, which tells nothing of a change.
 func packagesMark(itemDir string) (string, error) {
 	dir := filepath.Join(itemDir, "versions")
-	entries, err := os.ReadDir(dir)
+	entries, err := storage.ReadDir(dir)
 	if err != nil {
 		return "", err
 	}
 	var all strings.Builder
 	for _, e := range entries { // by name
-		b, err := os.ReadFile(filepath.Join(dir, e.Name(), CompleteFile))
+		b, err := storage.ReadFile(filepath.Join(dir, e.Name(), CompleteFile))
 		if errors.Is(err, os.ErrNotExist) {
 			b = nil
 		} else if err != nil {

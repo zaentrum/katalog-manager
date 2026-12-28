@@ -4,11 +4,11 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"os"
 	"strings"
 
 	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/processing"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
@@ -235,7 +235,8 @@ func (s *Service) settleTakeIns(ctx context.Context, ids []string) error {
 // takeInCandidates are the titles due a take-in among ids (takeInRows) whose
 // original lies where the catalog has it; the others are said in the log.
 func (s *Service) takeInCandidates(ctx context.Context, ids []string, admin bool) ([]string, error) {
-	rows, err := s.st.Pool().Query(ctx, takeInRows, ids, admin, processing.RefusedMark, processing.OriginalSteps, takeInBatch)
+	rows, err := s.st.Pool().Query(ctx, strings.Replace(takeInRows, "ORDER BY i.id",
+		"AND "+s.paths.KeptThere(ctx, "i")+" ORDER BY i.id", 1), ids, admin, processing.RefusedMark, processing.OriginalSteps, takeInBatch)
 	if err != nil {
 		return nil, fmt.Errorf("the titles to take in: %w", err)
 	}
@@ -259,7 +260,7 @@ func (s *Service) takeInCandidates(ctx context.Context, ids []string, admin bool
 
 // fileAt reports whether a file is at path.
 func fileAt(path string) bool {
-	fi, err := os.Stat(path)
+	fi, err := storage.Stat(path)
 	return err == nil && fi.Mode().IsRegular()
 }
 

@@ -388,6 +388,16 @@ func (s *Scanner) foldersToWatch(ctx context.Context, of string) (dirs, skip []s
 	}
 	if first {
 		dirs = append(dirs, root)
+		// The arrivals of the further storages that are there. One that is away
+		// ends no watch of the others, and once it is back its folder is another
+		// to watch, which a full scan begins with.
+		if v2 {
+			for _, p := range library.PathsOf(s.cfg).Storages()[1:] {
+				if d := s.cfg.Storages.ByID(p.StorageID()); d != nil && d.Connected() == nil {
+					dirs = append(dirs, absOf(p.Arrivals))
+				}
+			}
+		}
 	}
 	for _, f := range folders {
 		switch {

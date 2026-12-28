@@ -92,6 +92,9 @@ type Service struct {
 	library LibraryJobs
 	// rooms asks for the room of the steps that wait for it (rooms.go).
 	rooms Rooms
+	// paths are the library's, whose storages are asked before a title is sent
+	// (storages.go); none are asked without.
+	paths library.Paths
 	// queue is set once migration 043 is seen in place: the re-encode queue
 	// (queue.go).
 	queue atomic.Bool
@@ -295,6 +298,11 @@ func (s *Service) Sweep(ctx context.Context) (reaped, sent int, err error) {
 		log.Printf("retry: the steps that wait for room: %v", err)
 	}
 	sent += roomy
+	back, err := s.sendBack(ctx)
+	if err != nil {
+		log.Printf("retry: the steps that wait for their storage: %v", err)
+	}
+	sent += back
 	for {
 		rows, err := s.claimDue(ctx)
 		if err != nil {
@@ -311,7 +319,8 @@ func (s *Service) Sweep(ctx context.Context) (reaped, sent int, err error) {
 // reap takes the steps silent for longer than their timeout for failed runs:
 // a step in progress whose worker has not reported for that long, and one
 // sent again that no worker has started within it. Each counts a failure
-// and is scheduled for a retry by the policy, like any failure.
+// and is scheduled for a retry by the policy, like any failure. A title's on a
+// storage that is away, or was lately, is given time.
 func (s *Service) reap(ctx context.Context) (int, error) {
 	steps, secs := s.timeouts()
 	labels := make([]string, len(secs))
@@ -322,10 +331,11 @@ func (s *Service) reap(ctx context.Context) (int, error) {
 		stale AS (
 			SELECT s.id, s.status, COALESCE(t.label, $5::text) AS label
 			FROM `+tbl+` s LEFT JOIN t ON t.step = s.step
-			WHERE (s.status = 'in_progress'
+			WHERE ((s.status = 'in_progress'
 			       AND `+heard+` < localtimestamp - make_interval(secs => COALESCE(t.secs, $4::float8)))
 			   OR (s.status = 'pending' AND s.dispatchedat IS NOT NULL
-			       AND s.dispatchedat < now() - make_interval(secs => COALESCE(t.secs, $4::float8)))
+			       AND s.dispatchedat < now() - make_interval(secs => COALESCE(t.secs, $4::float8))))
+			  AND `+s.paths.TitleSteady(ctx, "s.item_id")+`
 			ORDER BY s.modifiedat
 			LIMIT $6
 			FOR UPDATE OF s SKIP LOCKED)
@@ -383,13 +393,14 @@ func claimSet(manual bool) string {
 // claimDue claims the failed steps whose retry is due, oldest first, at most
 // a batch of them; a step whose item is gone is left alone, and so is one no
 // event triggers (retire), one that reads the original of a title whose
-// original was retired (withOriginal), and one that reads a file that is a
-// disc image (notDiscImage).
+// original was retired (withOriginal), one that reads a file that is a disc
+// image (notDiscImage), and one of a title whose storage is away.
 func (s *Service) claimDue(ctx context.Context) ([]claimed, error) {
 	return s.claim(ctx, `WITH due AS (
 			SELECT s.id, s.status FROM `+tbl+` s
 			WHERE s.status = 'failed' AND s.nextretryat <= now() AND s.step = ANY($2::text[])
-			  AND EXISTS (SELECT 1 FROM com_nalet_katalog_items i WHERE i.id = s.item_id)`+s.withOriginal(ctx)+notDiscImage+`
+			  AND EXISTS (SELECT 1 FROM com_nalet_katalog_items i WHERE i.id = s.item_id)
+			  AND `+s.paths.TitleThere(ctx, "s.item_id")+s.withOriginal(ctx)+notDiscImage+`
 			ORDER BY s.nextretryat, s.id
 			LIMIT $1
 			FOR UPDATE SKIP LOCKED)

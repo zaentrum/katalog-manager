@@ -4,11 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/zaentrum/katalog-manager/internal/storage"
 )
 
 // An original another file took the place of as its title's (replaceSource
@@ -100,9 +101,13 @@ func SupersededBy(ctx context.Context, q Querier, id string) (string, error) {
 }
 
 // Recorded reports whether the source s has its record in the item folder
-// itemDir (sources/<sourceId>/source.json): an event may name it.
-func Recorded(itemDir string, s *Source) bool {
-	return s != nil && s.RecordedAt != nil && statOK(filepath.Join(SourceDir(itemDir, s.ID), "source.json"))
+// itemDir (sources/<sourceId>/source.json): an event may name it. It is an error
+// while the storage of the folder is away.
+func Recorded(itemDir string, s *Source) (bool, error) {
+	if s == nil || s.RecordedAt == nil {
+		return false, nil
+	}
+	return isThere(filepath.Join(SourceDir(itemDir, s.ID), "source.json"))
 }
 
 // NoteReplaced records, in the item folder itemDir, a note of what became of
@@ -112,7 +117,9 @@ func Recorded(itemDir string, s *Source) bool {
 // answers the note's event id, "" with an error when it could not be written,
 // and nothing when the title has no folder.
 func NoteReplaced(itemDir, by string, old *Source, newName string, superseded bool, at time.Time) (string, error) {
-	if fi, err := os.Stat(itemDir); err != nil || !fi.IsDir() {
+	if fi, err := storage.Stat(itemDir); StorageAway(err) != nil {
+		return "", err
+	} else if err != nil || !fi.IsDir() {
 		return "", nil
 	}
 	name := ""
@@ -132,7 +139,9 @@ func NoteReplaced(itemDir, by string, old *Source, newName string, superseded bo
 		reason += fmt.Sprintf("; its original %s stays a source of the title, kept where it lies", name)
 	}
 	ev := Event{ID: NewID(), At: at.UTC().Truncate(time.Second), By: clip(by, 255), Kind: EventNote, Reason: &reason}
-	if Recorded(itemDir, old) {
+	if recorded, err := Recorded(itemDir, old); err != nil {
+		return "", err
+	} else if recorded {
 		ev.SourceID = old.ID
 	}
 	if _, err := WriteEvent(itemDir, ev); err != nil {

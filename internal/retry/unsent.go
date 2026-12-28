@@ -46,6 +46,7 @@ func (s *Service) sendLost(ctx context.Context) (int, error) {
 func (s *Service) sendUnsent(ctx context.Context, which string, arg any) (int, error) {
 	// A caller that stops waiting leaves no event sent and not noted.
 	ctx = context.WithoutCancel(ctx)
+	which = ` AND ` + s.paths.TitleThere(ctx, "s.item_id") + which
 	gone := ""
 	if s.withOriginal(ctx) != "" {
 		gone = ` AND NOT ` + library.OriginalGone("s.item_id")

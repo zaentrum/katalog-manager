@@ -22,6 +22,7 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/graph"
 	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/model"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
@@ -72,6 +73,13 @@ type removal struct {
 	fileTables []fileColumn
 	// taken are the ids of items.
 	taken map[string]bool
+	// on are the storages of those kept on another than the first, now the item
+	// it is at, since began, and apart the storages leftovers are not looked for
+	// on (removal_storage.go).
+	on    map[string]string
+	now   removedItem
+	began time.Time
+	apart map[string]bool
 	// look is what it saw of the catalog's files, and again the files it kept
 	// as something of the catalog reaches them, asked for once more at its end.
 	look  *library.Look
@@ -128,7 +136,7 @@ func (l *leftBehind) emptiedAt(path string) os.FileInfo {
 
 // folder notes how the removal left the folder m, when it found it.
 func (l *leftBehind) folder(m *library.Mount) {
-	now, err := os.Stat(m.Path)
+	now, err := storage.Stat(m.Path)
 	if m.Was == nil || err != nil || !os.SameFile(m.Was, now) {
 		return
 	}
@@ -340,6 +348,9 @@ func (s *Service) remove(ctx context.Context, id string, deleteFiles, deletePack
 		}
 		var busy *heldUp
 		if i == 0 && !begun {
+			if errors.As(err, &busy) && busy.code == storage.RefusedAway {
+				return graph.RemoveResult{}, graph.Refused(http.StatusServiceUnavailable, busy.code, "%s", busy.why)
+			}
 			if errors.As(err, &busy) {
 				return graph.RemoveResult{}, graph.Refused(http.StatusConflict, busy.code, "nothing was removed: %s (%s): %v",
 					r.titles[it.id], it.id, err)
@@ -533,6 +544,9 @@ func (r *removal) list(ctx context.Context) error {
 	for _, it := range r.items {
 		r.taken[it.id] = true
 	}
+	if err := r.readStorages(ctx); err != nil {
+		return err
+	}
 	r.titles, err = library.TitlesOf(ctx, r.conn, r.ids())
 	return err
 }
@@ -598,6 +612,10 @@ func (r *removal) check(ctx context.Context) (graph.RemovalPreview, *graph.Extra
 		return plan, nil, err
 	}
 	plan.Items = int32(len(r.items))
+	began := time.Now()
+	if away := r.storageAway(ctx, began, r.items...); away != nil {
+		return plan, asRefused(away), nil
+	}
 	found := findings{why: map[string]string{}, away: map[string]string{}}
 	for _, it := range r.items {
 		switch strings.ToLower(it.typ) {
@@ -615,8 +633,14 @@ func (r *removal) check(ctx context.Context) (graph.RemovalPreview, *graph.Extra
 			found.only = found.only[:only]
 			return r.checkSome(ctx, some, &found, &plan)
 		}); err != nil {
+			if away := r.storageAway(ctx, began, r.items...); away != nil {
+				return plan, asRefused(away), nil
+			}
 			return plan, nil, err
 		}
+	}
+	if away := r.storageAway(ctx, began, r.items...); away != nil { // what was not found may be there
+		return plan, asRefused(away), nil
 	}
 	files := map[string]bool{}
 	var untold []library.Going
@@ -1001,6 +1025,9 @@ func (r *removal) take(ctx context.Context, it removedItem) (begun bool, err err
 // whether or not the row went with it, and when a removal that stopped had
 // deleted it; not when it was gone before.
 func (r *removal) takeOnce(ctx context.Context, it removedItem) (begun bool, err error) {
+	if err := r.at(ctx, it); err != nil {
+		return false, err
+	}
 	tx, err := r.conn.Begin(ctx)
 	if err != nil {
 		return false, err
@@ -1041,6 +1068,9 @@ func (r *removal) takeOnce(ctx context.Context, it removedItem) (begun bool, err
 		}
 	}
 	f, err := r.footprint(ctx, tx, it, true)
+	if away := r.steady(ctx); away != nil {
+		return false, away // also where it says what else could not be read
+	}
 	if err != nil {
 		return false, err
 	}
@@ -1117,7 +1147,11 @@ func (r *removal) settle(ctx context.Context) {
 	later := r.later
 	r.again, r.later = nil, nil
 	for _, l := range later {
-		if err := r.removePackage(ctx, pool, l.f, l.dir); err != nil {
+		err := r.at(ctx, l.f.removedItem)
+		if err == nil {
+			err = r.removePackage(ctx, pool, l.f, l.dir)
+		}
+		if err != nil {
 			r.notes = append(r.notes, note{path: l.dir.path, text: fmt.Sprintf("%v: %s stays", err, l.dir.path)})
 		}
 	}
@@ -1126,7 +1160,7 @@ func (r *removal) settle(ctx context.Context) {
 	}
 	r.later = nil
 	for _, n := range r.notes {
-		if exists(n.path) && !slices.Contains(r.res.Errors, n.text) {
+		if mayExist(n.path) && !slices.Contains(r.res.Errors, n.text) {
 			r.res.Errors = append(r.res.Errors, n.text)
 		}
 	}
@@ -1195,8 +1229,15 @@ func (s *Service) announceRemoved(ctx context.Context, it removedItem, identity 
 	s.events.EmitItem(ctx, events.TopicRemoved, ev)
 }
 
-// exists reports whether something lies at path.
+// exists reports whether something lies at path. It says no of a storage that is
+// away: whoever deletes for that no asks steady first.
 func exists(path string) bool {
-	_, err := os.Lstat(path)
+	_, err := storage.Lstat(path)
 	return err == nil
+}
+
+// mayExist is exists, and also true of a path on a storage that is away.
+func mayExist(path string) bool {
+	_, err := storage.Lstat(path)
+	return err == nil || library.StorageAway(err) != nil
 }

@@ -4,8 +4,10 @@ import (
 	"context"
 	"log"
 	"net/http"
+	"slices"
 
 	"github.com/zaentrum/katalog-manager/internal/model"
+	"github.com/zaentrum/katalog-manager/internal/processing"
 	"github.com/zaentrum/katalog-manager/internal/storage"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
@@ -30,7 +32,11 @@ func (h *Handlers) waitsForRoom(ctx context.Context, w http.ResponseWriter, item
 	step, waits, err := h.d.Storages.StepRoom(ctx, itemID)
 	if err == nil && waits != "" {
 		log.Printf("getAnalyzeItem: %s is not handed out, its %s waits: %s", itemID, step, waits)
-		err = h.stepWaits(ctx, itemID, step, waitsFor+waits)
+		if step != "" {
+			err = h.stepWaits(ctx, itemID, step, waitsFor+waits)
+		} else {
+			err = h.waitForStorage(ctx, itemID, waits, readingSteps...)
+		}
 	} else if err == nil && step != "" {
 		_, err = h.d.Store.Pool().Exec(ctx, `UPDATE com_nalet_katalog_itemprocessingsteps SET details = NULL
 			WHERE item_id = $1 AND step = $2 AND details = ANY($3::text[])`, itemID, step,
@@ -61,6 +67,67 @@ func (h *Handlers) stepWaits(ctx context.Context, itemID, step, details string) 
 				attempts = GREATEST(t.attempts - CASE WHEN t.status = 'in_progress' THEN 1 ELSE 0 END, 0), modifiedat = now(), dispatchedat = NULL
 			WHERE t.status IN ('pending', 'in_progress')`, itemID, step, details)
 	return err
+}
+
+// readingSteps are the steps that ask for no room: they read the title's
+// original, and move it.
+var readingSteps = append(slices.Clone(processing.AnalyzerSteps), processing.StepTakeIn)
+
+// waitForStorage puts those of the item's steps that were sent or run back to
+// waiting for its storage: no attempt and no failure is counted, and the sweep
+// sends them again (retry). What the details of a step that asks for no room
+// said follows what it waits for, and is all they say once it is sent.
+func (h *Handlers) waitForStorage(ctx context.Context, itemID, waits string, steps ...string) error {
+	_, err := h.d.Store.Pool().Exec(ctx, `UPDATE com_nalet_katalog_itemprocessingsteps SET status = 'pending',
+			attempts = GREATEST(attempts - CASE WHEN status = 'in_progress' THEN 1 ELSE 0 END, 0),
+			startedat = NULL, finishedat = NULL, error = NULL, nextretryat = NULL, dispatchedat = NULL, modifiedat = now(),
+			details = CASE WHEN step IN ('transcode', 'package') THEN $3::text
+				WHEN starts_with(details, $3) THEN details ELSE concat_ws('; ', $3::text, details) END
+		WHERE item_id = $1 AND step = ANY($2::text[]) AND status IN ('pending', 'in_progress')`, itemID, steps, waitsFor+waits)
+	return err
+}
+
+// waitsNow is what a step that its worker reports as status waits for: what the
+// worker says it waits for (pending, with what in the details), and its storage
+// where the step failed while that was away, or shortly after; "" for any other
+// report. The report counts neither an attempt nor a failure then.
+func (h *Handlers) waitsNow(ctx context.Context, itemID, step, status string, details *string) (string, error) {
+	paths := h.paths()
+	if !paths.Set().Several() || step != "transcode" && step != "package" && !slices.Contains(readingSteps, step) {
+		return "", nil
+	}
+	switch status {
+	case processing.StatusPending:
+		for _, waits := range []string{storage.WaitsNoRoom, storage.WaitsAway} {
+			if details != nil && *details == waitsFor+waits {
+				return waits, nil
+			}
+		}
+	case processing.StatusFailed:
+		if away, err := paths.AwayLately(ctx, h.d.Store.Pool(), itemID); err != nil || away {
+			return storage.WaitsAway, err
+		}
+	}
+	return "", nil
+}
+
+// extraWaitsNow is waitsNow of the step of the extra id, which it puts back
+// (store.ExtraSentBack): whether it did, and the report counts nothing then.
+func (h *Handlers) extraWaitsNow(ctx context.Context, id, step, status string) (bool, error) {
+	if !h.d.Cfg.Storages.Several() || status != processing.StatusFailed && status != processing.StatusPending ||
+		step != store.ExtraStepTranscode && step != store.ExtraStepPackage {
+		return false, nil
+	}
+	x, _, err := h.liveExtra(ctx, id)
+	if err != nil || x == nil {
+		return false, err
+	}
+	if status == processing.StatusFailed {
+		if away, err := h.paths().AwayLately(ctx, h.d.Store.Pool(), x.ItemID); err != nil || !away {
+			return false, err
+		}
+	}
+	return h.d.Store.ExtraSentBack(ctx, id, store.WaitsAskAgain)
 }
 
 // extraWaitsForRoom is waitsForRoom of an extra. One that waits for its

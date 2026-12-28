@@ -105,8 +105,12 @@ func (r *removal) left() error {
 }
 
 // begin notes that what lies on disk of f begins to go, and refuses the first
-// of it when the caller has gone (left).
+// of it when the caller has gone (left). It is asked before each file and each
+// folder of it, and refuses each while its storage is away (steady).
 func (r *removal) begin(f *footprint) error {
+	if err := r.steady(context.Background()); err != nil {
+		return err
+	}
 	if !f.begun {
 		if err := r.left(); err != nil {
 			return err

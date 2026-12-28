@@ -6,13 +6,14 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/zaentrum/katalog-manager/internal/storage"
 )
 
 // What a deletion asks of the catalog's files (Look): the rows read once and
@@ -170,12 +171,14 @@ func (l *Look) ours(path string) bool {
 	return l.p.InRecord(path) || l.cfg.PackagesRoot != "" && Within(l.cfg.PackagesRoot, path)
 }
 
-// counts reports whether h may hold g: not a row of its own, nor a manifest or,
-// unless g is one too, a subtitle the packager wrote, which leads to no other
-// file.
+// counts reports whether h may hold g: not a row of its own, nor one of a file on
+// another storage, nor a manifest or, unless g is one too, a subtitle the packager
+// wrote, which leads to no other file.
 func (l *Look) counts(h Holder, g Going) bool {
 	switch {
 	case g.Own != nil && g.Own(h):
+		return false
+	case l.p.Set().Several() && l.p.Holding(h.Path).storage != l.p.Holding(g.Path).storage:
 		return false
 	case withoutEnd(h.Path) == withoutEnd(g.Path):
 		return true
@@ -196,7 +199,7 @@ func (l *Look) Ask(ctx context.Context, q Querier, files ...Going) []Hold {
 			out[i] = unread(err)
 			continue
 		}
-		fi, err := os.Lstat(g.Real)
+		fi, err := storage.Lstat(g.Real)
 		if NotThere(err) {
 			continue
 		}
@@ -226,7 +229,7 @@ func (l *Look) ask(ctx context.Context, q Querier, g Going, n name) Hold {
 		}
 		return Hold{Why: why, By: &named[0]}
 	}
-	away, err := l.catchUp(ctx, q)
+	away, err := l.catchUp(ctx, q, g.Path)
 	if err != nil {
 		return Hold{Why: err.Error(), Unread: err}
 	}
@@ -265,7 +268,7 @@ type Untold struct {
 // once: those of the first atATime there are, and all says whether there are no
 // others.
 func (l *Look) Untold(ctx context.Context, q Querier, g Going) (rows []Untold, all bool, err error) {
-	fi, err := os.Lstat(g.Real)
+	fi, err := storage.Lstat(g.Real)
 	if err != nil {
 		return nil, false, err
 	}
@@ -273,7 +276,7 @@ func (l *Look) Untold(ctx context.Context, q Querier, g Going) (rows []Untold, a
 	if err != nil {
 		return nil, false, err
 	}
-	away, err := l.catchUp(ctx, q)
+	away, err := l.catchUp(ctx, q, g.Path)
 	if err != nil {
 		return nil, false, err
 	}
@@ -299,12 +302,14 @@ func tooBy(h Holder, path string) string {
 	return why + ", by " + path
 }
 
-// catchUp follows the paths that are to be followed, and says what is away now.
-func (l *Look) catchUp(ctx context.Context, q Querier) (outOfReach, error) {
+// catchUp follows the paths that are to be followed on the storage of the file at
+// of, and says what is away there now.
+func (l *Look) catchUp(ctx context.Context, q Querier, of string) (outOfReach, error) {
 	if l.Looking != nil {
 		l.Looking("to look")
 	}
-	paths := slices.Collect(maps.Keys(l.ahead))
+	l.on = l.p.Holding(of).storage
+	paths := slices.DeleteFunc(slices.Collect(maps.Keys(l.ahead)), l.apart)
 	l.follow(paths)
 	if l.Looking != nil {
 		l.Looking("looked")
@@ -316,8 +321,8 @@ func (l *Look) catchUp(ctx context.Context, q Querier) (outOfReach, error) {
 	if err != nil {
 		return away, err // they are followed again the next time
 	}
+	maps.DeleteFunc(l.ahead, func(path string, _ bool) bool { return !l.apart(path) })
 	l.follow(slices.DeleteFunc(paths, func(path string) bool { return l.ways[path].gone == "" || l.ways[path].err != nil }))
-	clear(l.ahead)
 	return away, nil
 }
 
@@ -353,7 +358,7 @@ func (l *Look) leads(path string, n name, away outOfReach) (bool, error) {
 // out of reach and not gone, nil when it is gone: err is what following it said.
 func (l *Look) whyAway(path string, w way, err error, away outOfReach) error {
 	if err == nil && !slices.ContainsFunc(l.known, func(dir string) bool { return Within(dir, path) }) {
-		err = &Away{"it is not there, and it lies in no folder the catalog looks in: its disk may not be mounted", fixGone}
+		err = &Away{Why: "it is not there, and it lies in no folder the catalog looks in: its disk may not be mounted", Fix: fixGone}
 	}
 	if by := away.of(path, w.gone); by != nil {
 		err = by
@@ -448,16 +453,24 @@ func (l *Look) In(ctx context.Context, q Querier, dir Going) (file string, hold 
 	if err := l.read(ctx, q); err != nil {
 		return dir.Path, unread(err)
 	}
-	away, err := l.catchUp(ctx, q)
+	away, err := l.catchUp(ctx, q, dir.Path)
 	if err != nil {
 		return dir.Path, Hold{Why: err.Error(), Unread: err}
 	}
-	// what cannot be read cannot be deleted either
-	_ = filepath.WalkDir(dir.Real, func(path string, d fs.DirEntry, err error) error {
+	// what cannot be read cannot be deleted either, unless its storage comes back
+	_ = storage.WalkDir(dir.Real, func(path string, d fs.DirEntry, err error) error {
+		if gone := StorageAway(err); gone != nil {
+			file, hold = dir.Path, Hold{Why: gone.Error()}
+			return filepath.SkipAll
+		}
 		if err != nil || d.IsDir() {
 			return nil
 		}
 		fi, err := d.Info()
+		if gone := StorageAway(err); gone != nil {
+			file, hold = dir.Path, Hold{Why: gone.Error()}
+			return filepath.SkipAll
+		}
 		if err != nil {
 			return nil
 		}

@@ -18,6 +18,7 @@ import (
 
 	"github.com/zaentrum/katalog-manager/internal/config"
 	"github.com/zaentrum/katalog-manager/internal/dblock"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
@@ -57,6 +58,10 @@ var ErrNoRun = errors.New("no such migration run")
 // ErrMigrationBusy says another adopt, revert or names of the run runs.
 var ErrMigrationBusy = errors.New("another adopt, revert or names of the run runs")
 
+// ErrSeveralStorages refuses to work on a run while titles are kept on several
+// storages: a run is of a library on one, and moves its files.
+var ErrSeveralStorages = errors.New("the catalog has several storages, and a migration is of a library on one")
+
 // Migration adopts and reverts a run.
 type Migration struct {
 	pool *pgxpool.Pool
@@ -75,7 +80,7 @@ func NewMigration(pool *pgxpool.Pool, cfg config.Config, run string) (*Migration
 	}
 	p := PathsOf(cfg)
 	m := &Migration{pool: pool, cfg: cfg, p: p, Run: run, Dir: p.MigrationDir(run), now: time.Now}
-	if fi, err := os.Stat(m.Dir); err != nil || !fi.IsDir() {
+	if fi, err := storage.Stat(m.Dir); err != nil || !fi.IsDir() {
 		return nil, fmt.Errorf("%w: %s", ErrNoRun, m.Dir)
 	}
 	return m, nil
@@ -132,6 +137,9 @@ func (r *MigrationReport) add(u UnitResult) {
 // under the context answered, and stops between two units once the lock is
 // lost (dblock.Lost).
 func (m *Migration) lock(ctx context.Context) (under context.Context, release func(), err error) {
+	if m.p.Set().Several() {
+		return ctx, nil, ErrSeveralStorages
+	}
 	conn, err := dblock.Open(ctx, m.pool, dblock.Migration, dblock.Forever)
 	if err != nil {
 		return ctx, nil, err
@@ -191,7 +199,7 @@ func (m *Migration) open(ctx context.Context) ([]*Unit, *Journal, error) {
 			done = append(done, Move{Kind: e.Kind, From: e.From, To: e.To})
 		}
 		if un := unprojectionOf(ij.open); un != nil {
-			if _, err := os.Stat(byID[id].ItemDir); err == nil {
+			if _, err := storage.Stat(byID[id].ItemDir); err == nil {
 				_ = unproject(byID[id].ItemDir, un)
 			}
 		}
@@ -394,13 +402,13 @@ func (m *Migration) prune(moves []Move, back bool) {
 // left the file under both names it loses the first.
 func renameInto(from, to string) error {
 	already := fmt.Errorf("%s is there already", to)
-	if _, err := os.Lstat(to); err == nil {
+	if _, err := storage.Lstat(to); err == nil {
 		if twoNames(from, to) {
-			return os.Remove(from)
+			return storage.Remove(from)
 		}
 		return already
 	}
-	fi, err := os.Lstat(from)
+	fi, err := storage.Lstat(from)
 	if err != nil {
 		return err
 	}
@@ -416,11 +424,11 @@ func renameInto(from, to string) error {
 	case !noSuchRename(err):
 		return err
 	case fi.IsDir():
-		return os.Rename(from, to)
+		return storage.Rename(from, to)
 	}
 	switch err := linkFile(from, to); {
 	case err == nil, errors.Is(err, os.ErrExist) && twoNames(from, to): // a share may answer twice
-		return os.Remove(from)
+		return storage.Remove(from)
 	case errors.Is(err, os.ErrExist):
 		return already
 	default:
@@ -431,7 +439,7 @@ func renameInto(from, to string) error {
 // twoNames reports whether a and b are two names of one file, so that it is there still
 // once one of them goes: not two ways to its one name.
 func twoNames(a, b string) bool {
-	x, err := os.Lstat(a)
+	x, err := storage.Lstat(a)
 	if err != nil || !x.Mode().IsRegular() || !oneFile(a, b) {
 		return false
 	}
@@ -439,8 +447,8 @@ func twoNames(a, b string) bool {
 	if !ok || st.Nlink < 2 {
 		return false
 	}
-	inA, errA := filepath.EvalSymlinks(filepath.Dir(a))
-	inB, errB := filepath.EvalSymlinks(filepath.Dir(b))
+	inA, errA := storage.EvalSymlinks(filepath.Dir(a))
+	inB, errB := storage.EvalSymlinks(filepath.Dir(b))
 	return errA == nil && errB == nil && filepath.Join(inA, filepath.Base(a)) != filepath.Join(inB, filepath.Base(b))
 }
 
@@ -448,10 +456,10 @@ func twoNames(a, b string) bool {
 // made first: a hard link, so both names are the one file and nothing is
 // copied. It needs both on one filesystem, and says so when they are not.
 func linkInto(from, to string) error {
-	if _, err := os.Lstat(to); err == nil {
+	if _, err := storage.Lstat(to); err == nil {
 		return fmt.Errorf("%s is there already", to)
 	}
-	fi, err := os.Lstat(from)
+	fi, err := storage.Lstat(from)
 	if err != nil {
 		return err
 	}
@@ -461,7 +469,7 @@ func linkInto(from, to string) error {
 	if err := MkdirAll(filepath.Dir(to)); err != nil {
 		return err
 	}
-	if err := os.Link(from, to); err != nil {
+	if err := storage.Link(from, to); err != nil {
 		if errors.Is(err, syscall.EXDEV) {
 			return fmt.Errorf("%w: a link needs both on one filesystem, as one mount of the share", err)
 		}
@@ -486,18 +494,18 @@ func unlinked(mv Move) (bool, error) {
 	if mv.Kind != MoveLink {
 		return false, nil
 	}
-	to, err := os.Lstat(mv.To)
+	to, err := storage.Lstat(mv.To)
 	if err != nil {
 		return false, nil
 	}
-	from, err := os.Lstat(mv.From)
+	from, err := storage.Lstat(mv.From)
 	if err != nil {
 		return false, nil // its first name is gone: the rename back puts the file there again
 	}
 	if !os.SameFile(from, to) {
 		return false, fmt.Errorf("%s and %s are not one file any more", mv.From, mv.To)
 	}
-	return true, os.Remove(mv.To)
+	return true, storage.Remove(mv.To)
 }
 
 // undo puts the renames done back, the last first, journaled: each whose
@@ -514,10 +522,10 @@ func (m *Migration) undo(j *Journal, itemID string, done []Move) {
 			_ = j.Add(JournalEntry{ItemID: itemID, Op: OpMove, Kind: mv.Kind, From: mv.To, To: mv.From, State: StateUndone})
 			continue
 		}
-		if _, err := os.Lstat(mv.To); err != nil {
+		if _, err := storage.Lstat(mv.To); err != nil {
 			continue
 		}
-		if _, err := os.Lstat(mv.From); err == nil {
+		if _, err := storage.Lstat(mv.From); err == nil {
 			continue
 		}
 		if err := renameInto(mv.To, mv.From); err != nil {
@@ -1061,7 +1069,7 @@ func (m *Migration) apply(ctx context.Context, tx pgx.Tx, u *Unit, gone []goneEv
 		var err error
 		switch {
 		case a.VersionID != nil:
-			b, rerr := os.ReadFile(a.Path)
+			b, rerr := storage.ReadFile(a.Path)
 			if rerr != nil {
 				return fmt.Errorf("the packaged row %s: %w", a.ID, rerr)
 			}
@@ -1180,7 +1188,7 @@ func (m *Migration) recordItem(ctx context.Context, tx pgx.Tx, u *Unit) (*unproj
 	}
 	var undo *unprojection
 	if stale {
-		staged, err := os.ReadFile(filepath.Join(u.ItemDir, "metadata.json"))
+		staged, err := storage.ReadFile(filepath.Join(u.ItemDir, "metadata.json"))
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return nil, err
 		}
@@ -1206,14 +1214,14 @@ func (m *Migration) recordItem(ctx context.Context, tx pgx.Tx, u *Unit) (*unproj
 func unproject(dir string, un *unprojection) error {
 	md := filepath.Join(dir, "metadata.json")
 	if un.Metadata == nil {
-		if err := os.Remove(md); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := storage.Remove(md); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 	} else if err := WriteFile(md, un.Metadata); err != nil {
 		return err
 	}
 	for _, name := range un.Images {
-		if err := os.Remove(filepath.Join(dir, "metadata", name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := storage.Remove(filepath.Join(dir, "metadata", name)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 	}
@@ -1248,7 +1256,7 @@ func nonNilSidecars(s []mappedSidecar) []mappedSidecar {
 // are, and the projector leaves them; else it writes them again. It answers
 // how many it put.
 func (m *Migration) adoptPeople(ctx context.Context, j *Journal) (int, error) {
-	entries, err := os.ReadDir(filepath.Join(m.Dir, "staged-people"))
+	entries, err := storage.ReadDir(filepath.Join(m.Dir, "staged-people"))
 	if errors.Is(err, os.ErrNotExist) {
 		return 0, nil
 	}
@@ -1262,11 +1270,11 @@ func (m *Migration) adoptPeople(ctx context.Context, j *Journal) (int, error) {
 			continue
 		}
 		from, to := filepath.Join(m.Dir, "staged-people", pid), m.p.PersonDir(pid)
-		if _, err := os.Lstat(to); err == nil {
+		if _, err := storage.Lstat(to); err == nil {
 			continue
 		}
 		var updated *string
-		if b, err := os.ReadFile(filepath.Join(from, "person.json")); err == nil {
+		if b, err := storage.ReadFile(filepath.Join(from, "person.json")); err == nil {
 			if d, err := DecodeDoc(b); err == nil {
 				if v, ok := d.Get("databaseUpdatedAt"); ok {
 					if s, ok := v.(string); ok {
@@ -1447,10 +1455,10 @@ func (m *Migration) revertUnit(ctx context.Context, j *Journal, ij *itemJournal,
 	// to staging must not say: the adoption's of the originals gone before,
 	// the retire job's of the originals it puts back.
 	for _, dir := range g.events {
-		if err := os.RemoveAll(dir); err != nil {
+		if err := storage.RemoveAll(dir); err != nil {
 			return end(StateFailed, fmt.Sprintf("the event %s cannot be deleted: %v", dir, err))
 		}
-		_ = os.Remove(filepath.Dir(dir)) // events/, when it was the last
+		_ = storage.Remove(filepath.Dir(dir)) // events/, when it was the last
 	}
 	revertStep(backEvents, g.folder)
 	if un := unprojectionOf(a.entries); un != nil {
@@ -1473,9 +1481,9 @@ func (m *Migration) revertUnit(ctx context.Context, j *Journal, ij *itemJournal,
 	revertStep(backCleaned, g.folder)
 	for i := len(moves) - 1; i >= 0; i-- {
 		mv := moves[i]
-		if _, err := os.Lstat(mv.To); NotThere(err) {
+		if _, err := storage.Lstat(mv.To); NotThere(err) {
 			// undone by a try that stopped, or nothing of it is left (goingBack.nowhere)
-			_, err := os.Lstat(mv.From)
+			_, err := storage.Lstat(mv.From)
 			if err == nil || g.nowhere[mv.To] {
 				if !journaled[mv.To] {
 					if err := j.Add(undoneMove(u, mv)); err != nil {
@@ -1548,8 +1556,11 @@ func (m *Migration) noTrash(what string, o wasOriginal) (why string, looked bool
 		return fmt.Sprintf("whether %s is in the trash cannot be told: %v", what, err), false
 	}
 	for _, dir := range o.aside.trashes() {
-		beside := markedBeside(dir)
-		if _, err := os.Lstat(beside); beside != "" && err != nil {
+		beside, err := besideOf(dir)
+		if err == nil && beside != "" {
+			_, err = storage.Lstat(beside)
+		}
+		if err != nil {
 			return fmt.Sprintf("whether %s is in the trash cannot be told: it went to %s: %v", what, beside, err), false
 		}
 	}
@@ -1777,7 +1788,7 @@ func (m *Migration) canRevert(ctx context.Context, tx pgx.Tx, u *Unit, a *attemp
 		originals[place], places = o, append(places, place)
 	}
 	if u.Type == "series" {
-		if eps, _ := os.ReadDir(filepath.Join(folder, "episodes")); len(eps) > 0 {
+		if eps, _ := storage.ReadDir(filepath.Join(folder, "episodes")); len(eps) > 0 {
 			return refused("its episodes are in the library: revert them first")
 		}
 	}
@@ -2006,7 +2017,7 @@ func (m *Migration) revertPeople(ctx context.Context, j *Journal, items map[stri
 			continue
 		}
 		for _, mv := range a.moves(StateDone) {
-			if _, err := os.Lstat(mv.To); err != nil {
+			if _, err := storage.Lstat(mv.To); err != nil {
 				continue
 			}
 			if err := renameInto(mv.To, mv.From); err != nil {

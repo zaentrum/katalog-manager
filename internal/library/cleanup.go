@@ -15,6 +15,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/zaentrum/katalog-manager/internal/dblock"
+	"github.com/zaentrum/katalog-manager/internal/storage"
+	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
 // What the retire job cleans up besides originals (platform-library/1, 1.5
@@ -57,7 +59,7 @@ var errHoldsTrash = errors.New("its folder holds the trash of an original, which
 // hiddenTrash is the first folder in the version folder dir an original's files went
 // to that holds one still, "" for none.
 func hiddenTrash(dir string) (string, error) {
-	entries, err := os.ReadDir(dir)
+	entries, err := storage.ReadDir(dir)
 	if NotThere(err) {
 		return "", nil
 	}
@@ -97,7 +99,7 @@ func holds(dir string) error {
 	if err != nil {
 		return fmt.Errorf("what its folder %s holds cannot be told: %v", dir, err)
 	}
-	err = filepath.WalkDir(dir, func(path string, e fs.DirEntry, err error) error {
+	err = storage.WalkDir(dir, func(path string, e fs.DirEntry, err error) error {
 		switch {
 		case err != nil:
 			return err
@@ -167,6 +169,9 @@ func (r *Retirer) removeVersions(ctx context.Context, p Paths, set Settings, now
 	if err := rows.Err(); err != nil {
 		return 0, 0, err
 	}
+	if due, err = r.reachable(ctx, p, due); err != nil {
+		return 0, 0, fmt.Errorf("where the superseded versions due lie: %w", err)
+	}
 	var errs []error
 	for _, v := range r.inTurn(due, 4*n) {
 		if ctx.Err() != nil || done+failed >= n || dblock.Lost(ctx) != nil {
@@ -175,12 +180,17 @@ func (r *Retirer) removeVersions(ctx context.Context, p Paths, set Settings, now
 		if r.hangs("version:" + v.ID) {
 			continue // its folder goes still, or its disk hangs
 		}
+		began := time.Now()
 		_, err := within(ctx, r, "version:"+v.ID, r.patience(), func(ctx context.Context) (any, error) {
 			return nil, r.removeVersion(ctx, p, now, v)
 		})
 		r.stayed(v.ID, err != nil)
 		if errors.Is(err, errHoldsOriginal) || errors.Is(err, errHoldsOthers) || errors.Is(err, errHoldsTrash) {
 			r.say("version:"+v.ID, fmt.Sprintf("superseded version %s of item %s is kept: %v", v.ID, v.ItemID, err))
+			continue
+		} else if away := r.versionAway(ctx, p, began, v); err != nil && away != nil {
+			// no failure: what is left of it is gone on with once its storage is back
+			r.say("version:"+v.ID, fmt.Sprintf("superseded version %s of item %s waits: %v", v.ID, v.ItemID, away))
 			continue
 		} else if err != nil {
 			failed++
@@ -192,6 +202,51 @@ func (r *Retirer) removeVersions(ctx context.Context, p Paths, set Settings, now
 		done++
 	}
 	return done, failed, errors.Join(errs...)
+}
+
+// reachable are the versions of due whose title's storage is there. The others
+// wait, and keep their dates and their turn.
+func (r *Retirer) reachable(ctx context.Context, p Paths, due []*Version) ([]*Version, error) {
+	if len(due) == 0 {
+		return due, nil
+	}
+	items := make([]string, len(due))
+	for i, v := range due {
+		items[i] = v.ItemID
+	}
+	rows, err := r.pool.Query(ctx, `SELECT i.id, `+store.StorageIDSQL("i")+` FROM com_nalet_katalog_items i
+		WHERE i.id = ANY($1) AND NOT (`+onFirst+`)`, items)
+	if err != nil {
+		return nil, err
+	}
+	on := map[string]string{}
+	var item, id string
+	if _, err := pgx.ForEachRow(rows, []any{&item, &id}, func() error { on[item] = id; return nil }); err != nil {
+		return nil, err
+	}
+	there := map[string]error{}
+	return slices.DeleteFunc(due, func(v *Version) bool {
+		of := on[v.ItemID]
+		if _, asked := there[of]; !asked {
+			there[of] = storage.There(ctx, p.Of(Place{Storage: of}).Root)
+			msg := ""
+			if there[of] != nil {
+				msg = fmt.Sprintf("the superseded versions there wait: %v", there[of])
+			}
+			r.say("versions:"+of, msg)
+		}
+		return there[of] != nil
+	}), nil
+}
+
+// versionAway is why the storage of the superseded version v is away, or was
+// since began; nil where it was there all along.
+func (r *Retirer) versionAway(ctx context.Context, p Paths, began time.Time, v *Version) *Away {
+	of, err := p.OfTitle(ctx, r.pool, v.ItemID)
+	if err != nil {
+		return nil
+	}
+	return storage.WasAway(ctx, began, of.Root)
 }
 
 // inTurn are the versions of due a pass looks at, in their order: at most n of those
@@ -283,10 +338,10 @@ func (r *Retirer) removeVersion(ctx context.Context, p Paths, now time.Time, v *
 	if err := holds(dir); err != nil {
 		return err
 	}
-	if err := os.RemoveAll(dir); err != nil {
+	if err := storage.RemoveAll(dir); err != nil {
 		return fmt.Errorf("its folder %s cannot be deleted: %v", dir, err)
 	}
-	_ = os.Remove(filepath.Dir(dir)) // versions/, when it was the last
+	_ = storage.Remove(filepath.Dir(dir)) // versions/, when it was the last
 	_, err = r.pool.Exec(ctx, `UPDATE com_nalet_katalog_itemversions SET state = 'removed', modifiedat = now()
 		WHERE id = $1 AND state = 'superseded'`, v.ID)
 	return err
@@ -390,7 +445,7 @@ type packaged struct {
 func (r *Retirer) legacyPackage(ctx context.Context, p Paths, root string, now time.Time, s packaged) (moved, stays bool, err error) {
 	dir := LegacyPackageDir(root, s.typ, s.item)
 	moveStep(stepLegacy, dir)
-	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
+	if fi, err := storage.Stat(dir); err != nil || !fi.IsDir() {
 		return false, err != nil && !NotThere(err), nil
 	}
 	tx, err := r.pool.Begin(ctx)
@@ -415,13 +470,13 @@ func (r *Retirer) legacyPackage(ctx context.Context, p Paths, root string, now t
 	}
 	rel, _ := filepath.Rel(root, dir)
 	to := filepath.Join(p.LegacyDay(now), "packages", rel)
-	if _, err := os.Stat(to); err == nil {
+	if _, err := storage.Stat(to); err == nil {
 		to += "-" + NewID()[:8]
 	}
 	if err := MkdirAll(filepath.Dir(to)); err != nil {
 		return false, true, err
 	}
-	if err := os.Rename(dir, to); err != nil {
+	if err := storage.Rename(dir, to); err != nil {
 		return false, true, fmt.Errorf("the legacy package folder %s cannot be moved aside: %w", dir, err)
 	}
 	pruneEmpty(filepath.Dir(dir), root)
@@ -436,7 +491,7 @@ func (r *Retirer) legacyPackage(ctx context.Context, p Paths, root string, now t
 // nothing, as one that is not mounted: nothing is told by that.
 func putBackByARevert(p Paths, item string) (bool, string) {
 	all := p.MigrationTop()
-	runs, err := os.ReadDir(all)
+	runs, err := storage.ReadDir(all)
 	if NotThere(err) {
 		var some bool
 		if some, err = HoldsSome(p.Work); err == nil && !some {
@@ -457,7 +512,7 @@ func putBackByARevert(p Paths, item string) (bool, string) {
 		} else if !there {
 			continue
 		}
-		f, err := os.Open(filepath.Join(dir, "journal.jsonl"))
+		f, err := storage.Open(filepath.Join(dir, "journal.jsonl"))
 		if NotThere(err) {
 			continue // nothing of the run is adopted
 		}
@@ -477,12 +532,27 @@ func putBackByARevert(p Paths, item string) (bool, string) {
 	return false, ""
 }
 
-// purgeAll is purge of every storage.
+// purgeAll is purge of every storage that is there. What lies in the trash of one
+// that is away stays, and goes once it is back.
 func (r *Retirer) purgeAll(ctx context.Context, p Paths, set Settings, now time.Time) (int, error) {
 	purged := 0
 	var errs []error
 	for _, p := range p.Storages() {
-		n, err := r.purge(ctx, p, set, now)
+		away, began := storage.There(ctx, p.Root), time.Now()
+		var n int
+		var err error
+		if away == nil {
+			if n, err = r.purge(ctx, p, set, now); err != nil {
+				if was := storage.WasAway(ctx, began, p.Root); was != nil {
+					away, err = was, nil
+				}
+			}
+		}
+		msg := ""
+		if away != nil {
+			msg = fmt.Sprintf("the trash there is not emptied: %v", away)
+		}
+		r.say("purge:"+p.StorageID(), msg)
 		purged, errs = purged+n, append(errs, err)
 	}
 	return purged, errors.Join(errs...)
@@ -501,7 +571,7 @@ func (r *Retirer) purge(ctx context.Context, p Paths, set Settings, now time.Tim
 		dir   string
 		grace time.Duration
 	}{{trash, set.TrashGrace}, {p.LegacyDir(), set.SupersededGrace}} {
-		entries, err := os.ReadDir(w.dir)
+		entries, err := storage.ReadDir(w.dir)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
@@ -528,7 +598,7 @@ func (r *Retirer) purge(ctx context.Context, p Paths, set Settings, now time.Tim
 				errs = append(errs, err)
 				continue
 			}
-			if err := os.RemoveAll(filepath.Join(w.dir, e.Name())); err != nil {
+			if err := storage.RemoveAll(filepath.Join(w.dir, e.Name())); err != nil {
 				errs = append(errs, fmt.Errorf("%s cannot be deleted: %w", filepath.Join(w.dir, e.Name()), err))
 				continue
 			}
@@ -547,7 +617,7 @@ func (r *Retirer) purge(ctx context.Context, p Paths, set Settings, now time.Tim
 // its original is not deleted, or nothing says so, or the disk its files lie on
 // beside its place is away. It answers whether the day is gone, empty.
 func (r *Retirer) purgeTrash(ctx context.Context, p Paths, dir string, before time.Time) (bool, error) {
-	entries, err := os.ReadDir(dir)
+	entries, err := storage.ReadDir(dir)
 	if err != nil {
 		return false, err
 	}
@@ -566,7 +636,7 @@ func (r *Retirer) purgeTrash(ctx context.Context, p Paths, dir string, before ti
 		}
 		folder := filepath.Join(dir, e.Name())
 		if IsArtefact(e.Name()) {
-			_ = os.RemoveAll(folder)
+			_ = storage.RemoveAll(folder)
 			continue
 		}
 		keeps := func(why string) { r.say("trash:"+folder, "the trash keeps "+folder+": "+why) }
@@ -574,14 +644,18 @@ func (r *Retirer) purgeTrash(ctx context.Context, p Paths, dir string, before ti
 		if !e.IsDir() || !deleted {
 			if e.IsDir() { // what a move that did not come about left empty
 				aside{trash: folder}.clean()
-				if _, err := os.Lstat(folder); NotThere(err) {
+				if _, err := storage.Lstat(folder); NotThere(err) {
 					continue
 				}
 			}
 			keeps("the catalog has no deleted original of it")
 			continue
 		}
-		beside, mark := markedBeside(folder), filepath.Join(folder, besideMark)
+		beside, err := besideOf(folder)
+		if err != nil {
+			return false, errors.Join(append(errs, err)...)
+		}
+		mark := filepath.Join(folder, besideMark)
 		if last, err := lastMoved(folder, beside); err != nil {
 			errs = append(errs, err)
 			continue
@@ -591,7 +665,7 @@ func (r *Retirer) purgeTrash(ctx context.Context, p Paths, dir string, before ti
 		a := aside{trash: folder}
 		if beside != "" {
 			a.besides = []string{beside}
-			if _, err := os.Lstat(beside); err != nil {
+			if _, err := storage.Lstat(beside); err != nil {
 				if NotThere(err) {
 					err = surelyNot(r.besideRoot(p, beside), beside, filepath.Dir(beside))
 				}
@@ -599,7 +673,7 @@ func (r *Retirer) purgeTrash(ctx context.Context, p Paths, dir string, before ti
 					keeps(fmt.Sprintf("its files lie in %s: %v", beside, err))
 					continue
 				}
-				_ = os.Remove(mark)
+				_ = storage.Remove(mark)
 			}
 		}
 		files, err := a.files()
@@ -621,33 +695,33 @@ func (r *Retirer) purgeTrash(ctx context.Context, p Paths, dir string, before ti
 				if d.mayBe(path) {
 					errs = append(errs, r.turnedUp(ctx, e.Name(), path))
 				}
-			} else if err := os.Remove(path); err != nil {
+			} else if err := storage.Remove(path); err != nil {
 				errs = append(errs, fmt.Errorf("%s cannot be deleted: %w", path, err))
 			}
 		}
 		if beside == "" && statOK(mark) {
 			if len(files) > 0 { // which lay here, whatever it names
-				_ = os.Remove(mark)
+				_ = storage.Remove(mark)
 			} else {
 				stay = append(stay, mark+": names no folder of its original, which may lie beside its place")
 			}
 		}
 		a.clean()
 		if beside != "" { // the folder it lay in, once empty
-			if _, err := os.Lstat(beside); NotThere(err) {
+			if _, err := storage.Lstat(beside); NotThere(err) {
 				if root, err := r.rootOf(p, beside); err == nil {
 					pruneEmpty(filepath.Dir(beside), root)
 				}
 			}
 		}
-		if _, err := os.Lstat(folder); err == nil {
+		if _, err := storage.Lstat(folder); err == nil {
 			if len(stay) == 0 {
 				stay = []string{"something else than a file of its original is in it"}
 			}
 			keeps(strings.Join(stay, "; "))
 		}
 	}
-	err = os.Remove(dir) // or it went with the last of its folders
+	err = storage.Remove(dir) // or it went with the last of its folders
 	return err == nil || NotThere(err), errors.Join(errs...)
 }
 
@@ -682,7 +756,7 @@ func (d trashed) mayBe(path string) bool {
 		its, err := theOriginal(d.size, d.qh1)(path)
 		return err == nil && its
 	}
-	fi, err := os.Lstat(path)
+	fi, err := storage.Lstat(path)
 	return err == nil && fi.Size() == d.size
 }
 
@@ -720,13 +794,13 @@ func keptIn(record, path string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	fi, err := os.Lstat(path)
+	fi, err := storage.Lstat(path)
 	if err != nil {
 		return false, err
 	}
 	digest := ""
 	for name, want := range listed {
-		if its, err := os.Stat(filepath.Join(record, filepath.FromSlash(name))); err != nil || its.Size() != fi.Size() {
+		if its, err := storage.Stat(filepath.Join(record, filepath.FromSlash(name))); err != nil || its.Size() != fi.Size() {
 			continue
 		}
 		if digest == "" {
@@ -772,14 +846,14 @@ func (r *Retirer) notedDeleted(ctx context.Context, names []string) (map[string]
 func lastMoved(dirs ...string) (time.Time, error) {
 	var last time.Time
 	for _, dir := range named(dirs) {
-		fi, err := os.Stat(dir)
+		fi, err := storage.Stat(dir)
 		if NotThere(err) {
 			continue
 		}
 		if err != nil {
 			return last, err
 		}
-		entries, err := os.ReadDir(dir)
+		entries, err := storage.ReadDir(dir)
 		if err != nil {
 			return last, err
 		}

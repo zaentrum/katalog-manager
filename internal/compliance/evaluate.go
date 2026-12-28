@@ -119,6 +119,7 @@ type records struct {
 	src                    *sourceRecord
 	pkgEssence, srcEssence library.Doc
 	unchecked              string
+	away                   bool // its storage is: nothing is said of it
 }
 
 // packageRecord is what the check reads of versions/<id>/package.json.
@@ -217,6 +218,9 @@ type result struct {
 	// recordKey what they were read of; nil and "" when it keeps none.
 	records   *string
 	recordKey string
+	// away says that its storage was, as its records were read: what was found
+	// of it last stays.
+	away bool
 }
 
 // measures are what the report's columns show of a title, as the check

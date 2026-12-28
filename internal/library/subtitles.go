@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/zaentrum/katalog-manager/internal/dblock"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 )
 
 // SubtitlesPlan is the plan a migration's subtitles phase leaves in the run's
@@ -106,7 +107,7 @@ func (m *Migration) Subtitles(ctx context.Context, only []string) (SubtitlesRepo
 		return rep, err
 	}
 	defer release()
-	raw, err := os.ReadFile(filepath.Join(m.Dir, SubtitlesPlan))
+	raw, err := storage.ReadFile(filepath.Join(m.Dir, SubtitlesPlan))
 	if errors.Is(err, os.ErrNotExist) {
 		return rep, nil // no plan was made for this run: nothing to write
 	}
@@ -256,7 +257,7 @@ func (m *Migration) writeSubtitle(ctx context.Context, tx pgx.Tx, itemID string,
 	case keptIn == nil || filepath.Clean(*keptIn) != vdir:
 		return "skipped", "the catalog keeps the version in " + m.relOf(deref(keptIn)) + ", not here", nil
 	}
-	b, err := os.ReadFile(filepath.Join(vdir, PackageFile))
+	b, err := storage.ReadFile(filepath.Join(vdir, PackageFile))
 	if err != nil {
 		return "skipped", "its package.json cannot be read: " + err.Error(), nil
 	}
@@ -283,7 +284,7 @@ func (m *Migration) writeSubtitle(ctx context.Context, tx pgx.Tx, itemID string,
 		s.Forced != r.IsForced || r.IsDefault {
 		return "skipped", "its package says otherwise of it than the plan: make the plan again", nil
 	}
-	if fi, err := os.Stat(path); err != nil || !fi.Mode().IsRegular() {
+	if fi, err := storage.Stat(path); err != nil || !fi.Mode().IsRegular() {
 		return "skipped", "its file is not there", nil
 	}
 	var held int

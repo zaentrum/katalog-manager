@@ -645,7 +645,7 @@ var operations = []struct{ doc, calls string }{
 // answered is the code an operation that is done for its caller comes to here,
 // where the instance has nothing of the kind.
 var answered = map[string]string{
-	"addStorage":    storage.RefusedUnavailable,
+	"addStorage":    storage.RefusedLayoutLegacy,
 	"updateStorage": storage.RefusedNotFound,
 	"removeStorage": storage.RefusedNotFound,
 }

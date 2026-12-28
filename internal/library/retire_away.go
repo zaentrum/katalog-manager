@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/zaentrum/katalog-manager/internal/processing"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 )
 
 // Whether an original that is not where it was left it in its retirement, or its
@@ -47,7 +48,7 @@ func surelyNot(root, path, mayBeEmpty string) error {
 	_, err := HoldsSome(root)
 	if err == nil { // an empty root is the last folder on the way
 		_, err = EndOf(path, func(fi os.FileInfo) bool {
-			empty, err := os.Stat(mayBeEmpty)
+			empty, err := storage.Stat(mayBeEmpty)
 			return err == nil && os.SameFile(fi, empty)
 		})
 	}
@@ -109,7 +110,7 @@ func (r *Retirer) wentBefore(ctx context.Context, p Paths, rt *retirement) error
 	if path == "" {
 		return &unanswered{msg: "place of the original: not known"}
 	}
-	if _, err := os.Lstat(path); err == nil {
+	if _, err := storage.Lstat(path); err == nil {
 		return &unanswered{msg: fmt.Sprintf("original %s: there again", path)}
 	} else if !NotThere(err) {
 		return notReady(path, err)

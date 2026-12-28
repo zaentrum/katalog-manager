@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/zaentrum/katalog-manager/internal/storage"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
@@ -63,6 +64,7 @@ func (h *Handlers) saidNoMore(ctx context.Context, itemID string) error {
 		return err
 	}
 	_, err := h.d.Store.Pool().Exec(ctx, `UPDATE com_nalet_katalog_itemprocessingsteps SET details = NULL
-		WHERE item_id = $1 AND step IN ('package', 'takein') AND starts_with(details, $2)`, itemID, waitsFor)
+		WHERE item_id = $1 AND step IN ('package', 'takein') AND starts_with(details, $2) AND NOT starts_with(details, $3)`,
+		itemID, waitsFor, waitsFor+storage.WaitsAway) // one that waits for its storage is sent once that is there
 	return err
 }

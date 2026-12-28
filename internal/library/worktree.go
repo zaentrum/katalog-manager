@@ -20,6 +20,7 @@ import (
 	"strings"
 
 	"github.com/zaentrum/katalog-manager/internal/config"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
@@ -129,7 +130,7 @@ func (v workVolume) ensure(inUse bool) (errs []error) {
 		if inUse {
 			err = v.makeOnVolume(d)
 		} else {
-			err = os.MkdirAll(d, DirMode)
+			err = storage.MkdirAll(d, DirMode)
 		}
 		if err != nil {
 			errs = append(errs, err)
@@ -215,7 +216,7 @@ func (v workVolume) makeOnVolume(d string) error {
 // folderAt reports whether a folder is at path. An error says that its disk
 // did not answer, or that what is there is no folder.
 func folderAt(path string) (bool, error) {
-	fi, err := os.Stat(path)
+	fi, err := storage.Stat(path)
 	switch {
 	case NotThere(err):
 		return false, nil
@@ -235,7 +236,7 @@ type seen struct {
 
 // see looks at the folder at path.
 func see(path string) (seen, error) {
-	info, err := os.Stat(path)
+	info, err := storage.Stat(path)
 	switch {
 	case NotThere(err):
 		return seen{}, missingOrEmpty(path)
@@ -272,6 +273,8 @@ func holdsAny(path, library, byHand string) error {
 	switch {
 	case NotThere(err):
 		return missingOrEmpty(path)
+	case StorageAway(err) != nil: // it says itself which storage
+		return err
 	case err != nil:
 		return notReady(path, err)
 	case !some:
@@ -285,7 +288,7 @@ func holdsAny(path, library, byHand string) error {
 // holdsBesidePeople reports whether the folder at path holds anything but
 // people/.
 func holdsBesidePeople(path string) (bool, error) {
-	dir, err := os.Open(path)
+	dir, err := storage.Open(path)
 	if err != nil {
 		return false, err
 	}
@@ -317,13 +320,13 @@ func makeFolder(path string, under seen) error {
 	if err := under.still(); err != nil {
 		return err
 	}
-	err := os.Mkdir(path, DirMode)
+	err := storage.Mkdir(path, DirMode)
 	if !errors.Is(err, os.ErrExist) {
 		return err
 	}
 	there, err := folderAt(path)
 	if err == nil && !there {
-		return &Away{fmt.Sprintf("the link %s leads nowhere", path), fixMount}
+		return &Away{Why: fmt.Sprintf("the link %s leads nowhere", path), Fix: fixMount}
 	}
 	return err
 }

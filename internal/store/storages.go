@@ -234,8 +234,8 @@ func (s *Store) RemoveStorage(ctx context.Context, name string) error {
 // KeepStorageState keeps what is known of the storage id: its state, since
 // when, its size and its free space.
 func (s *Store) KeepStorageState(ctx context.Context, r StorageRow) error {
-	_, err := s.pool.Exec(ctx, `UPDATE `+storagesTable+` SET state = $2,
-			statesince = CASE WHEN state IS DISTINCT FROM $2 OR statesince IS NULL THEN $3 ELSE statesince END,
+	_, err := s.pool.Exec(ctx, `UPDATE `+storagesTable+` SET state = $2::text,
+			statesince = CASE WHEN state IS DISTINCT FROM $2::text OR statesince IS NULL THEN $3 ELSE statesince END,
 			sizebytes = NULLIF($4::bigint, 0), freebytes = CASE WHEN $4::bigint = 0 THEN NULL ELSE $5::bigint END
 		WHERE id = $1`, r.ID, r.State, r.Since, r.Size, r.Free)
 	return err

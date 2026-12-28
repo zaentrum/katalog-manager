@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/zaentrum/katalog-manager/internal/config"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
@@ -50,6 +51,36 @@ func (r FolderRules) own(d *disk, v2 bool, def Trail) []Trail {
 	return out
 }
 
+// ownOf are the platform's own places on the further storage p. Its arrivals are
+// one: they are a part of the default folder, and no folder of their own.
+func (p Paths) ownOf(d *disk) []Trail {
+	var out []Trail
+	for _, dir := range append(p.RecordTops(), p.Extras) {
+		out = append(out, d.trail(dir))
+	}
+	return out
+}
+
+// further are the further storages with a folder at path, "" for any path: no
+// folder lies on two storages, so those of the others need no look. One that is
+// away has none that can be given.
+func (r FolderRules) further(v2 bool, path string) []Paths {
+	if !v2 {
+		return nil
+	}
+	p := PathsOf(r.cfg)
+	return slices.DeleteFunc(p.Storages()[1:], func(q Paths) bool {
+		return path != "" && p.Holding(path).storage != q.storage || q.Set().ByID(q.storage).Connected() != nil
+	})
+}
+
+// apart reports whether the folders at a and b lie on different storages, which
+// share none.
+func (r FolderRules) apart(a, b string) bool {
+	p := PathsOf(r.cfg)
+	return p.Set().Several() && a != "" && b != "" && p.Holding(a).storage != p.Holding(b).storage
+}
+
 // defaultRoot is the default folder: the media root, or with v2 the arrivals.
 func defaultRoot(cfg config.Config, v2 bool) string {
 	if v2 {
@@ -83,18 +114,18 @@ func (r FolderRules) look(disk *disk, volume, path string) (*lookedAt, error) {
 	case len(path) > 2048 || !utf8.ValidString(path) || strings.ContainsRune(path, 0):
 		return nil, gone
 	}
-	top, err := filepath.EvalSymlinks(root)
+	top, err := storage.EvalSymlinks(root)
 	if err != nil {
 		return nil, gone
 	}
-	real, err := filepath.EvalSymlinks(r.cfg.VolumeFolder(volume, path))
+	real, err := storage.EvalSymlinks(r.cfg.VolumeFolder(volume, path))
 	if err != nil {
 		return nil, gone
 	}
 	if real != top && !Within(top, real) {
 		return nil, refusedFolder(store.RefusedFolderOutside, volume+":"+path)
 	}
-	d, err := os.Open(real)
+	d, err := storage.Open(real)
 	if err != nil {
 		return nil, gone
 	}
@@ -124,14 +155,16 @@ func (r FolderRules) look(disk *disk, volume, path string) (*lookedAt, error) {
 // hidden reports whether the folder is hidden: its name or one above it on the
 // volume begins with a dot. The default folder is not, nor what holds it; one
 // inside it is by its path there.
-func (at *lookedAt) hidden(def Trail) bool {
-	inside := at.trail.In(def)
-	if inside == 0 || def.In(at.trail) >= 0 {
-		return false
-	}
+func (at *lookedAt) hidden(defs []Trail) bool {
 	names := strings.Split(strings.TrimPrefix(at.real, at.top), "/")
-	if inside > 0 {
-		names = lowest(at.real, inside)
+	for _, def := range defs {
+		inside := at.trail.In(def)
+		if inside == 0 || def.In(at.trail) >= 0 {
+			return false
+		}
+		if inside > 0 {
+			names = lowest(at.real, inside)
+		}
 	}
 	return slices.ContainsFunc(names, func(name string) bool { return strings.HasPrefix(name, ".") })
 }
@@ -147,9 +180,18 @@ type folderState struct {
 	def    Trail
 	own    []Trail
 	trails []Trail // of each of added; without one on a volume that is not mounted
+	// more are the arrivals of the further storages, which are a part of the
+	// default folder, and dirs where each lies.
+	more []Trail
+	dirs []string
 }
 
-func (r FolderRules) state(ctx context.Context, q Querier, disk *disk) (*folderState, error) {
+// defaults are the folders of the default folder.
+func (s *folderState) defaults() []Trail { return append([]Trail{s.def}, s.more...) }
+
+// state is what the catalog says, for a folder at the directory at ("" for any):
+// a storage without it is not looked at.
+func (r FolderRules) state(ctx context.Context, q Querier, disk *disk, at string) (*folderState, error) {
 	set, err := ReadSettings(ctx, q)
 	if err != nil {
 		return nil, err
@@ -160,14 +202,18 @@ func (r FolderRules) state(ctx context.Context, q Querier, disk *disk) (*folderS
 	}
 	s.def = disk.trail(defaultRoot(r.cfg, s.v2))
 	s.own = r.own(disk, s.v2, s.def)
+	for _, p := range r.further(s.v2, at) {
+		s.more, s.dirs = append(s.more, disk.trail(p.Arrivals)), append(s.dirs, filepath.Clean(p.Arrivals))
+		s.own = append(s.own, p.ownOf(disk)...)
+	}
 	for _, f := range s.added {
 		t := Trail{}
-		if f.Dir != "" {
+		if f.Dir != "" && !r.apart(at, f.Dir) {
 			t = disk.trail(f.Dir)
 		}
 		s.trails = append(s.trails, t)
 	}
-	for _, t := range append(append([]Trail{s.def}, s.own...), s.trails...) {
+	for _, t := range append(append(s.defaults(), s.own...), s.trails...) {
 		if t.Err != nil {
 			log.Printf("libraries: the folder %s can't be read, and no library is given a folder while that is so: %v", t.Path, t.Err)
 		}
@@ -192,8 +238,15 @@ func (r FolderRules) state(ctx context.Context, q Querier, disk *disk) (*folderS
 // a library it says whether one may be given it. One that can't be told from a
 // place that can't be read is refused as if it were that place.
 func (r FolderRules) judge(at *lookedAt, s *folderState, l *store.Library) (*store.FolderPlace, error) {
-	inside := at.trail.In(s.def)
+	inside, root := at.trail.In(s.def), defaultRoot(r.cfg, s.v2)
 	place := &store.FolderPlace{Volume: at.volume, Path: at.path, Dir: at.dir, Default: inside == 0}
+	for i, def := range s.more {
+		if n := at.trail.In(def); n == 0 {
+			return nil, refusedFolder(store.RefusedFolderReserved, "")
+		} else if n > 0 && inside < 0 {
+			inside, root = n, s.dirs[i]
+		}
+	}
 	switch {
 	case s.def.Err != nil:
 		return nil, refusedFolder(store.RefusedFolderReserved, "")
@@ -202,8 +255,13 @@ func (r FolderRules) judge(at *lookedAt, s *folderState, l *store.Library) (*sto
 			return nil, refusedFolder(store.RefusedFolderTaken, "")
 		}
 		place.Dir = defaultRoot(r.cfg, s.v2)
+		if s.v2 {
+			for _, p := range PathsOf(r.cfg).Storages()[1:] {
+				place.More = append(place.More, filepath.Clean(p.Arrivals))
+			}
+		}
 		for _, dir := range FolderDirs(s.added) {
-			if Within(place.Dir, dir) {
+			if Within(place.Dir, dir) || slices.ContainsFunc(place.More, func(in string) bool { return Within(in, dir) }) {
 				place.Except = append(place.Except, dir)
 			}
 		}
@@ -221,13 +279,13 @@ func (r FolderRules) judge(at *lookedAt, s *folderState, l *store.Library) (*sto
 			}
 		}
 		return nil, refusedFolder(store.RefusedFolderReserved, "")
-	case at.hidden(s.def):
+	case at.hidden(s.defaults()):
 		return nil, refusedFolder(store.RefusedFolderNotFound, "")
 	default:
 		var unread error
 		for i, f := range s.added {
 			switch t := s.trails[i]; {
-			case f.Dir == "":
+			case f.Dir == "" || r.apart(at.dir, f.Dir):
 			case at.trail.In(t) == 0:
 				return nil, refusedFolder(store.RefusedFolderTaken, "")
 			case at.trail.In(t) > 0 || t.In(at.trail) > 0:
@@ -243,7 +301,7 @@ func (r FolderRules) judge(at *lookedAt, s *folderState, l *store.Library) (*sto
 			// By the volume and the path the default folder's walk meets it at,
 			// whatever way it was found: a scan would not know it by another
 			// volume's, and take its files as the default folder's.
-			place.Dir = filepath.Join(defaultRoot(r.cfg, s.v2), filepath.Join(lowest(at.real, inside)...))
+			place.Dir = filepath.Join(root, filepath.Join(lowest(at.real, inside)...))
 			if volume, path := r.volumeOf(place.Dir); volume != "" {
 				place.Volume, place.Path = volume, path
 			}
@@ -264,7 +322,7 @@ func (r FolderRules) Place(volume, path string) func(context.Context, store.Quer
 		if err != nil {
 			return nil, err
 		}
-		s, err := r.state(ctx, q, newDisk())
+		s, err := r.state(ctx, q, newDisk(), at.dir)
 		if err != nil {
 			return nil, err
 		}
@@ -292,7 +350,7 @@ type FolderChoices struct {
 // volume are not there.
 func (r FolderRules) Choices(ctx context.Context, q Querier, l *store.Library, volume, path string) (*FolderChoices, error) {
 	disk := newDisk()
-	s, err := r.state(ctx, q, disk)
+	s, err := r.state(ctx, q, disk, r.cfg.VolumeFolder(volume, path))
 	if err != nil {
 		return nil, err
 	}
@@ -328,7 +386,8 @@ func (r FolderRules) Choices(ctx context.Context, q Querier, l *store.Library, v
 	if err != nil && !store.IsRefused(err, store.RefusedFolderOutside) {
 		return nil, err
 	}
-	if err != nil || at.hidden(s.def) {
+	defaults := s.defaults()
+	if err != nil || at.hidden(defaults) {
 		return nil, gone
 	}
 	entries, err := disk.list(at.real)
@@ -337,10 +396,10 @@ func (r FolderRules) Choices(ctx context.Context, q Querier, l *store.Library, v
 	}
 	// Below a folder without a dot in its path, or in the default folder, a name
 	// without one is not hidden: the disk is not asked of each.
-	plain := at.trail.In(s.def) >= 0 || !strings.Contains(at.path, "/.")
+	plain := !strings.Contains(at.path, "/.") || slices.ContainsFunc(defaults, func(def Trail) bool { return at.trail.In(def) >= 0 })
 	hidden := func(real string) bool {
 		sub := lookedAt{top: at.top, real: real, trail: disk.trail(real)}
-		return sub.hidden(s.def)
+		return sub.hidden(defaults)
 	}
 	var names []string
 	for _, e := range entries {
@@ -350,11 +409,11 @@ func (r FolderRules) Choices(ctx context.Context, q Querier, l *store.Library, v
 		}
 		real := filepath.Join(at.real, e.Name())
 		if link {
-			to, err := filepath.EvalSymlinks(real)
+			to, err := storage.EvalSymlinks(real)
 			if err != nil || strings.HasPrefix(e.Name(), ".") {
 				continue
 			}
-			if fi, err := os.Stat(to); err != nil || !fi.IsDir() || to != at.top && !Within(at.top, to) || hidden(to) {
+			if fi, err := storage.Stat(to); err != nil || !fi.IsDir() || to != at.top && !Within(at.top, to) || hidden(to) {
 				continue
 			}
 		} else if !(plain && !strings.HasPrefix(e.Name(), ".")) && hidden(real) {

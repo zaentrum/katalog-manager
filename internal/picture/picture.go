@@ -309,6 +309,13 @@ func doubled(first, most time.Duration, n int32) time.Duration {
 // episode is measured with its holder (400), a series or a season has no
 // frame (400), an unknown title is ErrNoTitle.
 func Record(ctx context.Context, st *store.Store, kind, id string, r Report, now time.Time) (*Area, error) {
+	return record(ctx, st, library.Paths{}, kind, id, r, now)
+}
+
+// record is Record with the storages of p: a run that failed on a title whose
+// storage is away, or was lately, says nothing of its file: its claim ends
+// alone.
+func record(ctx context.Context, st *store.Store, p library.Paths, kind, id string, r Report, now time.Time) (*Area, error) {
 	state, err := r.state()
 	if err != nil {
 		return nil, err
@@ -357,6 +364,13 @@ func Record(ctx context.Context, st *store.Store, kind, id string, r Report, now
 	default:
 		return nil, &BadReport{"a picture area is an item's or an extra's"}
 	}
+	away := false
+	if state == StateFailed || r.Released {
+		if away, err = p.AwayLately(ctx, pool, itemID); err != nil {
+			return nil, err
+		}
+		r.Released = r.Released || away
+	}
 
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -397,10 +411,14 @@ func Record(ctx context.Context, st *store.Store, kind, id string, r Report, now
 				// its run had the whole lease, and did not finish in it
 				costly++
 			}
+			wait := releaseBackoff(releases)
+			if away { // it waits for its storage alone
+				releases, costly, wait = kept.Releases, kept.CostlyRuns, FirstRelease
+			}
 			if _, err := tx.Exec(ctx, `UPDATE `+store.PictureAreasTable+` SET claimedat = NULL, claimedby = NULL,
 				claimtoken = NULL, releases = $3, costlyruns = $4, nextattemptat = GREATEST(nextattemptat, $5),
 				modifiedat = $6
-				WHERE id = $1 AND kind = $2`, id, kind, releases, costly, now.Add(releaseBackoff(releases)), now); err != nil {
+				WHERE id = $1 AND kind = $2`, id, kind, releases, costly, now.Add(wait), now); err != nil {
 				return nil, err
 			}
 		}

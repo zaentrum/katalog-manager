@@ -15,6 +15,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/zaentrum/katalog-manager/internal/storage"
 )
 
 // StyledFormats are the formats of a subtitle's styled original the catalog
@@ -459,7 +461,7 @@ func syncStyledLocked(ctx context.Context, pool *pgxpool.Pool, p packagedRow, pk
 // readPackageRecord reads the package's record at path: a JSON object, its
 // numbers kept as they are written.
 func readPackageRecord(path string) (map[string]any, error) {
-	b, err := os.ReadFile(path)
+	b, err := storage.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, fmt.Errorf("its package's record %s is not there", path)

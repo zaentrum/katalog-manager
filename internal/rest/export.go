@@ -15,6 +15,7 @@ import (
 
 	"github.com/zaentrum/katalog-manager/internal/auth"
 	"github.com/zaentrum/katalog-manager/internal/export"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 )
 
 // Export serves GET /api/manage/export/{itemId} (L.C17): a movie or an episode
@@ -222,7 +223,7 @@ func sendOriginal(w http.ResponseWriter, r *http.Request, svc *export.Service, t
 		refuse(w, err)
 		return
 	}
-	f, err := os.Open(original.Path)
+	f, err := storage.Open(original.Path)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "the original could not be read")
 		return
@@ -249,7 +250,7 @@ func sendOriginal(w http.ResponseWriter, r *http.Request, svc *export.Service, t
 		}
 		svc.Log(entry)
 	}()
-	http.ServeContent(counted, r, name, info.ModTime(), f)
+	http.ServeContent(counted, r, name, info.ModTime(), f.Plain())
 }
 
 type counting struct {

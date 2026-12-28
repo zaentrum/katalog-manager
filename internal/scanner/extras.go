@@ -13,6 +13,7 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/extras"
 	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/model"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
@@ -131,6 +132,9 @@ type walkState struct {
 	// the originals' folders are kept (migration 065).
 	root          string
 	v2, folderIDs bool
+	// more are the arrivals of the further storages, which are a part of the
+	// default folder.
+	more []string
 	// of is the library whose files alone the walk takes, nil for every one's.
 	of *store.Library
 	// scan is the scan that walks. others says that it takes the files of the
@@ -175,7 +179,7 @@ func (w *walkState) stems(dir string) []string {
 		return v
 	}
 	var out []string
-	if entries, err := os.ReadDir(dir); err == nil {
+	if entries, err := storage.ReadDir(dir); err == nil {
 		for _, e := range entries {
 			name := e.Name()
 			if e.IsDir() || strings.HasPrefix(name, ".") || !videoExts[strings.ToLower(filepath.Ext(name))] {
@@ -394,6 +398,8 @@ func (s *Scanner) takeFound(ctx context.Context, xs *walkState, res *scanResult,
 			at = f.dir
 		} else if of := xs.of; ok && of != nil && !of.First {
 			at = f.dir
+		} else if root := xs.rootOf(x.path); root != xs.root {
+			at = root
 		}
 		inside[at] = append(inside[at], x)
 	}
@@ -403,6 +409,14 @@ func (s *Scanner) takeFound(ctx context.Context, xs *walkState, res *scanResult,
 		s.takeExtras(ctx, root, inside[""], res)
 		if all {
 			s.reconcileIn(ctx, xs, res, root)
+		}
+	}
+	for _, dir := range xs.more {
+		if went[dir] {
+			s.takeExtras(ctx, dir, inside[dir], res)
+			if all {
+				s.reconcileIn(ctx, xs, res, dir)
+			}
 		}
 	}
 	for _, f := range xs.folders {
@@ -447,7 +461,7 @@ func (s *Scanner) reconcileIn(ctx context.Context, xs *walkState, res *scanResul
 func besideItsTitle(path string) string {
 	in := filepath.Dir(path)
 	if _, ok := folderKind(filepath.Base(in)); ok {
-		if fi, err := os.Lstat(in); err == nil && fi.IsDir() {
+		if fi, err := storage.Lstat(in); err == nil && fi.IsDir() {
 			return filepath.Join(filepath.Dir(in), filepath.Base(path))
 		}
 	}
@@ -510,13 +524,19 @@ func (s *Scanner) takeExtra(ctx context.Context, x extraFile, itemID string, sea
 		logf("scanner: %s is extra %s of item %s already, and stays so", x.path, cur.ID, cur.ItemID)
 		return nil, nil
 	}
+	if other, err := library.PathsOf(s.cfg).Elsewhere(ctx, s.st.Pool(), itemID, x.path, func(p library.Paths) string { return p.Arrivals }); err != nil {
+		return nil, err
+	} else if other != nil {
+		logf("scanner: %s is left alone, as an extra lies with its title: %v", x.path, other)
+		return nil, nil
+	}
 	// A file found again as it was is not read again: its size tells it.
 	if cur != nil && cur.State != model.ExtraMissing && cur.SourceSize != nil && cur.SourceQH1 != nil {
-		if fi, err := os.Stat(x.path); err == nil && fi.Size() == *cur.SourceSize {
+		if fi, err := storage.Stat(x.path); err == nil && fi.Size() == *cur.SourceSize {
 			return cur, nil
 		}
 	}
-	was, _ := os.Stat(x.path)
+	was, _ := storage.Stat(x.path)
 	size, qh1, err := extras.QH1(x.path)
 	if err != nil {
 		return nil, err
@@ -534,7 +554,7 @@ func (s *Scanner) takeExtra(ctx context.Context, x extraFile, itemID string, sea
 		if m.SourcePath == nil {
 			continue
 		}
-		if _, err := os.Stat(*m.SourcePath); errors.Is(err, os.ErrNotExist) {
+		if _, err := storage.Stat(*m.SourcePath); errors.Is(err, os.ErrNotExist) {
 			logf("scanner: extra %s moved from %s to %s", m.ID, *m.SourcePath, x.path)
 			return s.st.UpdateExtraSource(ctx, m.ID, src, deletedByScanner)
 		}
@@ -565,7 +585,7 @@ func (s *Scanner) reconcileExtras(ctx context.Context, root string, there func()
 	xs = slices.DeleteFunc(xs, func(x *model.Extra) bool { return !underScanRoot(root, *x.SourcePath) })
 	for range 2 {
 		xs = slices.DeleteFunc(xs, func(x *model.Extra) bool {
-			_, err := os.Lstat(*x.SourcePath)
+			_, err := storage.Lstat(*x.SourcePath)
 			return !library.NotThere(err)
 		})
 		if len(xs) == 0 || !there() {

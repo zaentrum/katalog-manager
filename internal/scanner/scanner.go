@@ -47,6 +47,7 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/model"
 	"github.com/zaentrum/katalog-manager/internal/processing"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
@@ -338,7 +339,7 @@ func (s *Scanner) walkScan(ctx context.Context, sc *scan) (scanResult, error) {
 	}
 	// Root missing/unreadable: warn-equivalent no-op, no error; the added
 	// folders the walk of the root does not meet are walked all the same.
-	info, statErr := os.Stat(root)
+	info, statErr := storage.Stat(root)
 	rootThere := statErr == nil && info.IsDir()
 	apart := func(f libraryFolder) bool { return f.outside }
 	if of == nil || of.First {
@@ -353,7 +354,11 @@ func (s *Scanner) walkScan(ctx context.Context, sc *scan) (scanResult, error) {
 	if sc.firsts {
 		apart = func(libraryFolder) bool { return false }
 	}
-	if !rootThere && !slices.ContainsFunc(folders, apart) {
+	var more []string // the arrivals of the further storages
+	if of == nil || of.First {
+		more = s.moreArrivals(lib != nil)
+	}
+	if !rootThere && len(more) == 0 && !slices.ContainsFunc(folders, apart) {
 		if of == nil || of.First {
 			res.passesFolder(ctx, abs)
 		}
@@ -366,6 +371,7 @@ func (s *Scanner) walkScan(ctx context.Context, sc *scan) (scanResult, error) {
 	}
 	xs := newWalkState(s.extrasOn(ctx))
 	xs.covers, xs.v2, xs.root, xs.folders, xs.added, xs.of = covers, lib != nil, abs, folders, rows, of
+	xs.more = s.moreArrivals(lib != nil)
 	xs.scan, xs.settle, xs.volumes = sc, s.settleOf(ctx, s.st.Pool()), volumes
 	for _, f := range ignored {
 		if of != nil && f.unmounted {
@@ -395,7 +401,9 @@ func (s *Scanner) walkScan(ctx context.Context, sc *scan) (scanResult, error) {
 			return res, fmt.Errorf("whether the catalog keeps the originals' folders could not be read: %w", err)
 		}
 	}
-	visit := func(path string, d fs.DirEntry, err error) error {
+	// root is the folder that is walked: the default folder, also for a folder
+	// outside it, or the arrivals of a further storage.
+	visit := func(root, path string, d fs.DirEntry, err error) error {
 		beat()
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -432,6 +440,10 @@ func (s *Scanner) walkScan(ctx context.Context, sc *scan) (scanResult, error) {
 			xs.files++
 		}
 		xs.meets(absOf(path))
+		if lib != nil && d.Type()&fs.ModeSymlink != 0 && !strings.HasPrefix(d.Name(), ".") && lib.LinksElsewhere(absOf(path)) {
+			res.passes(ctx, absOf(path), model.ScanOtherStorage, nil)
+			return nil
+		}
 		// Per-file processing is best-effort; a failure on one file must not
 		// abort the whole walk.
 		s.processFile(ctx, root, path, d, &res, xs, lib)
@@ -439,30 +451,45 @@ func (s *Scanner) walkScan(ctx context.Context, sc *scan) (scanResult, error) {
 		links.see(ctx, path, d)
 		return nil
 	}
+	from := func(root string) fs.WalkDirFunc {
+		return func(path string, d fs.DirEntry, err error) error { return visit(root, path, d, err) }
+	}
 	rootWent := false
 	went := map[string]bool{}
 	if sc.paths != nil {
 		if of == nil || of.First {
-			if rootWent, err = s.walkPaths(ctx, abs, abs, xs, &res, visit); err != nil {
+			if rootWent, err = s.walkPaths(ctx, abs, abs, xs, &res, from(root)); err != nil {
 				return res, err
 			}
 		}
 	} else if rootThere {
-		if rootWent, err = s.walkRoot(ctx, root, abs, xs, &res, visit); err != nil {
+		if rootWent, err = s.walkRoot(ctx, root, abs, xs, &res, from(root)); err != nil {
 			return res, err
 		}
 	} else if of == nil || of.First {
 		res.passesFolder(ctx, abs)
 	}
+	// The arrivals of the further storages are a part of the default folder. Of
+	// one that is away nothing is read, and nothing in it is gone.
+	for _, dir := range more {
+		if sc.paths != nil {
+			went[dir], err = s.walkPaths(ctx, dir, dir, xs, &res, from(dir))
+		} else {
+			went[dir], err = s.walkRoot(ctx, dir, dir, xs, &res, from(dir))
+		}
+		if err != nil {
+			return res, err
+		}
+	}
 	for _, f := range folders {
 		switch {
 		case !apart(f):
 		case sc.paths != nil:
-			if went[f.dir], err = s.walkPaths(ctx, f.dir, f.name, xs, &res, visit); err != nil {
+			if went[f.dir], err = s.walkPaths(ctx, f.dir, f.name, xs, &res, from(root)); err != nil {
 				return res, err
 			}
 		default:
-			if went[f.dir], err = s.walkFolder(ctx, f, xs, &res, visit); err != nil {
+			if went[f.dir], err = s.walkFolder(ctx, f, xs, &res, from(root)); err != nil {
 				return res, err
 			}
 		}
@@ -527,7 +554,7 @@ func (s *Scanner) newItem(ctx context.Context, path, typ, title string, year *in
 	case !errors.Is(err, pgx.ErrNoRows):
 		return "", err
 	}
-	fi, err := os.Stat(path)
+	fi, err := storage.Stat(path)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		logf("scanner: %s is gone once the scan had its lock: no title is made of it", path)
@@ -590,7 +617,7 @@ func (s *Scanner) newItem(ctx context.Context, path, typ, title string, year *in
 	}
 	// With its row written no replace deletes the file as an old one (it
 	// waits for the row); one that did before is seen here.
-	if _, err := os.Stat(path); err != nil {
+	if _, err := storage.Stat(path); err != nil {
 		logf("scanner: %s went meanwhile, no title is made of it: %v", path, err)
 		return "", nil
 	}
@@ -735,7 +762,7 @@ func (s *Scanner) processFile(ctx context.Context, root, path string, d fs.DirEn
 				return
 			}
 			seasonNumber, episodeNumber = episodeCoords(name)
-			if sid, created := s.resolveSeriesParent(ctx, pool, xs, show, libraryID); sid != "" {
+			if sid, created := s.resolveSeriesParent(ctx, pool, xs, show, libraryID, absPath); sid != "" {
 				parentID = &sid
 				if created {
 					newSeriesID = sid
@@ -750,7 +777,7 @@ func (s *Scanner) processFile(ctx context.Context, root, path string, d fs.DirEn
 		if errors.Is(err, errSeriesGone) {
 			// Its series is looked for again, or made again, once.
 			parentID, newSeriesID = nil, ""
-			if sid, created := s.resolveSeriesParent(ctx, pool, xs, show, libraryID); sid != "" {
+			if sid, created := s.resolveSeriesParent(ctx, pool, xs, show, libraryID, absPath); sid != "" {
 				parentID = &sid
 				if created {
 					newSeriesID = sid
@@ -804,10 +831,10 @@ func (s *Scanner) processFile(ctx context.Context, root, path string, d fs.DirEn
 		// The size of an original not recorded yet comes with its quick hash.
 		itemID = known.item
 		res.itemsUpdated++
-		info, err := os.Stat(absPath)
+		info, err := storage.Stat(absPath)
 		if err != nil {
 			// A link that leads nowhere is there, and says nothing of its file.
-			if _, gone := os.Lstat(absPath); gone == nil {
+			if _, gone := storage.Lstat(absPath); gone == nil {
 				logf("scanner: %s, the file of item %s, can't be read: %v", absPath, itemID, err)
 				res.passes(ctx, absPath, model.ScanUnreadable, &itemID)
 			}
@@ -911,12 +938,13 @@ func (s *Scanner) discovered(ctx context.Context, id, typ string) {
 // admin moved it (defaultSeries). The series row is metadata-only — it has NO playback asset,
 // so it never enters analyze/transcode/package (gated in the enrich consumer);
 // TMDB fills its title/year/artwork via enrichSeries. Best-effort: any DB error
-// yields ("", false) and the episode is ingested without a parent.
+// yields ("", false) and the episode is ingested without a parent. A series made
+// is kept on the storage of path, the episode's file.
 //
 // Two scans at once, as one a folder that was added started beside one that ran,
 // make a series once: it is made under a lock on its name in the library, and
 // looked for again first.
-func (s *Scanner) resolveSeriesParent(ctx context.Context, pool *pgxpool.Pool, xs *walkState, show, libraryID string) (string, bool) {
+func (s *Scanner) resolveSeriesParent(ctx context.Context, pool *pgxpool.Pool, xs *walkState, show, libraryID, path string) (string, bool) {
 	title := showTitle(show)
 	if strings.TrimSpace(title) == "" {
 		return "", false
@@ -999,7 +1027,7 @@ func (s *Scanner) resolveSeriesParent(ctx context.Context, pool *pgxpool.Pool, x
 			return err
 		}
 		made = true
-		if err := library.PathsOf(s.cfg).KeptWith(ctx, tx, xs.root, id); err != nil {
+		if err := library.PathsOf(s.cfg).KeptWith(ctx, tx, path, id); err != nil {
 			return err
 		}
 		return store.NamedBy(ctx, tx, store.ByFile, id)

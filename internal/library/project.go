@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -20,6 +19,7 @@ import (
 
 	"github.com/zaentrum/katalog-manager/internal/config"
 	"github.com/zaentrum/katalog-manager/internal/dblock"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 )
 
 // The projector writes the library's projections from the database: an
@@ -123,7 +123,7 @@ func (p *Projector) libraryThere(ctx context.Context) error { return p.libraryTh
 // transaction the caller has open, which asks through itself.
 func (p *Projector) libraryThereAs(ctx context.Context, q Querier) error {
 	root := PathsOf(p.cfg).Root
-	fi, err := os.Stat(root)
+	fi, err := storage.Stat(root)
 	if err == nil && !fi.IsDir() {
 		err = fmt.Errorf("%s is no folder", root)
 	}
@@ -132,7 +132,7 @@ func (p *Projector) libraryThereAs(ctx context.Context, q Querier) error {
 	}
 	var failed error
 	for _, top := range []string{MoviesDir, SeriesDir} {
-		_, err := os.Stat(filepath.Join(root, top))
+		_, err := storage.Stat(filepath.Join(root, top))
 		if err == nil {
 			return nil
 		}
@@ -195,8 +195,11 @@ func (p *Projector) Pass(ctx context.Context) (items, people int, err error) {
 	if err != nil || !set.V2() {
 		return 0, 0, err
 	}
-	if err := p.libraryThere(ctx); err != nil {
-		return 0, 0, err
+	// While the first storage alone is away, the titles of the others are
+	// projected; its own, and the people, whose folders are on it, stay owed.
+	first := p.libraryThere(ctx)
+	if first != nil && StorageAway(first) == nil {
+		return 0, 0, first
 	}
 	conn, err := dblock.Open(ctx, p.pool, dblock.Projector, 0)
 	if errors.Is(err, dblock.ErrNoPlace) {
@@ -213,8 +216,8 @@ func (p *Projector) Pass(ctx context.Context) (items, people int, err error) {
 	ctx = dblock.Under(ctx, conn)
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if items, err = p.items(ctx); err != nil {
-		return items, 0, err
+	if items, err = p.items(ctx); err != nil || first != nil {
+		return items, 0, errors.Join(first, err)
 	}
 	if people, err = p.people(ctx); err != nil {
 		return items, people, err
@@ -224,15 +227,16 @@ func (p *Projector) Pass(ctx context.Context) (items, people int, err error) {
 
 // items projects the items whose projection is behind, a batch at a time,
 // each tried once: one it cannot project is held back, and the next batch
-// leaves it out. It ends early when the library goes.
+// leaves it out, as it does those of a storage that is away. It ends early when
+// the library goes.
 func (p *Projector) items(ctx context.Context) (int, error) {
 	done := 0
 	// What is held back now, or from here on, stays out of this pass.
 	start := p.now()
 	for {
-		rows, err := p.pool.Query(ctx, `SELECT id FROM com_nalet_katalog_items
+		rows, err := p.pool.Query(ctx, `SELECT id FROM com_nalet_katalog_items i
 			WHERE recordedat IS NOT NULL AND (libraryprojectedat IS NULL OR modifiedat > libraryprojectedat)
-			  AND NOT (id = ANY($2::text[]))
+			  AND NOT (id = ANY($2::text[])) AND `+PathsOf(p.cfg).KeptThere(ctx, "i")+`
 			ORDER BY modifiedat NULLS FIRST, id LIMIT $1`, projectorBatch, p.heldAt(start))
 		if err != nil {
 			return done, err
@@ -258,8 +262,10 @@ func (p *Projector) items(ctx context.Context) (int, error) {
 			switch {
 			case ctx.Err() != nil:
 				return done, ctx.Err()
+			case StorageAway(err) != nil:
+				p.hold(id, "", "") // its storage went: it waits for that, and did not fail
 			case err != nil:
-				if gone := p.libraryThere(ctx); gone != nil {
+				if gone := p.libraryThere(ctx); gone != nil && StorageAway(gone) == nil {
 					return done, gone
 				}
 				p.hold(id, heldFailed, fmt.Sprintf("library: the projector: the projection of item %s: %v; tried again every %s",
@@ -317,7 +323,7 @@ func (p *Projector) projectItem(ctx context.Context, q Querier, id string) (*pro
 	projecting(r.dir)
 	metadata := filepath.Join(r.dir, "metadata")
 	if len(r.files) > 0 {
-		if err := os.Mkdir(metadata, DirMode); err != nil && !errors.Is(err, fs.ErrExist) {
+		if err := storage.Mkdir(metadata, DirMode); err != nil && !errors.Is(err, fs.ErrExist) {
 			return nil, err
 		}
 	}
@@ -364,12 +370,14 @@ func (p *Projector) render(ctx context.Context, q Querier, id, asOf, by string) 
 		return nil, err
 	}
 	dir := paths.ItemDir(pl)
-	if _, err := os.Stat(filepath.Join(dir, ItemFile)); err != nil {
+	if _, err := storage.Stat(filepath.Join(dir, ItemFile)); err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
 			return nil, err
 		}
-		if err := p.libraryThereAs(ctx, q); err != nil {
-			return nil, err
+		if pl.Storage == "" { // another storage's mark was read: it is there
+			if err := p.libraryThereAs(ctx, q); err != nil {
+				return nil, err
+			}
 		}
 		p.hold(id, heldNoRecord, fmt.Sprintf("library: item %s is recorded, and its folder %s holds no item.json: no projection of it is written until it does",
 			id, dir))
@@ -594,7 +602,7 @@ func writeImages(dir string, files []ImageFile, write func(string, []byte) error
 	var wrote []string
 	for _, f := range files {
 		path := filepath.Join(dir, f.Name)
-		if _, err := os.Stat(path); err == nil {
+		if _, err := storage.Stat(path); err == nil {
 			continue
 		}
 		if f.Bytes == nil {
@@ -787,13 +795,13 @@ func (p *Projector) deleted(ctx context.Context) error {
 			return err
 		}
 		dir := paths.PersonDir(g.id)
-		switch _, err := os.Stat(dir); {
+		switch _, err := storage.Stat(dir); {
 		case err == nil:
-			if err := os.RemoveAll(dir); err != nil {
+			if err := storage.RemoveAll(dir); err != nil {
 				return err
 			}
 			log.Printf("library: person %s was deleted by the catalog: their folder %s is gone", g.id, dir)
-			_ = os.Remove(filepath.Dir(dir)) // the shard, once empty
+			_ = storage.Remove(filepath.Dir(dir)) // the shard, once empty
 		case !errors.Is(err, fs.ErrNotExist):
 			unread = err
 			continue
@@ -944,13 +952,15 @@ func (p *Projector) refresh(ctx context.Context, id string) RefreshResult {
 		return fail("not recorded: " + err.Error())
 	}
 	dir := PathsOf(p.cfg).ItemDir(pl)
-	if !statOK(filepath.Join(dir, ItemFile)) {
+	if there, err := isThere(filepath.Join(dir, ItemFile)); err != nil {
+		return fail(err.Error())
+	} else if !there {
 		return fail("not recorded: " + dir + " holds no item.json")
 	}
 	// The time marks: whether the file says the item's modifiedat, and the
 	// catalog marks it current.
 	fresh, asOf, by := false, "", ""
-	disk, err := os.ReadFile(filepath.Join(dir, "metadata.json"))
+	disk, err := storage.ReadFile(filepath.Join(dir, "metadata.json"))
 	if err == nil {
 		if d, err := DecodeDoc(disk); err == nil {
 			v, has := d.Get("databaseUpdatedAt")

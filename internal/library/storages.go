@@ -3,8 +3,8 @@ package library
 import (
 	"context"
 	"errors"
-	"os"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -43,6 +43,99 @@ func (p Paths) Elsewhere(ctx context.Context, q Querier, itemID, path string, fo
 	return storage.RefuseOther(d.Name, folder(own)), nil
 }
 
+// AwayOf asks the storage of the title itemID for its mark, and refuses what
+// would read or change its files while that is away (STORAGE_AWAY); nil where it
+// is there, and where there is none to ask.
+func (p Paths) AwayOf(ctx context.Context, q Querier, itemID string) (*storage.Refused, error) {
+	own, err := p.OfTitle(ctx, q, itemID)
+	if err != nil {
+		return nil, err
+	}
+	refused := RefusedAway(storage.There(ctx, own.Root))
+	if refused != nil && storage.Unknown(own.Root) { // this instance does not know it yet
+		name, err := store.StorageName(ctx, q, own.storage)
+		if err != nil {
+			return nil, err
+		}
+		return storage.RefuseAway(name), nil
+	}
+	return refused, nil
+}
+
+// KeptThere is the condition that the storage of the item i (a name of the items
+// in the query around it) is there, each asked for its mark now: what works
+// through titles leaves out those of a storage that is away, and they stay owed.
+// With one storage it is no condition.
+func (p Paths) KeptThere(ctx context.Context, i string) string {
+	return p.keptWhere(i, func(q Paths) bool { return storage.There(ctx, q.Root) == nil })
+}
+
+func (p Paths) keptWhere(i string, is func(Paths) bool) string {
+	if !p.Set().Several() {
+		return "true"
+	}
+	those := []string{}
+	for _, q := range p.Storages() {
+		if is(q) {
+			those = append(those, "'"+strings.ReplaceAll(q.storage, "'", "''")+"'")
+		}
+	}
+	return `COALESCE(` + store.StorageIDSQL(i) + `, '') = ANY(ARRAY[` + strings.Join(those, ", ") + `]::text[])`
+}
+
+// TitleThere is KeptThere of the item whose id the expression id is.
+func (p Paths) TitleThere(ctx context.Context, id string) string {
+	return p.titleWhere(id, p.KeptThere(ctx, "kept"))
+}
+
+// TitleSteady is TitleThere of a storage that was not away lately either: only a
+// read of an original there that never came back failed.
+func (p Paths) TitleSteady(ctx context.Context, id string) string {
+	since := time.Now().Add(-lately)
+	return p.titleWhere(id, p.keptWhere("kept", func(q Paths) bool { return storage.WasAway(ctx, since, q.Root) == nil }))
+}
+
+func (p Paths) titleWhere(id, kept string) string {
+	if !p.Set().Several() {
+		return kept
+	}
+	return `COALESCE((SELECT ` + kept + ` FROM com_nalet_katalog_items kept WHERE kept.id = ` + id + `), true)`
+}
+
+// lately is how long after a storage was away a file on it that could not be
+// read is not taken for one that can't be: whoever read it may have begun while
+// it was away, and said so late.
+const lately = time.Hour
+
+// AwayLately reports whether the storage of the title itemID is away, or was
+// lately: a read of its original that failed says nothing of the file then.
+func (p Paths) AwayLately(ctx context.Context, q Querier, itemID string) (bool, error) {
+	away, err := p.WasAway(ctx, q, itemID, time.Now().Add(-lately))
+	return away != nil, err
+}
+
+// WasAway is why the storage of the title itemID is away, or was since; nil
+// where it was there all along, and with one storage.
+func (p Paths) WasAway(ctx context.Context, q Querier, itemID string, since time.Time) (*Away, error) {
+	if !p.Set().Several() {
+		return nil, nil
+	}
+	own, err := p.OfTitle(ctx, q, itemID)
+	if err != nil {
+		return nil, err
+	}
+	return storage.WasAway(ctx, since, own.Root), nil
+}
+
+// RefusedAway is the refusal of what met err, where that says that a storage is
+// away; nil for any other error, and none.
+func RefusedAway(err error) *storage.Refused {
+	if away := StorageAway(err); away != nil {
+		return storage.RefuseAway(away.Storage)
+	}
+	return nil
+}
+
 // LeadsElsewhere reports whether the file at path is, with its links followed
 // to target, on another storage than the one its name is on.
 func (p Paths) LeadsElsewhere(path, target string) bool {
@@ -56,6 +149,20 @@ func (p Paths) LeadsElsewhere(path, target string) bool {
 		}
 	}
 	return false
+}
+
+// LinksElsewhere reports whether the link at path leads to another storage than
+// the one it lies on, also to one that is away.
+func (p Paths) LinksElsewhere(path string) bool {
+	if !p.Set().Several() {
+		return false
+	}
+	target, err := storage.EvalSymlinks(path)
+	if away := StorageAway(err); away != nil {
+		own := p.Set().ByID(p.Holding(path).storage)
+		return own == nil || away.Storage != own.Name
+	}
+	return err == nil && p.LeadsElsewhere(path, target)
 }
 
 // OtherStorage is why a scan passes over a link that leads to another storage,
@@ -121,7 +228,7 @@ func RecordedTitles(ctx context.Context, q Querier, n int) ([]Place, error) {
 
 // IsFolder reports whether a folder is at path; nothing there is false.
 func IsFolder(path string) (bool, error) {
-	fi, err := os.Stat(path)
+	fi, err := storage.Stat(path)
 	if NotThere(err) {
 		return false, nil
 	}

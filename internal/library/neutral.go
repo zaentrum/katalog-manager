@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
-	"os"
+
 	pathpkg "path"
 	"path/filepath"
 	"regexp"
@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	"github.com/zaentrum/katalog-manager/internal/dblock"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 )
 
 // The neutral names (the schemas' library-v2-neutral-names.py) give a tree
@@ -97,7 +98,7 @@ var namesItemRE = regexp.MustCompile(`^(movies/[^/]+/[^/]+|series/[^/]+/[^/]+(/e
 // over it. A journal that names a file outside the folder of its item, or
 // holds a line the neutral names do not write, is refused whole.
 func readNamesJournal(path string) (map[string]*namesItem, error) {
-	f, err := os.Open(path)
+	f, err := storage.Open(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
@@ -320,7 +321,7 @@ func (m *Migration) names(ctx context.Context, it *namesItem) (int, string, erro
 	there := map[string]bool{}
 	for _, old := range slices.Sorted(maps.Keys(moves)) {
 		from, to = append(from, old), append(to, moves[old])
-		_, err := os.Lstat(moves[old])
+		_, err := storage.Lstat(moves[old])
 		there[moves[old]] = err == nil
 	}
 
@@ -462,7 +463,7 @@ func (m *Migration) relOf(path string) string {
 // recordedName is the name the record of a source (in dir) gives its file;
 // "" when it cannot be read.
 func recordedName(dir string) string {
-	b, err := os.ReadFile(filepath.Join(dir, "source.json"))
+	b, err := storage.ReadFile(filepath.Join(dir, "source.json"))
 	if err != nil {
 		return ""
 	}

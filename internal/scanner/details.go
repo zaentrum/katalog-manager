@@ -24,6 +24,7 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/model"
 	"github.com/zaentrum/katalog-manager/internal/processing"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
@@ -113,7 +114,7 @@ func (w *walkState) list(dir string) *dirListing {
 		return l
 	}
 	l := &dirListing{}
-	if entries, err := os.ReadDir(dir); err == nil {
+	if entries, err := storage.ReadDir(dir); err == nil {
 		l.ok = true
 		for _, e := range entries {
 			if !e.IsDir() {
@@ -154,11 +155,12 @@ func (w *walkState) showFolder(absPath string) string {
 	if f, r, ok := w.folderOf(absPath); ok {
 		base, rel, added = f.dir, r, true
 	} else {
-		r, err := filepath.Rel(w.root, absPath)
+		root := w.rootOf(absPath)
+		r, err := filepath.Rel(root, absPath)
 		if err != nil || r == ".." || strings.HasPrefix(r, ".."+string(filepath.Separator)) {
 			return ""
 		}
-		base, rel = w.root, filepath.ToSlash(r)
+		base, rel = root, filepath.ToSlash(r)
 	}
 	parts := strings.Split(rel, "/")
 	for i := 0; i+2 < len(parts); i++ {
@@ -188,10 +190,10 @@ func (s *Scanner) detailsReported(ctx context.Context, xs *walkState, path strin
 	if strings.EqualFold(name, showNFO) {
 		// A library's own folder names no show. Any episode under another
 		// brings the show's folder to be looked at.
-		if dir == xs.root || slices.ContainsFunc(xs.folders, func(f libraryFolder) bool { return f.dir == dir }) {
+		if dir == xs.root || slices.Contains(xs.more, dir) || slices.ContainsFunc(xs.folders, func(f libraryFolder) bool { return f.dir == dir }) {
 			return nil
 		}
-		return filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		return storage.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 			switch {
 			case ctx.Err() != nil:
 				return ctx.Err()
@@ -210,7 +212,7 @@ func (s *Scanner) detailsReported(ctx context.Context, xs *walkState, path strin
 			return fs.SkipAll
 		})
 	}
-	entries, err := os.ReadDir(dir)
+	entries, err := storage.ReadDir(dir)
 	if err != nil {
 		return nil // the folder went: its videos are gone, not their details
 	}
@@ -345,7 +347,7 @@ func (s *Scanner) showDetails(ctx context.Context, xs *walkState, res *scanResul
 		case filepath.Dir(r.Path) == dir:
 			drop = append(drop, r.Path)
 		default:
-			if _, err := os.Lstat(r.Path); err != nil && library.NotThere(err) {
+			if _, err := storage.Lstat(r.Path); err != nil && library.NotThere(err) {
 				drop = append(drop, r.Path)
 			}
 		}
@@ -398,7 +400,7 @@ func (s *Scanner) detailsFile(ctx context.Context, xs *walkState, res *scanResul
 	unreadable := func() { res.lists(ctx, path, model.ScanPassed, model.ScanDetailsUnreadable, &item, nil) }
 	rec := store.SidecarFile{ItemID: item, Role: store.SidecarDetails, Path: path}
 	// A link is followed, as a video's is.
-	info, err := os.Stat(path)
+	info, err := storage.Stat(path)
 	if err == nil && !info.Mode().IsRegular() {
 		err = fs.ErrInvalid
 	}
@@ -430,6 +432,10 @@ func (s *Scanner) detailsFile(ctx context.Context, xs *walkState, res *scanResul
 			rec.PlainText = errors.Is(err, details.ErrPlainText)
 		}
 	}
+	if library.StorageAway(err) != nil {
+		res.tryAgain(path)
+		return nil, true // what it says is not known, and what it said stays
+	}
 	unreadable()
 	// One that could not be opened is tried at every scan, and written once.
 	if prior != nil && !prior.Readable && prior.Modified == nil && rec.Modified == nil {
@@ -443,7 +449,7 @@ func (s *Scanner) detailsFile(ctx context.Context, xs *walkState, res *scanResul
 // details file may be.
 func readDetailsFile(path string) ([]byte, error) {
 	// Not to wait for a writer, should the file have become a pipe meanwhile.
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	f, err := storage.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}

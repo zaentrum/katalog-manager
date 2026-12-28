@@ -35,7 +35,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -47,6 +46,7 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/config"
 	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/processing"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
@@ -316,7 +316,7 @@ func (s *Service) Record(ctx context.Context, kind, id string, r Report) (*Area,
 	if err := s.ready(ctx); err != nil {
 		return nil, err
 	}
-	return Record(ctx, s.st, kind, id, r, s.now())
+	return record(ctx, s.st, s.paths, kind, id, r, s.now())
 }
 
 func (s *Service) ready(ctx context.Context) error {
@@ -363,6 +363,10 @@ func (s *Service) Claim(ctx context.Context, worker string, limit int, method st
 	if set.Rate == 0 {
 		return idle(SettingRate+" is 0", 15*time.Minute), nil
 	}
+	// the storages are asked before the claim's lock is taken: of the titles on
+	// one that is away none is handed out, and none counts as failed
+	since := time.Now()
+	there, steady := s.paths.TitleThere(ctx, "t.item_id"), s.paths.TitleSteady(ctx, "c.item_id")
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return Claim{}, err
@@ -371,7 +375,7 @@ func (s *Service) Claim(ctx context.Context, worker string, limit int, method st
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(`+claimLock+`)`); err != nil {
 		return Claim{}, err
 	}
-	if err := expire(ctx, tx, now, set.Lease); err != nil {
+	if err := expire(ctx, tx, now, set.Lease, steady); err != nil {
 		return Claim{}, err
 	}
 	var inflight, recent int
@@ -395,7 +399,7 @@ func (s *Service) Claim(ctx context.Context, worker string, limit int, method st
 	}
 	n := min(max(limit, 1), set.Inflight-inflight, set.Rate-recent)
 
-	rows, err := tx.Query(ctx, candidatesSQL, now, n*candidates, clip(strings.TrimSpace(method), 32),
+	rows, err := tx.Query(ctx, candidatesSQL(there), now, n*candidates, clip(strings.TrimSpace(method), 32),
 		now.Add(-UnknownAgain), now.Add(-MeasureAgainAfter))
 	if err != nil {
 		return Claim{}, err
@@ -433,6 +437,11 @@ func (s *Service) Claim(ctx context.Context, worker string, limit int, method st
 		path, why, err := s.fileOf(ctx, tx, c.kind, c.id)
 		if err != nil {
 			return Claim{}, err
+		}
+		if away, err := s.paths.WasAway(ctx, tx, c.itemID, since); err != nil {
+			return Claim{}, err
+		} else if away != nil {
+			continue // what lies there was not told
 		}
 		if path == "" {
 			if err := fail(ctx, tx, c.kind, c.id, c.itemID, "nothing to measure: "+why, now); err != nil {
@@ -489,8 +498,10 @@ func idle(why string, after time.Duration) Claim {
 // doesn't tell; then those whose frame is cut to its picture, then the
 // extras; of each, the title whose complete version completed last first (a
 // title without one last), then movies before episodes; with each, its
-// costly runs in a row.
-var candidatesSQL = `
+// costly runs in a row. there is the condition of the titles t whose storage is
+// there.
+func candidatesSQL(there string) string {
+	return `
 	SELECT t.kind, t.id, t.item_id, t.type, t.durationms, COALESCE(pa.costlyruns, 0)
 	FROM (
 		SELECT 'item' AS kind, i.id, i.id AS item_id, i.type, i.durationms,
@@ -525,18 +536,26 @@ var candidatesSQL = `
 	                      OR c.sampling->'doubt' @> '["cost"]'::jsonb)
 	                    AND NOT (t.original AND c.state = 'unknown' AND c.measuredon IS DISTINCT FROM 'original'))
 	  AND (pa.id IS NULL OR (pa.claimedat IS NULL AND (pa.nextattemptat IS NULL OR pa.nextattemptat <= $1)
-	                         AND (pa.measuredat IS NULL OR pa.measuredat <= $5)))
+	                         AND (pa.measuredat IS NULL OR pa.measuredat <= $5))) AND ` + there + `
 	ORDER BY t.original DESC,
 	         NOT (pa.state IS NOT DISTINCT FROM 'unknown' AND $3 <> '' AND pa.method IS DISTINCT FROM $3
 	              AND pa.measuredon IS NOT DISTINCT FROM 'original'
 	              AND NOT COALESCE(pa.sampling->'doubt' @> '["cost"]'::jsonb, false)),
 	         pa.measuredat IS NOT NULL, t.frame, t.completedat DESC NULLS LAST, t.rank, t.id
 	LIMIT $2`
+}
 
 // expire takes the claims whose lease ended for failures of their titles:
 // their runs never reported back. A claim's token is kept as the lapsed one:
-// its run's failure, reported late, is counted already.
-func expire(ctx context.Context, tx pgx.Tx, now time.Time, lease time.Duration) error {
+// its run's failure, reported late, is counted already. One on a storage that
+// was away meanwhile did not fail (steady: the condition of the claims c whose
+// was not): it ends alone.
+func expire(ctx context.Context, tx pgx.Tx, now time.Time, lease time.Duration, steady string) error {
+	if _, err := tx.Exec(ctx, `UPDATE `+store.PictureAreasTable+` c SET claimedat = NULL, claimedby = NULL,
+			lapsedtoken = claimtoken, claimtoken = NULL, modifiedat = $2
+		WHERE claimedat IS NOT NULL AND claimedat <= $1 AND NOT (`+steady+`)`, now.Add(-lease), now); err != nil {
+		return err
+	}
 	rows, err := tx.Query(ctx, `SELECT id, failures FROM `+store.PictureAreasTable+`
 		WHERE claimedat IS NOT NULL AND claimedat <= $1 FOR UPDATE`, now.Add(-lease))
 	if err != nil {
@@ -627,7 +646,7 @@ func (s *Service) fileOf(ctx context.Context, q pgx.Tx, kind, id string) (string
 	missing := "it has no original"
 	if original != nil {
 		at := s.originalAt(ctx, q, id, *original)
-		if fi, err := os.Stat(at); err == nil && fi.Mode().IsRegular() {
+		if fi, err := storage.Stat(at); err == nil && fi.Mode().IsRegular() {
 			return at, "", nil
 		}
 		missing = "its original is not at " + at
@@ -655,7 +674,7 @@ func (s *Service) fileOf(ctx context.Context, q pgx.Tx, kind, id string) (string
 // it in a version's folder and its handover was lost, there (as the worker
 // record hands it out).
 func (s *Service) originalAt(ctx context.Context, q library.Querier, id, path string) string {
-	if _, err := os.Lstat(path); err == nil {
+	if _, err := storage.Lstat(path); err == nil {
 		return path
 	}
 	pl, err := library.PlaceOf(ctx, q, id)
@@ -676,7 +695,7 @@ func (s *Service) originalAt(ctx context.Context, q library.Querier, id, path st
 // package in dir, as its record names it; "" when it names none that is
 // there.
 func videoPlaylist(dir, record string) string {
-	b, err := os.ReadFile(filepath.Join(dir, record))
+	b, err := storage.ReadFile(filepath.Join(dir, record))
 	if err != nil {
 		return ""
 	}
@@ -705,7 +724,7 @@ func videoPlaylist(dir, record string) string {
 		return ""
 	}
 	p := filepath.Join(dir, filepath.FromSlash(best), "playlist.m3u8")
-	if fi, err := os.Stat(p); err != nil || !fi.Mode().IsRegular() {
+	if fi, err := storage.Stat(p); err != nil || !fi.Mode().IsRegular() {
 		return ""
 	}
 	return p

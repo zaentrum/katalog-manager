@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/zaentrum/katalog-manager/internal/storage"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
@@ -22,7 +23,7 @@ var ErrNotStill = errors.New("the file is not there as it was")
 // the row may have waited for it; and one that comes later finds the row, and
 // keeps the file.
 func Still(path string, was os.FileInfo) error {
-	now, err := os.Stat(path)
+	now, err := storage.Stat(path)
 	switch {
 	case err != nil:
 		return fmt.Errorf("%w: %w", ErrNotStill, err)

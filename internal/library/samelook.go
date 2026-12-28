@@ -1,11 +1,15 @@
 package library
 
-import "os"
+import (
+	"os"
+
+	"github.com/zaentrum/katalog-manager/internal/storage"
+)
 
 // sameLook reports whether the file at path is the one seen, untouched since
 // (sameInfo).
 func sameLook(path string, seen os.FileInfo) bool {
-	now, err := os.Lstat(path)
+	now, err := storage.Lstat(path)
 	return err == nil && sameInfo(now, seen)
 }
 

@@ -4,12 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/zaentrum/katalog-manager/internal/storage"
 )
 
 // What became of an original (com_nalet_katalog_itemsources.state): it is
@@ -262,8 +263,18 @@ func isUndefinedTable(err error) bool {
 
 // statOK reports whether a file is at path.
 func statOK(path string) bool {
-	fi, err := os.Stat(path)
+	fi, err := storage.Stat(path)
 	return err == nil && fi.Mode().IsRegular()
+}
+
+// isThere is statOK of a file whose absence something is done for: an error
+// while the storage it lies on is away.
+func isThere(path string) (bool, error) {
+	fi, err := storage.Stat(path)
+	if StorageAway(err) != nil {
+		return false, err
+	}
+	return err == nil && fi.Mode().IsRegular(), nil
 }
 
 // sourceCaptionsTable is migration 058's table (store.SourceCaptionsTable),

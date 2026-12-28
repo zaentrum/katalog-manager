@@ -20,6 +20,7 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/graph"
 	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/scanner"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 	"github.com/zaentrum/katalog-manager/internal/storageops"
 )
 
@@ -197,7 +198,28 @@ func (s *Service) ReplaceSource(ctx context.Context, in graph.ReplaceSourceReque
 			return res, r
 		}
 	}
-	return s.replaceSource(ctx, asked, in, set, path, itemID, itemPath)
+	// Nothing is begun while the title's storage, or the new file's, is away,
+	// and what met one that went away meanwhile was refused for that.
+	id, err := itemOf(ctx, s.st.Pool(), itemID, itemPath)
+	if err != nil {
+		return res, err
+	}
+	own, err := library.PathsOf(s.cfg).OfTitle(ctx, s.st.Pool(), id)
+	if err != nil {
+		return res, err
+	}
+	began := time.Now()
+	if away := storage.WasAway(ctx, began, own.Root, path); away != nil {
+		return res, graph.RefuseSource(storage.RefusedAway, "%s", storage.RefuseAway(away.Storage).Message)
+	}
+	res, err = s.replaceSource(ctx, asked, in, set, path, itemID, itemPath)
+	if err != nil && !res.Replaced {
+		if away := storage.WasAway(ctx, began, own.Root, path); away != nil {
+			log.Printf("replace: %s: %v", id, err)
+			return res, graph.RefuseSource(storage.RefusedAway, "%s", storage.RefuseAway(away.Storage).Message)
+		}
+	}
+	return res, err
 }
 
 // addonMay refuses a replace asked by an addon's service account whose
@@ -510,7 +532,7 @@ func (s *Service) replaceSource(ctx, asked context.Context, in graph.ReplaceSour
 	}
 	// With its row written no other replace deletes the file (library.Look
 	// waits for the row); one that did before is seen here.
-	if _, err := os.Stat(arrival); err != nil {
+	if _, err := storage.Stat(arrival); err != nil {
 		return res, graph.RefuseSource(codeSourceBusy, "the file %s went meanwhile: the title keeps the one it has: %v", arrival, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -622,8 +644,8 @@ type move struct {
 // os.Link and os.Rename, which a test has fail as a filesystem that links no
 // file does, or meet another's file.
 var (
-	linkFile   = os.Link
-	renameFile = os.Rename
+	linkFile   = storage.Link
+	renameFile = storage.Rename
 )
 
 // reserve gives the file handed over at from its name in the arrivals, to,
@@ -667,15 +689,15 @@ func reserve(from, to string) (*move, error) {
 // puts there meanwhile finds the name taken and is never written over. When
 // the rename fails, the empty file goes, while it is the one made.
 func renameExclusive(from, to string) error {
-	f, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	f, err := storage.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
 	made, serr := f.Stat()
 	_ = f.Close()
 	if err := renameFile(from, to); err != nil {
-		if now, lerr := os.Lstat(to); serr == nil && lerr == nil && os.SameFile(made, now) {
-			_ = os.Remove(to)
+		if now, lerr := storage.Lstat(to); serr == nil && lerr == nil && os.SameFile(made, now) {
+			_ = storage.Remove(to)
 		}
 		return err
 	}
@@ -686,13 +708,13 @@ func renameExclusive(from, to string) error {
 // the file handed over still; a renamed file goes back.
 func (m *move) undo() {
 	if m.renamed {
-		if err := os.Rename(m.to, m.from); err != nil {
+		if err := storage.Rename(m.to, m.from); err != nil {
 			log.Printf("replace: %s could not be handed back to %s after the replace failed: %v", m.to, m.from, err)
 		}
 		return
 	}
 	if same, err := sameFile(m.from, m.to); err == nil && same {
-		if err := os.Remove(m.to); err != nil {
+		if err := storage.Remove(m.to); err != nil {
 			log.Printf("replace: the link %s could not be removed after the replace failed: %v", m.to, err)
 		}
 	}
@@ -711,7 +733,7 @@ func (m *move) done() {
 // before it removed the name is finished so by the next ask).
 func finishMove(from, to string) {
 	if same, err := sameFile(from, to); err == nil && same {
-		if err := os.Remove(from); err != nil {
+		if err := storage.Remove(from); err != nil {
 			log.Printf("replace: %s could not be removed once %s took it: %v", from, to, err)
 		}
 	}
@@ -728,11 +750,11 @@ func (s *Service) finishMove(from, to string) {
 // sameFile reports whether a and b are the same file (one of two links), as
 // os.SameFile tells it; false with an error when either cannot be read.
 func sameFile(a, b string) (bool, error) {
-	fa, err := os.Lstat(a)
+	fa, err := storage.Lstat(a)
 	if err != nil {
 		return false, err
 	}
-	fb, err := os.Lstat(b)
+	fb, err := storage.Lstat(b)
 	if err != nil {
 		return false, err
 	}
@@ -896,8 +918,8 @@ func (s *Service) handoverLost(ctx context.Context, q library.Querier, itemID st
 	if err != nil {
 		return "", nil
 	}
-	if !library.Placed(library.PathsOf(s.cfg).ItemDir(pl), v.ID) {
-		return "", nil
+	if placed, err := library.Placed(library.PathsOf(s.cfg).ItemDir(pl), v.ID); err != nil || !placed {
+		return "", err
 	}
 	return fmt.Sprintf("the title's version %s is in the library, and its handover is not recorded yet: retry its package "+
 		"(or takein) step, which reports it again, then give it another file", v.ID), nil
@@ -1031,7 +1053,7 @@ func (s *Service) sourceFile(path string, v2 bool, added []string) (int64, strin
 	if !inside(path, false) {
 		return 0, "", graph.RefuseSource(codeSourceRefused, "%s is not under %s (or is under the package store)", path, named)
 	}
-	fi, err := os.Lstat(path)
+	fi, err := storage.Lstat(path)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		return 0, "", graph.RefuseSource(codeSourceRefused, "there is no file at %s", path)
@@ -1042,7 +1064,7 @@ func (s *Service) sourceFile(path string, v2 bool, added []string) (int64, strin
 	case !fi.Mode().IsRegular():
 		return 0, "", graph.RefuseSource(codeSourceRefused, "%s is no file", path)
 	}
-	target, err := filepath.EvalSymlinks(path)
+	target, err := storage.EvalSymlinks(path)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		return 0, "", graph.RefuseSource(codeSourceRefused, "there is no file at %s", path)
@@ -1062,7 +1084,7 @@ func (s *Service) sourceFile(path string, v2 bool, added []string) (int64, strin
 // resolvedRoot is root with its links followed, root itself when they cannot
 // be (a root that does not exist yet).
 func resolvedRoot(root string) string {
-	if r, err := filepath.EvalSymlinks(root); err == nil {
+	if r, err := storage.EvalSymlinks(root); err == nil {
 		return r
 	}
 	return filepath.Clean(root)
@@ -1201,8 +1223,8 @@ func (s *Service) dropOldFile(ctx context.Context, q library.Beginner, src sourc
 	case underRoot(s.cfg.PackagesRoot, old):
 		return false, "the old file is kept: it is under the package store"
 	}
-	if a, err := filepath.EvalSymlinks(cur); err == nil {
-		if b, err := filepath.EvalSymlinks(old); err == nil && a == b {
+	if a, err := storage.EvalSymlinks(cur); err == nil {
+		if b, err := storage.EvalSymlinks(old); err == nil && a == b {
 			return false, "the old file is kept: the new one leads to it"
 		}
 	}
@@ -1217,7 +1239,7 @@ func (s *Service) dropOldFile(ctx context.Context, q library.Beginner, src sourc
 	case underRoot(resolvedRoot(s.cfg.PackagesRoot), at.real):
 		return false, "the old file is kept: it leads into the package store"
 	}
-	fi, err := os.Lstat(at.real)
+	fi, err := storage.Lstat(at.real)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		return false, "the old file was gone already"
@@ -1232,13 +1254,13 @@ func (s *Service) dropOldFile(ctx context.Context, q library.Beginner, src sourc
 		return h.Kind == library.HolderOriginal && h.Item == src.itemID && h.Path == old
 	}
 	still := func() error {
-		if _, err := os.Stat(cur); err != nil {
+		if _, err := storage.Stat(cur); err != nil {
 			return fmt.Errorf("the title's new file is not there: %w", err)
 		}
 		return nil
 	}
 	going := library.Going{Path: old, Real: at.real, Own: own, Still: still}
-	switch hold, err := look.Delete(ctx, q, going, func() error { return os.Remove(at.real) }); {
+	switch hold, err := look.Delete(ctx, q, going, func() error { return storage.Remove(at.real) }); {
 	case errors.Is(err, os.ErrNotExist):
 		return false, "the old file was gone already"
 	case err != nil:
@@ -1297,16 +1319,16 @@ func (s *Service) keptOld(ctx context.Context, q library.Querier, src source, ol
 	return said
 }
 
-// itemOf is, in tx, the title named one way, by its id or by the path of its
+// itemOf is, as q reads it, the title named one way, by its id or by the path of its
 // file, as sourceOf finds it, without locking anything: the item whose lock
 // the replace takes first. One there is not is answered as sourceOf answers
 // it.
-func itemOf(ctx context.Context, tx pgx.Tx, itemID, itemPath string) (string, error) {
+func itemOf(ctx context.Context, q library.Querier, itemID, itemPath string) (string, error) {
 	if itemPath == "" {
 		return itemID, nil
 	}
 	var id string
-	err := tx.QueryRow(ctx, `SELECT item_id FROM com_nalet_katalog_playbackassets
+	err := q.QueryRow(ctx, `SELECT item_id FROM com_nalet_katalog_playbackassets
 		WHERE isprimary = true AND COALESCE(kind, 'primary') = 'primary' AND path = $1 ORDER BY item_id, id LIMIT 1`, itemPath).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", graph.RefuseSource(codeNotFound, "no item has the file %s", itemPath)
@@ -1336,7 +1358,7 @@ func (s *Service) oldSourceOf(ctx context.Context, tx pgx.Tx, src source) (*libr
 	if err != nil || old != nil {
 		return old, err
 	}
-	if _, err := os.Lstat(src.path); errors.Is(err, os.ErrNotExist) {
+	if _, err := storage.Lstat(src.path); errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
 	size, qh1, err := library.QH1(src.path)

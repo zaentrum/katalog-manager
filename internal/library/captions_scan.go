@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/zaentrum/katalog-manager/internal/storage"
 )
 
 // The scan of every packet of an original's picture, as its reader reports it
@@ -212,7 +214,7 @@ func ScanCantTell(dir, sid string) (why string, err error) {
 		}
 	}()
 	for _, name := range []string{"source.json", ProbeFile} {
-		f, err := os.Open(filepath.Join(dir, name))
+		f, err := storage.Open(filepath.Join(dir, name))
 		if err == nil {
 			_ = f.Close()
 		} else if name == "source.json" || !errors.Is(err, os.ErrNotExist) {

@@ -28,7 +28,6 @@ import (
 	"io"
 	"io/fs"
 	"math"
-	"os"
 	"path/filepath"
 	"strconv"
 	"time"
@@ -36,6 +35,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/zaentrum/katalog-manager/internal/library"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
@@ -133,7 +133,7 @@ func ReadRecord(dir string, size *int64) RecordRead {
 // readFile reads a record's file, at most maxProbe of it; why is "absent" for
 // none there, and says why of one that is no record.
 func readFile(path string) ([]byte, string, error) {
-	f, err := os.Open(path)
+	f, err := storage.Open(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, "absent", nil
 	}

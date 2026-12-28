@@ -22,6 +22,7 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/config"
 	"github.com/zaentrum/katalog-manager/internal/dblock"
 	"github.com/zaentrum/katalog-manager/internal/processing"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 )
 
 // An admin's list of titles whose originals are retired (GraphQL
@@ -890,6 +891,17 @@ func (l *RetireList) title(ctx context.Context, conn lockSession, run *running, 
 	if run.dry {
 		rv = nil
 	}
+	// a title of a further storage is passed over, and so is one of the first
+	// while that is away
+	if why, err := l.r.elsewhere(ctx, it.itemID, nil); err != nil {
+		return outcome{}, err
+	} else if why != "" {
+		return outcome{result: ListSkipped, reason: why}, nil
+	}
+	began := time.Now()
+	if why := l.r.away(ctx); why != "" {
+		return outcome{result: ListSkipped, reason: why}, nil
+	}
 	auth := Authority{By: RetireListedBy(run.by), Reason: RetireListedReason,
 		Recheck: func(ctx context.Context, s *Source) (string, error) { return l.recheck(ctx, s, rv) }}
 	if it.phase != nil && *it.phase == listPhaseRetiring && it.sourceID != nil {
@@ -921,6 +933,11 @@ func (l *RetireList) title(ctx context.Context, conn lockSession, run *running, 
 		f, why, err := l.check(ctx, it.itemID, rv, set)
 		return checked{f, why}, err
 	})
+	if err != nil || said.why != "" { // whatever it found, it did not see the title
+		if was := storage.WasAway(ctx, began, PathsOf(l.cfg).Root); was != nil {
+			return outcome{result: ListSkipped, reason: was.Error()}, nil
+		}
+	}
 	if later := new(unanswered); errors.As(err, &later) {
 		return outcome{result: ListFailed, reason: later.msg}, nil
 	}
@@ -1076,7 +1093,7 @@ func (l *RetireList) check(ctx context.Context, id string, rv *review, set Setti
 	if dir == "" {
 		return f, "the catalog doesn’t say where its version’s folder is", nil
 	}
-	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
+	if fi, err := storage.Stat(dir); err != nil || !fi.IsDir() {
 		return f, "its version’s folder isn’t there: " + dir, nil
 	}
 	if lost, err := surroundLost(itemDir, v.ID, s.ID); err != nil {
@@ -1347,7 +1364,7 @@ func (l *RetireList) fileOf(s *Source, itemDir string, set Settings) string {
 	if _, err := l.r.originalRootOf(PathsOf(l.cfg), &retirement{src: s, itemDir: itemDir}, *s.ArrivalPath); err != nil {
 		return err.Error()
 	}
-	fi, err := os.Lstat(*s.ArrivalPath)
+	fi, err := storage.Lstat(*s.ArrivalPath)
 	switch {
 	case err != nil:
 		return "its original isn’t where the catalog says: " + *s.ArrivalPath
@@ -1435,7 +1452,7 @@ func (l *RetireList) preflight(ctx context.Context, itemDir, dir string, v *Vers
 // checksumsPending reports whether the package.json of the version folder
 // dir says its checksums are pending: no file of the package was hashed yet.
 func checksumsPending(dir string) (bool, error) {
-	b, err := os.ReadFile(filepath.Join(dir, PackageFile))
+	b, err := storage.ReadFile(filepath.Join(dir, PackageFile))
 	if err != nil {
 		return false, err
 	}
@@ -1453,12 +1470,12 @@ func checksumsPending(dir string) (bool, error) {
 // while it is not there, the nearest folder above it that is) lie on one
 // filesystem, as a rename between them needs.
 func sameFilesystem(path, dir string) (bool, error) {
-	a, err := os.Stat(path)
+	a, err := storage.Stat(path)
 	if err != nil {
 		return false, err
 	}
 	for d := filepath.Clean(dir); ; d = filepath.Dir(d) {
-		b, err := os.Stat(d)
+		b, err := storage.Stat(d)
 		if err == nil {
 			sa, okA := a.Sys().(*syscall.Stat_t)
 			sb, okB := b.Sys().(*syscall.Stat_t)

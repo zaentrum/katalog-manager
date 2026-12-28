@@ -590,7 +590,7 @@ func (s *Service) Record(ctx context.Context, sourceID string, r Report) (*Read,
 	if err := s.ready(ctx); err != nil {
 		return nil, err
 	}
-	return Record(ctx, s.st, sourceID, r, s.now())
+	return recordIn(ctx, s.st, s.paths, sourceID, r, s.now())
 }
 
 // Record keeps what the analyzer reported of the original sourceID, and
@@ -622,6 +622,13 @@ func (s *Service) Record(ctx context.Context, sourceID string, r Report) (*Read,
 // another type, one out of its range, a key given twice) is no BadReport: it
 // is kept as a failed window and said.
 func Record(ctx context.Context, st *store.Store, sourceID string, r Report, now time.Time) (*Read, error) {
+	return recordIn(ctx, st, library.Paths{}, sourceID, r, now)
+}
+
+// recordIn is Record with the storages of p: a report of an original whose storage
+// is away, or was lately, that would count as a failure says nothing of the
+// file, and gives the claim back.
+func recordIn(ctx context.Context, st *store.Store, p library.Paths, sourceID string, r Report, now time.Time) (*Read, error) {
 	var o outcome
 	if !r.Released {
 		if r.Original == nil {
@@ -652,6 +659,16 @@ func Record(ctx context.Context, st *store.Store, sourceID string, r Report, now
 	var scan library.ScanVerdict
 	if o.report != nil {
 		scan = library.JudgeScan(textOf(dir), id, o.report)
+	}
+	whole := o.read && o.full() && (o.report == nil || scan.Kept())
+	if !r.Released && !whole && !o.found && scan.State != library.ScanCaptions {
+		away, err := p.AwayLately(ctx, pool, itemID)
+		if err != nil {
+			return nil, err
+		}
+		if away {
+			r = Report{Token: r.Token, Released: true, Reason: releasedAway}
+		}
 	}
 	tx, err := pool.Begin(ctx)
 	if err != nil {

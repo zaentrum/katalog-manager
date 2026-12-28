@@ -19,6 +19,8 @@ import (
 	"strings"
 	"syscall"
 	"unicode/utf8"
+
+	"github.com/zaentrum/katalog-manager/internal/storage"
 )
 
 // What the contract asks right before an original is deleted
@@ -148,7 +150,7 @@ func playlistsShort(pkg Doc, folder string) []string {
 				out = append(out, fmt.Sprintf("renditions.%s[%d] has no length: package.json says %s ms", kind, n, pyRepr(pyGet(x, "durationMs"))))
 				continue
 			}
-			b, err := os.ReadFile(filepath.Join(folder, filepath.FromSlash(dir), "playlist.m3u8"))
+			b, err := storage.ReadFile(filepath.Join(folder, filepath.FromSlash(dir), "playlist.m3u8"))
 			if err != nil {
 				out = append(out, fmt.Sprintf("the playlist of renditions.%s[%d] can't be read: %v", kind, n, err))
 				continue
@@ -172,7 +174,7 @@ func playlistsShort(pkg Doc, folder string) []string {
 }
 
 // sha256Of is "sha256:<hex>" of every byte of the open file f.
-func sha256Of(ctx context.Context, f *os.File) (string, error) {
+func sha256Of(ctx context.Context, f *storage.File) (string, error) {
 	h := sha256.New()
 	if _, err := io.Copy(h, ctxReader{ctx, bufio.NewReaderSize(f, 1<<20)}); err != nil {
 		return "", err
@@ -182,8 +184,8 @@ func sha256Of(ctx context.Context, f *os.File) (string, error) {
 
 // openOriginal is the regular file at path, open for reading, nil where there
 // is none that can be: a folder, a device, a pipe (never waited for).
-func openOriginal(path string) *os.File {
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+func openOriginal(path string) *storage.File {
+	f, err := storage.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil
 	}
@@ -198,18 +200,18 @@ func openOriginal(path string) *os.File {
 // folder, "." for the folder itself.
 func linksIn(folder string) ([]string, error) {
 	top := filepath.Clean(folder)
-	fi, err := os.Lstat(top)
+	fi, err := storage.Lstat(top)
 	if err != nil {
 		return nil, err
 	}
 	var out []string
 	if fi.Mode()&fs.ModeSymlink != 0 {
 		out = append(out, ".")
-		if top, err = filepath.EvalSymlinks(top); err != nil {
+		if top, err = storage.EvalSymlinks(top); err != nil {
 			return nil, err
 		}
 	}
-	err = filepath.WalkDir(top, func(path string, e fs.DirEntry, err error) error {
+	err = storage.WalkDir(top, func(path string, e fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -242,7 +244,7 @@ func originalFilesOf(version Doc) ([]string, error) {
 // a name of kept that is no record's.
 func ofPackage(original os.FileInfo, folder string, kept []string) (where string, err error) {
 	records := []string{PackageFile, VersionFile, CompleteFile, SumsFile}
-	err = filepath.WalkDir(folder, func(path string, e fs.DirEntry, err error) error {
+	err = storage.WalkDir(folder, func(path string, e fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -253,7 +255,7 @@ func ofPackage(original os.FileInfo, folder string, kept []string) (where string
 		if slices.Contains(kept, rel) && filepath.Base(rel) == rel && !slices.Contains(records, rel) {
 			return nil
 		}
-		fi, err := os.Lstat(path)
+		fi, err := storage.Lstat(path)
 		if err != nil {
 			return err
 		}
@@ -303,7 +305,7 @@ func mp4Boxes(f io.ReaderAt, size int64) (out []mp4Box, end int64, err error) {
 // of an MP4 from its first byte to its last, of each of kinds one at least that
 // is not empty.
 func moviePart(path string, kinds ...string) (bool, error) {
-	f, err := os.Open(path)
+	f, err := storage.Open(path)
 	if err != nil {
 		return false, err
 	}
@@ -344,7 +346,7 @@ func playlistLacks(folder, dir string, listed map[string]string, segments *int64
 	if !there(name) {
 		return "has no playlist.m3u8 its checksums list", nil
 	}
-	b, err := os.ReadFile(filepath.Join(folder, filepath.FromSlash(name)))
+	b, err := storage.ReadFile(filepath.Join(folder, filepath.FromSlash(name)))
 	if err != nil {
 		return "", err
 	}

@@ -5,10 +5,12 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 
 	"github.com/zaentrum/katalog-manager/internal/config"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 )
 
 // Whether one folder is, holds or lies inside another says the disk, not their
@@ -71,7 +73,7 @@ func (d *disk) stat(path string) (os.FileInfo, error) {
 	if fi, ok := d.stats[path]; ok {
 		return fi, d.failed[path]
 	}
-	fi, err := os.Stat(path)
+	fi, err := storage.Stat(path)
 	if err != nil {
 		fi = nil
 		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
@@ -101,7 +103,7 @@ func (d *disk) list(dir string) ([]fs.DirEntry, error) {
 	if all, ok := d.entries[dir]; ok {
 		return all, nil
 	}
-	all, err := os.ReadDir(dir)
+	all, err := storage.ReadDir(dir)
 	if err != nil {
 		return nil, err
 	}
@@ -161,12 +163,29 @@ func scanRoots(cfg config.Config) []string {
 func readsAs(cfg config.Config) func(dir string) string {
 	type root struct{ path, real string }
 	var roots []root
+	several := cfg.Storages.Several()
 	for _, path := range scanRoots(cfg) {
-		roots = append(roots, root{path, resolved(path)})
+		r := root{path: path}
+		if !several {
+			r.real = resolved(path)
+		}
+		roots = append(roots, r)
 	}
 	return func(dir string) string {
 		if dir == "" {
 			return ""
+		}
+		if several {
+			// No storage is asked where the path says it: this is read in
+			// transactions too.
+			if slices.ContainsFunc(roots, func(r root) bool { return Within(r.path, dir) || r.path == dir }) {
+				return dir
+			}
+			for i, r := range roots {
+				if r.real == "" {
+					roots[i].real = resolved(r.path)
+				}
+			}
 		}
 		real := ""
 		for _, r := range roots {

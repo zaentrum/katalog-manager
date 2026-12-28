@@ -201,10 +201,10 @@ func (s *Service) scanProgress(ctx context.Context, p *Progress, now time.Time) 
 	// (none of them runs: held)
 	left, opened, _ := set.Window.room(now)
 	var reads, ready int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM (`+candidatesSQL+`) c`, now, 1).Scan(&reads); err != nil {
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM (`+candidatesSQL("true")+`) c`, now, 1).Scan(&reads); err != nil {
 		return err
 	}
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM (`+scanCandidatesSQL()+`) c`, now, left, opened, 1,
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM (`+scanCandidatesSQL("true")+`) c`, now, left, opened, 1,
 		library.ClosedCaptionsUntold, library.CaptionsUnscanned).Scan(&ready); err != nil {
 		return err
 	}

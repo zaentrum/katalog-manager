@@ -6,7 +6,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
-	"os"
+
+	"github.com/zaentrum/katalog-manager/internal/storage"
 )
 
 // qh1Chunk is how much of each end of a file its quick hash reads.
@@ -18,7 +19,7 @@ const qh1Chunk = 64 << 10
 // its size as a big-endian uint64. Two reads however large the file is; it
 // tells the file again after a move, and is no hash of its content.
 func QH1(path string) (int64, string, error) {
-	f, err := os.Open(path)
+	f, err := storage.Open(path)
 	if err != nil {
 		return 0, "", err
 	}

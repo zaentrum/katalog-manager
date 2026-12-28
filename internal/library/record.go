@@ -19,6 +19,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/zaentrum/katalog-manager/internal/storage"
 )
 
 // A record is written as the library's tools write one (and as Python's
@@ -358,7 +360,7 @@ func SHA256File(path string) (string, int64, error) {
 // SHA256FileContext is SHA256File, given up once ctx ends: its error is
 // then ctx's.
 func SHA256FileContext(ctx context.Context, path string) (string, int64, error) {
-	f, err := os.Open(path)
+	f, err := storage.Open(path)
 	if err != nil {
 		return "", 0, err
 	}
@@ -391,7 +393,7 @@ func MkdirAll(dir string) error {
 	if err := mayMake(dir); err != nil {
 		return err
 	}
-	return os.MkdirAll(dir, DirMode)
+	return storage.MkdirAll(dir, DirMode)
 }
 
 // WriteFile writes data to path as a reader never sees half of it: into a
@@ -412,26 +414,26 @@ func writeFile(path string, data []byte) error {
 		return err
 	}
 	tmp := filepath.Join(dir, "."+filepath.Base(path)+".tmp-"+hex.EncodeToString(tag))
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, FileMode)
+	f, err := storage.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, FileMode)
 	if err != nil {
 		return err
 	}
 	if _, err := f.Write(data); err != nil {
 		f.Close()
-		os.Remove(tmp)
+		storage.Remove(tmp)
 		return err
 	}
 	if err := f.Sync(); err != nil {
 		f.Close()
-		os.Remove(tmp)
+		storage.Remove(tmp)
 		return err
 	}
 	if err := f.Close(); err != nil {
-		os.Remove(tmp)
+		storage.Remove(tmp)
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		os.Remove(tmp)
+	if err := storage.Rename(tmp, path); err != nil {
+		storage.Remove(tmp)
 		return err
 	}
 	syncDir(dir)
@@ -441,7 +443,7 @@ func writeFile(path string, data []byte) error {
 // syncDir syncs a folder, so a rename in it is on storage; where a folder
 // cannot be synced, the rename is as durable as the filesystem makes it.
 func syncDir(dir string) {
-	if d, err := os.Open(dir); err == nil {
+	if d, err := storage.Open(dir); err == nil {
 		_ = d.Sync()
 		d.Close()
 	}
@@ -478,7 +480,7 @@ func Checksums(digests map[string]string) []byte {
 // digest. A line that is no "<64 hex>  <path>", or a path listed twice, is an
 // error.
 func ReadChecksums(path string) (map[string]string, error) {
-	data, err := os.ReadFile(path)
+	data, err := storage.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}

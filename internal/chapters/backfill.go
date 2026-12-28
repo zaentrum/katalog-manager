@@ -351,11 +351,13 @@ func (s *Service) Claim(ctx context.Context, worker string, limit int) (Claim, e
 	}
 	// the claim's reads of the library's files, and when it answers by
 	start, rs := time.Now(), &reads{}
-	settled, err := s.settleFromRecords(ctx, set, now, rs, start.Add(min(recordsFor, claimBudget)))
+	// of the titles whose storage is there; the others wait as they are
+	there := s.paths.TitleThere(ctx, "x.item_id")
+	settled, err := s.settleFromRecords(ctx, there, set, now, rs, start.Add(min(recordsFor, claimBudget)))
 	if err != nil {
 		return Claim{}, err
 	}
-	out, err := s.handOut(ctx, worker, limit, set, now, rs, start.Add(claimBudget))
+	out, err := s.handOut(ctx, there, worker, limit, set, now, rs, start.Add(claimBudget))
 	out.Settled = settled
 	if err != nil || len(out.Items) > 0 || settled == 0 || rs.stalled != nil {
 		return out, err
@@ -368,12 +370,15 @@ func (s *Service) Claim(ctx context.Context, worker string, limit int) (Claim, e
 // handOut hands out up to limit titles whose records can't say, in the
 // claim's lock; it looks for their originals as one of the claim's reads rs,
 // none past until. A title whose original was looked for and not answered in
-// time waits its backoff, as no failure of it, and no other is looked for.
-func (s *Service) handOut(ctx context.Context, worker string, limit int, set Settings, now time.Time, rs *reads,
+// time waits its backoff, as no failure of it, and no other is looked for. there
+// is the condition of the titles x whose storage is there (library.TitleThere);
+// one whose storage goes meanwhile is passed over, as it is.
+func (s *Service) handOut(ctx context.Context, there, worker string, limit int, set Settings, now time.Time, rs *reads,
 	until time.Time) (Claim, error) {
 	if set.Rate == 0 {
 		return idle(SettingRate+" is 0", 15*time.Minute), nil
 	}
+	steady := s.paths.TitleSteady(ctx, "c.item_id")
 	tx, err := s.st.Pool().Begin(ctx)
 	if err != nil {
 		return Claim{}, err
@@ -382,7 +387,7 @@ func (s *Service) handOut(ctx context.Context, worker string, limit int, set Set
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(`+claimLock+`)`); err != nil {
 		return Claim{}, err
 	}
-	if err := expire(ctx, tx, now, set.Lease); err != nil {
+	if err := expire(ctx, tx, now, set.Lease, steady); err != nil {
 		return Claim{}, err
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM `+store.ChapterClaimsTable+` WHERE claimedat < $1`,
@@ -410,7 +415,7 @@ func (s *Service) handOut(ctx context.Context, worker string, limit int, set Set
 	}
 	n := min(max(limit, 1), set.Inflight-inflight, set.Rate-recent)
 
-	rows, err := tx.Query(ctx, handOutSQL, now, n*candidates, set.Records == 0)
+	rows, err := tx.Query(ctx, handOutSQL(there), now, n*candidates, set.Records == 0)
 	if err != nil {
 		return Claim{}, err
 	}
@@ -447,6 +452,8 @@ looking:
 		}
 		path, why, err := s.originalOf(ctx, tx, rs, until, c.id, c.source)
 		switch {
+		case library.StorageAway(err) != nil:
+			continue
 		case errors.Is(err, ErrStorageSlow):
 			unanswered = err
 			if err := transient(ctx, tx, c.id, "nothing to read now: looking for its original: "+err.Error(),
@@ -532,14 +539,17 @@ var missingSQL = `
 // the catalog read and could not settle them with (any, when $3: the
 // catalog reads no records), neither unreadable nor held of that original,
 // not claimed now and not waiting out a backoff ($1 is now); the titles whose
-// version is complete first, movies before episodes.
-var handOutSQL = `
-	SELECT t.item_id, t.type, t.sourceid, t.durationms FROM (` + missingSQL + `) t
-	WHERE ($3 OR t.recordsourceid = t.sourceid) AND t.readstate IS DISTINCT FROM 'unreadable'
-	  AND (t.readstate IS DISTINCT FROM 'held' OR t.readsource IS DISTINCT FROM t.sourceid)
-	  AND t.claimedat IS NULL AND (t.nextattemptat IS NULL OR t.nextattemptat <= $1)
-	ORDER BY t.packaged DESC, t.type = 'movie' DESC, t.item_id
+// version is complete first, movies before episodes. there is a condition of
+// the titles x, as recordSQL's.
+func handOutSQL(there string) string {
+	return `
+	SELECT x.item_id, x.type, x.sourceid, x.durationms FROM (` + missingSQL + `) x
+	WHERE ($3 OR x.recordsourceid = x.sourceid) AND x.readstate IS DISTINCT FROM 'unreadable'
+	  AND (x.readstate IS DISTINCT FROM 'held' OR x.readsource IS DISTINCT FROM x.sourceid)
+	  AND x.claimedat IS NULL AND (x.nextattemptat IS NULL OR x.nextattemptat <= $1) AND ` + there + `
+	ORDER BY x.packaged DESC, x.type = 'movie' DESC, x.item_id
 	LIMIT $2`
+}
 
 // recordSQL are the titles whose source record the catalog reads next, $2 of
 // them at most: those that miss their chapters whose current original's
@@ -548,7 +558,8 @@ var handOutSQL = `
 // episodes; then the titles whose original was retired with no chapter in the
 // catalog, of their last original, unless the compliance check's record of it
 // says it holds none, and unless that original's record was read already.
-var recordSQL = `
+func recordSQL(there string) string {
+	return `
 	SELECT item_id, sourceid FROM (
 		SELECT t.item_id, t.sourceid, 0 AS rank, t.packaged, t.type FROM (` + missingSQL + `) t
 		WHERE t.recordsourceid IS DISTINCT FROM t.sourceid AND t.claimedat IS NULL
@@ -569,16 +580,18 @@ var recordSQL = `
 		                   AND jsonb_typeof(c.records->'srcEssence'->'chapters') = 'boolean'
 		                   AND NOT (c.records->'srcEssence'->>'chapters')::boolean, false)
 	) x
+	WHERE ` + there + `
 	ORDER BY rank, packaged DESC, type = 'movie' DESC, item_id
 	LIMIT $2`
+}
 
 // settleFromRecords reads the source records of the titles recordSQL names,
 // as many as the hour's pace of the setting allows (recordsPerClaim, until
 // at most), each as one of the claim's reads rs, and settles each it can
 // (FromRecord); it answers how many it settled. A record asked for and not
 // answered in time is read again after a backoff, as no failure of its title
-// (recordLater), and no other is read in this claim.
-func (s *Service) settleFromRecords(ctx context.Context, set Settings, now time.Time, rs *reads,
+// (recordLater), and no other is read in this claim. there is handOut's.
+func (s *Service) settleFromRecords(ctx context.Context, there string, set Settings, now time.Time, rs *reads,
 	until time.Time) (int, error) {
 	if set.Records == 0 {
 		return 0, nil
@@ -593,7 +606,7 @@ func (s *Service) settleFromRecords(ctx context.Context, set Settings, now time.
 	if n <= 0 {
 		return 0, nil
 	}
-	rows, err := pool.Query(ctx, recordSQL, now, n)
+	rows, err := pool.Query(ctx, recordSQL(there), now, n)
 	if err != nil {
 		return 0, err
 	}
@@ -627,6 +640,9 @@ func (s *Service) settleFromRecords(ctx context.Context, set Settings, now time.
 				}
 			}
 			break
+		}
+		if library.StorageAway(rec.Err) != nil {
+			continue // its record was not read: the title waits as it is
 		}
 		ok, err := FromRecord(ctx, s.st, t.id, t.source, rec, now)
 		if err != nil {
@@ -768,8 +784,15 @@ func recordLater(ctx context.Context, q library.Querier, itemID string, why erro
 // expire takes the claims whose lease ended back: their runs never reported
 // back, which waits a backoff and counts as no failure of the title (the
 // worker, or the storage, failed). A claim's token and when it was handed
-// out are kept as the lapsed one's: its run's report, late, is told for one.
-func expire(ctx context.Context, tx pgx.Tx, now time.Time, lease time.Duration) error {
+// out are kept as the lapsed one's: its run's report, late, is told for one. One
+// on a storage that was away meanwhile ends alone (steady: the condition of the
+// claims c whose was not).
+func expire(ctx context.Context, tx pgx.Tx, now time.Time, lease time.Duration, steady string) error {
+	if _, err := tx.Exec(ctx, `UPDATE `+store.ChapterReadsTable+` c SET claimedat = NULL, claimedby = NULL,
+			lapsedtoken = claimtoken, lapsedclaimedat = claimedat, claimtoken = NULL, modifiedat = $2
+		WHERE claimedat IS NOT NULL AND claimedat <= $1 AND NOT (`+steady+`)`, now.Add(-lease), now); err != nil {
+		return err
+	}
 	rows, err := tx.Query(ctx, `SELECT item_id, transients FROM `+store.ChapterReadsTable+`
 		WHERE claimedat IS NOT NULL AND claimedat <= $1 FOR UPDATE`, now.Add(-lease))
 	if err != nil {
@@ -833,11 +856,15 @@ type look struct {
 	at   string
 	ok   bool
 	away bool
+	err  error // its storage is away
 }
 
 // lookAt says whether a file lies at at.
 func lookAt(at string) look {
 	fi, err := statFile(at)
+	if library.StorageAway(err) != nil {
+		return look{at: at, err: err}
+	}
 	return look{at: at, ok: err == nil && fi.Mode().IsRegular()}
 }
 
@@ -863,7 +890,9 @@ func (s *Service) originalOf(ctx context.Context, q pgx.Tx, rs *reads, until tim
 	// nothing: a look left behind must not use the claim's transaction, and
 	// the pool has none to give while the claim holds one of its connections.
 	l, err := read(ctx, rs, until, func() look {
-		if _, err := lstatFile(*path); err != nil {
+		if _, err := lstatFile(*path); library.StorageAway(err) != nil {
+			return look{at: *path, err: err}
+		} else if err != nil {
 			return look{at: *path, away: true}
 		}
 		return lookAt(*path)
@@ -871,6 +900,9 @@ func (s *Service) originalOf(ctx context.Context, q pgx.Tx, rs *reads, until tim
 	if err == nil && l.away {
 		find := s.leftBy(ctx, q, itemID, *path)
 		l, err = read(ctx, rs, until, func() look { return lookAt(find()) })
+	}
+	if err == nil {
+		err = l.err
 	}
 	if err != nil {
 		return "", "", err

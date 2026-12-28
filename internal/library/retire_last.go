@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/zaentrum/katalog-manager/internal/processing"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 )
 
 // What a retirement asks last, right before its original is moved. Reading the
@@ -39,7 +40,7 @@ type standing struct {
 // standingOf looks at the version's folder dir.
 func standingOf(dir string) (standing, error) {
 	s := standing{seen: map[string]os.FileInfo{}}
-	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+	err := storage.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -59,7 +60,7 @@ func standingOf(dir string) (standing, error) {
 			break
 		}
 		path := filepath.Join(dir, name)
-		s.seen[path], err = os.Lstat(path)
+		s.seen[path], err = storage.Lstat(path)
 	}
 	return s, err
 }
@@ -77,7 +78,7 @@ func (s standing) changed(but string) bool {
 			continue
 		}
 		// opened, that a share asks its server and not what it remembers
-		f, err := os.Open(path)
+		f, err := storage.Open(path)
 		if err != nil {
 			return true
 		}

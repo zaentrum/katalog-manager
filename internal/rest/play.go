@@ -4,12 +4,13 @@ import (
 	"errors"
 	"mime"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/zaentrum/katalog-manager/internal/storage"
 )
 
 // getPlay streams the primary playback asset file for an item with HTTP
@@ -52,7 +53,7 @@ func (h *Handlers) getPlay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	f, err := os.Open(path)
+	f, err := storage.Open(path)
 	if err != nil {
 		http.Error(w, "file not found on filesystem", http.StatusNotFound)
 		return
@@ -73,7 +74,7 @@ func (h *Handlers) getPlay(w http.ResponseWriter, r *http.Request) {
 	// Accept-Ranges/Content-Range/Content-Length, and handles If-Range etc.
 	// modtime drives Last-Modified + If-Range; the source file's mtime is the
 	// right value here.
-	http.ServeContent(w, r, name, info.ModTime(), f)
+	http.ServeContent(w, r, name, info.ModTime(), f.Plain())
 }
 
 // contentTypeForFile mirrors Spring's MediaTypeFactory: derive from extension,

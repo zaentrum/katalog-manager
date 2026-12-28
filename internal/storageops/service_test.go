@@ -59,7 +59,7 @@ func newRig(t *testing.T) *rig {
 	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_settings (id, key, valuetext) VALUES ('l', 'library.layout', 'v2')`)
 	r.Service = New(st, config.Config{Share: r.media, LibraryVolumes: map[string]string{"fast": r.fast, "archive": r.archive},
 		Storages: &storage.Set{}})
-	r.further, r.limit = true, 300*time.Millisecond
+	r.limit = 300 * time.Millisecond
 	return r
 }
 
@@ -299,22 +299,6 @@ func TestL_C20_AStorageIsTakenOut(t *testing.T) {
 	}
 	if n := storetest.Count(t, r.st, `SELECT count(*) FROM com_nalet_katalog_storages`); n != 0 || r.set.Several() {
 		t.Errorf("%d storages are left, several %v: the catalog has one again", n, r.set.Several())
-	}
-}
-
-// Until no job takes a storage that is away for one whose files are gone, no
-// second storage is made.
-func TestL_C23_NoSecondStorageBeforeTheRulesOfOneAway(t *testing.T) {
-	r := newRig(t)
-	r.further = further
-	if further {
-		t.Skip("the rules are in this build")
-	}
-	was := files(t, r.fast)
-	_, err := r.Add(context.Background(), "fast", nil, "admin")
-	refused(t, "a second storage", err, storage.RefusedUnavailable)
-	if now := files(t, r.fast); now != was {
-		t.Errorf("the volume holds %s", now)
 	}
 }
 

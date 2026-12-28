@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/zaentrum/katalog-manager/internal/config"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
@@ -105,7 +106,7 @@ func resolvedFolders(folders []Folder) []Folder {
 // resolved is path with its links followed, as far as it is there.
 func resolved(path string) string {
 	path = filepath.Clean(path)
-	if at, err := filepath.EvalSymlinks(path); err == nil {
+	if at, err := storage.EvalSymlinks(path); err == nil {
 		return at
 	}
 	if up := filepath.Dir(path); up != path {
@@ -147,7 +148,12 @@ func (p Paths) folderOf(added []Folder, path string) string {
 	if f := FolderAt(added, path); f != nil {
 		return f.ID
 	}
-	p = p.Holding(path)
+	if p = p.Holding(path); p.storage != "" { // which was never of the old layout
+		if Within(p.Arrivals, path) {
+			return store.DefaultFolder
+		}
+		return ""
+	}
 	roots := []string{p.Arrivals, p.cfg.NFSRoot}
 	for i, root := range roots {
 		if !Within(root, path) {
@@ -170,6 +176,37 @@ func (p Paths) folderOf(added []Folder, path string) string {
 // followed, when that is in a library's folder (FolderHolding), and otherwise by
 // what the place reads as.
 func (p Paths) holding(added []Folder) func(place string) string {
+	if p.Set().Several() {
+		// Each storage's folders alone are asked of a file on it: no link leads
+		// from one to another, and one that is away is no other's concern.
+		each := map[string]func(string) string{}
+		return func(place string) string {
+			on := p.Holding(place)
+			if each[on.storage] == nil {
+				each[on.storage] = on.holdingOf(p.FoldersBeside(added, place))
+			}
+			return each[on.storage](place)
+		}
+	}
+	return p.holdingOf(added)
+}
+
+// FoldersBeside are those of the added folders that lie on the storage of path,
+// and all of them with one storage.
+func (p Paths) FoldersBeside(added []Folder, path string) []Folder {
+	if !p.Set().Several() {
+		return added
+	}
+	on, out := p.Holding(path).storage, []Folder{}
+	for _, f := range added {
+		if f.Dir != "" && p.Holding(f.Dir).storage == on {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+func (p Paths) holdingOf(added []Folder) func(place string) string {
 	followed, at := p.followed(), resolvedFolders(added)
 	return func(place string) string {
 		folder := p.folderOf(added, place)

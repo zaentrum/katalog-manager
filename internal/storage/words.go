@@ -75,10 +75,11 @@ func RefuseHolds(n int) *Refused {
 }
 
 // RefuseAway refuses what would change something on the storage of the name,
-// which is away; without a name, on the storage of a title.
+// which is away; without a name, or with that of one this process does not know,
+// on the storage of a title.
 func RefuseAway(name string) *Refused {
 	text := "The storage of this title is away."
-	if name != "" {
+	if name != "" && name != unknown.Name {
 		text = fmt.Sprintf("The storage “%s” is away. Nothing was changed.", name)
 	}
 	return &Refused{http.StatusServiceUnavailable, RefusedAway, text}

@@ -16,10 +16,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"time"
 
 	"github.com/zaentrum/katalog-manager/internal/library"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 )
 
 // FileWait is how long a read of the library's files is waited for.
@@ -50,8 +50,8 @@ var (
 // The library's files as the claim looks at them: os.Stat and os.Lstat (a
 // test's stand in for a storage that does not answer).
 var (
-	statFile  = os.Stat
-	lstatFile = os.Lstat
+	statFile  = storage.Stat
+	lstatFile = storage.Lstat
 )
 
 // unread reports whether err says a read of the library's files was not

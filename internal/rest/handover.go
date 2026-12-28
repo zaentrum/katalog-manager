@@ -7,7 +7,6 @@ import (
 	"log"
 	"maps"
 	"net/http"
-	"os"
 	"slices"
 	"sort"
 	"strings"
@@ -19,6 +18,7 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/events"
 	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/processing"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 	"github.com/zaentrum/katalog-manager/internal/storageops"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
@@ -143,6 +143,8 @@ func (h *Handlers) ingestHeld(ctx context.Context, w http.ResponseWriter, req *i
 	case errors.Is(err, errMeanwhile), errors.Is(err, store.ErrBusy):
 		writeError(w, http.StatusServiceUnavailable, "the title of "+req.Path+" is being changed: hand it over again")
 		return
+	case library.StorageAway(err) != nil && libraryAway(w, "ingest: "+req.Path, err):
+		return
 	case err != nil:
 		writeError(w, http.StatusInternalServerError, "ingest failed: "+err.Error())
 		return
@@ -165,7 +167,7 @@ func (h *Handlers) placeTakenAgain(ctx context.Context, req *ingestRequest, held
 		return nil
 	}
 	size := req.SizeBytes
-	if fi, err := os.Stat(req.Path); err == nil && fi.Mode().IsRegular() {
+	if fi, err := storage.Stat(req.Path); err == nil && fi.Mode().IsRegular() {
 		size = fi.Size()
 	}
 	if err := pgx.BeginFunc(ctx, h.d.Store.Pool(), func(tx pgx.Tx) error {

@@ -151,7 +151,7 @@ func TestLC3ASeriesThatMovesDuringAScanStaysOne(t *testing.T) {
 	}()
 	xs := &walkState{root: f.root}
 	for i := range 2000 {
-		if got, made := f.s.resolveSeriesParent(context.Background(), st.Pool(), xs, "A Show", ""); made || got != id {
+		if got, made := f.s.resolveSeriesParent(context.Background(), st.Pool(), xs, "A Show", "", ""); made || got != id {
 			t.Errorf("episode %d: the series is %q, made anew %v; want %s", i, got, made, id)
 			break
 		}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -40,7 +41,7 @@ func newStoragesAPI(t *testing.T, second bool) *storagesAPI {
 	if second {
 		f.two = storagetest.New(t, st, &cfg, dir+"/fast")
 	}
-	f.schema = MustSchema(NewResolver(st, cfg, Services{Storages: storageops.New(st, cfg)}))
+	f.schema = MustSchema(NewResolver(st, cfg, Services{Storages: storageops.New(st, cfg), Scanner: &fakeScanner{}}))
 	return f
 }
 
@@ -93,7 +94,17 @@ func TestL_C20_OneStorageIsAnsweredWithoutFields(t *testing.T) {
 			`"titles":1}],"item":{"storage":null}}`)
 	f.want(t, `mutation { updateStorage(name: "media", leaveFree: 3) { name } }`, "NOT_FOUND unknown storage: media")
 	f.want(t, `mutation { addStorage(volume: "none") { name } }`,
-		"UNAVAILABLE The catalog's storages can't be changed until its database is updated.")
+		"VOLUME_UNKNOWN No volume with this name is mounted.")
+}
+
+// The titles of a further storage are kept by the layout v2 alone: it stays
+// while there is one.
+func TestL_C20_TheLayoutStaysWhileThereAreSeveralStorages(t *testing.T) {
+	f := newStoragesAPI(t, true)
+	legacy := `mutation { updateSetting(id: "l", valueText: "legacy") { valueText } }`
+	f.want(t, legacy, "LAYOUT_LEGACY Storages need the library layout v2.")
+	f.want(t, `mutation { removeStorage(name: "fast") }`, `{"removeStorage":true}`)
+	f.want(t, legacy, `{"updateSetting":{"valueText":"legacy"}}`)
 }
 
 func TestL_C20_AStorageIsChangedAndTakenOut(t *testing.T) {
@@ -112,6 +123,34 @@ func TestL_C20_AStorageIsChangedAndTakenOut(t *testing.T) {
 	back()
 	f.two.Ask(t)
 	f.want(t, `mutation { removeStorage(name: "fast") }`, `{"removeStorage":true}`)
+}
+
+// The arrivals of a further storage are a part of the default folder: a folder
+// inside them can be a library's, themselves can't, and neither can while the
+// storage is away.
+func TestL_C20_AFoldersPlaceOnAFurtherStorage(t *testing.T) {
+	f := newStoragesAPI(t, true)
+	if err := os.MkdirAll(f.two.Fast+"/.work/incoming/kids", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.st.FirstLibrary(context.Background(), "movies"); err != nil {
+		t.Fatal(err)
+	}
+	choice := func(path string) string {
+		return f.as(as(admin), `mutation { addLibraryFolder(library: "movies", volume: "fast", path: "`+path+`") { id } }`, nil)
+	}
+	back := f.two.Stall(f.two.Fast)
+	if got := choice("/.work/incoming/kids"); !strings.HasPrefix(got, "FOLDER_NOT_FOUND ") {
+		t.Errorf("a folder of a storage that is away: %s", got)
+	}
+	back()
+	f.two.Ask(t)
+	for path, want := range map[string]string{"/.work/incoming": "FOLDER_RESERVED ", "/movies": "FOLDER_ARRIVALS ",
+		"/.work/incoming/kids": `{"addLibraryFolder":{"id":"movies"}}`} {
+		if got := choice(path); !strings.HasPrefix(got, want) {
+			t.Errorf("%s: %s, want %s", path, got, want)
+		}
+	}
 }
 
 // Whoever hands files over asks where they go, with the values written into the

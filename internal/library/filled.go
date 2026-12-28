@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/zaentrum/katalog-manager/internal/dblock"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 )
 
 // ChecksumsJournal is the journal of a run of the schemas'
@@ -63,7 +64,7 @@ type filledVersion struct {
 // readFilled reads the versions a checksums journal says were filled, each
 // once, as its last filled line has it. A line a crash cut short is not one.
 func readFilled(path string) ([]filledVersion, error) {
-	f, err := os.Open(path)
+	f, err := storage.Open(path)
 	if err != nil {
 		return nil, err
 	}

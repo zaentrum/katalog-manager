@@ -10,15 +10,27 @@ import (
 	"strings"
 
 	"github.com/zaentrum/katalog-manager/internal/library"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 )
 
 // libraryAway answers 503 where err says that the library is away
 // (library.Away), and reports whether it did: nothing is wrong with what was
 // asked, and the caller asks again, as for any storage that does not answer.
+// Where it is a storage that is away the answer says so (STORAGE_AWAY), and
+// what a worker waits for.
 func libraryAway(w http.ResponseWriter, what string, err error) bool {
+	var refused *storage.Refused
+	if errors.As(err, &refused) && refused.Code == storage.RefusedAway {
+		log.Printf("%s: %v", what, err)
+		writeJSON(w, refused.Status, map[string]any{"error": refused.Message, "code": refused.Code, "reason": storage.WaitsAway})
+		return true
+	}
 	var away *library.Away
 	if !errors.As(err, &away) {
 		return false
+	}
+	if refused := library.RefusedAway(err); refused != nil {
+		return libraryAway(w, what+": "+err.Error(), refused)
 	}
 	log.Printf("%s: %v", what, err)
 	writeError(w, http.StatusServiceUnavailable, "the library is not there: its volume is not mounted, it seems")

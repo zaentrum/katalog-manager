@@ -5,10 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/zaentrum/katalog-manager/internal/storage"
 )
 
 // The forms the gate takes a source record, its stored probe, a package and
@@ -70,7 +71,7 @@ func nestedPast(b []byte) string {
 // saying why; so is one nested deeper than writtenDepth, JSON or not. One
 // that is no JSON can't be read, as ever.
 func readWritten(path string, rules bool) (Doc, error) {
-	b, err := os.ReadFile(path)
+	b, err := storage.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}

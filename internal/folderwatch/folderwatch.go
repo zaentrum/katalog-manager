@@ -21,6 +21,8 @@ import (
 	"time"
 
 	"github.com/fsnotify/fsnotify"
+
+	"github.com/zaentrum/katalog-manager/internal/storage"
 )
 
 // Why folders can't be watched.
@@ -79,11 +81,11 @@ func Open(ctx context.Context, dirs, skip []string, takes func(name string) bool
 		w.skip[d] = true
 	}
 	for _, d := range dirs {
-		was, err := os.Stat(d)
+		was, err := storage.Stat(d)
 		if err != nil {
 			return nil, errors.Join(ErrAway, err)
 		}
-		if _, err := os.ReadDir(d); err != nil {
+		if _, err := storage.ReadDir(d); err != nil {
 			return nil, errors.Join(ErrAway, err)
 		}
 		w.roots = append(w.roots, root{d, was})
@@ -131,27 +133,44 @@ func (w *Watch) add(ctx context.Context, dir string, report bool) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		info, err := os.Stat(f.dir)
+		info, err := storage.Stat(f.dir)
+		if away(err) {
+			return errors.Join(ErrAway, err)
+		}
 		if err != nil || !info.IsDir() {
 			continue // it went meanwhile
 		}
 		// Another file system may be mounted at any folder.
 		dev := deviceOf(info)
 		if len(w.dirs) == 0 || dev != f.dev {
-			if ok, err := reports(f.dir); err != nil {
+			var ok bool
+			err := storage.Do(f.dir, "statfs", func() (err error) {
+				ok, err = reports(f.dir)
+				return err
+			})
+			if away(err) {
+				return errors.Join(ErrAway, err)
+			}
+			if err != nil {
 				continue
 			} else if !ok {
 				return &SilentError{Dir: f.dir}
 			}
 		}
-		if err := w.fw.Add(f.dir); err != nil {
+		if err := storage.Do(f.dir, "watch", func() error { return w.fw.Add(f.dir) }); err != nil {
 			if err = tooMany(err); errors.Is(err, ErrTooMany) {
 				return err
+			}
+			if away(err) {
+				return errors.Join(ErrAway, err)
 			}
 			continue // it went, or can't be read: a scan passes it over too
 		}
 		w.dirs[f.dir] = struct{}{}
-		entries, err := os.ReadDir(f.dir)
+		entries, err := storage.ReadDir(f.dir)
+		if away(err) {
+			return errors.Join(ErrAway, err)
+		}
 		if err != nil {
 			continue
 		}
@@ -169,6 +188,13 @@ func (w *Watch) add(ctx context.Context, dir string, report bool) error {
 		}
 	}
 	return nil
+}
+
+// away reports whether err says that a folder's storage is away: whatever lies in
+// it goes unwatched then, unlike a folder that went or can't be read.
+func away(err error) bool {
+	var is *storage.Away
+	return errors.As(err, &is)
 }
 
 func deviceOf(info fs.FileInfo) uint64 {
@@ -216,7 +242,11 @@ func (w *Watch) see(ctx context.Context, e fsnotify.Event) error {
 	case watched:
 	case e.Has(fsnotify.Create), e.Has(fsnotify.Chmod):
 		// A folder that came, or that can be read now.
-		if info, err := os.Lstat(e.Name); err == nil && info.IsDir() {
+		info, err := storage.Lstat(e.Name)
+		if away(err) {
+			return errors.Join(ErrAway, err)
+		}
+		if err == nil && info.IsDir() {
 			return w.add(ctx, e.Name, true)
 		}
 		// A report may hold several: only a change of the rights alone says
@@ -328,7 +358,7 @@ func (w *Watch) Same() bool {
 	dirs := make([]string, len(w.roots))
 	for i, r := range w.roots {
 		dirs[i] = r.dir
-		if now, err := os.Stat(r.dir); err != nil || !os.SameFile(r.was, now) {
+		if now, err := storage.Stat(r.dir); err != nil || !os.SameFile(r.was, now) {
 			return false
 		}
 	}

@@ -10,6 +10,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/zaentrum/katalog-manager/internal/storage"
 )
 
 // An attached subtitle is one attached to a title once its version is in the
@@ -73,7 +75,7 @@ func isAttachedFile(rel string) bool {
 // else it holds, the folder staying with them. It answers how many entries
 // it moved (the folder is one), and stops at the first it cannot move.
 func MovePackageSubs(subs, to string) (int, error) {
-	entries, err := os.ReadDir(subs)
+	entries, err := storage.ReadDir(subs)
 	if err != nil {
 		return 0, err
 	}
@@ -85,7 +87,7 @@ func MovePackageSubs(subs, to string) (int, error) {
 		if err := MkdirAll(filepath.Dir(to)); err != nil {
 			return 0, err
 		}
-		if err := os.Rename(subs, to); err != nil {
+		if err := storage.Rename(subs, to); err != nil {
 			return 0, err
 		}
 		return 1, nil
@@ -98,7 +100,7 @@ func MovePackageSubs(subs, to string) (int, error) {
 		if err := MkdirAll(to); err != nil {
 			return moved, err
 		}
-		if err := os.Rename(filepath.Join(subs, e.Name()), filepath.Join(to, e.Name())); err != nil {
+		if err := storage.Rename(filepath.Join(subs, e.Name()), filepath.Join(to, e.Name())); err != nil {
 			return moved, err
 		}
 		moved++
@@ -118,7 +120,7 @@ var ErrTooSmall = errors.New("the file is smaller than the 128 KiB its fingerpri
 // summed modulo 2^64, as 16 hex digits. It reads those 128 KiB and nothing
 // else; a file smaller than that has none (ErrTooSmall).
 func Sum64(path string) (int64, string, error) {
-	f, err := os.Open(path)
+	f, err := storage.Open(path)
 	if err != nil {
 		return 0, "", err
 	}

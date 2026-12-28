@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/zaentrum/katalog-manager/internal/dblock"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 )
 
 // An extra's original is deleted only where the deletion gate lets it go
@@ -97,7 +98,7 @@ func (r *Retirer) extrasWhere(ctx context.Context, where string, args ...any) ([
 func (r *Retirer) extras(ctx context.Context, p Paths, set Settings, now time.Time, n int) (done, failed int, err error) {
 	due, err := r.extrasWhere(ctx, `x.state = 'ready' AND x.recordedat IS NOT NULL AND x.sourcepath IS NOT NULL AND x.removedat IS NULL
 		  AND x.recordedat + make_interval(secs => $1::float8) <= $2::timestamptz
-		  AND NOT COALESCE((SELECT i.retirehold FROM com_nalet_katalog_items i WHERE i.id = x.item_id), false)
+		  AND NOT COALESCE((SELECT i.retirehold OR NOT (`+onFirst+`) FROM com_nalet_katalog_items i WHERE i.id = x.item_id), false)
 		ORDER BY x.recordedat, x.id
 		LIMIT $3`, set.RetireDelay.Seconds(), now, maxExtrasLooked)
 	if err != nil {
@@ -160,7 +161,7 @@ func (r *Retirer) retireExtra(ctx context.Context, p Paths, set Settings, now ti
 	clock.reads(bytesOf(x.dir))
 	a := x.aside(p, now)
 	at := ""
-	seen, statErr := os.Lstat(x.path)
+	seen, statErr := storage.Lstat(x.path)
 	switch {
 	case NotThere(statErr):
 		// Gone by itself, not away with its disk, nor in the trash still: what is
@@ -243,7 +244,7 @@ func (r *Retirer) retireExtra(ctx context.Context, p Paths, set Settings, now ti
 	}
 	moveStep(stepNoted, x.path)
 	if at != "" && set.TrashGrace == 0 {
-		_ = os.Remove(at)
+		_ = storage.Remove(at)
 		a.clean()
 	}
 	pruneEmpty(filepath.Dir(x.path), root)

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -77,6 +78,11 @@ type live struct {
 	// is begun until the storage answered again.
 	stalled bool
 	blocked chan struct{}
+	// last is when it was found away last.
+	last time.Time
+	// real are the folders the links above the storage's lead to, as they did
+	// when it was there last (follow).
+	real atomic.Pointer[[]string]
 
 	// limit is how long an answer and an access may take: Answer, but in tests.
 	limit time.Duration
@@ -195,6 +201,7 @@ func (d *Disk) answer(q *question) {
 	err := d.readMark()
 	var size, free int64
 	if err == nil {
+		d.follow()
 		if size, free, err = d.measure(); err != nil {
 			err = d.away("its room can't be read: " + err.Error())
 		}
@@ -231,6 +238,7 @@ func (d *Disk) is(now State) {
 	}
 	if now.Word == IsAway { // what it said last
 		now.Size, now.Free = d.state.Size, d.state.Free
+		d.last = time.Now()
 	}
 	d.state = now
 }

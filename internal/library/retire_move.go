@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/zaentrum/katalog-manager/internal/dblock"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 )
 
 // How a file leaves its place for good. A call of the system that moves one may
@@ -81,8 +82,8 @@ func moveStep(step, path string) {
 // linkFile, renameFile and renameNew are os.Link, os.Rename and renameOver nothing: a
 // test's own, of a share that has no hard links, or of a trash on another filesystem.
 var (
-	linkFile   = os.Link
-	renameFile = os.Rename
+	linkFile   = storage.Link
+	renameFile = storage.Rename
 	renameNew  = renameOverNothing
 )
 
@@ -116,7 +117,7 @@ func whyByHand(path string, link error) string {
 		link = no.Err
 	}
 	why := fmt.Sprintf("hard link: %v", link)
-	if fi, err := os.Lstat(path); err == nil {
+	if fi, err := storage.Lstat(path); err == nil {
 		if st, ok := fi.Sys().(*syscall.Stat_t); ok {
 			why += fmt.Sprintf("; owner: user %d; service: user %d", st.Uid, os.Geteuid())
 		}
@@ -151,19 +152,29 @@ func asideOf(p Paths, name, trash, place string) aside {
 		a.beside = filepath.Join(filepath.Dir(place), besideName(name))
 	}
 	all := p.TrashTop()
-	days, err := os.ReadDir(all)
+	days, err := storage.ReadDir(all)
 	if err != nil && !NotThere(err) {
 		a.err = notReady(all, err)
 	}
 	for _, day := range days {
 		dir := filepath.Join(all, day.Name(), name)
-		if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
+		fi, err := storage.Stat(dir)
+		if StorageAway(err) != nil {
+			a.err = notReady(all, err)
+			break
+		}
+		if err != nil || !fi.IsDir() {
 			continue
 		}
 		if dir != filepath.Clean(trash) {
 			a.older = append(a.older, dir)
 		}
-		if beside := markedBeside(dir); beside != "" && beside != a.beside {
+		beside, err := besideOf(dir)
+		if err != nil {
+			a.err = notReady(all, err)
+			break
+		}
+		if beside != "" && beside != a.beside {
 			a.besides = append(a.besides, beside)
 		}
 	}
@@ -191,12 +202,22 @@ func IsBeside(name string) bool {
 // markedBeside is the folder beside the original that the folder dir of the trash
 // names, "" for none.
 func markedBeside(dir string) string {
-	b, err := os.ReadFile(filepath.Join(dir, besideMark))
+	beside, _ := besideOf(dir)
+	return beside
+}
+
+// besideOf is markedBeside, and an error where the storage of the trash went away
+// before it said.
+func besideOf(dir string) (string, error) {
+	b, err := storage.ReadFile(filepath.Join(dir, besideMark))
+	if away := StorageAway(err); away != nil {
+		return "", away
+	}
 	beside := strings.TrimSpace(string(b))
 	if err != nil || !filepath.IsAbs(beside) || filepath.Base(beside) != besideName(filepath.Base(dir)) {
-		return ""
+		return "", nil
 	}
-	return filepath.Clean(beside)
+	return filepath.Clean(beside), nil
 }
 
 // trashes are the folders of a in the trash, and nextTo those beside the original.
@@ -221,7 +242,7 @@ func (a aside) files() ([]string, error) {
 	for _, dir := range append(a.trashes(), a.nextTo()...) {
 		in := []string{dir}
 		for i := 0; i < len(in); i++ {
-			entries, err := os.ReadDir(in[i])
+			entries, err := storage.ReadDir(in[i])
 			if NotThere(err) {
 				continue
 			}
@@ -289,7 +310,7 @@ func (a aside) unasked(base string) (string, error) {
 // theOriginal tells the original recorded with size and qh1 from another file.
 func theOriginal(size int64, qh1 *string) func(string) (bool, error) {
 	return func(path string) (bool, error) {
-		fi, err := os.Lstat(path)
+		fi, err := storage.Lstat(path)
 		if err != nil {
 			return false, notReady(path, err)
 		}
@@ -310,7 +331,7 @@ func theOriginal(size int64, qh1 *string) func(string) (bool, error) {
 // unanswered where it lies in a and another file at its place, which a person has
 // to tell.
 func whereIs(place string, a aside, is func(string) (bool, error)) (string, error) {
-	fi, err := os.Lstat(place)
+	fi, err := storage.Lstat(place)
 	if err != nil && !NotThere(err) {
 		return "", notReady(place, err)
 	}
@@ -323,12 +344,12 @@ func whereIs(place string, a aside, is func(string) (bool, error)) (string, erro
 	case in == "":
 		return place, nil
 	}
-	twin, err := os.Lstat(in)
+	twin, err := storage.Lstat(in)
 	if err != nil {
 		return "", notReady(in, err)
 	}
 	if os.SameFile(fi, twin) {
-		if err := os.Remove(in); err != nil {
+		if err := storage.Remove(in); err != nil {
 			return "", notReady(in, err)
 		}
 		a.clean()
@@ -427,9 +448,9 @@ func moveApart(path, dir, move string) (string, error) {
 	}
 	to := filepath.Join(in, filepath.Base(path))
 	if err := renameFile(path, to); err != nil {
-		if _, gone := os.Lstat(to); gone != nil { // else it went, and its answer was lost
-			_ = os.Remove(in)
-			_ = os.Remove(dir)
+		if _, gone := storage.Lstat(to); gone != nil { // else it went, and its answer was lost
+			_ = storage.Remove(in)
+			_ = storage.Remove(dir)
 			return "", err
 		}
 	}
@@ -443,29 +464,29 @@ func moveApart(path, dir, move string) (string, error) {
 func (a aside) clean() {
 	var empty func(dir string)
 	empty = func(dir string) {
-		entries, _ := os.ReadDir(dir)
+		entries, _ := storage.ReadDir(dir)
 		for _, e := range entries {
 			switch path := filepath.Join(dir, e.Name()); {
 			case IsArtefact(e.Name()) || isMark(e.Name()) && e.Name() != besideMark:
-				_ = os.RemoveAll(path)
+				_ = storage.RemoveAll(path)
 			case e.IsDir() && isMove(path):
 				empty(path)
 			}
 		}
-		_ = os.Remove(dir)
+		_ = storage.Remove(dir)
 	}
 	for _, dir := range a.nextTo() {
 		empty(dir)
 	}
 	for _, dir := range a.trashes() {
 		if beside := markedBeside(dir); beside != "" {
-			_, err := os.Lstat(beside)
-			if _, above := os.Stat(filepath.Dir(beside)); NotThere(err) && above == nil {
-				_ = os.Remove(filepath.Join(dir, besideMark))
+			_, err := storage.Lstat(beside)
+			if _, above := storage.Stat(filepath.Dir(beside)); NotThere(err) && above == nil {
+				_ = storage.Remove(filepath.Join(dir, besideMark))
 			}
 		}
 		empty(dir)
-		_ = os.Remove(filepath.Dir(dir)) // its day, once empty
+		_ = storage.Remove(filepath.Dir(dir)) // its day, once empty
 	}
 }
 
@@ -479,9 +500,9 @@ func (a aside) clean() {
 // there after it.
 func putIn(in, place, root string) error {
 	dir := filepath.Dir(place)
-	if _, err := os.Stat(dir); NotThere(err) {
+	if _, err := storage.Stat(dir); NotThere(err) {
 		// pruned since; not to be made on another disk, its own being away
-		if _, err := os.Stat(root); err != nil {
+		if _, err := storage.Stat(root); err != nil {
 			return notReady(root, err)
 		}
 		if same, err := sameFilesystem(in, dir); err != nil {
@@ -494,8 +515,8 @@ func putIn(in, place, root string) error {
 		}
 	}
 	if err := linkFile(in, place); err != nil {
-		there, taken := os.Lstat(place)
-		mine, gone := os.Lstat(in)
+		there, taken := storage.Lstat(place)
+		mine, gone := storage.Lstat(in)
 		switch {
 		case taken == nil && NotThere(gone):
 			return nil // another put it back
@@ -516,7 +537,7 @@ func putIn(in, place, root string) error {
 		}
 	}
 	moveStep(stepLinked, place)
-	return os.Remove(in)
+	return storage.Remove(in)
 }
 
 // putNew is putIn of a file that gets no second name, for link.
@@ -707,7 +728,7 @@ func (r *Retirer) backWith(ctx context.Context, rt *retirement, err error) error
 // sameMoved reports whether the file at path is the one seen, moved since: a rename
 // counts as a change of it.
 func sameMoved(path string, seen os.FileInfo) bool {
-	now, err := os.Lstat(path)
+	now, err := storage.Lstat(path)
 	return err == nil && seen != nil && os.SameFile(now, seen) && now.Size() == seen.Size() && now.ModTime().Equal(seen.ModTime())
 }
 
@@ -755,7 +776,7 @@ func (r *Retirer) finish(p Paths, set Settings, rt *retirement) {
 	if set.TrashGrace == 0 {
 		a := rt.aside(p)
 		if rt.movedAway() {
-			_ = os.Remove(rt.at)
+			_ = storage.Remove(rt.at)
 		}
 		record := SourceDir(rt.itemDir, rt.src.ID)
 		for _, sc := range rt.sidecars {
@@ -764,7 +785,7 @@ func (r *Retirer) finish(p Paths, set Settings, rt *retirement) {
 				in, _ = a.find(filepath.Base(sc.path), func(path string) (bool, error) { return keptIn(record, path) })
 			}
 			if in != "" {
-				_ = os.Remove(in)
+				_ = storage.Remove(in)
 			}
 		}
 		a.clean()
@@ -780,7 +801,7 @@ func (r *Retirer) finish(p Paths, set Settings, rt *retirement) {
 // empty is taken for one a disk is mounted on.
 func (r *Retirer) goneFrom(ctx context.Context, root, path string) error {
 	last := filepath.Dir(filepath.Clean(path))
-	if _, err := os.Lstat(last); NotThere(err) || last == filepath.Clean(root) || !Within(root, last) {
+	if _, err := storage.Lstat(last); NotThere(err) || last == filepath.Clean(root) || !Within(root, last) {
 		return surelyNot(root, path, "")
 	}
 	sql := `SELECT arrivalpath AS path FROM com_nalet_katalog_itemsources WHERE state IN ('present', 'retiring', 'superseded')
@@ -810,7 +831,7 @@ func (r *Retirer) goneFrom(ctx context.Context, root, path string) error {
 // to put back is an error.
 func (r *Retirer) strays(ctx context.Context, p Paths) (int, error) {
 	all := p.TrashTop()
-	days, err := os.ReadDir(all)
+	days, err := storage.ReadDir(all)
 	if NotThere(err) {
 		return 0, nil
 	}
@@ -819,7 +840,7 @@ func (r *Retirer) strays(ctx context.Context, p Paths) (int, error) {
 	}
 	var sources, extras []string
 	for _, day := range days {
-		entries, _ := os.ReadDir(filepath.Join(all, day.Name()))
+		entries, _ := storage.ReadDir(filepath.Join(all, day.Name()))
 		for _, e := range entries {
 			if id, is := strings.CutPrefix(e.Name(), extraPrefix); is && e.IsDir() {
 				extras = append(extras, id)

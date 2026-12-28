@@ -16,6 +16,7 @@ import (
 
 	"github.com/zaentrum/katalog-manager/internal/languages"
 	"github.com/zaentrum/katalog-manager/internal/library"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 )
 
 // record is what the join reads of a package's record: package.json in the
@@ -174,11 +175,11 @@ func (s *Service) plan(ctx context.Context, t Title) (*Plan, error) {
 }
 
 func (p *Plan) read(root string) (*record, error) {
-	fi, err := os.Stat(p.record)
+	fi, err := storage.Stat(p.record)
 	if err != nil {
 		return nil, err
 	}
-	b, err := os.ReadFile(p.record)
+	b, err := storage.ReadFile(p.record)
 	if err != nil {
 		return nil, err
 	}
@@ -200,16 +201,16 @@ func within(root, rel string) (string, error) {
 // leadsWithin reports whether path, its links followed, lies in root; false
 // too where nothing is at the end of them.
 func leadsWithin(root, path string) bool {
-	to, err := filepath.EvalSymlinks(path)
+	to, err := storage.EvalSymlinks(path)
 	if err != nil {
 		return false
 	}
-	base, err := filepath.EvalSymlinks(root)
+	base, err := storage.EvalSymlinks(root)
 	return err == nil && (to == base || library.Within(base, to))
 }
 
 func fileSize(path string, emptyToo bool) (int64, error) {
-	fi, err := os.Stat(path)
+	fi, err := storage.Stat(path)
 	if err != nil || !fi.Mode().IsRegular() || (!emptyToo && fi.Size() == 0) {
 		return 0, errNotWhole
 	}
@@ -337,7 +338,7 @@ func (p *Plan) playlist(root, dir string) ([]part, float64, error) {
 	if err != nil {
 		return nil, 0, err
 	}
-	f, err := os.Open(list)
+	f, err := storage.Open(list)
 	if err != nil {
 		return nil, 0, err
 	}

@@ -5,12 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
 	"sync"
+
+	"github.com/zaentrum/katalog-manager/internal/storage"
 )
 
 // The records of a version folder and of an extra's folder, and the chain
@@ -108,12 +109,12 @@ func VerifyExtra(dir string, full bool) (*Chain, error) {
 func verifyChain(ctx context.Context, dir, record string, dirs []string, full bool, reads int) (*Chain, error) {
 	c := &Chain{}
 	at := func(name string) string { return filepath.Join(dir, name) }
-	complete, err := os.ReadFile(at(CompleteFile))
+	complete, err := storage.ReadFile(at(CompleteFile))
 	if err != nil {
 		return nil, broken(at(CompleteFile), "%v", err)
 	}
 	c.Complete = strings.TrimSpace(string(complete))
-	pkg, err := os.ReadFile(at(PackageFile))
+	pkg, err := storage.ReadFile(at(PackageFile))
 	if err != nil {
 		return nil, broken(at(PackageFile), "%v", err)
 	}
@@ -138,7 +139,7 @@ func verifyChain(ctx context.Context, dir, record string, dirs []string, full bo
 			return nil, broken(at(SumsFile), "it is there while package.json says its checksums are pending")
 		}
 	} else {
-		listing, err := os.ReadFile(at(SumsFile))
+		listing, err := storage.ReadFile(at(SumsFile))
 		if err != nil {
 			return nil, broken(at(SumsFile), "%v", err)
 		}
@@ -150,13 +151,13 @@ func verifyChain(ctx context.Context, dir, record string, dirs []string, full bo
 		}
 	}
 	present := map[string]bool{}
-	if _, err := os.Stat(at(record)); err == nil {
+	if _, err := storage.Stat(at(record)); err == nil {
 		present[record] = true
 	}
 	var attached []string // the files of the version's attached subtitles the chain does not list
 	for _, d := range dirs {
 		root := at(d)
-		err := filepath.WalkDir(root, func(path string, e fs.DirEntry, err error) error {
+		err := storage.WalkDir(root, func(path string, e fs.DirEntry, err error) error {
 			if err != nil {
 				if errors.Is(err, fs.ErrNotExist) && path == root {
 					return nil
@@ -208,7 +209,7 @@ func verifyChain(ctx context.Context, dir, record string, dirs []string, full bo
 	if c.Pending {
 		// what can be held against the record is what it counted
 		for name := range present {
-			fi, err := os.Stat(at(name))
+			fi, err := storage.Stat(at(name))
 			if err != nil {
 				return nil, broken(at(name), "%v", err)
 			}
@@ -261,7 +262,7 @@ func verifyChain(ctx context.Context, dir, record string, dirs []string, full bo
 			}
 			return size, nil
 		}
-		fi, err := os.Stat(path)
+		fi, err := storage.Stat(path)
 		if err != nil {
 			return 0, broken(path, "%v", err)
 		}

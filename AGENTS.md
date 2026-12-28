@@ -147,6 +147,13 @@ Configuration names. The reference demo serves the GraphQL API at
   the service touches (`internal/store/storetest`), not from the chart's files.
 - CI runs PostgreSQL 17; the platform's chart runs PostgreSQL 16.
 - Storage: the scanner, the library and retiring originals are tested in
-  temporary folders, not on the platform's shared storage.
+  temporary folders, not on the platform's shared storage. A second storage
+  (`internal/storage/storagetest`) is a temporary folder too: a share whose
+  server is off is stood in for by accesses that block, no real network mount
+  is, and a stale handle or a full disk is an error the test returns.
+- A file of a title is asked for through `internal/storage`, never through `os`:
+  a test fails otherwise (`TestL_C23_NoFileIsAskedForBesideTheStorages`). What
+  deletes, moves or marks something has a test with the storage away in each of
+  `storagetest.Ways`.
 - `TestWriteTheProjectionFixture` only writes a fixture, with
   `KATALOG_PROJECTION_FIXTURE` set; it is skipped otherwise.

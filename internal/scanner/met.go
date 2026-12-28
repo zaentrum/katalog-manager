@@ -16,6 +16,7 @@ import (
 
 	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/model"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
@@ -98,7 +99,7 @@ func (s *Scanner) settled(ctx context.Context, xs *walkState, res *scanResult, r
 // settledExtra is settled of an extra's file. One the catalog knows as an extra
 // is always looked at.
 func (s *Scanner) settledExtra(ctx context.Context, xs *walkState, res *scanResult, root, path string) bool {
-	info, err := os.Stat(path)
+	info, err := storage.Stat(path)
 	if err != nil {
 		return true // takeExtra says why
 	}
@@ -144,7 +145,7 @@ func (s *Scanner) secondLook(ctx context.Context, xs *walkState, res *scanResult
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		info, err := os.Stat(y.path)
+		info, err := storage.Stat(y.path)
 		if err != nil {
 			if !library.NotThere(err) {
 				res.passes(ctx, y.path, model.ScanUnreadable, nil)
@@ -158,7 +159,7 @@ func (s *Scanner) secondLook(ctx context.Context, xs *walkState, res *scanResult
 			res.passes(ctx, y.path, model.ScanStillChanging, nil)
 			continue
 		}
-		own, err := os.Lstat(y.path)
+		own, err := storage.Lstat(y.path)
 		if err != nil {
 			continue
 		}
@@ -173,19 +174,19 @@ func (s *Scanner) secondLook(ctx context.Context, xs *walkState, res *scanResult
 // be read, and says nothing of one that went meanwhile or is a folder.
 func (s *Scanner) readable(ctx context.Context, path string, res *scanResult, item *string) (info fs.FileInfo, ok bool) {
 	// What it is comes first: a named pipe is opened once someone writes to it.
-	info, err := os.Stat(path)
+	info, err := storage.Stat(path)
 	if err == nil && !info.Mode().IsRegular() {
 		return nil, false
 	}
 	if err == nil {
-		var f *os.File
-		if f, err = os.Open(path); err == nil {
+		var f *storage.File
+		if f, err = storage.Open(path); err == nil {
 			defer f.Close()
 			info, err = f.Stat()
 		}
 	}
 	if err != nil {
-		if _, link := os.Lstat(path); library.NotThere(err) && (link != nil || item == nil) {
+		if _, link := storage.Lstat(path); library.NotThere(err) && (link != nil || item == nil) {
 			return nil, false
 		}
 		logf("scanner: %s can't be read, and is passed over: %v", path, err)
@@ -303,12 +304,12 @@ type innerFolder struct {
 // disk that is not mounted leaves its folder without one: empty, or with what a
 // desktop left there.
 func holdsFile(dir string) bool {
-	real, err := filepath.EvalSymlinks(dir)
+	real, err := storage.EvalSymlinks(dir)
 	if err != nil {
 		return false
 	}
 	found := false
-	_ = filepath.WalkDir(real, func(path string, d fs.DirEntry, err error) error {
+	_ = storage.WalkDir(real, func(path string, d fs.DirEntry, err error) error {
 		switch {
 		case err != nil && d != nil && d.IsDir():
 			return fs.SkipDir
@@ -332,7 +333,7 @@ func holdsFile(dir string) bool {
 // it that is there.
 func lastThere(path string) string {
 	for at := filepath.Clean(path); ; at = filepath.Dir(at) {
-		if _, err := os.Lstat(at); !library.NotThere(err) || at == filepath.Dir(at) {
+		if _, err := storage.Lstat(at); !library.NotThere(err) || at == filepath.Dir(at) {
 			return at
 		}
 	}
@@ -348,7 +349,7 @@ func (s *Scanner) askInner(ctx context.Context, xs *walkState, res *scanResult) 
 			continue
 		}
 		say := f.own
-		if _, err := os.ReadDir(f.dir); say && err == nil && !holdsFile(f.dir) {
+		if _, err := storage.ReadDir(f.dir); say && err == nil && !holdsFile(f.dir) {
 			known, err := s.knowsFilesIn(ctx, xs, f.dir)
 			say = known || err != nil
 		}
@@ -435,7 +436,7 @@ func (s *Scanner) walkRoot(ctx context.Context, dir, name string, xs *walkState,
 	xs.innerOf(absOf(dir))
 	files := xs.files
 	if there {
-		if err := filepath.WalkDir(dir, visit); err != nil {
+		if err := storage.WalkDir(dir, visit); err != nil {
 			return false, err
 		}
 	}
@@ -444,7 +445,7 @@ func (s *Scanner) walkRoot(ctx context.Context, dir, name string, xs *walkState,
 		s.askInner(ctx, xs, res)
 		return true, nil
 	}
-	if _, err := os.ReadDir(dir); err == nil {
+	if _, err := storage.ReadDir(dir); err == nil {
 		if known, err := s.knowsFilesIn(ctx, xs, dir); err != nil || !known {
 			return there, nil
 		}
@@ -481,7 +482,7 @@ func (s *Scanner) walkPaths(ctx context.Context, dir, name string, xs *walkState
 	}
 	was, there := library.StillThere(dir, nil, nil)
 	if !there || !holdsFile(dir) {
-		if _, err := os.ReadDir(dir); err == nil {
+		if _, err := storage.ReadDir(dir); err == nil {
 			if known, err := s.knowsFilesIn(ctx, xs, dir); err != nil || !known {
 				return there, nil
 			}
@@ -498,14 +499,14 @@ func (s *Scanner) walkPaths(ctx context.Context, dir, name string, xs *walkState
 		if xs.hasMet(path) {
 			return nil
 		}
-		info, err := os.Lstat(path)
+		info, err := storage.Lstat(path)
 		if err != nil {
 			return nil // it went meanwhile, and that is reported too
 		}
 		return visit(path, fs.FileInfoToDirEntry(info), nil)
 	}
 	for _, p := range paths {
-		info, err := os.Lstat(p)
+		info, err := storage.Lstat(p)
 		switch {
 		case isDetails(p) && (info == nil || !info.IsDir()):
 			// Its titles' videos, also of a file that went: nothing of the
@@ -517,14 +518,14 @@ func (s *Scanner) walkPaths(ctx context.Context, dir, name string, xs *walkState
 		case err != nil:
 			continue
 		case info.IsDir():
-			err = filepath.WalkDir(p, func(path string, d fs.DirEntry, err error) error {
+			err = storage.WalkDir(p, func(path string, d fs.DirEntry, err error) error {
 				if err == nil && !d.IsDir() && xs.hasMet(path) {
 					return nil
 				}
 				return visit(path, d, err)
 			})
 		case subExts[strings.ToLower(filepath.Ext(p))]:
-			entries, _ := os.ReadDir(filepath.Dir(p))
+			entries, _ := storage.ReadDir(filepath.Dir(p))
 			for _, e := range entries {
 				video := filepath.Join(filepath.Dir(p), e.Name())
 				if videoExts[strings.ToLower(filepath.Ext(e.Name()))] && SidecarOf(video, p) {
@@ -630,7 +631,7 @@ func (s *Scanner) markGone(ctx context.Context, xs *walkState, res *scanResult, 
 			holds := asker()
 			for _, f := range files {
 				beat()
-				if _, err := os.Lstat(f.Path); !library.NotThere(err) {
+				if _, err := storage.Lstat(f.Path); !library.NotThere(err) {
 					continue
 				}
 				in, err := outOfReach(absOf(w.dir), f.Path, xs.unmounted, holds)

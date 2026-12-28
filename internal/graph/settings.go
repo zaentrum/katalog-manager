@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/model"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
@@ -82,7 +83,8 @@ func (e *layoutBusy) Extensions() map[string]any {
 
 // checkLayout refuses a write of the setting key that changes the library's
 // layout while anything is between its transcode and its package
-// (store.LayoutWaits). next is the rows of library.layout as the write leaves
+// (store.LayoutWaits), and one from v2 while the catalog has several storages,
+// which only v2 keeps titles on. next is the rows of library.layout as the write leaves
 // them, from those there are (by id); the layout is the first one's. A
 // setting created beside one there is counts as the layout it says.
 func (r *Resolver) checkLayout(ctx context.Context, key string, next func(rows []*model.Setting) string) error {
@@ -92,6 +94,9 @@ func (r *Resolver) checkLayout(ctx context.Context, key string, next func(rows [
 	from, to, err := layoutChange(ctx, r.store.Pool(), next)
 	if err != nil || to == from {
 		return err
+	}
+	if to != "v2" && r.cfg.Storages.Several() {
+		return storage.Refuse(storage.RefusedLayoutLegacy)
 	}
 	titles, extras, err := r.store.LayoutWaits(ctx)
 	if err != nil || titles+extras == 0 {

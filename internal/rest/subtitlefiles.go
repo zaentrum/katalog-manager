@@ -7,7 +7,6 @@ import (
 	"io/fs"
 	"log"
 	"net/http"
-	"os"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -17,6 +16,7 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/languages"
 	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/processing"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 )
 
 // subtitleFileSuffixes are the subtitle files the packager takes, by their
@@ -27,7 +27,7 @@ var subtitleFileSuffixes = map[string]bool{".srt": true, ".vtt": true, ".ass": t
 const maxSubtitleFileBytes = 50 << 20
 
 // statSubtitle looks at a subtitle file; a test has a look fail.
-var statSubtitle = os.Stat
+var statSubtitle = storage.Stat
 
 // outOfReach is a file, a subtitle file or the record of its copies, that is
 // needed to tell a title's subtitle files, and cannot be looked at now.
@@ -192,15 +192,15 @@ func (h *Handlers) mayBeAway(ctx context.Context, path string) (why, failed erro
 		}
 	}
 	if root != "" {
-		if _, err := os.Stat(root); library.NotThere(err) {
+		if _, err := storage.Stat(root); library.NotThere(err) {
 			return &library.Away{Why: "the folder " + root + " is not there"}, nil
 		}
 	}
 	last := filepath.Dir(path)
-	fi, err := os.Lstat(last)
+	fi, err := storage.Lstat(last)
 	for library.NotThere(err) && last != filepath.Dir(last) {
 		last = filepath.Dir(last)
-		fi, err = os.Lstat(last)
+		fi, err = storage.Lstat(last)
 	}
 	if err == nil && fi.IsDir() && library.Within(root, last) {
 		return nil, nil

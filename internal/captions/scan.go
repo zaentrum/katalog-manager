@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -13,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/zaentrum/katalog-manager/internal/library"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
@@ -173,7 +173,8 @@ func scanGivenUp(c, s string) string {
 // Those a window cut go first, as they need the whole of one; then those the
 // retire job holds for their captions; of each, the oldest first. Those set
 // back (scanSetBack) go after all of them, the one looked at longest ago first.
-func scanCandidatesSQL() string {
+// there is candidatesSQL's.
+func scanCandidatesSQL(there string) string {
 	return `
 	SELECT s.id, s.item_id, s.arrivalpath, s.sizebytes, s.qh1, s.recorddir, s.recordedat
 	FROM com_nalet_katalog_itemsources s JOIN ` + store.SourceCaptionsTable + ` c ON c.source_id = s.id
@@ -181,7 +182,7 @@ func scanCandidatesSQL() string {
 	  AND ` + scanWaited("c", "s") + ` AND NOT ` + scanGivenUp("c", "s") + `
 	  AND c.claimedat IS NULL AND (c.scannextat IS NULL OR c.scannextat <= $1 OR ` + scanFormedBefore("c") + `)
 	  AND ($2::float8 IS NULL OR (` + scanLeastSQL + ` <= $2 AND COALESCE(c.scanseconds, 0) < $2
-		AND (c.scancutat IS NULL OR c.scancutat < $3)))
+		AND (c.scancutat IS NULL OR c.scancutat < $3))) AND ` + there + `
 	ORDER BY ` + scanSetBack("c") + `, CASE WHEN ` + scanSetBack("c") + ` THEN c.scannextat END,
 		c.scancutat IS NOT NULL DESC, COALESCE(s.error LIKE $5 || '%' OR s.error LIKE $6 || '%', false) DESC, s.createdat, s.id
 	LIMIT $4`
@@ -256,26 +257,33 @@ func scannerAsked(ctx context.Context, q library.Querier, worker string, now tim
 // claimScan hands out one original to be scanned, in the claim's transaction
 // tx, or none, why, and when to ask again: in an hour, or in a minute where
 // originals were looked at and none can be scanned, as others may wait behind
-// them.
-func claimScan(ctx context.Context, tx pgx.Tx, set Settings, worker string, now time.Time) (Claim, error) {
+// them. there is scanCandidatesSQL's; away says that the storage of an original
+// looked at went since, and nothing of what was seen is to be kept.
+func claimScan(ctx context.Context, tx pgx.Tx, there string, since time.Time, set Settings, worker string,
+	now time.Time) (claim Claim, away *library.Away, err error) {
 	stand, err := readScansNow(ctx, tx, now, time.Time{})
 	if err != nil {
-		return Claim{}, err
+		return Claim{}, nil, err
 	}
 	if why := stand.held(set); why != "" {
-		return idle(why, time.Hour), nil
+		return idle(why, time.Hour), nil, nil
 	}
 	// the window's end alone is the scan's deadline: its lease moves (Hold)
 	left, opened, closes := set.Window.room(now)
-	cs, err := readCandidates(ctx, tx, scanCandidatesSQL(), now, left, opened, candidates, library.ClosedCaptionsUntold,
+	cs, err := readCandidates(ctx, tx, scanCandidatesSQL(there), now, left, opened, candidates, library.ClosedCaptionsUntold,
 		library.CaptionsUnscanned)
 	if err != nil {
-		return Claim{}, err
+		return Claim{}, nil, err
 	}
 	for _, c := range cs {
 		// nothing of the file is read for a reason its disk or its records
 		// give already
 		wait, none := scanFor(c)
+		if wait != "" || none != nil {
+			if away := wentAway(ctx, since, c); away != nil {
+				return Claim{}, away, nil
+			}
+		}
 		switch {
 		case wait != "":
 			err = scanWaits(ctx, tx, c.id, wait, now)
@@ -286,25 +294,28 @@ func claimScan(ctx context.Context, tx pgx.Tx, set Settings, worker string, now 
 			// package it would be asked with lacks its numbers: it waits
 			var lacks bool
 			if lacks, err = lacksNumbers(ctx, tx, c); err != nil {
-				return Claim{}, err
+				return Claim{}, nil, err
 			} else if lacks {
+				if away := wentAway(ctx, since, c); away != nil {
+					return Claim{}, away, nil
+				}
 				err = scanDeferred(ctx, tx, c.id, now)
 				break
 			}
 			job, err := handOut(ctx, tx, c, worker, true, now)
 			if err != nil {
-				return Claim{}, err
+				return Claim{}, nil, err
 			}
-			return Claim{Items: []Job{job}, Deadline: closes}, nil
+			return Claim{Items: []Job{job}, Deadline: closes}, wentAway(ctx, since, c), nil
 		}
 		if err != nil {
-			return Claim{}, err
+			return Claim{}, nil, err
 		}
 	}
 	if len(cs) > 0 {
-		return idle("none of the originals looked at can be scanned", time.Minute), nil
+		return idle("none of the originals looked at can be scanned", time.Minute), nil, nil
 	}
-	return idle("no original waits for a scan now", time.Hour), nil
+	return idle("no original waits for a scan now", time.Hour), nil, nil
 }
 
 // scanFor is why the original c waits for its scan (its disk is away, or its
@@ -312,7 +323,7 @@ func claimScan(ctx context.Context, tx pgx.Tx, set Settings, worker string, now 
 // deletion check keeps it whatever one finds, or its records say that none
 // could tell anything. Neither: it can be scanned.
 func scanFor(c candidate) (wait string, none *library.ScanVerdict) {
-	if fi, err := os.Stat(c.path); err != nil || !fi.Mode().IsRegular() {
+	if fi, err := storage.Stat(c.path); err != nil || !fi.Mode().IsRegular() {
 		return waitsPlace, nil
 	}
 	if recordReadable(c.dir) != "" {

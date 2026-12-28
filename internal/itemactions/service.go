@@ -13,7 +13,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -27,6 +26,7 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/graph"
 	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/processing"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
@@ -485,12 +485,35 @@ func (s *Service) v2(ctx context.Context) bool {
 	return err == nil && set.V2()
 }
 
-// validate validates a single item, as its layout keeps it.
+// validate validates a single item, as its layout keeps it. One whose storage is
+// away, or was while it was looked at, is refused (STORAGE_AWAY): nothing found
+// missing there is.
 func (s *Service) validate(ctx context.Context, itemID string) (graph.ValidateResult, error) {
-	if s.v2(ctx) {
-		return s.validateV2(ctx, itemID)
+	if !s.v2(ctx) {
+		return s.validateOne(ctx, itemID)
 	}
-	return s.validateOne(ctx, itemID)
+	own, err := library.PathsOf(s.cfg).OfTitle(ctx, s.st.Pool(), itemID)
+	if err != nil {
+		return graph.ValidateResult{}, err
+	}
+	began := time.Now()
+	if err := storage.There(ctx, own.Root); err != nil {
+		return graph.ValidateResult{}, refusedAway(err)
+	}
+	res, err := s.validateV2(ctx, itemID)
+	if away := storage.WasAway(ctx, began, own.Root); away != nil {
+		return graph.ValidateResult{}, refusedAway(away)
+	}
+	return res, err
+}
+
+// refusedAway is err as the caller is told it: of a storage that is away, its
+// refusal.
+func refusedAway(err error) error {
+	if away := library.RefusedAway(err); away != nil {
+		return away
+	}
+	return err
 }
 
 // validateV2 validates a single item of the library's v2 layout as
@@ -551,7 +574,7 @@ func (s *Service) validateV2(ctx context.Context, itemID string) (graph.Validate
 		}
 		return graph.ValidateResult{}, err
 	}
-	srcInfo, srcStatErr := os.Stat(sourcePath)
+	srcInfo, srcStatErr := storage.Stat(sourcePath)
 	switch {
 	case srcStatErr != nil:
 		return graph.ValidateResult{
@@ -574,7 +597,7 @@ func (s *Service) validateV2(ctx context.Context, itemID string) (graph.Validate
 			PackagePath: pkgPathPtr,
 		}, nil
 	}
-	if completeInfo, err := os.Stat(filepath.Join(*cur.Dir, library.CompleteFile)); err == nil &&
+	if completeInfo, err := storage.Stat(filepath.Join(*cur.Dir, library.CompleteFile)); err == nil &&
 		srcInfo.ModTime().UnixMilli() > completeInfo.ModTime().UnixMilli() {
 		return graph.ValidateResult{
 			Code:        "stale",
@@ -612,7 +635,7 @@ func (s *Service) validateOne(ctx context.Context, itemID string) (graph.Validat
 		return graph.ValidateResult{}, err
 	}
 
-	srcInfo, srcStatErr := os.Stat(sourcePath)
+	srcInfo, srcStatErr := storage.Stat(sourcePath)
 	srcExists := srcStatErr == nil
 
 	// Sharded layout: <PackagesRoot>/{category}/{shard}/{itemId}/
@@ -621,7 +644,7 @@ func (s *Service) validateOne(ctx context.Context, itemID string) (graph.Validat
 		return graph.ValidateResult{}, err
 	}
 	completePath := filepath.Join(pkgRoot, ".complete")
-	completeInfo, completeStatErr := os.Stat(completePath)
+	completeInfo, completeStatErr := storage.Stat(completePath)
 	pkgExists := completeStatErr == nil
 	var pkgPathPtr *string
 	if pkgExists {

@@ -403,6 +403,7 @@ const (
 	ScanSuperseded        = "superseded"
 	ScanExtraUnplaced     = "extra-unplaced"
 	ScanFolderUnavailable = "folder-unavailable"
+	ScanOtherStorage      = "other-storage"
 	// The original of a title that is kept on another storage, where it is gone:
 	// its reason names that storage and its folder.
 	ScanWrongStorage      = "wrong-storage"
@@ -424,6 +425,7 @@ var scanSentences = map[string]string{
 	ScanSuperseded:        "Another file took this one's place as its title's file.",
 	ScanExtraUnplaced:     "This looks like an extra, but its folder holds more than one title.",
 	ScanFolderUnavailable: "The folder can't be reached. Nothing in it was marked as gone.",
+	ScanOtherStorage:      "The link leads to another storage.",
 	ScanDetailsUnreadable: "The details file can't be read. It has to be XML that starts with movie, tvshow or episodedetails.",
 }
 

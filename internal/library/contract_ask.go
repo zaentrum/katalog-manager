@@ -5,10 +5,11 @@ import (
 	"fmt"
 	"io/fs"
 	"math"
-	"os"
 	"path/filepath"
 	"slices"
 	"sort"
+
+	"github.com/zaentrum/katalog-manager/internal/storage"
 )
 
 // The deletion check asked of the records as they lie in an item's folder,
@@ -31,7 +32,7 @@ func contractRecords(itemDir, sid string) recordsAsked {
 	}
 	out := recordsAsked{record: d}
 	path := filepath.Join(SourceDir(itemDir, sid), ProbeFile)
-	b, err := os.ReadFile(path)
+	b, err := storage.ReadFile(path)
 	if err != nil || pyGet(d, "sourceId") != sid || contractSHA(pyGet(d, "probe"), "sha256") != "sha256:"+SHA256(b) {
 		return out
 	}
@@ -45,13 +46,13 @@ func contractRecords(itemDir, sid string) recordsAsked {
 // finished or not, nil of one that is there and can't be read.
 func contractPackages(itemDir string) []any {
 	var out []any
-	entries, err := os.ReadDir(filepath.Join(itemDir, "versions"))
+	entries, err := storage.ReadDir(filepath.Join(itemDir, "versions"))
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return []any{nil}
 	}
 	for _, e := range entries {
 		p := filepath.Join(itemDir, "versions", e.Name(), PackageFile)
-		if _, err := os.Lstat(p); errors.Is(err, fs.ErrNotExist) {
+		if _, err := storage.Lstat(p); errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
 		if d, err := readWritten(p, true); err == nil {
@@ -67,7 +68,7 @@ func contractPackages(itemDir string) []any {
 // version folder dir, by the files beside it.
 func contractStanding(dir string, pkg any) string {
 	sha := func(name string) *string {
-		b, err := os.ReadFile(filepath.Join(dir, name))
+		b, err := storage.ReadFile(filepath.Join(dir, name))
 		if err != nil {
 			return nil
 		}
@@ -75,7 +76,7 @@ func contractStanding(dir string, pkg any) string {
 		return &s
 	}
 	var marker *string
-	if b, err := os.ReadFile(filepath.Join(dir, CompleteFile)); err == nil {
+	if b, err := storage.ReadFile(filepath.Join(dir, CompleteFile)); err == nil {
 		text := string(b)
 		marker = &text
 	}

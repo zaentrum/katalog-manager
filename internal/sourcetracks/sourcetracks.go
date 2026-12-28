@@ -31,12 +31,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"regexp"
 	"strconv"
 	"strings"
 
 	"github.com/zaentrum/katalog-manager/internal/model"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
@@ -248,7 +248,7 @@ func readManifest(path string) (map[string]any, error) {
 	if strings.TrimSpace(path) == "" {
 		return nil, errors.New("its packaged asset names no manifest")
 	}
-	f, err := os.Open(path)
+	f, err := storage.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("read its manifest: %w", err)
 	}

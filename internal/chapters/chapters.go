@@ -491,7 +491,8 @@ const claimSQL = `claimedat = CASE WHEN $2 THEN NULL ELSE claimedat END,
 // that ran on the file counts a failure, once its backoff: the MaxFailures-th
 // in a row makes the title unreadable, which settles nothing until an admin
 // accepts it (Accept). A failure of a title a read of that original settled
-// leaves what was read.
+// leaves what was read. One of a title whose storage is away, or was lately,
+// says nothing of its file: it is as one released.
 //
 // Released gives the title's claim back unread; it waits ReleaseWait. A
 // report ends the claim it names (its token) and only that one; one without a
@@ -514,6 +515,15 @@ func Record(ctx context.Context, st *store.Store, p library.Paths, itemID string
 	}
 	if typ != "movie" && typ != "episode" {
 		return nil, &BadReport{"a " + typ + " has no file of its own: its movies or episodes are read"}
+	}
+	if outcome == StateFailed {
+		away, err := p.AwayLately(ctx, pool, itemID)
+		if err != nil {
+			return nil, err
+		}
+		if away { // it says nothing of the file: its claim ends, unread
+			outcome, r.Released = "", true
+		}
 	}
 	var sourceID *string
 	var size *int64

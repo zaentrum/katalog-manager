@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -16,6 +15,7 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/auth"
 	"github.com/zaentrum/katalog-manager/internal/languages"
 	"github.com/zaentrum/katalog-manager/internal/library"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 	"github.com/zaentrum/katalog-manager/internal/webvtt"
 )
 
@@ -198,7 +198,7 @@ func (h *Handlers) sourceLabels(r *http.Request, id string, v *library.Version) 
 	if err != nil {
 		return nil
 	}
-	b, err := os.ReadFile(filepath.Join(library.SourceDir(h.paths().ItemDir(pl), v.SourceIDs[0]), "source.json"))
+	b, err := storage.ReadFile(filepath.Join(library.SourceDir(h.paths().ItemDir(pl), v.SourceIDs[0]), "source.json"))
 	if err != nil {
 		return nil
 	}
@@ -273,6 +273,15 @@ func (h *Handlers) attachSubtitle(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	// Asked before the title is locked: a storage that does not answer holds up
+	// nobody else.
+	if away, err := h.paths().AwayOf(reqCtx(r), h.d.Store.Pool(), id); err != nil {
+		writeError(w, http.StatusInternalServerError, "the subtitle could not be attached: "+err.Error())
+		return
+	} else if away != nil {
+		libraryAway(w, "attachSubtitle: "+id, away)
+		return
+	}
 	p, _ := auth.PrincipalFrom(reqCtx(r))
 	sub, created, err := library.Attach(reqCtx(r), h.d.Store.Pool(), id, library.Attachment{VTT: vtt, Language: lang,
 		Label: req.Label, Forced: req.Forced, SDH: req.SDH, Origin: *req.Origin, By: attacher(p)}, time.Now())
@@ -300,7 +309,8 @@ func (h *Handlers) attachSubtitle(w http.ResponseWriter, r *http.Request) {
 // caller attached, or, for an admin, any. 204, also when the title has no
 // subtitle of that id (removed already, or never there: either way it is
 // not attached); 409 for one of the title's own (a stream embedded in its
-// original too, which has no row), 403 for one another client attached.
+// original too, which has no row), 403 for one another client attached, 503
+// while the title's storage is away.
 func (h *Handlers) detachSubtitle(w http.ResponseWriter, r *http.Request) {
 	id, _, ok := h.attachedItem(w, r)
 	if !ok {
@@ -316,6 +326,7 @@ func (h *Handlers) detachSubtitle(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, err.Error())
 	case errors.Is(err, library.ErrAttachedByOther):
 		writeError(w, http.StatusForbidden, err.Error())
+	case libraryAway(w, "detachSubtitle: "+id, err):
 	case err != nil:
 		writeError(w, http.StatusInternalServerError, "the subtitle could not be removed: "+err.Error())
 	default:

@@ -79,20 +79,43 @@ func (s *Stalls) Before(_, path string) {
 // has the storage answer again, those that wait too.
 func (s *Stalls) Stall(root string) (back func()) {
 	over := make(chan struct{})
+	real, err := filepath.EvalSymlinks(root) // a file is asked for by its real path too
+	if err != nil {
+		real = root
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.over == nil {
 		s.over = map[string]chan struct{}{}
 	}
-	s.over[root] = over
+	s.over[root], s.over[real] = over, over
 	return func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if s.over[root] == over {
 			delete(s.over, root)
+			delete(s.over, real)
 			close(over)
 		}
 	}
+}
+
+// Answers waits until the storage of set at root answers again: right after it is
+// back, what it was asked while it was away is still to be answered.
+func Answers(set *storage.Set, root string) {
+	d := set.Holding(root)
+	for range 500 {
+		if d == nil || d.Ask(context.Background()) == nil {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// Stall is Stalls.Stall; the storage has answered once it is back.
+func (s *Two) Stall(root string) (back func()) {
+	over := s.Stalls.Stall(root)
+	return func() { over(); Answers(s.Set, root) }
 }
 
 // End is called when the test ends: what still waits ends, and does nothing.
@@ -100,9 +123,12 @@ func (s *Stalls) End() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.ended = true
+	closed := map[chan struct{}]bool{}
 	for root, over := range s.over {
-		delete(s.over, root)
-		close(over)
+		if delete(s.over, root); !closed[over] {
+			closed[over] = true
+			close(over)
+		}
 	}
 }
 
@@ -151,6 +177,31 @@ func New(t testing.TB, st *store.Store, cfg *config.Config, fast string) *Two {
 	return s
 }
 
+// KeepOnFast has the title id be kept on the storage fast, with the folders dirs
+// of the storage media, which go to the same places there: as a title that was
+// taken in there. A folder that is not there is left out.
+func (s *Two) KeepOnFast(t testing.TB, st *store.Store, id string, dirs ...string) {
+	t.Helper()
+	for _, dir := range dirs {
+		if _, err := os.Lstat(dir); dir == "" || os.IsNotExist(err) {
+			continue
+		}
+		to := s.OnFast(dir)
+		must(t, os.MkdirAll(filepath.Dir(to), 0o755))
+		must(t, os.Rename(dir, to))
+	}
+	storetest.Exec(t, st, `UPDATE com_nalet_katalog_items SET storage_id = $2 WHERE id = $1`, id, FastID)
+	for _, of := range []string{"playbackassets.path", "itemsources.arrivalpath", "itemsources.recorddir", "itemsources.trashpath",
+		"itemversions.dir", "subtitleassets.path", "itemextras.sourcepath", "itemextras.packagepath", "itemextras.recordpath"} {
+		table, col, _ := strings.Cut(of, ".")
+		storetest.Exec(t, st, `UPDATE com_nalet_katalog_`+table+` SET `+col+` = $3 || substr(`+col+`, length($2) + 1)
+			WHERE item_id = $1 AND starts_with(`+col+`, $2)`, id, s.Media+"/", s.Fast+"/")
+	}
+}
+
+// OnFast is the place on the storage fast that path is on the storage media.
+func (s *Two) OnFast(path string) string { return s.Fast + strings.TrimPrefix(path, s.Media) }
+
 // Ask asks both storages, as the service does every 15 seconds.
 func (s *Two) Ask(t testing.TB) {
 	t.Helper()
@@ -165,12 +216,22 @@ func (s *Two) Room(root string, size, free int64) {
 	s.room[root] = [2]int64{size, free}
 }
 
-// Ways are the ways a storage is away: each takes the one whose top is root away
-// and returns what brings it back, as it was.
-var Ways = []struct {
+// Way is a way a storage is away.
+type Way struct {
 	Name string
-	Take func(t testing.TB, s *Two, root string) (back func())
-}{
+	take func(t testing.TB, s *Two, root string) (back func())
+}
+
+// Take takes the storage whose top is root away, and returns what brings it
+// back, as it was, and has it asked, as the service does within 15 seconds.
+func (w Way) Take(t testing.TB, s *Two, root string) (back func()) {
+	t.Helper()
+	is := w.take(t, s, root)
+	return func() { is(); Answers(s.Set, root) }
+}
+
+// Ways are the ways a storage is away.
+var Ways = []Way{
 	{"missing", func(t testing.TB, _ *Two, root string) func() { return aside(t, root) }},
 	{"empty", func(t testing.TB, _ *Two, root string) func() {
 		back := aside(t, root)

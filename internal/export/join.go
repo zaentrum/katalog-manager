@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+
+	"github.com/zaentrum/katalog-manager/internal/storage"
 )
 
 // WriteError is a join that ended because what was joined could not be
@@ -195,7 +197,7 @@ func (p *Plan) join(ctx context.Context, out io.Writer) error {
 	case copied != nil:
 		return copied
 	}
-	if now, err := os.Stat(p.record); err != nil || !os.SameFile(p.recorded, now) || !now.ModTime().Equal(p.recorded.ModTime()) {
+	if now, err := storage.Stat(p.record); err != nil || !os.SameFile(p.recorded, now) || !now.ModTime().Equal(p.recorded.ModTime()) {
 		return errors.New("the package was replaced while it was joined")
 	}
 	return nil
@@ -248,7 +250,7 @@ func feed(w io.Writer, t track) error {
 
 // read reads what goes in of the part's file, its range alone where it has one.
 func (p part) read() ([]byte, error) {
-	f, err := os.Open(p.path)
+	f, err := storage.Open(p.path)
 	if err != nil {
 		return nil, err
 	}

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -16,6 +15,7 @@ import (
 
 	"github.com/zaentrum/katalog-manager/internal/auth"
 	"github.com/zaentrum/katalog-manager/internal/library"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
@@ -79,7 +79,7 @@ func libraryOf(ctx context.Context, s *store.Store, lib library.Paths, id string
 	}
 	dir := lib.ItemDir(pl)
 	out.dir = &dir
-	if _, err := os.Stat(dir); err != nil {
+	if _, err := storage.Stat(dir); err != nil {
 		return out, nil // not on storage: no events
 	}
 	if out.events, err = library.ReadEvents(dir); err != nil {

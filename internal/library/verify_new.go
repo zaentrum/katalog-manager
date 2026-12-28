@@ -15,6 +15,7 @@ import (
 
 	"github.com/zaentrum/katalog-manager/internal/config"
 	"github.com/zaentrum/katalog-manager/internal/dblock"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 )
 
 // The verifier of new versions. A version the packager completed carries its
@@ -190,7 +191,8 @@ type waiting struct {
 }
 
 // next is the complete version no one verified that was completed first, of
-// those the verifier left whose wait is not over; nil when there is none.
+// those the verifier left whose wait is not over, and none on a storage that is
+// away; nil when there is none.
 func (v *Verifier) next(ctx context.Context, q Querier) (*waiting, error) {
 	now := v.now()
 	skip := make([]string, 0, len(v.left)) // never nil: NOT (id = ANY(NULL)) would match no row
@@ -207,7 +209,7 @@ func (v *Verifier) next(ctx context.Context, q Querier) (*waiting, error) {
 	var w waiting
 	err := q.QueryRow(ctx, `SELECT id, item_id, dir, packageid FROM com_nalet_katalog_itemversions
 		WHERE state = 'complete' AND verifiedat IS NULL AND dir IS NOT NULL AND packageid IS NOT NULL
-		  AND NOT (id = ANY($1::text[]))
+		  AND NOT (id = ANY($1::text[])) AND `+PathsOf(v.cfg).TitleThere(ctx, "item_id")+`
 		ORDER BY completedat DESC NULLS LAST, id LIMIT 1`, skip).Scan(&w.id, &w.itemID, &w.dir, &w.packageID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -236,10 +238,14 @@ func (v *Verifier) verify(ctx context.Context, q Querier, w waiting, rep *Verify
 		leave("its folder " + w.dir + " lies outside the library")
 		return nil
 	}
-	began := v.now()
+	began, since := v.now(), time.Now()
 	c, err := v.read(ctx, dir, true)
 	if err != nil && ctx.Err() != nil {
 		return nil // stopped at a file: it waits for the next pass
+	}
+	if away := storage.WasAway(ctx, since, dir); err != nil && away != nil {
+		log.Printf("library: the verifier left version %s of %s, without a result: %v", w.id, w.itemID, away)
+		return nil // it says nothing of the version, which waits for its storage alone
 	}
 	switch {
 	case err != nil:

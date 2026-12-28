@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/zaentrum/katalog-manager/internal/config"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
@@ -92,11 +93,11 @@ func (n name) is(m name) (bool, error) {
 	if n.key.nlink < 2 || m.key.nlink < 2 || m.real == n.real {
 		return true, nil
 	}
-	dir, err := os.Stat(filepath.Dir(n.real))
+	dir, err := storage.Stat(filepath.Dir(n.real))
 	if err != nil {
 		return false, err
 	}
-	other, err := os.Stat(filepath.Dir(m.real))
+	other, err := storage.Stat(filepath.Dir(m.real))
 	if err != nil {
 		return false, err
 	}
@@ -109,7 +110,7 @@ func (n name) is(m name) (bool, error) {
 	}
 	// Two names of the folder, or one in two spellings its disk takes for one:
 	// the folder lists each name it has as it is spelled there.
-	d, err := os.Open(filepath.Dir(n.real))
+	d, err := storage.Open(filepath.Dir(n.real))
 	if err != nil {
 		return false, err
 	}
@@ -148,10 +149,10 @@ func wayOf(path string, leftEmpty func(os.FileInfo) bool) (w way) {
 	from := ""
 	for range linksAtMost {
 		slash := strings.LastIndexByte(path, filepath.Separator)
-		dir, err := filepath.EvalSymlinks(path[:slash+1])
+		dir, err := storage.EvalSymlinks(path[:slash+1])
 		if NotThere(err) {
 			if from != "" {
-				w.err = &Away{fmt.Sprintf("the link %s leads to %s, whose folder is not there", from, path), fixGone}
+				w.err = &Away{Why: fmt.Sprintf("the link %s leads to %s, whose folder is not there", from, path), Fix: fixGone}
 				return w
 			}
 			w.gone, w.err = EndOf(path, leftEmpty)
@@ -165,7 +166,7 @@ func wayOf(path string, leftEmpty func(os.FileInfo) bool) (w way) {
 			dir = "."
 		}
 		real := filepath.Join(dir, path[slash+1:])
-		fi, err := os.Lstat(real)
+		fi, err := storage.Lstat(real)
 		if NotThere(err) {
 			_, w.err = EndOf(dir, leftEmpty)
 			w.gone = real
@@ -183,7 +184,7 @@ func wayOf(path string, leftEmpty func(os.FileInfo) bool) (w way) {
 		if fi.Mode()&os.ModeSymlink == 0 {
 			return w
 		}
-		to, err := os.Readlink(real)
+		to, err := storage.Readlink(real)
 		if err != nil {
 			w.err = err
 			return w
@@ -297,6 +298,10 @@ type Look struct {
 	// them, as a title keeps that was made in a folder taken out of its library
 	// since, nothing says that its disk is there.
 	known []string
+	// on is the storage of the file it is asked of now: no link leads from one
+	// storage to another, so the files of the others hold none of its, and
+	// neither they nor their disks are looked at (apart).
+	on string
 
 	tables []string          // of holderTables, those the catalog has
 	reads  map[string]string // the rows of each kind of holder it has
@@ -363,9 +368,18 @@ func (l *Look) outOfReach(ctx context.Context, q Querier) (away outOfReach, err 
 	return away, err
 }
 
+// apart reports whether path lies on another storage than the file the look is
+// asked of now.
+func (l *Look) apart(path string) bool {
+	return l.p.Set().Several() && l.p.Holding(path).storage != l.on
+}
+
 // awayDirs are the mounts that are away now, or were once.
 func (l *Look) awayDirs() (away []string) {
 	for _, m := range l.mounts {
+		if l.apart(m.Path) {
+			continue
+		}
 		if l.lost[m.Path] = l.lost[m.Path] || !m.There(); l.lost[m.Path] {
 			away = append(away, m.Path)
 		}
@@ -394,7 +408,7 @@ func (a outOfReach) of(path, gone string) (err error) {
 	}
 	for _, at := range []string{path, gone} {
 		if folder := UnmountedOf(a.folders, at); folder != "" {
-			err = &Away{fmt.Sprintf("the volume of the library's folder %s is not mounted", folder), fixMount}
+			err = &Away{Why: fmt.Sprintf("the volume of the library's folder %s is not mounted", folder), Fix: fixMount}
 		}
 	}
 	return err
@@ -460,8 +474,16 @@ func (l *Look) keep(path string, w way) {
 // catalog's files, those it has got since, right before the file goes. q is
 // the caller's connection or transaction, or the pool: what is locked is let go
 // again before Delete answers.
+//
+// The file's storage is asked for its mark before anything is locked: while it is
+// away the file stays, with its Away. An access to it while the catalog's files
+// are locked is waited for as long as an access is at most, once, and is not
+// begun again after that (storage.run).
 func (l *Look) Delete(ctx context.Context, q Beginner, g Going, remove func() error) (Hold, error) {
-	fi, err := os.Lstat(g.Real)
+	if err := storage.There(ctx, g.Real); err != nil {
+		return Hold{}, err
+	}
+	fi, err := storage.Lstat(g.Real)
 	if err != nil {
 		return Hold{}, err
 	}
@@ -469,7 +491,7 @@ func (l *Look) Delete(ctx context.Context, q Beginner, g Going, remove func() er
 	if err != nil {
 		return Hold{Why: err.Error()}, nil
 	}
-	if to, err := os.Stat(g.Real); err == nil && to.IsDir() {
+	if to, err := storage.Stat(g.Real); err == nil && to.IsDir() {
 		return Hold{Why: "it leads to a folder"}, nil // whose files are reached by it
 	}
 	n := name{g.Real, key}
@@ -523,7 +545,7 @@ func (l *Look) deleteNow(ctx context.Context, q Beginner, g Going, n name, fi os
 	if h := l.ask(ctx, tx, g, n); h.Why != "" {
 		return h, nil
 	}
-	switch is, err := os.Lstat(g.Real); {
+	switch is, err := storage.Lstat(g.Real); {
 	case err != nil:
 		return Hold{}, err
 	case !os.SameFile(fi, is) || is.Size() != fi.Size() || !is.ModTime().Equal(fi.ModTime()):
@@ -600,7 +622,7 @@ func LockTaken(err error) bool {
 // there goes itself.
 func GoingAt(path string, own func(Holder) bool) (Going, error) {
 	slash := strings.LastIndexByte(path, filepath.Separator)
-	dir, err := filepath.EvalSymlinks(path[:slash+1])
+	dir, err := storage.EvalSymlinks(path[:slash+1])
 	return Going{Path: path, Real: filepath.Join(dir, path[slash+1:]), Own: own}, err
 }
 

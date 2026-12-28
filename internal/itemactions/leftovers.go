@@ -16,6 +16,7 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/auth"
 	"github.com/zaentrum/katalog-manager/internal/graph"
 	"github.com/zaentrum/katalog-manager/internal/library"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
@@ -144,7 +145,7 @@ func (p leftPlace) idOf(name string) string {
 // folder left aside are none. A dir that is not there has none, and one that
 // cannot be read is said in unread.
 func entries(dir string, unread *[]string) []string {
-	all, err := os.ReadDir(dir)
+	all, err := storage.ReadDir(dir)
 	if err != nil {
 		if !notThere(err) {
 			*unread = append(*unread, dir)
@@ -184,6 +185,12 @@ func (r *removal) foundFolders(ctx context.Context, only string) (out []leftFold
 	var all []leftFolder
 	var series []leftFolder
 	for _, p := range r.s.leftPlaces(r.v2) {
+		if at := library.PathsOf(r.s.cfg).Holding(p.base).Root; r.apart[at] { // said, and not looked at
+			if !slices.Contains(unread, at) {
+				unread = append(unread, at)
+			}
+			continue
+		}
 		every := p.series && episodes // every series' folder, to look into
 		dirs := []string{p.base}
 		if p.shards {
@@ -274,13 +281,13 @@ func lookInto(f leftFolder) inFolder {
 	}
 	// a link below the root, at the folder or above it
 	root, dir := resolvedRoot(f.place.root), filepath.Dir(f.path)
-	if real, err := filepath.EvalSymlinks(dir); err != nil {
+	if real, err := storage.EvalSymlinks(dir); err != nil {
 		note(&out.unreadable, dir)
 	} else if rel, err := filepath.Rel(filepath.Clean(f.place.root), dir); err != nil || real != filepath.Join(root, rel) {
 		note(&out.link, dir)
 		return out
 	}
-	err := filepath.WalkDir(f.path, func(path string, d fs.DirEntry, err error) error {
+	err := storage.WalkDir(f.path, func(path string, d fs.DirEntry, err error) error {
 		var info fs.FileInfo
 		if err == nil {
 			info, err = d.Info()
@@ -376,7 +383,7 @@ func (s *Service) writtenWithin(kind string) time.Duration {
 // spotOf is where the folder f is deleted.
 func spotOf(f leftFolder) spot {
 	at := spot{path: f.path, real: f.path, stop: f.place.stop}
-	if real, err := filepath.EvalSymlinks(filepath.Dir(f.path)); err == nil {
+	if real, err := storage.EvalSymlinks(filepath.Dir(f.path)); err == nil {
 		at.real = filepath.Join(real, filepath.Base(f.path))
 	}
 	return at
@@ -458,7 +465,7 @@ func (r *removal) judge(ctx context.Context, q library.Querier, folders []leftFo
 func (r *removal) usedBy(ctx context.Context, q library.Querier, f leftFolder) (string, error) {
 	at := spotOf(f)
 	var names []string // a series' folder holds its episodes'
-	if inside, err := os.ReadDir(filepath.Join(f.path, "episodes")); err == nil {
+	if inside, err := storage.ReadDir(filepath.Join(f.path, "episodes")); err == nil {
 		for _, e := range inside {
 			names = append(names, e.Name())
 		}
@@ -496,6 +503,7 @@ func (s *Service) Leftovers(ctx context.Context, titleID string, first, offset i
 		return page, err
 	}
 	defer release()
+	r.lookAround(ctx)
 	folders, removed, unread, err := r.foundFolders(ctx, titleID)
 	if err != nil {
 		return page, err
@@ -559,7 +567,7 @@ func (r *removal) anew(ctx context.Context, q library.Querier, id string, folder
 	}
 	l = rows[i]
 	l.Path = folders[i].path
-	at, err := os.Lstat(path)
+	at, err := storage.Lstat(path)
 	if notThere(err) {
 		return l, false, nil
 	}
@@ -592,6 +600,7 @@ func (s *Service) RemoveLeftovers(ctx context.Context, titleID string) (graph.Le
 	} else if !ok {
 		return out, graph.Refused(http.StatusConflict, codeItemBusy, "nothing was removed: %s is being removed already", titleID)
 	}
+	r.lookAround(ctx)
 	tx, err := r.conn.Begin(ctx)
 	if err != nil {
 		return out, err
@@ -614,7 +623,7 @@ func (s *Service) RemoveLeftovers(ctx context.Context, titleID string) (graph.Le
 	out.Unread = unread
 	was := make([]fs.FileInfo, len(folders))
 	for i, f := range folders {
-		was[i], _ = os.Lstat(f.path)
+		was[i], _ = storage.Lstat(f.path)
 	}
 	rows, err := r.judge(ctx, tx, folders, removalOf(removed, titleID))
 	if err != nil {
@@ -632,6 +641,9 @@ func (s *Service) RemoveLeftovers(ctx context.Context, titleID string) (graph.Le
 		asks := context.WithoutCancel(ctx)
 		r.judged = func(now spot) (string, error) {
 			l, there, err := r.anew(asks, tx, titleID, folders, i, now.path, was[i])
+			if away := r.steady(asks); away != nil {
+				return "", away
+			}
 			switch {
 			case err != nil || !there:
 				return "", err
@@ -644,6 +656,8 @@ func (s *Service) RemoveLeftovers(ctx context.Context, titleID string) (graph.Le
 		}
 		went, notes := r.res.PackagesRemoved, len(r.notes)
 		at, path := spotOf(folders[i]), folders[i].path
+		// the storage it lies on, there since before it was looked for (lookAround)
+		r.now, r.on = f.removedItem, map[string]string{f.id: library.PathsOf(s.cfg).Holding(path).StorageID()}
 		err := r.removePackage(ctx, tx, f, at)
 		if f.begun {
 			ctx = context.WithoutCancel(ctx) // what began to go goes to its end
@@ -677,7 +691,7 @@ func (s *Service) RemoveLeftovers(ctx context.Context, titleID string) (graph.Le
 		}
 		// named where it lies: one that could not go back stays beside its place
 		aside := asideOf(path)
-		if info, e := os.Lstat(aside); e == nil && os.SameFile(was[i], info) {
+		if info, e := storage.Lstat(aside); e == nil && os.SameFile(was[i], info) {
 			l.Path = aside
 		} else if l.Detail != nil && notThere(e) { // else another lies there, in the way
 			l.Detail = ptrStr(strings.ReplaceAll(*l.Detail, aside, path))

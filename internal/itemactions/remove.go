@@ -17,6 +17,7 @@ import (
 
 	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/model"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
@@ -70,11 +71,11 @@ type spot struct {
 // link leads when it is one, into a folder of the record root that is no other
 // id's nor in one. Any other link is left as it is, and stays (strangersIn).
 func behindLink(at spot, root, id string) spot {
-	fi, err := os.Lstat(at.real)
+	fi, err := storage.Lstat(at.real)
 	if err != nil || fi.Mode()&os.ModeSymlink == 0 {
 		return at
 	}
-	real, err := filepath.EvalSymlinks(at.real)
+	real, err := storage.EvalSymlinks(at.real)
 	if err != nil || !underRoot(resolvedRoot(root), real) {
 		return at
 	}
@@ -89,7 +90,7 @@ func behindLink(at spot, root, id string) spot {
 // asideBehind is the folder a removal that was cut off left beside the place the
 // link at leads to, which is not there (behindLink, asideOf); "" for none.
 func asideBehind(at string) string {
-	to, err := os.Readlink(at)
+	to, err := storage.Readlink(at)
 	if err != nil {
 		return ""
 	}
@@ -234,7 +235,7 @@ func (s *Service) keptFolders() []os.FileInfo {
 	}
 	var out []os.FileInfo
 	for _, dir := range dirs {
-		if fi, err := os.Stat(dir); err == nil {
+		if fi, err := storage.Stat(dir); err == nil {
 			out = append(out, fi)
 		}
 	}
@@ -249,16 +250,16 @@ func leadsInto(path string, kept []os.FileInfo) string {
 		return ""
 	}
 	dir := filepath.Dir(path)
-	real, err := filepath.EvalSymlinks(dir)
+	real, err := storage.EvalSymlinks(dir)
 	for notThere(err) && dir != filepath.Dir(dir) {
 		dir = filepath.Dir(dir)
-		real, err = filepath.EvalSymlinks(dir)
+		real, err = storage.EvalSymlinks(dir)
 	}
 	if err != nil {
 		return "" // nor can a file be put there
 	}
 	for at := real; ; at = filepath.Dir(at) {
-		if fi, err := os.Stat(at); err == nil && slices.ContainsFunc(kept, func(k os.FileInfo) bool { return os.SameFile(k, fi) }) {
+		if fi, err := storage.Stat(at); err == nil && slices.ContainsFunc(kept, func(k os.FileInfo) bool { return os.SameFile(k, fi) }) {
 			return real
 		}
 		if at == filepath.Dir(at) {
@@ -304,7 +305,7 @@ func (r *removal) keepOwn(ctx context.Context, tx pgx.Tx, f *footprint, extras [
 		})
 	}
 	for _, path := range paths {
-		if real, err := filepath.EvalSymlinks(path); err == nil && isFile(real) {
+		if real, err := storage.EvalSymlinks(path); err == nil && isFile(real) {
 			r.keeps[real] = path
 		}
 	}
@@ -324,8 +325,8 @@ func (r *removal) findAsides(f, of *footprint, back bool) error {
 	}
 	if of.seriesDir != nil && of.seriesDir.real != "" {
 		episodes := filepath.Join(of.seriesDir.real, "episodes")
-		if fi, err := os.Lstat(episodes); err == nil && fi.IsDir() {
-			inside, _ := os.ReadDir(episodes) // one that cannot be read keeps the folder
+		if fi, err := storage.Lstat(episodes); err == nil && fi.IsDir() {
+			inside, _ := storage.ReadDir(episodes) // one that cannot be read keeps the folder
 			for _, e := range inside {
 				name, aside := asideName(e.Name())
 				if aside || r.back[filepath.Join(episodes, name)] {
@@ -349,7 +350,7 @@ func (r *removal) findAsides(f, of *footprint, back bool) error {
 				"stays: another folder is in its place, %s", asideOf(at.path), at.path)})
 			continue
 		case back:
-			if err := os.Rename(waits, at.real); err != nil {
+			if err := storage.Rename(waits, at.real); err != nil {
 				if r.deletePackages {
 					return fmt.Errorf("package: %s, which a removal that was cut off left, could not go back to its place: %w", waits, err)
 				}
@@ -450,7 +451,7 @@ func (s *Service) originalsAside(ctx context.Context, tx pgx.Tx, f *footprint, a
 func locate(root, path, stop string) (at spot, out bool, err error) {
 	at = spot{path: path, stop: stop}
 	slash := strings.LastIndexByte(path, filepath.Separator)
-	dir, err := filepath.EvalSymlinks(path[:slash+1])
+	dir, err := storage.EvalSymlinks(path[:slash+1])
 	if notThere(err) {
 		return at, false, nil
 	}
@@ -602,8 +603,14 @@ func (s *Service) mediaOf(ctx context.Context, tx pgx.Tx, f *footprint, extras [
 // folder, one that holds every show's package say, deletes none.
 func (s *Service) packagesOf(ctx context.Context, tx pgx.Tx, f *footprint, extras []*model.Extra, v2 bool) error {
 	seen := map[string]bool{}
+	own, err := library.PathsOf(s.cfg).OfTitle(ctx, tx, f.id)
+	if err != nil {
+		return err
+	}
 	add := func(root, name string) error {
-		if root == "" || !underRoot(s.cfg.PackagesRoot, root) || seen[root] {
+		// The package store of before the library lies on the first storage: a
+		// title of another has none there, and does not wait for it.
+		if root == "" || !underRoot(s.cfg.PackagesRoot, root) || seen[root] || own.StorageID() != "" {
 			return nil
 		}
 		if filepath.Base(root) != name {
@@ -762,7 +769,7 @@ func onlyCopyOf(ctx context.Context, tx pgx.Tx, f *footprint, v2 bool) error {
 
 // isFile reports whether a file lies at path, the links there followed.
 func isFile(path string) bool {
-	fi, err := os.Stat(path)
+	fi, err := storage.Stat(path)
 	return err == nil && fi.Mode().IsRegular()
 }
 
@@ -801,7 +808,7 @@ type fileID struct{ dev, ino uint64 }
 // fileIDOf is the file at path, its links followed. there is false when there
 // is none, and an error says that it cannot be told.
 func fileIDOf(path string) (id fileID, there bool, err error) {
-	fi, err := os.Stat(path)
+	fi, err := storage.Stat(path)
 	if notThere(err) {
 		return id, false, nil
 	}
@@ -939,7 +946,7 @@ func (r *removal) removePackage(ctx context.Context, q library.Beginner, f *foot
 	if dir.real == "" {
 		return nil // never packaged / already gone
 	}
-	if _, err := os.Lstat(dir.real); errors.Is(err, os.ErrNotExist) {
+	if _, err := storage.Lstat(dir.real); errors.Is(err, os.ErrNotExist) {
 		return nil
 	} else if err != nil {
 		return fmt.Errorf("package: %w", err)
@@ -1005,10 +1012,10 @@ func (r *removal) removeFile(ctx context.Context, q library.Beginner, p spot, f 
 				return err
 			}
 		}
-		return os.Remove(p.real)
+		return storage.Remove(p.real)
 	}
 	var hold library.Hold
-	fi, err := os.Lstat(p.real)
+	fi, err := storage.Lstat(p.real)
 	if err == nil && fi.IsDir() {
 		err = remove()
 	} else if err == nil {
@@ -1113,7 +1120,7 @@ func clearJudged(at spot, judge func(now spot) (why string, err error)) (why str
 		if why = inTheWay(at); why != "" {
 			return why, nil
 		}
-		if err := os.Rename(at.real, aside.real); err != nil {
+		if err := storage.Rename(at.real, aside.real); err != nil {
 			return "", err
 		}
 		movedAside(aside.path)
@@ -1122,7 +1129,7 @@ func clearJudged(at spot, judge func(now spot) (why string, err error)) (why str
 		why = linkedAbove(aside)
 	}
 	if err == nil && why == "" {
-		if err = os.RemoveAll(aside.real); err == nil {
+		if err = storage.RemoveAll(aside.real); err == nil {
 			return "", nil
 		}
 	}
@@ -1130,7 +1137,7 @@ func clearJudged(at spot, judge func(now spot) (why string, err error)) (why str
 		return why, err
 	}
 	// os.Rename takes the place of no folder, not even of an empty one
-	if back := os.Rename(aside.real, at.real); back != nil {
+	if back := storage.Rename(aside.real, at.real); back != nil {
 		return why, errors.Join(err, fmt.Errorf("%s is in %s now, and could not go back: %w", at.path, aside.real, back))
 	}
 	return why, err
@@ -1150,7 +1157,7 @@ func inTheWay(at spot) string {
 // would be another's.
 func linkedAbove(dir spot) string {
 	in := filepath.Dir(dir.real)
-	if real, err := filepath.EvalSymlinks(in); notThere(err) || err == nil && real == in {
+	if real, err := storage.EvalSymlinks(in); notThere(err) || err == nil && real == in {
 		return ""
 	}
 	return fmt.Sprintf("%s lies behind a link now: it stays", dir.path)
@@ -1159,13 +1166,13 @@ func linkedAbove(dir spot) string {
 // staysWith says why the folder dir stays: one of files, which stay, lies in it,
 // however either is spelled. "" when none does.
 func staysWith(dir spot, files []spot) string {
-	at, err := os.Stat(dir.real)
+	at, err := storage.Stat(dir.real)
 	if err != nil {
 		return ""
 	}
 	for _, f := range files {
 		for in := filepath.Dir(f.real); f.there(); in = filepath.Dir(in) {
-			if fi, err := os.Stat(in); err == nil && os.SameFile(at, fi) {
+			if fi, err := storage.Stat(in); err == nil && os.SameFile(at, fi) {
 				return fmt.Sprintf("the file %s, which stays, lies in it: %s stays", f.path, dir.path)
 			}
 			if in == filepath.Dir(in) {
@@ -1225,7 +1232,7 @@ func (r *removal) staysFor(ctx context.Context, q library.Querier, dir spot, nam
 // its rows deleted in it.
 func (r *removal) removeSeriesDir(ctx context.Context, tx pgx.Tx, f *footprint) (string, error) {
 	at := *f.seriesDir
-	if !at.there() {
+	if !mayExist(at.real) {
 		return "", nil
 	}
 	o := r.ownedIn(f, at)
@@ -1235,7 +1242,7 @@ func (r *removal) removeSeriesDir(ctx context.Context, tx pgx.Tx, f *footprint) 
 	}
 	others := o.strangersIn(at.real, said)
 	var names []string
-	inside, _ := os.ReadDir(filepath.Join(at.real, "episodes")) // one that cannot be read is a stranger
+	inside, _ := storage.ReadDir(filepath.Join(at.real, "episodes")) // one that cannot be read is a stranger
 	for _, e := range inside {
 		names = append(names, e.Name())
 	}
@@ -1264,7 +1271,7 @@ func (r *removal) removeSeriesDir(ctx context.Context, tx pgx.Tx, f *footprint) 
 		return "", err
 	}
 	if at.link != "" { // it leads nowhere now
-		if err := os.Remove(at.link); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := storage.Remove(at.link); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return "", err
 		}
 		at.real = at.link
@@ -1373,7 +1380,7 @@ func (s *Service) recordedOriginals(ctx context.Context, tx pgx.Tx, id string, b
 					o.left = true
 					if !back {
 						o.path = by
-					} else if err := os.Rename(by, o.path); err != nil {
+					} else if err := storage.Rename(by, o.path); err != nil {
 						log.Printf("remove: %s: the original %s, which a removal that was cut off left, keeps that name: %v", id, by, err)
 						o.path = by
 					}
@@ -1390,7 +1397,7 @@ func (s *Service) recordedOriginals(ctx context.Context, tx pgx.Tx, id string, b
 			}
 			continue
 		}
-		if _, err := os.Lstat(*src.ArrivalPath); err == nil {
+		if _, err := storage.Lstat(*src.ArrivalPath); err == nil {
 			continue // where the catalog has it
 		}
 		staged, err := p.StagedOriginal(ctx, tx, src, *src.ArrivalPath)
@@ -1470,7 +1477,7 @@ func strays(dir, root string) string {
 // or a version's the packager builds (strays), up to the first folder that
 // cannot be read, unread, for err.
 func originalsIn(dir string) (originals []string, unread string, err error) {
-	err = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+	err = storage.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		cannot := func(err error) error {
 			if notThere(err) {
 				return nil
@@ -1506,7 +1513,7 @@ func originalsIn(dir string) (originals []string, unread string, err error) {
 
 // hardLink gives a file a second name, and fails on a name that is there. A
 // test stands in for it.
-var hardLink = os.Link
+var hardLink = storage.Link
 
 // noLinks reports whether err, of hardLink, says that the file system gives
 // this file no second name there.
@@ -1523,11 +1530,11 @@ func noLinks(err error) bool {
 // says that they are the same, of one size, and that the file has two names at
 // least. One that has a single name is reached by two paths.
 func oneFile(a, b string) bool {
-	at, err := os.Lstat(a)
+	at, err := storage.Lstat(a)
 	if err != nil {
 		return false
 	}
-	to, err := os.Lstat(b)
+	to, err := storage.Lstat(b)
 	if err != nil || !os.SameFile(at, to) || at.Size() != to.Size() {
 		return false
 	}
@@ -1548,7 +1555,9 @@ func putBackRecorded(root string, recorded []recordedOriginal) (string, error) {
 		if !underRoot(root, o.path) {
 			continue
 		}
-		if _, err := os.Lstat(o.path); err != nil {
+		if _, err := storage.Lstat(o.path); library.StorageAway(err) != nil {
+			return "", err
+		} else if err != nil {
 			continue // deleted with the files, or gone
 		}
 		if o.arrival == "" {
@@ -1564,11 +1573,11 @@ func putBackRecorded(root string, recorded []recordedOriginal) (string, error) {
 			if exists(by) {
 				return fmt.Sprintf("the original %s is kept, %s being in the way: %s stays", o.path, by, root), nil
 			}
-			if err := os.Rename(o.path, by); err != nil {
+			if err := storage.Rename(o.path, by); err != nil {
 				return "", fmt.Errorf("the original %s could not be taken out of its folder: %w", o.path, err)
 			}
 			if !oneFile(by, o.arrival) {
-				if err := os.Rename(by, o.path); err != nil {
+				if err := storage.Rename(by, o.path); err != nil {
 					return "", fmt.Errorf("the original %s is kept, and is named %s now: %w", o.path, by, err)
 				}
 				return fmt.Sprintf("the original %s is kept, the place it arrived at (%s) leading to it: %s stays", o.path, o.arrival, root), nil
@@ -1592,7 +1601,7 @@ func putBackRecorded(root string, recorded []recordedOriginal) (string, error) {
 				return fmt.Sprintf("the original %s is kept, not being seen where it was linked to (%s): %s stays", o.path, o.arrival, root), nil
 			}
 		}
-		if err := os.Remove(o.path); err != nil {
+		if err := storage.Remove(o.path); err != nil {
 			return "", fmt.Errorf("the original %s is back where it arrived, %s, and could not be taken out of its folder: %w", o.path, o.arrival, err)
 		}
 		log.Printf("removed: the original %s is kept, put back where it arrived, %s", o.path, o.arrival)
@@ -1698,7 +1707,7 @@ func (s *Service) librariesFolders(ctx context.Context, q store.Querier) ([]libr
 // it leads, by a linked folder and "..", prunes none.
 func pruneAbove(at spot, keep []string) {
 	dir := filepath.Dir(at.path)
-	if real, err := filepath.EvalSymlinks(dir); err == nil && real == filepath.Dir(at.real) {
+	if real, err := storage.EvalSymlinks(dir); err == nil && real == filepath.Dir(at.real) {
 		pruneEmptyDirs(dir, at.stop, keep...)
 	}
 }
@@ -1715,7 +1724,7 @@ func pruneEmptyDirs(dir, stop string, keep ...string) {
 		if dir == stop || !underRoot(stop, dir) {
 			return
 		}
-		if fi, err := os.Lstat(dir); err != nil || !fi.IsDir() {
+		if fi, err := storage.Lstat(dir); err != nil || !fi.IsDir() {
 			return
 		}
 		real := resolvedRoot(dir)
@@ -1724,7 +1733,7 @@ func pruneEmptyDirs(dir, stop string, keep ...string) {
 				return
 			}
 		}
-		if err := os.Remove(dir); err != nil {
+		if err := storage.Remove(dir); err != nil {
 			return
 		}
 		dir = filepath.Dir(dir)

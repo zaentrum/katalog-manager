@@ -8,8 +8,8 @@ import (
 	"io"
 	"io/fs"
 	"log"
-	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -17,6 +17,7 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/dblock"
 	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/model"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
@@ -152,11 +153,11 @@ func (s *Service) Pass(ctx context.Context) (int, error) {
 }
 
 // due are the titles to check next, at most a batch: those never checked
-// first.
+// first. One of a storage that is away keeps what was found of it last.
 func (s *Service) due(ctx context.Context, covered bool, hash string, since time.Time) ([]string, error) {
 	rows, err := s.pool.Query(ctx, `SELECT e.id FROM (`+eligible(covered)+`) e
 		LEFT JOIN `+store.ComplianceTable+` c ON c.item_id = e.id
-		WHERE `+dirty+`
+		WHERE `+dirty+` AND `+s.paths.TitleThere(ctx, "e.id")+`
 		ORDER BY c.item_id IS NOT NULL, e.id
 		LIMIT $3`, hash, since, batch)
 	if err != nil {
@@ -251,12 +252,14 @@ func (s *Service) check(ctx context.Context, ids []string, rs rulesState, hash s
 				}
 			}
 			results[i] = evaluate(t, r, rs)
+			results[i].away = r.away
 			if kept != nil {
 				results[i].recordKey, results[i].records = t.RecordKey, kept
 			}
 		}(i)
 	}
 	wg.Wait()
+	results = slices.DeleteFunc(results, func(r result) bool { return r.away })
 	bad.add(results)
 	return s.write(ctx, results, hash, start)
 }
@@ -471,7 +474,7 @@ func (s *Service) readRecords(t title) records {
 		s.reads.Add(1)
 		b, err := readRecord(filepath.Join(library.VersionDir(dir, *t.Version), library.PackageFile))
 		if err != nil {
-			r.unchecked = unreadable(rel, err)
+			r.unchecked, r.away = unreadable(rel, err), library.StorageAway(err) != nil
 			return r
 		}
 		var pkg packageRecord
@@ -498,7 +501,7 @@ func (s *Service) readRecords(t title) records {
 	s.reads.Add(1)
 	b, err := readRecord(filepath.Join(library.SourceDir(dir, source), "source.json"))
 	if err != nil {
-		r.unchecked = unreadable(rel, err)
+		r.unchecked, r.away = unreadable(rel, err), library.StorageAway(err) != nil
 		return r
 	}
 	var src sourceRecord
@@ -522,7 +525,7 @@ var errTooLarge = errors.New("larger than a record is")
 
 // readRecord reads the record at path, at most maxRecord of it.
 func readRecord(path string) ([]byte, error) {
-	f, err := os.Open(path)
+	f, err := storage.Open(path)
 	if err != nil {
 		return nil, err
 	}

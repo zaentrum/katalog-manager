@@ -483,11 +483,17 @@ func claimedExtras(rows pgx.Rows, err error) ([]ClaimedExtra, error) {
 // sent now. Rows another caller claims are skipped, so two instances never
 // send an extra twice. An extra whose item is gone is left alone.
 func (s *Store) ClaimDueExtras(ctx context.Context, ids []string, limit int) ([]ClaimedExtra, error) {
+	return s.ClaimDueExtrasOf(ctx, "true", ids, limit)
+}
+
+// ClaimDueExtrasOf is ClaimDueExtras of the extras x the condition of is true
+// for.
+func (s *Store) ClaimDueExtrasOf(ctx context.Context, of string, ids []string, limit int) ([]ClaimedExtra, error) {
 	return claimedExtras(s.pool.Query(ctx, `WITH due AS (
 			SELECT x.id FROM `+extrasTable+` x
 			WHERE x.state = 'pending' AND x.removedat IS NULL AND (x.nextretryat IS NULL OR x.nextretryat <= now())
 			  AND ($1::text[] IS NULL OR x.id = ANY($1::text[]))
-			  AND EXISTS (SELECT 1 FROM com_nalet_katalog_items i WHERE i.id = x.item_id)
+			  AND EXISTS (SELECT 1 FROM com_nalet_katalog_items i WHERE i.id = x.item_id) AND `+of+`
 			ORDER BY COALESCE(x.nextretryat, x.modifiedat), x.id
 			LIMIT $2
 			FOR UPDATE SKIP LOCKED)
@@ -528,6 +534,7 @@ type ReapedExtra struct {
 type ExtraTimeouts struct {
 	Wait, Silent           time.Duration
 	WaitLabel, SilentLabel string // how a reaped extra's error names them: 24h, 2h
+	Of                     string // the condition of the extras x they hold for, "" for all
 }
 
 // ReapExtras takes the extras stuck in their packaging for failed runs, at
@@ -545,9 +552,13 @@ func (s *Store) ReapExtras(ctx context.Context, t ExtraTimeouts, pol processing.
 	for n := 1; pol.Retries(n); n++ {
 		delays = append(delays, pol.Delay(n).Seconds())
 	}
+	of := t.Of
+	if of == "" {
+		of = "true"
+	}
 	rows, err := s.pool.Query(ctx, `WITH stale AS (
 			SELECT x.id, x.state, x.failures FROM `+extrasTable+` x
-			WHERE x.removedat IS NULL AND (
+			WHERE x.removedat IS NULL AND `+of+` AND (
 			     (x.state = 'queued' AND COALESCE(x.dispatchedat, x.modifiedat) < now() - make_interval(secs => $1::float8))
 			  OR (x.state = 'transcoded'
 			      AND COALESCE(x.dispatchedat, x.heartbeatat, x.modifiedat) < now() - make_interval(secs => $1::float8))
@@ -602,7 +613,7 @@ func (s *Store) UnreapExtras(ctx context.Context, ids []string, why string) erro
 
 // RemovedPackage is a removed extra whose package is due to be deleted.
 type RemovedPackage struct {
-	ID          string
+	ID, ItemID  string
 	PackagePath *string
 }
 
@@ -619,7 +630,7 @@ func (s *Store) ClaimRemovedPackages(ctx context.Context, limit int) ([]RemovedP
 			FOR UPDATE SKIP LOCKED)
 		UPDATE `+extrasTable+` x SET nextretryat = NULL, modifiedat = now()
 		FROM due WHERE x.id = due.id
-		RETURNING x.id, x.packagepath`, limit)
+		RETURNING x.id, x.item_id, x.packagepath`, limit)
 	if err != nil {
 		return nil, noExtras(err)
 	}
@@ -627,7 +638,7 @@ func (s *Store) ClaimRemovedPackages(ctx context.Context, limit int) ([]RemovedP
 	var out []RemovedPackage
 	for rows.Next() {
 		var p RemovedPackage
-		if err := rows.Scan(&p.ID, &p.PackagePath); err != nil {
+		if err := rows.Scan(&p.ID, &p.ItemID, &p.PackagePath); err != nil {
 			return nil, err
 		}
 		out = append(out, p)

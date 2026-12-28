@@ -10,6 +10,8 @@ import (
 	"sort"
 
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/zaentrum/katalog-manager/internal/storage"
 )
 
 // A title's original lives in the library from its first version on, in that
@@ -101,7 +103,7 @@ var versionRecords = map[string]bool{VersionFile: true, SumsFile: true, PackageF
 // folders, whatever they are named (a file operating systems drop there
 // aside); none when it is not there.
 func MayBeOriginals(dir string) ([]string, error) {
-	entries, err := os.ReadDir(dir)
+	entries, err := storage.ReadDir(dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -138,7 +140,7 @@ func unrecordedOriginal(itemDir string, s *Source, versionsOf func() ([]*Version
 	if s == nil || s.QH1 == nil || itemDir == "" {
 		return "", nil
 	}
-	entries, err := os.ReadDir(filepath.Join(itemDir, "versions"))
+	entries, err := storage.ReadDir(filepath.Join(itemDir, "versions"))
 	if errors.Is(err, os.ErrNotExist) {
 		return "", nil
 	}
@@ -166,7 +168,7 @@ func unrecordedOriginal(itemDir string, s *Source, versionsOf func() ([]*Version
 		}
 		for _, n := range names {
 			path := filepath.Join(dir, n)
-			if fi, err := os.Lstat(path); err != nil || !fi.Mode().IsRegular() || fi.Size() != s.SizeBytes {
+			if fi, err := storage.Lstat(path); err != nil || !fi.Mode().IsRegular() || fi.Size() != s.SizeBytes {
 				continue
 			}
 			if _, qh1, err := QH1(path); err == nil && qh1 == *s.QH1 {
@@ -218,12 +220,12 @@ func StagedOriginalIn(dir, place string, s *Source, arrival string) (string, err
 		return "", err
 	}
 	var note struct{ From, To string }
-	if b, err := os.ReadFile(filepath.Join(dir, originalNote)); err == nil {
+	if b, err := storage.ReadFile(filepath.Join(dir, originalNote)); err == nil {
 		_ = json.Unmarshal(b, &note) // one that cannot be read says nothing
 	}
 	for _, n := range names {
 		path := filepath.Join(dir, StagedVersion, n)
-		fi, err := os.Lstat(path)
+		fi, err := storage.Lstat(path)
 		if err != nil || !fi.Mode().IsRegular() {
 			continue
 		}
@@ -242,9 +244,12 @@ func StagedOriginalIn(dir, place string, s *Source, arrival string) (string, err
 
 // Placed reports whether the version vid of the item folder itemDir is in
 // the record: its folder holds its version.json, whether or not the catalog
-// recorded it.
-func Placed(itemDir, vid string) bool {
-	return itemDir != "" && statOK(filepath.Join(VersionDir(itemDir, vid), VersionFile))
+// recorded it. It is an error while the storage of the folder is away.
+func Placed(itemDir, vid string) (bool, error) {
+	if itemDir == "" {
+		return false, nil
+	}
+	return isThere(filepath.Join(VersionDir(itemDir, vid), VersionFile))
 }
 
 // ArrivalOf is where the original of the source s arrived: its place while it

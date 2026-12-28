@@ -499,7 +499,7 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store) (*service, er
 	// a title's original once its package is recorded and verified, and it
 	// removes superseded versions and empties the trash after their grace.
 	retries := retry.New(st, cfg.RetryPolicy(), eventProducer, cfg.RetryInterval).WithExtras(extrasSvc).
-		WithLibrary(library.NewRetirer(st.Pool(), cfg, steps)).WithCompliance(check).WithRooms(storages)
+		WithLibrary(library.NewRetirer(st.Pool(), cfg, steps)).WithCompliance(check).WithRooms(storages).In(cfg)
 	// A title given another file (replaceSource) has it analysed, and is
 	// encoded again from it as reencodeItem encodes one.
 	actions.WithReencoder(retries)
@@ -569,7 +569,7 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store) (*service, er
 	// The originals' closed captions: the backfill hands the analyzer the
 	// originals to read, at the pace of the settings captions.backfill*, and
 	// keeps what it read; nothing here reads media.
-	closedCaptions := captions.New(st)
+	closedCaptions := captions.New(st).In(cfg)
 
 	// Authenticated surface.
 	routes(r, authMW.Handler, cfg.Policy(), schema, broker.Handler,
@@ -587,6 +587,9 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store) (*service, er
 		} else if n > 0 {
 			log.Printf("catalog: %d scans a previous process left running are failed (%s)", n, scanner.InterruptedReason)
 		}
+		// Each storage is asked for its mark and its free space every 15 s;
+		// with one storage, none is.
+		go storages.Watch(ctx)
 		// The v2 layout's work folder is made where it is missing, before
 		// anything is scanned. Where a volume of a catalog in use is away,
 		// nothing is made on it, and it is made once the volume is back.

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -16,6 +15,7 @@ import (
 
 	"github.com/zaentrum/katalog-manager/internal/chapters"
 	"github.com/zaentrum/katalog-manager/internal/library"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 )
 
 // settings reads the library's settings (library.ReadSettings); handlers
@@ -48,12 +48,32 @@ const recordContract = 1
 type itemLibrary struct {
 	Contract int            `json:"contract"`
 	Root     string         `json:"root"`
+	Storage  *recordStorage `json:"storage,omitempty"`
 	ItemDir  *string        `json:"itemDir"`
 	Blocked  *string        `json:"blocked"` // why the item cannot be recorded; the packager fails its step with it
 	Source   *recordSource  `json:"source"`
 	InboxDir string         `json:"inboxDir"`
 	Build    *recordBuild   `json:"build"`
 	Current  *recordVersion `json:"current"`
+}
+
+// recordStorage is the storage the title's folders are on, of several: its top,
+// and what the mark there has to say (storage.Mark) before a worker writes
+// anything. With one storage a record names none.
+type recordStorage struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Platform string `json:"platform"`
+	Root     string `json:"root"`
+}
+
+func recordStorageOf(p library.Paths) *recordStorage {
+	set := p.Set()
+	d := set.Holding(p.Root)
+	if !set.Several() || d == nil {
+		return nil
+	}
+	return &recordStorage{ID: d.ID, Name: d.Name, Platform: set.Platform(), Root: d.Root}
 }
 
 // recordSource is the original the run works on: the item's source behind
@@ -156,7 +176,7 @@ func (h *Handlers) itemLibraryIn(ctx context.Context, tx pgx.Tx, itemID string) 
 	if err != nil {
 		return nil, err
 	}
-	lib := &itemLibrary{Contract: recordContract, Root: p.Root, InboxDir: p.InboxDir(itemID)}
+	lib := &itemLibrary{Contract: recordContract, Root: p.Root, Storage: recordStorageOf(p), InboxDir: p.InboxDir(itemID)}
 	block := func(why string) {
 		if lib.Blocked == nil {
 			lib.Blocked = &why
@@ -174,6 +194,9 @@ func (h *Handlers) itemLibraryIn(ctx context.Context, tx pgx.Tx, itemID string) 
 		lib.ItemDir = &dir
 	}
 	src, err := p.EnsureSource(ctx, tx, itemID)
+	if library.StorageAway(err) != nil {
+		return nil, err
+	}
 	if err != nil {
 		log.Printf("the worker record of %s: %v", itemID, err)
 		block(err.Error())
@@ -307,7 +330,7 @@ func (h *Handlers) itemLibraryIn(ctx context.Context, tx pgx.Tx, itemID string) 
 // handed instead, so none is sent to a place where nothing is; path when it
 // is in neither.
 func (h *Handlers) whereTheOriginalLies(ctx context.Context, itemID, path string) string {
-	if _, err := os.Lstat(path); err == nil || path == "" {
+	if _, err := storage.Lstat(path); err == nil || path == "" {
 		return path
 	}
 	pool := h.d.Store.Pool()
@@ -348,7 +371,10 @@ func (e *errPlacedElsewhere) Error() string {
 // and the run taken again reports it as it is (it must find it the same).
 func placedFor(ctx context.Context, q library.Querier, itemID, dir string, sourceIDs []string) error {
 	v, err := library.Building(ctx, q, itemID)
-	if err != nil || v == nil || len(sourceIDs) == 0 || slices.Equal(v.SourceIDs, sourceIDs) || !library.Placed(dir, v.ID) {
+	if err != nil || v == nil || len(sourceIDs) == 0 || slices.Equal(v.SourceIDs, sourceIDs) {
+		return err
+	}
+	if placed, err := library.Placed(dir, v.ID); err != nil || !placed {
 		return err
 	}
 	return &errPlacedElsewhere{versionID: v.ID}
@@ -436,7 +462,7 @@ func (h *Handlers) sidecarCopiesOf(ctx context.Context, itemID, source string) (
 func (c *sidecarCopies) read() (map[string][]string, error) {
 	byHash := map[string][]string{}
 	record := filepath.Join(library.SourceDir(c.itemDir, c.sourceID), "source.json")
-	b, err := os.ReadFile(record)
+	b, err := storage.ReadFile(record)
 	if library.NotThere(err) {
 		return byHash, nil // no record: no copies
 	}
@@ -482,6 +508,7 @@ func oneLine(s *string) *string {
 // its extra.json records, and the original it is packaged from.
 type extraLibrary struct {
 	Contract   int            `json:"contract"`
+	Storage    *recordStorage `json:"storage,omitempty"`
 	ItemDir    *string        `json:"itemDir"`
 	InboxDir   string         `json:"inboxDir"`
 	StagingDir string         `json:"stagingDir"`
@@ -528,7 +555,8 @@ func (h *Handlers) extraLibraryIn(ctx context.Context, tx pgx.Tx, id, itemID str
 	if err != nil {
 		return nil, err
 	}
-	lib := &extraLibrary{Contract: recordContract, InboxDir: p.ExtraInboxDir(id), StagingDir: p.ExtraStagingDir(id)}
+	lib := &extraLibrary{Contract: recordContract, Storage: recordStorageOf(p), InboxDir: p.ExtraInboxDir(id),
+		StagingDir: p.ExtraStagingDir(id)}
 	dir, err := p.EnsureItemRecord(ctx, tx, itemID)
 	var blocked *library.Blocked
 	if errors.As(err, &blocked) {

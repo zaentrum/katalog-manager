@@ -12,6 +12,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/zaentrum/katalog-manager/internal/storage"
 )
 
 // ItemFile is an item's identity record, written once.
@@ -192,7 +194,7 @@ func (p Paths) ReconcileCreators(ctx context.Context, pool *pgxpool.Pool) (int, 
 		if err != nil {
 			continue // no folder in the tree: nothing to read
 		}
-		raw, err := os.ReadFile(filepath.Join(p.ItemDir(pl), ItemFile))
+		raw, err := storage.ReadFile(filepath.Join(p.ItemDir(pl), ItemFile))
 		if err != nil {
 			continue
 		}
@@ -283,7 +285,7 @@ func (p Paths) EnsureItemRecord(ctx context.Context, q Querier, id string) (stri
 	if err != nil {
 		return dir, err
 	}
-	if _, err := os.Stat(filepath.Join(dir, SumsFile)); errors.Is(err, os.ErrNotExist) {
+	if _, err := storage.Stat(filepath.Join(dir, SumsFile)); errors.Is(err, os.ErrNotExist) {
 		b, err := Encode(doc)
 		if err != nil {
 			return "", err

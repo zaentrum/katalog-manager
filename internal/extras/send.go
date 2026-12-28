@@ -5,13 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/zaentrum/katalog-manager/internal/events"
 	"github.com/zaentrum/katalog-manager/internal/library"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
@@ -28,7 +28,7 @@ func (s *Service) Send(ctx context.Context, ids []string, source string) (sent, 
 		return 0, 0, nil
 	}
 	for {
-		claimed, err := s.st.ClaimDueExtras(ctx, ids, batch)
+		claimed, err := s.st.ClaimDueExtrasOf(ctx, library.PathsOf(s.cfg).TitleThere(ctx, "x.item_id"), ids, batch)
 		if errors.Is(err, store.ErrNoExtras) {
 			return sent, notSent, nil
 		}
@@ -114,7 +114,8 @@ func (s *Service) Reap(ctx context.Context) (int, error) {
 	if !s.bus() {
 		return 0, nil
 	}
-	t := store.ExtraTimeouts{Wait: WaitTimeout, Silent: SilentTimeout, WaitLabel: label(WaitTimeout), SilentLabel: label(SilentTimeout)}
+	t := store.ExtraTimeouts{Wait: WaitTimeout, Silent: SilentTimeout, WaitLabel: label(WaitTimeout), SilentLabel: label(SilentTimeout),
+		Of: library.PathsOf(s.cfg).TitleSteady(ctx, "x.item_id")} // one whose storage was away is given time
 	reaped := 0
 	for {
 		rs, err := s.st.ReapExtras(ctx, t, s.pol, batch)
@@ -177,7 +178,7 @@ func (s *Service) DeleteRemovedPackages(ctx context.Context) (int, error) {
 		var done, back []string
 		var why string
 		for _, p := range due {
-			if err := s.deleteLeftovers(p, v2); err != nil {
+			if err := s.deleteLeftovers(ctx, p, v2); err != nil {
 				back = append(back, p.ID)
 				if why == "" {
 					why = err.Error()
@@ -204,22 +205,33 @@ func (s *Service) DeleteRemovedPackages(ctx context.Context) (int, error) {
 // deleteLeftovers deletes the package of the removed extra p, the ones it
 // replaced and kept for their grace, and its handoff in the inbox, each only
 // inside the package store; with the v2 layout (v2) its folder in the
-// library's record and its entries in the work folder too.
-func (s *Service) deleteLeftovers(p store.RemovedPackage, v2 bool) error {
+// library's record and its entries in the work folder too. All of it lies on the
+// storage of its title: while that is away nothing is deleted, and it stays owed.
+func (s *Service) deleteLeftovers(ctx context.Context, p store.RemovedPackage, v2 bool) error {
 	root := s.cfg.PackagesRoot
 	dir := packageDir(root, p.ID)
-	targets := []string{dir, inboxDir(root, p.ID)}
+	lib := library.PathsOf(s.cfg)
+	own, err := lib.OfTitle(ctx, s.st.Pool(), p.ItemID)
+	if err != nil {
+		return err
+	}
+	if err := storage.There(ctx, own.Root); err != nil {
+		return err
+	}
+	var targets []string
 	if p.PackagePath != nil && filepath.Clean(*p.PackagePath) != dir {
 		targets = append(targets, filepath.Clean(*p.PackagePath))
 	}
-	if olds, err := filepath.Glob(dir + ".old-*"); err == nil {
+	if own.StorageID() == "" { // the package store of before the library lies there
+		targets = append(targets, dir, inboxDir(root, p.ID))
+		olds, err := storage.Glob(dir + ".old-*")
+		if library.StorageAway(err) != nil {
+			return err
+		}
 		targets = append(targets, olds...)
 	}
-	lib := library.PathsOf(s.cfg)
 	if v2 {
-		for _, on := range lib.Storages() {
-			targets = append(targets, on.ExtraInboxDir(p.ID), on.ExtraStagingDir(p.ID))
-		}
+		targets = append(targets, own.ExtraInboxDir(p.ID), own.ExtraStagingDir(p.ID))
 	}
 	for _, t := range targets {
 		on := lib.Holding(t)
@@ -228,16 +240,19 @@ func (s *Service) deleteLeftovers(p store.RemovedPackage, v2 bool) error {
 		if !within(filepath.Join(root, "extras"), t) && !within(filepath.Join(root, "_inbox"), t) && !record && !work {
 			continue // never anything outside the extras' part of the store, nor of the library
 		}
-		if err := os.RemoveAll(t); err != nil {
+		if err := storage.RemoveAll(t); err != nil {
 			return err
 		}
 		if record {
-			_ = os.Remove(filepath.Dir(t)) // extras/, when it was the last
+			_ = storage.Remove(filepath.Dir(t)) // extras/, when it was the last
 		}
 	}
 	// The shard folder goes when it is empty.
+	if own.StorageID() != "" {
+		return nil
+	}
 	if shard := filepath.Dir(dir); strings.HasPrefix(shard, filepath.Join(root, "extras")+string(filepath.Separator)) {
-		_ = os.Remove(shard)
+		_ = storage.Remove(shard)
 	}
 	return nil
 }

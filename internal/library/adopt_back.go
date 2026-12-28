@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/zaentrum/katalog-manager/internal/storage"
 )
 
 // Where the files of an adoption lie when it is reverted. A revert may have stopped at
@@ -160,7 +162,7 @@ func (o wasOriginal) is() (its func(string) (bool, error), sure bool) {
 		return theOriginal(o.size, o.qh1), true
 	}
 	return func(path string) (bool, error) {
-		fi, err := os.Lstat(path)
+		fi, err := storage.Lstat(path)
 		if err != nil {
 			return false, notReady(path, err)
 		}
@@ -173,7 +175,7 @@ func lies(path string) (bool, error) {
 	if path == "" {
 		return false, nil
 	}
-	_, err := os.Lstat(path)
+	_, err := storage.Lstat(path)
 	if NotThere(err) {
 		return false, nil
 	}
@@ -185,11 +187,11 @@ func lies(path string) (bool, error) {
 
 // oneFile reports whether a and b are two names of one file.
 func oneFile(a, b string) bool {
-	x, err := os.Lstat(a)
+	x, err := storage.Lstat(a)
 	if err != nil {
 		return false
 	}
-	y, err := os.Lstat(b)
+	y, err := storage.Lstat(b)
 	return err == nil && os.SameFile(x, y)
 }
 
@@ -554,7 +556,7 @@ func folderNow(u *Unit) (dir string, again bool, err error) {
 // file in it that is no event and no record, "" for none, and some whether it holds
 // events or records.
 func writtenSince(dir string) (other string, some bool, err error) {
-	err = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+	err = storage.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return notReady(path, err)
 		}
@@ -589,13 +591,13 @@ func (m *Migration) sinceDir(id string) (string, error) {
 
 // removeEmpty removes the folder dir and those in it, as far as they hold nothing.
 func removeEmpty(dir string) {
-	entries, _ := os.ReadDir(dir)
+	entries, _ := storage.ReadDir(dir)
 	for _, e := range entries {
 		if e.IsDir() {
 			removeEmpty(filepath.Join(dir, e.Name()))
 		}
 	}
-	_ = os.Remove(dir)
+	_ = storage.Remove(dir)
 }
 
 // allBack reports whether nothing lies any more where the adoption's moves put it, the
@@ -605,7 +607,7 @@ func allBack(moves []JournalEntry, folder string, again bool) bool {
 		if again && filepath.Clean(mv.To) == filepath.Clean(folder) {
 			continue
 		}
-		if _, err := os.Lstat(mv.To); !errors.Is(err, os.ErrNotExist) {
+		if _, err := storage.Lstat(mv.To); !errors.Is(err, os.ErrNotExist) {
 			return false
 		}
 	}

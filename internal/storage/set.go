@@ -152,12 +152,10 @@ func reindex(was, now []*Disk) {
 
 // diskOf is the storage an access to path asks; nil where there is none to ask.
 func diskOf(path string) *Disk {
-	all := index.all.Load()
-	if all == nil {
-		return nil
-	}
-	if d := holding(*all, path); d != nil {
-		return d
+	if all := index.all.Load(); all != nil {
+		if d := holding(*all, path); d != nil {
+			return d
+		}
 	}
 	if Unknown(path) {
 		return unknown
@@ -165,12 +163,43 @@ func diskOf(path string) *Disk {
 	return nil
 }
 
+// folders are the folders on the storage, by the names it is given and by those
+// the links above them lead to.
+func (d *Disk) folders() []string {
+	if real := d.real.Load(); real != nil {
+		return append(*real, d.roots...)
+	}
+	return d.roots
+}
+
+// follow notes where the links above the storage's folders lead: a file found by
+// its real path lies on the storage too. While one can't be followed, what was
+// known stays.
+func (d *Disk) follow() {
+	var real []string
+	for _, root := range d.roots {
+		to, err := filepath.EvalSymlinks(root)
+		if err == nil && !slices.Contains(d.roots, to) && !slices.Contains(real, to) {
+			real = append(real, to)
+		}
+		if was := d.real.Load(); err != nil && was != nil {
+			for _, to := range *was {
+				if !slices.Contains(real, to) {
+					real = append(real, to)
+				}
+			}
+		}
+	}
+	real = slices.Clip(real)
+	d.real.Store(&real)
+}
+
 // holding is the storage of all in whose folders path lies, the one that says
 // so with the longest.
 func holding(all []*Disk, path string) (d *Disk) {
 	path, longest := filepath.Clean(path), -1
 	for _, of := range all {
-		for _, root := range of.roots {
+		for _, root := range of.folders() {
 			if len(root) > longest && (path == root || strings.HasPrefix(path, strings.TrimSuffix(root, "/")+"/")) {
 				d, longest = of, len(root)
 			}
@@ -194,4 +223,4 @@ const nowhere = "/storage-not-known"
 func UnknownRoot(id string) string { return filepath.Join(nowhere, id) }
 
 // Unknown reports whether path lies on a storage this process does not know.
-func Unknown(path string) bool { return strings.HasPrefix(filepath.Clean(path), nowhere+"/") }
+func Unknown(path string) bool { return strings.HasPrefix(path, nowhere+"/") }

@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"log"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -15,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/zaentrum/katalog-manager/internal/config"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
@@ -249,7 +249,7 @@ func Attach(ctx context.Context, pool *pgxpool.Pool, id string, a Attachment, no
 // writeAttached writes the file of an attached subtitle unless it is there
 // with those bytes: named by its bytes, it is written once.
 func writeAttached(path string, vtt []byte) error {
-	if have, err := os.ReadFile(path); err == nil && bytes.Equal(have, vtt) {
+	if have, err := storage.ReadFile(path); err == nil && bytes.Equal(have, vtt) {
 		return nil
 	}
 	return WriteFile(path, vtt)
@@ -261,11 +261,17 @@ func writeAttached(path string, vtt []byte) error {
 // unless the version's checksums list the file (a migration's fill hashed it
 // into the chain, which must keep holding), and the version's subs/ with the
 // last file in it: a version taken in had none before, and a package is added
-// to a folder without one.
+// to a folder without one. While the title's storage is away it is refused, a
+// *storage.Refused, as its file could not go.
 // ErrNoSuchSubtitle, ErrNotAttached and ErrAttachedByOther refuse it; a
 // stream embedded in an original of the title (EmbeddedID), which has no
 // row, is ErrNotAttached as any of its own.
 func Detach(ctx context.Context, pool *pgxpool.Pool, cfg config.Config, id, sub, by string, admin bool) error {
+	if refused, err := PathsOf(cfg).AwayOf(ctx, pool, id); err != nil {
+		return err
+	} else if refused != nil {
+		return refused
+	}
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -336,12 +342,12 @@ func deleteAttached(ctx context.Context, pool *pgxpool.Pool, cfg config.Config, 
 		if err := LockItem(ctx, tx, id); err != nil {
 			return err
 		}
-		hold, err := look.Delete(ctx, tx, g, func() error { return os.Remove(g.Real) })
+		hold, err := look.Delete(ctx, tx, g, func() error { return storage.Remove(g.Real) })
 		if err != nil && !NotThere(err) {
 			return err
 		}
 		if why = hold.Why; why == "" && filepath.Base(filepath.Dir(path)) == "subs" {
-			_ = os.Remove(filepath.Dir(path)) // once empty: one that holds a file stays
+			_ = storage.Remove(filepath.Dir(path)) // once empty: one that holds a file stays
 		}
 		if store.GaveUp(hold.Unread) {
 			return hold.Unread
@@ -420,7 +426,7 @@ func CarryAttached(ctx context.Context, tx pgx.Tx, id, versionDir, versionID str
 			continue
 		}
 		dst := AttachedPath(versionDir, filepath.Base(a.path))
-		b, err := os.ReadFile(a.path)
+		b, err := storage.ReadFile(a.path)
 		if err == nil {
 			err = writeAttached(dst, b)
 		}

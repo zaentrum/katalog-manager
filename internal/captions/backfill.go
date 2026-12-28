@@ -36,7 +36,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -44,8 +43,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/zaentrum/katalog-manager/internal/config"
 	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/picture"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
@@ -280,13 +281,21 @@ type Claim struct {
 // Service is the originals' closed captions and their backfill, over the
 // catalog of st.
 type Service struct {
-	st  *store.Store
-	now func() time.Time
+	st    *store.Store
+	paths library.Paths
+	now   func() time.Time
 }
 
 // New is the closed captions of the catalog st.
 func New(st *store.Store) *Service {
 	return &Service{st: st, now: time.Now}
+}
+
+// In is s with the library of cfg, whose storages it asks before an original on
+// one is handed out.
+func (s *Service) In(cfg config.Config) *Service {
+	s.paths = library.PathsOf(cfg)
+	return s
 }
 
 // WithClock is s with now as its clock (tests).
@@ -369,6 +378,10 @@ func (s *Service) Ask(ctx context.Context, a Asker) (Claim, error) {
 	case set.Rate == 0:
 		return idle(SettingRate+" is 0", 15*time.Minute), nil
 	}
+	// the storages are asked before the claim's lock is taken: of the originals on
+	// one that is away none is handed out, and none counts as failed
+	since := time.Now()
+	there, steady := s.paths.TitleThere(ctx, "s.item_id"), s.paths.TitleSteady(ctx, "c.item_id")
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return Claim{}, err
@@ -377,7 +390,7 @@ func (s *Service) Ask(ctx context.Context, a Asker) (Claim, error) {
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(`+claimLock+`)`); err != nil {
 		return Claim{}, err
 	}
-	if err := expire(ctx, tx, now, set); err != nil {
+	if err := expire(ctx, tx, now, set, steady); err != nil {
 		return Claim{}, err
 	}
 	var inflight, scans, recent int
@@ -409,7 +422,7 @@ func (s *Service) Ask(ctx context.Context, a Asker) (Claim, error) {
 	}
 	n := min(max(a.Limit, 1), places-(inflight-scans), set.Rate-recent)
 
-	cs, err := readCandidates(ctx, tx, candidatesSQL, now, n*candidates)
+	cs, err := readCandidates(ctx, tx, candidatesSQL(there), now, n*candidates)
 	if err != nil {
 		return Claim{}, err
 	}
@@ -425,7 +438,9 @@ func (s *Service) Ask(ctx context.Context, a Asker) (Claim, error) {
 			break
 		}
 		// where it lies, as the catalog says: a stat, nothing of it read
-		if fi, err := os.Stat(c.path); err != nil || !fi.Mode().IsRegular() {
+		if fi, err := storage.Stat(c.path); library.StorageAway(err) != nil {
+			continue
+		} else if err != nil || !fi.Mode().IsRegular() {
 			if err := fail(ctx, tx, c.id, c.item, "nothing to read: the original is not at "+c.path, now); err != nil {
 				return Claim{}, err
 			}
@@ -435,6 +450,9 @@ func (s *Service) Ask(ctx context.Context, a Asker) (Claim, error) {
 		// original's length can't be told, which is no finding of it (one
 		// that is read and says no length is, and so is one not yet written)
 		if why := recordReadable(c.dir); why != "" {
+			if storage.WasAway(ctx, since, textOf(c.dir)) != nil {
+				continue
+			}
 			if err := fail(ctx, tx, c.id, c.item, "its source record can't be read: "+why, now); err != nil {
 				return Claim{}, err
 			}
@@ -445,13 +463,19 @@ func (s *Service) Ask(ctx context.Context, a Asker) (Claim, error) {
 			return Claim{}, err
 		}
 		out.Items = append(out.Items, job)
+		if away := wentAway(ctx, since, c); away != nil {
+			return idle("no original is handed out now: "+away.Error(), time.Minute), nil // the claim is taken back
+		}
 	}
 	const allRead = "every original on disk has its closed captions read, or waits its backoff"
 	if len(cs) == 0 && a.Scan && set.Scan {
 		// nothing waits to be read: the scans' turn
-		scan, err := claimScan(ctx, tx, set, a.Worker, now)
+		scan, away, err := claimScan(ctx, tx, there, since, set, a.Worker, now)
 		if err != nil {
 			return Claim{}, err
+		}
+		if away != nil {
+			return idle("no scan is handed out now: "+away.Error(), time.Minute), nil // and nothing is kept
 		}
 		if scan.Idle != "" {
 			scan.Idle = allRead + "; no scan of every packet: " + scan.Idle
@@ -469,6 +493,12 @@ func (s *Service) Ask(ctx context.Context, a Asker) (Claim, error) {
 	}
 	out.Deadline = &deadline
 	return out, nil
+}
+
+// wentAway is why the storage of the original c is away, or was since: what was
+// read of its records then is no word of them.
+func wentAway(ctx context.Context, since time.Time, c candidate) *library.Away {
+	return storage.WasAway(ctx, since, c.path, textOf(c.dir))
 }
 
 // candidate is an original a claim may hand out.
@@ -534,8 +564,10 @@ func idle(why string, after time.Duration) Claim {
 // retirement waits on their captions alone first (the retire job's note,
 // retirewaitingsince, which nothing but the job writes: no gate is read
 // here), then those of titles with a complete version, then the rest; of
-// each, the oldest first.
-var candidatesSQL = `
+// each, the oldest first. there is the condition of the originals s whose storage
+// is there.
+func candidatesSQL(there string) string {
+	return `
 	SELECT s.id, s.item_id, s.arrivalpath, s.sizebytes, s.qh1, s.recorddir, s.recordedat
 	FROM com_nalet_katalog_itemsources s
 	LEFT JOIN ` + store.SourceCaptionsTable + ` c ON c.source_id = s.id
@@ -543,9 +575,10 @@ var candidatesSQL = `
 	                   WHERE v.item_id = s.item_id AND v.state = 'complete') AS packaged) p ON true
 	WHERE s.state IN ('present', 'superseded') AND COALESCE(s.arrivalpath, '') <> '' AND s.recordedat IS NOT NULL
 	  AND (c.source_id IS NULL OR (c.claimedat IS NULL AND (c.nextattemptat IS NULL OR c.nextattemptat <= $1)))
-	  AND NOT ` + readUsable("c", "s") + `
+	  AND NOT ` + readUsable("c", "s") + ` AND ` + there + `
 	ORDER BY c.retirewaitingsince IS NOT NULL AND p.packaged DESC, p.packaged DESC, s.createdat, s.id
 	LIMIT $2`
+}
 
 // readUsable is the SQL condition that the row c keeps what the gate takes
 // of the source s, of the file the source is now (its size, and its quick
@@ -599,9 +632,17 @@ func failedWindow(col string) string {
 // expire takes the claims whose lease ended for failures of their originals:
 // their runs never reported back. A claim's token is kept as the lapsed one:
 // its run's report, late, is counted already. A scan's counts as a failed scan,
-// and its lease is ScanLeaseLeast at least.
-func expire(ctx context.Context, tx pgx.Tx, now time.Time, set Settings) error {
+// and its lease is ScanLeaseLeast at least. One on a storage that was away
+// meanwhile did not fail (steady: the condition of the claims c whose was not):
+// it ends alone.
+func expire(ctx context.Context, tx pgx.Tx, now time.Time, set Settings, steady string) error {
 	lease, scanLease := set.Lease, set.scanLease()
+	if _, err := tx.Exec(ctx, `UPDATE `+store.SourceCaptionsTable+` c SET claimedat = NULL, claimedby = NULL,
+			lapsedtoken = claimtoken, claimtoken = NULL, modifiedat = $3
+		WHERE claimedat IS NOT NULL AND claimedat <= CASE WHEN claimscan THEN $2::timestamptz ELSE $1::timestamptz END
+		  AND NOT (`+steady+`)`, now.Add(-lease), now.Add(-scanLease), now); err != nil {
+		return err
+	}
 	rows, err := tx.Query(ctx, `SELECT source_id, failures, claimscan, scanfailures FROM `+store.SourceCaptionsTable+`
 		WHERE claimedat IS NOT NULL AND claimedat <= CASE WHEN claimscan THEN $2::timestamptz ELSE $1::timestamptz END
 		FOR UPDATE`, now.Add(-lease), now.Add(-scanLease))

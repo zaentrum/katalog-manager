@@ -21,6 +21,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/zaentrum/katalog-manager/internal/languages"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 )
 
 // What an original carries that a package can fail to carry, in the terms of
@@ -163,7 +164,7 @@ func stringsOf(v any) []string {
 // Essence is the essence a record holds (source.json, package.json,
 // extra.json): {} when it holds none.
 func Essence(path string) (Doc, error) {
-	b, err := os.ReadFile(path)
+	b, err := storage.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
@@ -865,7 +866,7 @@ func inFields(itemDir, versionID string, ownPkg Doc, sourceIDs []string, records
 // or a folder of versions that can't be listed. A version folder with no
 // package record says nothing. "" when none does.
 func scansOf(itemDir string) string {
-	entries, err := os.ReadDir(filepath.Join(itemDir, "versions"))
+	entries, err := storage.ReadDir(filepath.Join(itemDir, "versions"))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "the versions of its title can't be listed: " + err.Error()
 	}
@@ -1875,7 +1876,7 @@ func hlgBase(rec Doc) bool {
 // nor is one that gives a number no reader holds (unheldNumber), as the
 // schemas' loaders refuse it.
 func readRecordDoc(path string) (Doc, error) {
-	b, err := os.ReadFile(path)
+	b, err := storage.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
@@ -2124,7 +2125,7 @@ func listedSubtitles(list []any, dir string) []listedSubtitle {
 			if path == "" || !filepath.IsLocal(filepath.FromSlash(path)) {
 				continue
 			}
-			if fi, err := os.Stat(filepath.Join(dir, filepath.FromSlash(path))); err != nil || !fi.Mode().IsRegular() {
+			if fi, err := storage.Stat(filepath.Join(dir, filepath.FromSlash(path))); err != nil || !fi.Mode().IsRegular() {
 				continue
 			}
 		}

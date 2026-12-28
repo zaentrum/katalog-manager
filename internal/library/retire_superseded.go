@@ -16,6 +16,7 @@ import (
 
 	"github.com/zaentrum/katalog-manager/internal/dblock"
 	"github.com/zaentrum/katalog-manager/internal/processing"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 )
 
 // The retire job retires an original another file took the place of as its
@@ -169,7 +170,7 @@ func (r *Retirer) supersededDue(ctx context.Context, set Settings, now time.Time
 		JOIN com_nalet_katalog_items i ON i.id = s.item_id
 		JOIN com_nalet_katalog_itemversions v ON v.item_id = s.item_id AND v.state = 'complete' AND NOT (s.id = ANY(v.sourceids))
 		  AND l.id = ANY(v.sourceids)
-		WHERE s.state = 'superseded' AND s.supersededby IS NOT NULL AND NOT i.retirehold
+		WHERE s.state = 'superseded' AND s.supersededby IS NOT NULL AND NOT i.retirehold AND `+onFirst+`
 		  AND s.supersededdecision IS DISTINCT FROM 'keep'
 		  AND (s.supersededhold IS NULL OR s.supersededdecision = 'accept' OR s.supersededholdfor IS DISTINCT FROM v.id
 			OR s.supersededholdcheck IS DISTINCT FROM `+strconv.Itoa(RecordLogic)+`)
@@ -269,12 +270,16 @@ func (r *Retirer) retireSuperseded(ctx context.Context, p Paths, set Settings, n
 	if err := r.resumed(ctx, rt, recorded); err != nil {
 		return false, r.failed(ctx, rt, err)
 	}
+	hasRecord, err := Recorded(rt.itemDir, s)
+	if err != nil {
+		return false, r.failed(ctx, rt, err)
+	}
 	switch {
 	case recorded != "":
 		if err := r.fromSupersededEvent(rt, recorded); err != nil {
 			return false, r.notGone(ctx, rt, err)
 		}
-	case s.State == SourceRetiring && !Recorded(rt.itemDir, s) && gone(s.ArrivalPath):
+	case s.State == SourceRetiring && !hasRecord && gone(s.ArrivalPath):
 		// No record, so no event: where its file left its place in this
 		// retirement (left, which deleteFiles asks), it goes on with tx B.
 		rt.by = rt.auth.By
@@ -311,7 +316,7 @@ func gone(path *string) bool {
 	if path == nil {
 		return true
 	}
-	_, err := os.Lstat(*path)
+	_, err := storage.Lstat(*path)
 	return errors.Is(err, os.ErrNotExist)
 }
 
@@ -385,7 +390,10 @@ func (r *Retirer) prepareSuperseded(ctx context.Context, p Paths, set Settings, 
 	}
 	rt.ver = master
 	rt.mark, _ = packagesMark(rt.itemDir)
-	recorded := Recorded(rt.itemDir, s)
+	recorded, err := Recorded(rt.itemDir, s)
+	if err != nil {
+		return err
+	}
 	held, final, err := r.heldForAnAdmin(ctx, set, rt, master, recorded)
 	if err != nil {
 		return err
@@ -699,7 +707,7 @@ func (r *Retirer) judgeSuperseded(ctx context.Context, set Settings, rt *retirem
 	if err != nil {
 		return supersededVerdict{}, err
 	}
-	if _, err := os.Stat(VersionDir(rt.itemDir, vid)); vid != "" && err == nil {
+	if _, err := storage.Stat(VersionDir(rt.itemDir, vid)); vid != "" && err == nil {
 		old, err := ReadGateWith(rt.itemDir, vid, facts, s.ID)
 		if err == nil {
 			asked[vid] = old
@@ -776,6 +784,9 @@ func orNothing(names []string) string {
 // accept it that no longer covers what it gives up is undone, and a new
 // master looks at it again (supersededDue).
 func (r *Retirer) holdSuperseded(ctx context.Context, rt *retirement, why string, final bool) error {
+	if away := r.wasAway(ctx, rt); away != "" { // a record that could not be read then is not missing
+		return r.wait(ctx, rt, away)
+	}
 	s := rt.src
 	var losses any
 	if rt.lost != nil {

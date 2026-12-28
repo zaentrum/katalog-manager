@@ -15,6 +15,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/zaentrum/katalog-manager/internal/storage"
 )
 
 // A migration run (platform-library/1, 7): library-v2-from-catalog.py
@@ -180,13 +182,13 @@ var unitOrder = map[string]int{"series": 0, "movie": 1, "episode": 2}
 // ReadUnits reads the units of the run folder dir, in the order they are
 // adopted: series, movies, episodes, each by id.
 func ReadUnits(dir string) ([]*Unit, error) {
-	paths, err := filepath.Glob(filepath.Join(dir, "units", "*.json"))
+	paths, err := storage.Glob(filepath.Join(dir, "units", "*.json"))
 	if err != nil {
 		return nil, err
 	}
 	var out []*Unit
 	for _, path := range paths {
-		b, err := os.ReadFile(path)
+		b, err := storage.ReadFile(path)
 		if err != nil {
 			return nil, err
 		}
@@ -221,7 +223,7 @@ func ListingSHA256(folders []string) (string, error) {
 	h := sha256.New()
 	for _, folder := range folders {
 		var rels []string
-		err := filepath.WalkDir(folder, func(path string, d fs.DirEntry, err error) error {
+		err := storage.WalkDir(folder, func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
 				if path == folder && errors.Is(err, fs.ErrNotExist) {
 					return fs.SkipDir
@@ -243,7 +245,7 @@ func ListingSHA256(folders []string) (string, error) {
 		sort.Strings(rels)
 		for _, rel := range rels {
 			p := filepath.Join(folder, rel)
-			fi, err := os.Stat(p)
+			fi, err := storage.Stat(p)
 			if err != nil {
 				return "", err
 			}
@@ -256,7 +258,7 @@ func ListingSHA256(folders []string) (string, error) {
 // MtimeOf is a file's modification time as a plan's guard writes it: RFC
 // 3339 in UTC with nine digits of its fraction.
 func MtimeOf(path string) (string, error) {
-	fi, err := os.Stat(path)
+	fi, err := storage.Stat(path)
 	if err != nil {
 		return "", err
 	}
@@ -335,7 +337,7 @@ func OpenJournal(path string, now func() time.Time) (*Journal, error) {
 	if err := MkdirAll(filepath.Dir(path)); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_APPEND, FileMode)
+	f, err := storage.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_APPEND, FileMode)
 	if err != nil {
 		return nil, err
 	}

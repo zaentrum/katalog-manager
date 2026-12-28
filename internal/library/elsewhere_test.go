@@ -26,4 +26,13 @@ func TestL_C21_AStorageNotKnownYetIsNamed(t *testing.T) {
 	if err != nil || no == nil || no.Code != storage.RefusedAway || no.Message != "The storage “archive” is away. Nothing was changed." {
 		t.Errorf("%+v, %v", no, err)
 	}
+	if no, err := PathsOf(cfg).AwayOf(context.Background(), st.Pool(), "m1"); err != nil || no == nil ||
+		no.Message != "The storage “archive” is away. Nothing was changed." {
+		t.Errorf("what would change its files: %+v, %v", no, err)
+	}
+	// What has no name at hand has none, and never the words for one not known.
+	if no := RefusedAway(storage.There(context.Background(), storage.UnknownRoot(later)+"/movies")); no == nil ||
+		no.Message != "The storage of this title is away." {
+		t.Errorf("without its name: %+v", no)
+	}
 }

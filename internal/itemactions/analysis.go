@@ -3,12 +3,12 @@ package itemactions
 import (
 	"context"
 	"errors"
-	"os"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/processing"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
@@ -54,11 +54,11 @@ func (s *Service) holdsTheSame(ctx context.Context, tx pgx.Tx, src source, old *
 	if src.path == "" {
 		return false, nil
 	}
-	was, err := os.Stat(src.path)
+	was, err := storage.Stat(src.path)
 	if err != nil || !was.Mode().IsRegular() {
 		return false, nil
 	}
-	now, err := os.Stat(path)
+	now, err := storage.Stat(path)
 	if err != nil || now.Size() != was.Size() {
 		return false, nil
 	}

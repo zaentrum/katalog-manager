@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/zaentrum/katalog-manager/internal/storage"
 )
 
 // The kinds of event katalog-manager writes into an item's folder.
@@ -106,7 +108,7 @@ func WriteEvent(itemDir string, ev Event) (string, error) {
 		return "", errors.New("an original-deleted event names the source whose original it deletes (sourceId)")
 	}
 	dir := ev.Dir(itemDir)
-	if _, err := os.Stat(filepath.Join(dir, SumsFile)); err == nil {
+	if _, err := storage.Stat(filepath.Join(dir, SumsFile)); err == nil {
 		return dir, nil
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return "", err
@@ -127,7 +129,7 @@ func FindEvent(itemDir, id, kind string) (string, error) {
 	if len(id) < 8 {
 		return "", fmt.Errorf("no event id: %q", id)
 	}
-	entries, err := os.ReadDir(filepath.Join(itemDir, "events"))
+	entries, err := storage.ReadDir(filepath.Join(itemDir, "events"))
 	if errors.Is(err, os.ErrNotExist) {
 		return "", nil
 	}
@@ -137,7 +139,7 @@ func FindEvent(itemDir, id, kind string) (string, error) {
 	for _, e := range entries {
 		if e.IsDir() && strings.HasSuffix(e.Name(), "-"+id[:8]+"-"+kind) {
 			dir := filepath.Join(itemDir, "events", e.Name())
-			b, err := os.ReadFile(filepath.Join(dir, EventFile))
+			b, err := storage.ReadFile(filepath.Join(dir, EventFile))
 			if err != nil {
 				continue
 			}
@@ -154,7 +156,7 @@ func FindEvent(itemDir, id, kind string) (string, error) {
 // ReadEvents reads the events recorded in the item folder itemDir, in the
 // order of their folders (their moment): those whose checksums are written.
 func ReadEvents(itemDir string) ([]Doc, error) {
-	entries, err := os.ReadDir(filepath.Join(itemDir, "events"))
+	entries, err := storage.ReadDir(filepath.Join(itemDir, "events"))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -167,10 +169,10 @@ func ReadEvents(itemDir string) ([]Doc, error) {
 		if !e.IsDir() {
 			continue
 		}
-		if _, err := os.Stat(filepath.Join(dir, SumsFile)); err != nil {
+		if _, err := storage.Stat(filepath.Join(dir, SumsFile)); err != nil {
 			continue
 		}
-		b, err := os.ReadFile(filepath.Join(dir, EventFile))
+		b, err := storage.ReadFile(filepath.Join(dir, EventFile))
 		if err != nil {
 			return nil, err
 		}

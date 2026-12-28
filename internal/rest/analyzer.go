@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -18,6 +17,7 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/processing"
 	"github.com/zaentrum/katalog-manager/internal/sourceprobe"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
@@ -194,6 +194,11 @@ func (h *Handlers) getAnalyzeItem(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "item lookup failed", http.StatusInternalServerError)
 		return
 	}
+	// No title on a storage that is away is handed to a worker, and none whose
+	// next step has no room.
+	if set.V2() && h.waitsForRoom(reqCtx(r), w, it.ID) {
+		return
+	}
 	source := ""
 	if it.Path != nil {
 		source = *it.Path
@@ -226,9 +231,6 @@ func (h *Handlers) getAnalyzeItem(w http.ResponseWriter, r *http.Request) {
 	}
 	it.SubtitleFiles = subtitles.files
 	if set.V2() {
-		if h.waitsForRoom(reqCtx(r), w, it.ID) {
-			return
-		}
 		if it.Library, err = h.itemLibraryOf(reqCtx(r), it.ID); errors.Is(err, library.ErrNoItem) {
 			http.NotFound(w, r) // removed since it was read
 			return
@@ -470,7 +472,7 @@ func (h *Handlers) librarySiblings(w http.ResponseWriter, r *http.Request, id st
 // packageAudio is the playlist of the first audio rendition of the version
 // folder dir, as its package.json names it: nil when it names none.
 func packageAudio(dir string) *string {
-	b, err := os.ReadFile(filepath.Join(dir, library.PackageFile))
+	b, err := storage.ReadFile(filepath.Join(dir, library.PackageFile))
 	if err != nil {
 		return nil
 	}
@@ -631,6 +633,25 @@ func (h *Handlers) failItem(w http.ResponseWriter, r *http.Request) {
 	slices.Sort(body.UnstoredSteps)
 	named := append([]string{}, slices.Compact(body.UnstoredSteps)...) // never NULL to the database
 
+	// What could not be read while the title's storage was away is read again.
+	if away, err := h.paths().AwayLately(ctx, h.d.Store.Pool(), id); err != nil {
+		log.Printf("failItem: the storage of %s: %v", id, err)
+		writeError(w, http.StatusInternalServerError, "fail (storage) failed")
+		return
+	} else if away {
+		if err := h.waitForStorage(ctx, id, storage.WaitsAway, processing.AnalyzerSteps...); err != nil {
+			log.Printf("failItem: the steps of %s wait: %v", id, err)
+			writeError(w, http.StatusInternalServerError, "fail (steps) failed")
+			return
+		}
+		answer := map[string]any{"itemId": id, "status": processing.StatusPending, "stepsSkipped": 0, "reason": storage.WaitsAway}
+		if body.UnstoredSteps != nil {
+			answer["unstoredSteps"] = []string{}
+		}
+		writeJSON(w, http.StatusOK, answer)
+		return
+	}
+
 	var waits bool
 	var skipped int64
 	var unstored []string
@@ -767,6 +788,21 @@ func (h *Handlers) putStep(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	status := *body.Status
+
+	// A step that waits for its title's storage, or for room, counts nothing.
+	if waits, err := h.waitsNow(ctx, id, step, status, body.Details); err != nil {
+		log.Printf("putStep: the storage of item=%s step=%s: %v", id, step, err)
+		writeError(w, http.StatusInternalServerError, "step upsert failed: "+err.Error())
+		return
+	} else if waits != "" {
+		if err := h.waitForStorage(ctx, id, waits, step); err != nil {
+			log.Printf("putStep: item=%s step=%s waits: %v", id, step, err)
+			writeError(w, http.StatusInternalServerError, "step upsert failed: "+err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"itemId": id, "step": step, "status": processing.StatusPending, "reason": waits})
+		return
+	}
 
 	details := h.namingLeftOut(ctx, id, step, status, body.Details)
 	if err := h.d.Steps.Upsert(ctx, id, step, status, body.Error, details); err != nil {

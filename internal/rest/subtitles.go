@@ -4,12 +4,13 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"os"
 	"regexp"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/zaentrum/katalog-manager/internal/storage"
 )
 
 // listSubtitles ports SubtitlesController#listForItem: JSON list of available
@@ -101,7 +102,7 @@ func (h *Handlers) getSubtitle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	f, err := os.Open(path)
+	f, err := storage.Open(path)
 	if err != nil {
 		http.Error(w, "file missing", http.StatusNotFound)
 		return

@@ -6,7 +6,6 @@ import (
 	"io/fs"
 	"log"
 	"net/http"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -19,6 +18,7 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/sourceprobe"
 	"github.com/zaentrum/katalog-manager/internal/sourcetracks"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 )
 
 // packagingComplete ports ItemActionsController#ingestPackagingManifest: the
@@ -376,7 +376,7 @@ var bandwidthRe = regexp.MustCompile(`BANDWIDTH=(\d+)`)
 // playlist (/1000). nil when the playlist is absent or has no BANDWIDTH.
 func readPackagedBitrateKbps(packageRoot string) *int {
 	master := filepath.Join(packageRoot, "hls", "master.m3u8")
-	content, err := os.ReadFile(master)
+	content, err := storage.ReadFile(master)
 	if err != nil {
 		return nil
 	}
@@ -399,12 +399,12 @@ func readPackagedBitrateKbps(packageRoot string) *int {
 // moments ago and kept for a grace period (*.old-<stamp>) are not the package:
 // the packager builds the new one beside the live one and swaps it in.
 func sumPackageBytes(packageRoot string) *int64 {
-	info, err := os.Stat(packageRoot)
+	info, err := storage.Stat(packageRoot)
 	if err != nil || !info.IsDir() {
 		return nil
 	}
 	var total int64
-	_ = filepath.WalkDir(packageRoot, func(_ string, d fs.DirEntry, walkErr error) error {
+	_ = storage.WalkDir(packageRoot, func(_ string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return nil
 		}

@@ -7,6 +7,7 @@ import (
 
 	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/model"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 )
 
 // With the setting library.layout=v2 a title's original is a source the
@@ -41,7 +42,7 @@ type fixity struct {
 // taken care of: moved, or left alone; nil with false when it cannot be read,
 // and the walk passes over it for now.
 func (s *Scanner) knownArrival(ctx context.Context, lib library.Paths, path string, res *scanResult) (*fixity, bool) {
-	was, _ := os.Stat(path)
+	was, _ := storage.Stat(path)
 	size, qh1, err := library.QH1(path)
 	if err != nil {
 		logf("scanner: %s cannot be read, and is passed over: %v", path, err)
@@ -170,8 +171,8 @@ func (s *Scanner) refix(ctx context.Context, lib library.Paths, itemID, path str
 	}
 }
 
-// fileThere reports whether a file is at path.
+// fileThere reports whether a file is at path, or may be: its storage is away.
 func fileThere(path string) bool {
-	fi, err := os.Stat(path)
-	return err == nil && fi.Mode().IsRegular()
+	fi, err := storage.Stat(path)
+	return err == nil && fi.Mode().IsRegular() || library.StorageAway(err) != nil
 }

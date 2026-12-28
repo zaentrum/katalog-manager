@@ -6,7 +6,6 @@ import (
 	"errors"
 	"log"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strconv"
 	"time"
@@ -18,6 +17,7 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/model"
 	"github.com/zaentrum/katalog-manager/internal/processing"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
@@ -189,6 +189,14 @@ func (h *Handlers) putExtraStep(w http.ResponseWriter, r *http.Request) {
 	if h.d.Steps != nil {
 		pol = h.d.Steps.Policy()
 	}
+	if back, err := h.extraWaitsNow(reqCtx(r), id, step, trimBlank(*body.Status)); err != nil {
+		log.Printf("putExtraStep: extra=%s step=%s: its storage: %v", id, step, err)
+		writeError(w, http.StatusInternalServerError, "step report failed: "+err.Error())
+		return
+	} else if back {
+		writeJSON(w, http.StatusOK, map[string]any{"extraId": id, "step": step, "status": processing.StatusPending, "state": model.ExtraPending})
+		return
+	}
 	x, err := h.d.Store.ReportExtraStep(reqCtx(r), id, store.ExtraReport{Step: step, Status: trimBlank(*body.Status),
 		Error: body.Error}, pol)
 	switch {
@@ -323,7 +331,7 @@ func (h *Handlers) extraPackagingComplete(w http.ResponseWriter, r *http.Request
 // peakBandwidth is the highest BANDWIDTH the package's master playlist
 // names, in bits per second; nil when it cannot be read or names none.
 func peakBandwidth(root string) *int64 {
-	content, err := os.ReadFile(filepath.Join(root, "hls", "master.m3u8"))
+	content, err := storage.ReadFile(filepath.Join(root, "hls", "master.m3u8"))
 	if err != nil {
 		return nil
 	}

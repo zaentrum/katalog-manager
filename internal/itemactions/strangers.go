@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/zaentrum/katalog-manager/internal/library"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
@@ -170,7 +171,7 @@ func (o owned) strangersIn(dir string, but map[string]bool) strangers {
 			*at = append(*at, rel)
 		}
 	}
-	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+	_ = storage.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		rel, relErr := filepath.Rel(dir, p)
 		if rel = filepath.ToSlash(rel); rel == "." {
 			rel = ""

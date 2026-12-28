@@ -34,12 +34,13 @@ const (
 
 // FolderPlace is where a folder a library is given lies: its volume, its path
 // inside it and its directory; Default says that it is the default folder,
-// which keeps no volume and no path, and Except are the directories of the
-// added folders inside that one, whose files are not its own.
+// which keeps no volume and no path, More are the further directories it lies at,
+// the arrivals of the further storages, and Except are the directories of the
+// added folders inside it, whose files are not its own.
 type FolderPlace struct {
 	Volume, Path, Dir string
 	Default           bool
-	Except            []string
+	More, Except      []string
 }
 
 // NewFolder is a folder to add to a library. Place says where it lies, or
@@ -92,16 +93,25 @@ func moveTitlesUnder(ctx context.Context, tx pgx.Tx, l *Library, p *FolderPlace)
 	for _, d := range p.Except {
 		except = append(except, dirPrefix(d))
 	}
+	in, args := `starts_with(a.path, $1)`, []any{dirPrefix(p.Dir), except, l.Kind, l.ID}
+	if len(p.More) > 0 {
+		more := []string{}
+		for _, d := range p.More {
+			more = append(more, dirPrefix(d))
+		}
+		in = `(` + in + ` OR EXISTS (SELECT 1 FROM unnest($5::text[]) AS m(dir) WHERE starts_with(a.path, m.dir)))`
+		args = append(args, more)
+	}
 	under := `SELECT CASE WHEN $3 = 'movies' THEN CASE WHEN lower(btrim(i.type)) = 'movie' THEN i.id END
 				WHEN lower(btrim(u.type)) = 'series' THEN u.id WHEN lower(btrim(g.type)) = 'series' THEN g.id END
 			FROM com_nalet_katalog_playbackassets a
 			JOIN com_nalet_katalog_items i ON i.id = a.item_id
 			LEFT JOIN com_nalet_katalog_items u ON u.id = i.parent_id
 			LEFT JOIN com_nalet_katalog_items g ON g.id = u.parent_id
-			WHERE a.isprimary AND starts_with(a.path, $1)
+			WHERE a.isprimary AND ` + in + `
 				AND NOT EXISTS (SELECT 1 FROM unnest($2::text[]) AS x(dir) WHERE starts_with(a.path, x.dir))`
 	rows, err := tx.Query(ctx, `SELECT id FROM com_nalet_katalog_items WHERE library_id IS DISTINCT FROM $4 AND id IN (`+under+`)
-		ORDER BY id FOR UPDATE`, dirPrefix(p.Dir), except, l.Kind, l.ID)
+		ORDER BY id FOR UPDATE`, args...)
 	if err != nil {
 		return 0, err
 	}

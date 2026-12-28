@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -22,6 +21,7 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/config"
 	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/mediatool"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
@@ -289,7 +289,7 @@ func (s *Service) Original(ctx context.Context, id string) (*Original, error) {
 	if err != nil {
 		return nil, err
 	}
-	fi, err := os.Stat(path)
+	fi, err := storage.Stat(path)
 	if err != nil || !fi.Mode().IsRegular() {
 		return nil, noOriginal
 	}
@@ -372,7 +372,7 @@ func (s *Service) lacks(ctx context.Context, id string) []string {
 	}
 	dir := library.PathsOf(s.cfg).ItemDir(place)
 	for _, source := range v.SourceIDs {
-		if _, err := os.Stat(filepath.Join(library.SourceDir(dir, source), "source.json")); err != nil {
+		if _, err := storage.Stat(filepath.Join(library.SourceDir(dir, source), "source.json")); err != nil {
 			return nil
 		}
 	}

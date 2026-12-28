@@ -21,6 +21,7 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/model"
 	"github.com/zaentrum/katalog-manager/internal/processing"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 	"github.com/zaentrum/katalog-manager/internal/storageops"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
@@ -234,7 +235,12 @@ func (h *Handlers) ingest(w http.ResponseWriter, r *http.Request) {
 		}
 		req.Path = filepath.Clean(req.Path)
 		if h.d.Cfg.Storages.Several() {
-			if at, err := filepath.EvalSymlinks(req.Path); err == nil && h.paths().LeadsElsewhere(req.Path, at) {
+			if err := storage.There(r.Context(), req.Path); libraryAway(w, "ingest: "+req.Path, err) {
+				return
+			}
+			if at, err := storage.EvalSymlinks(req.Path); libraryAway(w, "ingest: "+req.Path, err) {
+				return
+			} else if err == nil && h.paths().LeadsElsewhere(req.Path, at) {
 				writeError(w, http.StatusBadRequest, library.OtherStorage)
 				return
 			}
@@ -282,7 +288,7 @@ func (h *Handlers) folderNow(ctx context.Context, tx pgx.Tx, path string, v2 boo
 	} else if !h.takesFrom(folders, path) {
 		return nil, outOfFolders(folders), nil
 	}
-	return library.FolderHolding(folders, root, path), nil, nil
+	return library.FolderHolding(h.paths().FoldersBeside(folders, path), root, path), nil, nil
 }
 
 // takesFrom reports whether path lies where the legacy layout takes a file
@@ -342,8 +348,12 @@ func heldAs(itemID, why string) *refusal {
 // (discovered), whether or not the caller still waits. v2 says that the
 // library has the v2 layout.
 func (h *Handlers) ingestNew(ctx context.Context, w http.ResponseWriter, req *ingestRequest, in identities, fix *fixity, v2 bool) {
-	fail := func(err error) { writeError(w, http.StatusInternalServerError, "ingest failed: "+err.Error()) }
-	was, _ := os.Stat(req.Path)
+	fail := func(err error) {
+		if library.StorageAway(err) == nil || !libraryAway(w, "ingest: "+req.Path, err) {
+			writeError(w, http.StatusInternalServerError, "ingest failed: "+err.Error())
+		}
+	}
+	was, _ := storage.Stat(req.Path)
 	tx, err := h.d.Store.Pool().Begin(ctx)
 	if err != nil {
 		fail(err)
@@ -420,9 +430,12 @@ func (h *Handlers) ingestNew(ctx context.Context, w http.ResponseWriter, req *in
 // one write one while it takes a file, so the row may have waited for it, and one
 // that comes later finds the row.
 func stillThere(path string, was os.FileInfo) *refusal {
-	now, err := os.Stat(path)
+	now, err := storage.Stat(path)
 	if err == nil && was != nil && os.SameFile(was, now) {
 		return nil
+	}
+	if away := library.RefusedAway(err); away != nil {
+		return &refusal{status: away.Status, body: map[string]any{"error": away.Message, "code": away.Code}}
 	}
 	why := path + " is another file than it was when it was read: take it in again"
 	if err != nil {
@@ -889,9 +902,12 @@ func (h *Handlers) ingestKnown(w http.ResponseWriter, r *http.Request, path stri
 	case k != nil && keptAt(k, path):
 		return original(k)
 	}
-	was, _ := os.Stat(path)
+	was, _ := storage.Stat(path)
 	size, qh1, err := library.QH1(path)
 	if err != nil {
+		if library.StorageAway(err) != nil && libraryAway(w, "ingest: "+path, err) {
+			return "", true
+		}
 		writeError(w, http.StatusBadRequest, "there is no file to take in at "+path+": "+err.Error())
 		return "", true
 	}
@@ -909,7 +925,12 @@ func (h *Handlers) ingestKnown(w http.ResponseWriter, r *http.Request, path stri
 		switch k.State {
 		case library.SourcePresent:
 			if k.ArrivalPath != nil {
-				if fi, err := os.Stat(*k.ArrivalPath); err == nil && fi.Mode().IsRegular() {
+				// An original whose storage is away is not gone: the title does
+				// not follow it to its copy.
+				if fi, err := storage.Stat(*k.ArrivalPath); library.StorageAway(err) != nil &&
+					libraryAway(w, "ingest: "+path+": the original of item "+k.ItemID, err) {
+					return "", true
+				} else if err == nil && fi.Mode().IsRegular() {
 					h.refuse(ctx, w, path, heldAs(k.ItemID, path+" is a copy of the original of item "+k.ItemID+" at "+*k.ArrivalPath))
 					return "", true
 				}
@@ -927,6 +948,8 @@ func (h *Handlers) ingestKnown(w http.ResponseWriter, r *http.Request, path stri
 				// and this may be the one there is.
 				writeError(w, http.StatusServiceUnavailable, path+" is the original of item "+k.ItemID+
 					", and could not be followed there: "+err.Error()+": hand it over again")
+				return "", true
+			case library.StorageAway(err) != nil && libraryAway(w, "ingest: "+path, err):
 				return "", true
 			case err != nil:
 				writeError(w, http.StatusInternalServerError, "ingest failed: "+err.Error())

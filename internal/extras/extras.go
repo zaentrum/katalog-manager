@@ -28,7 +28,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -44,6 +43,7 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/model"
 	"github.com/zaentrum/katalog-manager/internal/processing"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 	"github.com/zaentrum/katalog-manager/internal/storageops"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
@@ -155,7 +155,7 @@ func (s *Service) AddExtra(ctx context.Context, in graph.AddExtraRequest) (graph
 	if no, err := library.PathsOf(s.cfg).Elsewhere(ctx, s.st.Pool(), item.id, path, func(p library.Paths) string { return p.Extras }); err != nil {
 		return res, err
 	} else if no != nil {
-		return res, graph.Refused(no.Status, no.Code, "%s", no.Message)
+		return res, asRefused(no)
 	}
 	if in.SeasonNumber != nil {
 		if item.typ != "series" {
@@ -181,8 +181,11 @@ func (s *Service) AddExtra(ctx context.Context, in graph.AddExtraRequest) (graph
 	if own != nil {
 		return res, graph.Refused(http.StatusBadRequest, codeRefused, "%s is the file of item %s, no extra", path, *own)
 	}
-	was, _ := os.Stat(path)
+	was, _ := storage.Stat(path)
 	size, qh1, err := QH1(path)
+	if away := library.RefusedAway(err); away != nil {
+		return res, asRefused(away)
+	}
 	if err != nil {
 		return res, graph.Refused(http.StatusBadRequest, codeRefused, "%s cannot be read: %v", path, err)
 	}
@@ -323,6 +326,11 @@ func (s *Service) RemoveExtra(ctx context.Context, id, reason string) (*model.Ex
 	}
 	recorded := false
 	if cur.RemovedAt == nil {
+		if away, err := library.PathsOf(s.cfg).AwayOf(ctx, s.st.Pool(), cur.ItemID); err != nil {
+			return nil, err
+		} else if away != nil {
+			return nil, asRefused(away)
+		}
 		if recorded, err = s.recorded(ctx, id); err != nil {
 			return nil, err
 		}
@@ -377,10 +385,10 @@ func (s *Service) recordRemoval(ctx context.Context, x *model.Extra, reason stri
 		return err
 	}
 	if dir != "" {
-		if _, err := os.Stat(filepath.Join(dir, library.SumsFile)); err == nil {
+		if _, err := storage.Stat(filepath.Join(dir, library.SumsFile)); err == nil {
 			return nil // recorded by a removal before
 		}
-		if b, err := os.ReadFile(filepath.Join(dir, library.EventFile)); err == nil {
+		if b, err := storage.ReadFile(filepath.Join(dir, library.EventFile)); err == nil {
 			if d, err := library.DecodeDoc(b); err == nil {
 				if v, _ := d.Get("at"); v != nil {
 					if at, err := time.Parse(time.RFC3339, fmt.Sprint(v)); err == nil {

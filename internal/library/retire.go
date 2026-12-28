@@ -23,6 +23,7 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/config"
 	"github.com/zaentrum/katalog-manager/internal/dblock"
 	"github.com/zaentrum/katalog-manager/internal/processing"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 )
 
 // The retire job (platform-library/1, section 4). With library.originals set
@@ -508,7 +509,33 @@ func (r *Retirer) Pass(ctx context.Context) (Report, error) {
 	p := PathsOf(r.cfg)
 	now := r.now().UTC()
 	var errs []error
-	_, err = r.cleaned(ctx, "the originals in the trash", func(ctx context.Context) (int, error) { return r.strays(ctx, p) })
+	away := r.away(ctx)
+	r.say("away", away)
+	if away == "" {
+		errs = append(errs, r.retireAll(ctx, p, set, now, &rep))
+	}
+	n, failed, err := r.removeVersions(ctx, p, set, now, set.RetireRate)
+	rep.Versions, rep.Failed = n, rep.Failed+failed
+	errs = append(errs, err)
+	if away == "" {
+		rep.Legacy, err = r.cleaned(ctx, "the legacy package folders", func(ctx context.Context) (int, error) {
+			return r.legacyPackages(ctx, p, set, now)
+		})
+		errs = append(errs, err)
+	}
+	rep.Purged, err = r.cleaned(ctx, "the trash", func(ctx context.Context) (int, error) { return r.purgeAll(ctx, p, set, now) })
+	errs = append(errs, err)
+	rep.Kept = r.named()
+	errs = append(errs, dblock.Lost(ctx))
+	return rep, errors.Join(errs...)
+}
+
+// retireAll is the part of a pass that retires originals, all of the first
+// storage: what lies in the trash and is not retired goes back, then the
+// originals, the superseded ones and the extras' go. rep says what it did.
+func (r *Retirer) retireAll(ctx context.Context, p Paths, set Settings, now time.Time, rep *Report) error {
+	var errs []error
+	_, err := r.cleaned(ctx, "the originals in the trash", func(ctx context.Context) (int, error) { return r.strays(ctx, p) })
 	errs = append(errs, err)
 	_, err = r.cleaned(ctx, "the held originals", func(ctx context.Context) (int, error) { return r.refilled(ctx, p) })
 	errs = append(errs, err)
@@ -527,18 +554,7 @@ func (r *Retirer) Pass(ctx context.Context) (Report, error) {
 		rep.Extras, rep.Failed = n, rep.Failed+failed
 		errs = append(errs, err)
 	}
-	n, failed, err = r.removeVersions(ctx, p, set, now, set.RetireRate)
-	rep.Versions, rep.Failed = n, rep.Failed+failed
-	errs = append(errs, err)
-	rep.Legacy, err = r.cleaned(ctx, "the legacy package folders", func(ctx context.Context) (int, error) {
-		return r.legacyPackages(ctx, p, set, now)
-	})
-	errs = append(errs, err)
-	rep.Purged, err = r.cleaned(ctx, "the trash", func(ctx context.Context) (int, error) { return r.purgeAll(ctx, p, set, now) })
-	errs = append(errs, err)
-	rep.Kept = r.named()
-	errs = append(errs, dblock.Lost(ctx))
-	return rep, errors.Join(errs...)
+	return errors.Join(errs...)
 }
 
 // cleaned has clean, which cleans up what of names, ask the disk within its time.
@@ -591,7 +607,10 @@ func (r *Retirer) sayReasons(s *Source, against map[string]Gate) {
 // how many failed.
 func (r *Retirer) originals(ctx context.Context, p Paths, set Settings, now time.Time, budget int) (done, held, failed int, err error) {
 	todo, err := querySources(ctx, r.pool, `SELECT `+sourceCols+` FROM com_nalet_katalog_itemsources
-		WHERE state = 'retiring' AND NOT (id = ANY($2)) ORDER BY retireeventat, id LIMIT $1`, budget, r.waits())
+		WHERE state = 'retiring' AND NOT (id = ANY($2))
+		  AND NOT EXISTS (SELECT 1 FROM com_nalet_katalog_items i
+			WHERE i.id = com_nalet_katalog_itemsources.item_id AND NOT (`+onFirst+`))
+		ORDER BY retireeventat, id LIMIT $1`, budget, r.waits())
 	if err != nil {
 		return 0, 0, 0, fmt.Errorf("the originals being retired: %w", err)
 	}
@@ -691,7 +710,7 @@ func (r *Retirer) dueSources(ctx context.Context, set Settings, now time.Time, n
 // an original.
 var dueFrom = `JOIN com_nalet_katalog_items i ON i.id = s.item_id
 		JOIN com_nalet_katalog_itemversions v ON v.item_id = s.item_id AND v.state = 'complete' AND s.id = ANY(v.sourceids)
-		WHERE s.state = 'present' AND NOT i.retirehold
+		WHERE s.state = 'present' AND NOT i.retirehold AND ` + onFirst + `
 		  AND v.completedat + make_interval(secs => $1::float8) <= $2::timestamptz
 		  AND NOT EXISTS (SELECT 1 FROM com_nalet_katalog_itemprocessingsteps p
 			WHERE p.item_id = s.item_id AND p.step = ANY($3::text[])
@@ -782,8 +801,10 @@ type retirement struct {
 	// deletion is noted, each with its root.
 	at           string
 	went, pruned map[string]string
-	// clock is how long its disk may take still (nil: no limit)
+	// clock is how long its disk may take still (nil: no limit), and began when
+	// this turn of it did
 	clock *patience
+	began time.Time
 	// mark is what the title's packages were before they were asked
 	// (packagesMark), which a hold notes; "" where that can't be told
 	mark string
@@ -844,6 +865,16 @@ func (r *Retirer) retireOf(ctx context.Context, p Paths, set Settings, now time.
 	type ended struct {
 		rt      retirement
 		deleted bool
+	}
+	rt.began = time.Now()
+	if why, err := r.elsewhere(ctx, rt.src.ItemID, rt.src.ArrivalPath); err != nil {
+		return false, err
+	} else if why != "" {
+		rt.why = why
+		return false, nil
+	}
+	if why := r.away(ctx); why != "" {
+		return false, r.wait(ctx, rt, why)
 	}
 	its := *rt // what is left at a disk writes nothing its caller reads
 	its.clock = r.patience()
@@ -982,14 +1013,14 @@ func (r *Retirer) eventOf(rt *retirement) (recorded, begun string, err error) {
 		return "", "", nil
 	}
 	dir := EventDir(rt.itemDir, *s.RetireEventAt, *s.RetireEventID, EventOriginalDeleted)
-	if _, err := os.Stat(dir); NotThere(err) {
+	if _, err := storage.Stat(dir); NotThere(err) {
 		// the folder of events is empty once the one event of it was taken back
 		return "", "", surelyNot(PathsOf(r.cfg).Root, dir, filepath.Dir(dir))
 	} else if err != nil {
 		return "", "", notReady(dir, err)
 	}
 	sums := filepath.Join(dir, SumsFile)
-	if _, err := os.Stat(sums); err == nil {
+	if _, err := storage.Stat(sums); err == nil {
 		return dir, "", nil
 	} else if !NotThere(err) {
 		return "", "", notReady(sums, err)
@@ -1031,7 +1062,7 @@ func (r *Retirer) fromEvent(ctx context.Context, rt *retirement, dir string) err
 // give it, a kept where it is none, as nothing says what its deletion accepted.
 func readEvent(dir string) (Doc, error) {
 	path := filepath.Join(dir, EventFile)
-	b, err := os.ReadFile(path)
+	b, err := storage.ReadFile(path)
 	if err != nil {
 		return nil, notReady(path, err)
 	}
@@ -1085,7 +1116,7 @@ func (r *Retirer) callOff(ctx context.Context, rt *retirement, why string) error
 		return err
 	}
 	if begun != "" {
-		_ = os.RemoveAll(begun)
+		_ = storage.RemoveAll(begun)
 	}
 	r.say("source:"+s.ID, fmt.Sprintf("the retirement of original %s of item %s is called off: %s", s.ID, s.ItemID, why))
 	return nil
@@ -1353,6 +1384,9 @@ func SurroundLost(src, pkg Doc) bool {
 // the gate was read and the gate says otherwise now (errCalledOff): the next pass
 // looks again.
 func (r *Retirer) hold(ctx context.Context, rt *retirement, why string) error {
+	if away := r.wasAway(ctx, rt); away != "" { // what could not be read then is no reason to keep it
+		return r.wait(ctx, rt, away)
+	}
 	s := rt.src
 	rt.why = why
 	_, begun, err := r.eventOf(rt)
@@ -1414,7 +1448,7 @@ func (r *Retirer) hold(ctx context.Context, rt *retirement, why string) error {
 		return err
 	}
 	if begun != "" {
-		_ = os.RemoveAll(begun)
+		_ = storage.RemoveAll(begun)
 	}
 	r.say("source:"+s.ID, fmt.Sprintf("original %s of item %s is kept: %s (version %s); it is retired once a version "+
 		"whose package carries it is complete", s.ID, s.ItemID, why, rt.ver.ID))
@@ -1515,7 +1549,7 @@ var verifyVersion = VerifyVersionContext
 // isRecordedOriginal checks that the file at path is the original as it
 // was recorded: its size and its quick hash.
 func isRecordedOriginal(path string, size int64, qh1 *string) error {
-	fi, err := os.Lstat(path)
+	fi, err := storage.Lstat(path)
 	if err != nil {
 		return fmt.Errorf("the original changed since it was recorded: %s cannot be read (%v); nothing is deleted", path, err)
 	}
@@ -1538,7 +1572,7 @@ func isRecordedOriginal(path string, size int64, qh1 *string) error {
 
 // readSourceRecord reads source.json of the source folder dir.
 func readSourceRecord(dir string) (Doc, error) {
-	b, err := os.ReadFile(filepath.Join(dir, "source.json"))
+	b, err := storage.ReadFile(filepath.Join(dir, "source.json"))
 	if err != nil {
 		return nil, err
 	}
@@ -1561,7 +1595,7 @@ func VerifySource(dir string) (Doc, error) {
 	if _, ok := listed["source.json"]; !ok {
 		return nil, broken(filepath.Join(dir, SumsFile), "it does not list source.json")
 	}
-	entries, err := os.ReadDir(dir)
+	entries, err := storage.ReadDir(dir)
 	if err != nil {
 		return nil, broken(dir, "%v", err)
 	}
@@ -1958,7 +1992,7 @@ func (r *Retirer) notGone(ctx context.Context, rt *retirement, err error) error 
 	if (errors.As(err, &stays) || errors.As(err, &called)) && ctx.Err() == nil {
 		recorded, _, found := r.eventOf(rt)
 		if found == nil && recorded != "" {
-			found = os.Remove(filepath.Join(recorded, SumsFile))
+			found = storage.Remove(filepath.Join(recorded, SumsFile))
 		}
 		if found != nil {
 			return r.fail(ctx, rt, fmt.Sprintf("%v; and its event could not be taken back: %v", err, found))
@@ -2010,7 +2044,7 @@ func (r *Retirer) deleteFiles(ctx context.Context, p Paths, rt *retirement) erro
 			}
 			continue
 		}
-		fi, err := os.Lstat(f)
+		fi, err := storage.Lstat(f)
 		if NotThere(err) {
 			if f == original {
 				if err := r.left(ctx, p, rt); err != nil {
@@ -2244,7 +2278,11 @@ func (r *Retirer) judgedStill(ctx context.Context, set Settings, rt *retirement)
 			return "no complete version of the title made of the file that took its place holds", nil
 		}
 		said := slices.Clone(rt.accepted)
-		j, err := r.judgeSuperseded(ctx, set, rt, master, Recorded(rt.itemDir, rt.src))
+		recorded, err := Recorded(rt.itemDir, rt.src)
+		if err != nil {
+			return "", err
+		}
+		j, err := r.judgeSuperseded(ctx, set, rt, master, recorded)
 		if err != nil || j.why != "" {
 			return j.why, err
 		}
@@ -2281,7 +2319,7 @@ func sameNames(a, b []string) bool {
 func pruneEmpty(dir, stop string) {
 	stop = filepath.Clean(stop)
 	for dir = filepath.Clean(dir); dir != stop && Within(stop, dir); dir = filepath.Dir(dir) {
-		if err := os.Remove(dir); err != nil {
+		if err := storage.Remove(dir); err != nil {
 			return
 		}
 	}
@@ -2408,6 +2446,9 @@ func (r *Retirer) fail(ctx context.Context, rt *retirement, msg string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if away := r.wasAway(ctx, rt); away != "" { // no failure of the title's
+		return r.wait(ctx, rt, away)
+	}
 	s := rt.src
 	rt.why = msg
 	bg := context.WithoutCancel(ctx)
@@ -2424,7 +2465,7 @@ func (r *Retirer) fail(ctx context.Context, rt *retirement, msg string) error {
 		WHERE id = $1 AND state IN ($4, 'retiring')`, s.ID, clip(msg, 500), recorded != "", rt.back()); err != nil {
 		log.Printf("library: the failure of the retirement of original %s could not be noted: %v", s.ID, err)
 	} else if recorded == "" && begun != "" {
-		_ = os.RemoveAll(begun)
+		_ = storage.RemoveAll(begun)
 	}
 	if rt.superseded == "" {
 		if err := r.steps.Upsert(bg, s.ItemID, processing.StepRetire, processing.StatusFailed, &msg, nil); err != nil {

@@ -2,13 +2,13 @@ package library
 
 import (
 	"errors"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 
 	"github.com/zaentrum/katalog-manager/internal/config"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 )
 
 // A volume that is away leaves its empty mount point. A folder made in it
@@ -50,7 +50,7 @@ func mayMake(dir string) error {
 	if root == "" {
 		return nil
 	}
-	if fi, err := os.Stat(dir); err == nil && fi.IsDir() {
+	if fi, err := storage.Stat(dir); err == nil && fi.IsDir() {
 		return nil
 	}
 	below, err := filepath.Rel(root, dir)
@@ -73,7 +73,7 @@ func libraryAt(root string, title bool) error {
 	}
 	err := holdsAny(root, library, filepath.Join(root, MoviesDir))
 	if later := new(unanswered); errors.As(err, &later) {
-		return &Away{later.msg, fixUnread}
+		return &Away{Why: later.msg, Fix: fixUnread}
 	}
 	return err
 }

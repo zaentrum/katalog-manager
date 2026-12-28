@@ -6,12 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 
 	"github.com/zaentrum/katalog-manager/internal/languages"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 )
 
 // A title taken in (migration 044) plays the original its version's folder
@@ -105,7 +105,7 @@ type recordedStream struct {
 // original was never probed).
 func EmbeddedSubtitles(itemDir, sourceID string) ([]Subtitle, error) {
 	rel := "sources/" + sourceID + "/source.json"
-	b, err := os.ReadFile(filepath.Join(SourceDir(itemDir, sourceID), "source.json"))
+	b, err := storage.ReadFile(filepath.Join(SourceDir(itemDir, sourceID), "source.json"))
 	var pe *fs.PathError
 	switch {
 	case errors.Is(err, fs.ErrNotExist):

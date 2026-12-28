@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -13,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/zaentrum/katalog-manager/internal/library"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
@@ -61,6 +61,30 @@ type ignoredFolder struct {
 	unmounted                bool
 }
 
+// moreArrivals are the arrivals of the further storages, which are a part of the
+// default folder with the layout v2: none with one storage.
+func (s *Scanner) moreArrivals(v2 bool) []string {
+	if !v2 {
+		return nil
+	}
+	var out []string
+	for _, p := range library.PathsOf(s.cfg).Storages()[1:] {
+		out = append(out, absOf(p.Arrivals))
+	}
+	return out
+}
+
+// rootOf is which folder of the default folder path lies in: the first one, or
+// the arrivals of a further storage.
+func (w *walkState) rootOf(path string) string {
+	for _, dir := range w.more {
+		if library.Within(dir, path) {
+			return dir
+		}
+	}
+	return w.root
+}
+
 // addedFolders are the added folders a scan reads as their libraries', the
 // longest path first: those inside root, the default folder, and those outside
 // it, on whichever volume, which the scan walks after it. ignored are those it
@@ -68,13 +92,19 @@ type ignoredFolder struct {
 // root or holds it, as the files of the default folder are what their names say;
 // one that the disk says is another of them, by a link or another spelling, or
 // lies around or inside one, as each file would be met by two paths; and with the
-// v2 layout (v2) one outside the arrivals, where nothing arrives.
+// v2 layout (v2) one outside the arrivals, where nothing arrives. The arrivals of
+// a further storage are the default folder too.
 func (s *Scanner) addedFolders(ctx context.Context, root string, v2 bool) (out []libraryFolder, ignored []ignoredFolder, err error) {
 	added, err := library.AddedFolders(ctx, s.st.Pool(), s.cfg)
 	if err != nil || len(added) == 0 {
 		return nil, nil, err
 	}
-	def, trails := library.TrailOf(root), []library.Trail{}
+	roots := append([]string{root}, s.moreArrivals(v2)...)
+	var defs []library.Trail
+	for _, dir := range roots {
+		defs = append(defs, library.TrailOf(dir))
+	}
+	trails := []library.Trail{}
 	for _, f := range added {
 		dir, why := f.Dir, ""
 		if dir != "" {
@@ -82,7 +112,7 @@ func (s *Scanner) addedFolders(ctx context.Context, root string, v2 bool) (out [
 				return nil, nil, err
 			}
 		}
-		inside, trail := dir != "" && library.Within(root, dir), library.Trail{}
+		inside, trail := dir != "" && slices.ContainsFunc(roots, func(root string) bool { return library.Within(root, dir) }), library.Trail{}
 		if dir != "" {
 			trail = library.TrailOf(dir)
 		}
@@ -93,11 +123,11 @@ func (s *Scanner) addedFolders(ctx context.Context, root string, v2 bool) (out [
 		switch {
 		case dir == "":
 			why = "its volume is not mounted"
-		case def.In(trail) >= 0:
+		case slices.ContainsFunc(defs, func(def library.Trail) bool { return def.In(trail) >= 0 }):
 			why = "it is or holds the default folder"
 		case v2 && !inside:
 			why = "it is outside the arrivals"
-		case !inside && trail.In(def) >= 0:
+		case !inside && slices.ContainsFunc(defs, func(def library.Trail) bool { return trail.In(def) >= 0 }):
 			why = "it lies inside the default folder, which knows it by another name"
 		}
 		for i, o := range out {
@@ -148,7 +178,7 @@ func (s *Scanner) reach(ctx context.Context, root, only string, res *scanResult)
 func (s *Scanner) whyNotReached(ctx context.Context, f library.Folder, passed bool, xs *walkState) string {
 	if f.Dir == "" {
 		return fmt.Sprintf(folderNotMounted, f.Volume)
-	} else if _, err := os.ReadDir(f.Dir); err != nil {
+	} else if _, err := storage.ReadDir(f.Dir); err != nil {
 		return folderGone
 	} else if !holdsFile(f.Dir) {
 		known := passed
@@ -211,7 +241,7 @@ func (s *Scanner) movedAway(ctx context.Context, xs *walkState, path string) (bo
 // its files stays: so it does of one without a file, as the folder of a volume
 // that is not mounted there is empty. went says that it was walked to its end.
 func (s *Scanner) walkFolder(ctx context.Context, f libraryFolder, xs *walkState, res *scanResult, visit fs.WalkDirFunc) (went bool, err error) {
-	if _, err := os.ReadDir(f.dir); err != nil {
+	if _, err := storage.ReadDir(f.dir); err != nil {
 		logf("scanner: the folder %s of the library %s is passed over, it can't be read: %v", f.name, f.library, err)
 		res.passesFolder(ctx, f.name)
 		xs.unread = append(xs.unread, f.dir)
@@ -273,19 +303,35 @@ func (s *Scanner) defaultSeries(ctx context.Context, q store.Querier, xs *walkSt
 	if byScanTitle {
 		name, order = "(i.scantitle = $1 OR "+named+")", "(i.scantitle = $1) DESC NULLS LAST, "
 	}
+	args := []any{sort, first, strings.TrimSuffix(xs.root, "/") + "/", added, year}
+	// The default folder is the one, or with further storages the arrivals of
+	// each, where an original lay in those of its title's storage.
+	inside := func(path string) string { return `starts_with(` + path + `, $3)` }
+	root := "$3"
+	if len(xs.more) > 0 {
+		roots, ids := []string{args[2].(string)}, []string{""}
+		for _, dir := range xs.more {
+			roots, ids = append(roots, strings.TrimSuffix(dir, "/")+"/"), append(ids, library.PathsOf(s.cfg).Holding(dir).StorageID())
+		}
+		args = append(args, roots, ids)
+		inside = func(path string) string {
+			return `EXISTS (SELECT 1 FROM unnest($6::text[]) r(root) WHERE starts_with(` + path + `, r.root))`
+		}
+		root = `COALESCE((SELECT r.root FROM unnest($6::text[], $7::text[]) r(root, id) WHERE r.id = ` + store.StorageIDSQL("e") + `), $3)`
+	}
 	places := `SELECT a.path FROM com_nalet_katalog_playbackassets a WHERE a.item_id = e.id`
 	kept := ""
 	if xs.v2 {
 		places += ` UNION ALL SELECT o.arrivalpath FROM com_nalet_katalog_itemsources o
 				WHERE o.item_id = e.id AND o.arrivalpath IS NOT NULL
-			UNION ALL SELECT $3 || o.librarypath FROM com_nalet_katalog_itemsources o
+			UNION ALL SELECT ` + root + ` || o.librarypath FROM com_nalet_katalog_itemsources o
 				WHERE o.item_id = e.id AND o.librarypath IS NOT NULL`
 	}
 	if xs.v2 && xs.folderIDs {
 		kept = ` UNION ALL SELECT o.folder_id = '` + store.DefaultFolder + `', o.folder_id <> '` + store.DefaultFolder + `'
 			FROM com_nalet_katalog_itemsources o
 			WHERE o.item_id = e.id AND o.folder_id IS NOT NULL AND o.librarypath IS NULL
-				AND (o.arrivalpath IS NULL OR NOT starts_with(o.arrivalpath, $3))`
+				AND (o.arrivalpath IS NULL OR NOT ` + inside("o.arrivalpath") + `)`
 	}
 	var id string
 	err := q.QueryRow(ctx, `SELECT i.id FROM com_nalet_katalog_items i `+join+`
@@ -296,13 +342,13 @@ func (s *Scanner) defaultSeries(ctx context.Context, q store.Querier, xs *walkSt
 					SELECT s.id FROM com_nalet_katalog_items s WHERE s.parent_id = i.id AND s.type = 'season') of(id)
 				JOIN com_nalet_katalog_items e ON e.parent_id = of.id AND e.type = 'episode'
 				CROSS JOIN LATERAL (SELECT bool_or(k.here) AS here, bool_or(k.added) AS added FROM (
-					SELECT starts_with(p.path, $3) AND NOT p.added, p.added
+					SELECT `+inside("p.path")+` AND NOT p.added, p.added
 					FROM (SELECT f.path, EXISTS (SELECT 1 FROM unnest($4::text[]) d(dir) WHERE starts_with(f.path, d.dir)) AS added
 						FROM (`+places+`) f(path)) p`+kept+`) k(here, added)) w
 			WHERE w.here OR (NOT w.added AND NOT EXISTS (SELECT 1 FROM com_nalet_katalog_libraryfolders o
 				WHERE o.library_id = i.library_id AND NOT o.isdefault))))
 		ORDER BY ($5 <> 0 AND (`+dated+`) IS NOT NULL AND abs((`+dated+`) - $5) > 1), (i.library_id IS NULL OR i.library_id = $2) DESC, `+order+`i.createdat, i.id LIMIT 1`,
-		sort, first, strings.TrimSuffix(xs.root, "/")+"/", added, year).Scan(&id)
+		args...).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}

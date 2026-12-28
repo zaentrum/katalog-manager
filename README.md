@@ -3883,8 +3883,7 @@ function says where a title's folder, the arrivals and the work folder lie
 
 - **The operations** are `storages`, `addStorage`, `updateStorage`,
   `removeStorage` (admins) and `takePlace` (who hands files over), and on the
-  command line `zae catalog storages`. This build refuses a second storage
-  (`UNAVAILABLE`): the rules of one that is away come first.
+  command line `zae catalog storages`.
 - **Its mark** is the file `.storage.json` at a storage's top, one JSON object:
   `platform`, the id of the catalog's platform (the setting
   `storages.platform`, made with the first mark), `storage`, the storage's own
@@ -3893,10 +3892,39 @@ function says where a title's folder, the arrivals and the work folder lie
   is written once, to another name first and then renamed, by `addStorage`;
   `media` gets its own with the second storage, after a folder of one of its
   titles was met there.
+- **How a storage is** (`connected`, `nearly-full`, `full`, `away`) is asked of
+  it every 15 seconds, with 10 seconds for the answer and one question open at a
+  time (`storageops.Service.Watch`).
 - **A storage may not answer at all**, as a network share whose server is off:
-  every access waits, without an error. Each access of `internal/storage` has a
-  time limit (10 s) and one question at a time is open to a storage; none is
-  made in a transaction, and none by the health checks.
+  every access waits, without an error. So every access to a title's file goes
+  through `internal/storage/files.go`, whose functions are those of `os` and
+  `path/filepath`, and exactly those with one storage. With several, an access
+  is not begun while the storage is away, runs on a thread of its own, is waited
+  for 10 seconds, and at most 16 threads wait for one storage. “Not there” is
+  answered only where the mark was read after it, and a deletion, a move or a
+  write is made only where the mark was read right before it. Everything else is
+  an `Away`: “not known”, never “gone”.
+  `TestL_C23_NoFileIsAskedForBesideTheStorages` fails where another place asks
+  for a file. The health checks ask none. A deletion looks once more under the
+  catalog's lock: a storage that goes away there keeps the lock for 20 seconds
+  at most, and one that is away already for none. An access given up on may still
+  be carried out by the share once its server is back.
+- **While a storage is away**, nothing on it is marked as gone, retired, removed
+  or cleaned, and what is owed to it stays owed; the others go on. A scan lists
+  its arrivals as `folder-unavailable`. A removal, a replacement, a check and a
+  hand-over there are refused with `STORAGE_AWAY`; leftovers name it under
+  `unread`. The passes for chapters, picture areas and captions hand out none of
+  its titles, and what failed there within the last hour counts as no failure.
+  A volume that is taken out of `LIBRARY_VOLUMES` is such a storage too.
+- **No original of a further storage is retired**, by itself or by a list: the
+  catalog has no setting yet that would allow it.
+- **A worker** is given no title of a storage that is away. The record it is
+  handed (`GET /api/analyze/items/{id}`) has under `library.storage` the `id`,
+  `name`, `platform` and `root` of the title's storage, once there are several,
+  so that it reads the mark itself before it writes. A worker whose storage goes
+  away under a run reports the step as `pending` with the details
+  `waits_for=storage-away`: that is no attempt, and the sweep sends the step
+  again once the storage is back.
 - **Where a title is kept**: what a scan or a hand-over makes of a file, on that
   file's storage; what is made by hand, on the one for new titles. Its new
   file, its extras and its packages lie there too: a file for it on another

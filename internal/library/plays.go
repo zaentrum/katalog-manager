@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/zaentrum/katalog-manager/internal/config"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
@@ -58,7 +59,7 @@ var playedSQL = map[string]string{
 
 // playedStat is os.Stat of a file of the catalog; the tests have disks that do
 // not answer.
-var playedStat = os.Stat
+var playedStat = storage.Stat
 
 // played is the file a refusal is about, and what was looked at for it.
 type played struct {
@@ -78,7 +79,7 @@ type played struct {
 // since: a title written before that ends is seen. q is the pool, or holds no
 // lock of the catalog's.
 func Unplayed(ctx context.Context, q Beginner, cfg config.Config, path, item string) (why string, err error) {
-	fi, err := os.Stat(path)
+	fi, err := storage.Stat(path)
 	if err != nil {
 		return "the file cannot be read: " + err.Error(), nil
 	}
@@ -94,6 +95,7 @@ func Unplayed(ctx context.Context, q Beginner, cfg config.Config, path, item str
 	var ofPackages bool
 	if !inTime(func() {
 		if p.look, unread = LookOf(ctx, q, cfg); unread == nil {
+			p.look.on = p.look.p.Holding(path).storage
 			p.away, unread = p.look.away(ctx, q)
 		}
 		ofPackages = cfg.PackagesRoot != "" &&
@@ -194,7 +196,7 @@ func (p *played) by(ctx context.Context, q Querier, item string) (string, error)
 			if path == p.path {
 				return "the library has it at this path", nil
 			}
-			if !p.seen[path] {
+			if !p.seen[path] && !p.look.apart(path) {
 				p.seen[path] = true
 				paths = append(paths, path)
 			}
@@ -311,10 +313,10 @@ func fileless(ctx context.Context, q Querier, item string) (string, error) {
 // readable reports whether the file at path is there, holds something and can be
 // read.
 func readable(path string) bool {
-	if fi, err := os.Stat(path); err != nil || !fi.Mode().IsRegular() || !filepath.IsAbs(path) {
+	if fi, err := storage.Stat(path); err != nil || !fi.Mode().IsRegular() || !filepath.IsAbs(path) {
 		return false
 	}
-	f, err := os.Open(path)
+	f, err := storage.Open(path)
 	if err != nil {
 		return false
 	}

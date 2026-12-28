@@ -11,6 +11,7 @@ import (
 
 	"github.com/zaentrum/katalog-manager/internal/graph"
 	"github.com/zaentrum/katalog-manager/internal/library"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 )
 
 // QH1 is the size of the file at path and its quick hash, as the library
@@ -48,10 +49,15 @@ func within(root, path string) bool {
 // resolved is root with its links followed, root itself when it cannot be
 // (a root that does not exist yet).
 func resolved(root string) string {
-	if r, err := filepath.EvalSymlinks(root); err == nil {
+	if r, err := storage.EvalSymlinks(root); err == nil {
 		return r
 	}
 	return filepath.Clean(root)
+}
+
+// asRefused is a storage's refusal as one of an extra's.
+func asRefused(r *storage.Refused) *graph.ExtraRefused {
+	return graph.Refused(r.Status, r.Code, "%s", r.Message)
 }
 
 // file checks that path names a file an extra may be, and answers it clean:
@@ -98,7 +104,10 @@ func (s *Service) fileAmong(path string, fileRoots func() (bool, []string, strin
 	if !inside(path, false) {
 		return "", graph.Refused(http.StatusBadRequest, codeRefused, "%s is not under %s (or is under the package store)", path, named)
 	}
-	real, err := filepath.EvalSymlinks(path)
+	real, err := storage.EvalSymlinks(path)
+	if away := library.RefusedAway(err); away != nil {
+		return "", asRefused(away)
+	}
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return "", graph.Refused(http.StatusBadRequest, codeRefused, "there is no file at %s", path)
@@ -119,7 +128,10 @@ func (s *Service) fileAmong(path string, fileRoots func() (bool, []string, strin
 			}
 		}
 	}
-	fi, err := os.Stat(real)
+	fi, err := storage.Stat(real)
+	if away := library.RefusedAway(err); away != nil {
+		return "", asRefused(away)
+	}
 	if err != nil {
 		return "", graph.Refused(http.StatusBadRequest, codeRefused, "%s cannot be read: %v", path, err)
 	}

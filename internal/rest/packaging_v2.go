@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -23,6 +22,7 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/model"
 	"github.com/zaentrum/katalog-manager/internal/sourceprobe"
 	"github.com/zaentrum/katalog-manager/internal/sourcetracks"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
@@ -101,11 +101,11 @@ func isV2(body map[string]any) bool {
 // against the payload: .complete is complete, the hash of package.json,
 // whose packageId is the payload's. It answers package.json, decoded.
 func chainOf(dir, complete, packageID string) (map[string]any, []byte, error) {
-	marker, err := os.ReadFile(filepath.Join(dir, library.CompleteFile))
+	marker, err := storage.ReadFile(filepath.Join(dir, library.CompleteFile))
 	if err != nil {
 		return nil, nil, brokenChain("%s: %v", filepath.Join(dir, library.CompleteFile), err)
 	}
-	body, err := os.ReadFile(filepath.Join(dir, library.PackageFile))
+	body, err := storage.ReadFile(filepath.Join(dir, library.PackageFile))
 	if err != nil {
 		return nil, nil, brokenChain("%s: %v", filepath.Join(dir, library.PackageFile), err)
 	}
@@ -138,7 +138,7 @@ func deref(s *string) string {
 
 // readRecord reads a record of a package folder (version.json, extra.json).
 func readRecord(path string) (map[string]any, error) {
-	b, err := os.ReadFile(path)
+	b, err := storage.ReadFile(path)
 	if err != nil {
 		return nil, brokenChain("%s: %v", path, err)
 	}
@@ -209,7 +209,9 @@ func (h *Handlers) packagingCompleteV2(w http.ResponseWriter, r *http.Request, i
 		writeError(w, http.StatusBadRequest, "the v2 payload of a version taken in names no original")
 		return
 	}
+	began := time.Now()
 	answer, err := h.takeVersion(ctx, itemID, in)
+	err = h.unlessAway(ctx, itemID, began, err)
 	if libraryAway(w, "packagingComplete: "+itemID+" version "+in.VersionID, err) {
 		return
 	}
@@ -481,7 +483,7 @@ func versionRecordOf(itemDir, want string, in v2Payload) (map[string]any, []stri
 	if !contains(sources, in.SourceID) {
 		return nil, nil, brokenChain("version.json's sources %v do not name source %s", sources, in.SourceID)
 	}
-	if _, err := os.Stat(filepath.Join(library.SourceDir(itemDir, in.SourceID), library.SumsFile)); err != nil {
+	if _, err := storage.Stat(filepath.Join(library.SourceDir(itemDir, in.SourceID), library.SumsFile)); err != nil {
 		return nil, nil, brokenChain("the source's record sources/%s is not written: %v", in.SourceID, err)
 	}
 	return ver, sources, nil
@@ -532,7 +534,7 @@ func (h *Handlers) movedOriginalOf(ctx context.Context, itemID, want string, ver
 	case src.State != library.SourcePresent:
 		return nil, stale("source %s is %s: its original is no longer the title's", in.SourceID, src.State)
 	}
-	fi, err := os.Stat(path)
+	fi, err := storage.Stat(path)
 	if err != nil {
 		return nil, brokenChain("the original %s: %v", path, err)
 	}
@@ -621,7 +623,7 @@ func (h *Handlers) takeIn(ctx context.Context, itemID, itemDir, want string, v *
 	case library.VersionComplete:
 		return nil, stale("version %s is complete, with its package: it is taken in no more", in.VersionID)
 	}
-	if _, err := os.Lstat(filepath.Join(want, library.CompleteFile)); err == nil {
+	if _, err := storage.Lstat(filepath.Join(want, library.CompleteFile)); err == nil {
 		return nil, brokenChain("a version taken in has no package, and %s holds its %s", want, library.CompleteFile)
 	}
 	ver, sources, err := versionRecordOf(itemDir, want, in)
@@ -867,6 +869,25 @@ func tracksManifest(pkg map[string]any, sourceDir string) map[string]any {
 	return out
 }
 
+// unlessAway is the refusal err of what a worker made of the title itemID, or
+// why its storage was away since: what could not be read then says nothing of
+// what was made, which stays where it is, and the worker hands it over again.
+// Any other error, and none, is err.
+func (h *Handlers) unlessAway(ctx context.Context, itemID string, since time.Time, err error) error {
+	var no *refused
+	if !errors.As(err, &no) {
+		return err
+	}
+	away, asked := h.paths().WasAway(ctx, h.d.Store.Pool(), itemID, since)
+	if asked != nil {
+		return asked
+	}
+	if away != nil {
+		return away
+	}
+	return err
+}
+
 // dropRefusedVersion moves the folder of a version the catalog refused out of
 // the record, into the work folder's legacy/, which the sweep empties after
 // its grace: a version folder the catalog does not keep is no record. A
@@ -906,7 +927,7 @@ func (h *Handlers) dropRefusedVersion(ctx context.Context, itemID, versionID, na
 	if !ok {
 		return "the version's folder stays in the record: it holds an original that cannot be put back where the catalog says it lies"
 	}
-	if fi, err := os.Lstat(dir); err != nil || !fi.IsDir() {
+	if fi, err := storage.Lstat(dir); err != nil || !fi.IsDir() {
 		return back
 	}
 	if back != "" {
@@ -916,7 +937,7 @@ func (h *Handlers) dropRefusedVersion(ctx context.Context, itemID, versionID, na
 		log.Printf("packagingComplete: the refused version %s cannot be moved out of the record: %v", dir, err)
 		return strings.TrimSuffix(back, "; ")
 	}
-	if err := os.Rename(dir, to); err != nil {
+	if err := storage.Rename(dir, to); err != nil {
 		log.Printf("packagingComplete: the refused version %s cannot be moved out of the record: %v", dir, err)
 		return strings.TrimSuffix(back, "; ")
 	}
@@ -945,7 +966,7 @@ func (h *Handlers) returnOriginal(ctx context.Context, itemID, itemDir, dir, nam
 		found[filepath.Join(dir, n)] = true
 	}
 	if path := filepath.Clean(named); named != "" && filepath.IsAbs(named) && library.Within(itemDir, path) {
-		if fi, err := os.Lstat(path); err == nil && fi.Mode().IsRegular() {
+		if fi, err := storage.Lstat(path); err == nil && fi.Mode().IsRegular() {
 			found[path] = true
 		}
 	}
@@ -990,13 +1011,13 @@ func (h *Handlers) returnOriginal(ctx context.Context, itemID, itemDir, dir, nam
 		return keep("the catalog has the original in the record, at " + *src.ArrivalPath)
 	}
 	to := filepath.Clean(*src.ArrivalPath)
-	if _, err := os.Lstat(to); err == nil {
+	if _, err := storage.Lstat(to); err == nil {
 		return keep(fmt.Sprintf("a file lies at %s, where its original %s goes back", to, original))
 	}
 	if err := library.MkdirAll(filepath.Dir(to)); err != nil {
 		return keep(err.Error())
 	}
-	if err := os.Rename(original, to); err != nil {
+	if err := storage.Rename(original, to); err != nil {
 		return keep(err.Error())
 	}
 	return "its original is put back at " + to, true
@@ -1012,7 +1033,7 @@ func dropRefusedPackage(dir, to string) int {
 	moved := 0
 	for _, name := range []string{library.CompleteFile, library.PackageFile, library.SumsFile, "hls", "subs", "trickplay", "trailers"} {
 		from := filepath.Join(dir, name)
-		if _, err := os.Lstat(from); err != nil {
+		if _, err := storage.Lstat(from); err != nil {
 			continue
 		}
 		if err := library.MkdirAll(to); err != nil {
@@ -1028,7 +1049,7 @@ func dropRefusedPackage(dir, to string) int {
 			}
 			continue
 		}
-		if err := os.Rename(from, filepath.Join(to, name)); err != nil {
+		if err := storage.Rename(from, filepath.Join(to, name)); err != nil {
 			log.Printf("packagingComplete: %s cannot be moved out of the record: %v", from, err)
 			return moved
 		}
@@ -1076,7 +1097,9 @@ func (h *Handlers) extraPackagingCompleteV2(w http.ResponseWriter, r *http.Reque
 			return
 		}
 	}
+	began := time.Now()
 	done, pkg, err := h.takeExtra(ctx, x, in)
+	err = h.unlessAway(ctx, x.ItemID, began, err)
 	if libraryAway(w, "extraPackagingComplete: "+x.ID, err) {
 		return
 	}
@@ -1214,11 +1237,11 @@ func (h *Handlers) dropRefusedExtra(ctx context.Context, x *model.Extra) string 
 	}
 	p := h.paths().Of(pl)
 	dir := library.ExtraDir(p.ItemDir(pl), x.ID)
-	if fi, err := os.Lstat(dir); err != nil || !fi.IsDir() {
+	if fi, err := storage.Lstat(dir); err != nil || !fi.IsDir() {
 		return ""
 	}
 	to := filepath.Join(p.LegacyDay(time.Now()), "refused", "extra-"+x.ID+"-"+library.NewID()[:8])
-	if err := library.MkdirAll(filepath.Dir(to)); err != nil || os.Rename(dir, to) != nil {
+	if err := library.MkdirAll(filepath.Dir(to)); err != nil || storage.Rename(dir, to) != nil {
 		log.Printf("extraPackagingComplete: the refused extra %s cannot be moved out of the record", dir)
 		return ""
 	}

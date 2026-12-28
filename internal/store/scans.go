@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,6 +15,7 @@ import (
 
 	"github.com/zaentrum/katalog-manager/db/migrations"
 	"github.com/zaentrum/katalog-manager/internal/model"
+	"github.com/zaentrum/katalog-manager/internal/storage"
 )
 
 // The scans of a library, and the files each lists (migration 066, change
@@ -304,7 +304,7 @@ func (s *Store) FileIsBack(ctx context.Context, item string) error {
 		return err
 	}
 	for _, f := range files {
-		if fi, err := os.Stat(f.Path); err != nil || !fi.Mode().IsRegular() {
+		if fi, err := storage.Stat(f.Path); err != nil || !fi.Mode().IsRegular() {
 			continue
 		}
 		if _, err := s.pool.Exec(ctx, `UPDATE com_nalet_katalog_playbackassets SET missingsince = NULL

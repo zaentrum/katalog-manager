@@ -34,10 +34,6 @@ const (
 	leaveFreeFirst = 1
 )
 
-// further is whether a second storage can be made: once every job that deletes
-// or marks something leaves a storage that is away alone (L.C23).
-const further = false
-
 // Service is the operations on the storages.
 type Service struct {
 	st  *store.Store
@@ -45,15 +41,13 @@ type Service struct {
 	set *storage.Set
 	// changing is held while this process makes, changes or takes out one.
 	changing sync.Mutex
-	// further is the constant, but in tests.
-	further bool
 	// limit is how long trying a volume, or writing its mark, may take.
 	limit time.Duration
 }
 
 // New is the operations on the storages of cfg.
 func New(st *store.Store, cfg config.Config) *Service {
-	return &Service{st: st, cfg: cfg, set: cfg.Storages, further: further, limit: storage.Answer}
+	return &Service{st: st, cfg: cfg, set: cfg.Storages, limit: storage.Answer}
 }
 
 // Load reads the storages the catalog has into the set. A storage whose volume
@@ -187,9 +181,6 @@ func (s *Service) ready(ctx context.Context) error {
 func (s *Service) Add(ctx context.Context, volume string, leave *int, by string) (*Shown, error) {
 	if err := s.ready(ctx); err != nil {
 		return nil, err
-	}
-	if !s.further {
-		return nil, storage.Refuse(storage.RefusedUnavailable)
 	}
 	if err := checkLeaveFree(leave); err != nil {
 		return nil, err
@@ -673,7 +664,8 @@ func TakenAgain(ctx context.Context, tx pgx.Tx, cfg config.Config, item, path, b
 // step that waits. A transcode needs the hand-off and the package, twice the
 // original, a package of an encode that is there the package alone. The
 // analysis before those writes nothing, and a take-in moves the original within
-// its storage: neither asks.
+// its storage: neither asks for room, and no step is named, only that the
+// title's storage is away.
 func (s *Service) StepRoom(ctx context.Context, item string) (step, waits string, err error) {
 	if !s.set.Several() {
 		return "", "", nil
@@ -689,8 +681,16 @@ func (s *Service) StepRoom(ctx context.Context, item string) (step, waits string
 				AND COALESCE(p.kind, 'primary') <> 'packaged'), 0)::bigint
 		FROM (SELECT step, status, status IN ('done', 'skipped', 'not_applicable') AS ended
 			FROM com_nalet_katalog_itemprocessingsteps WHERE item_id = $1) s`, item, processing.AnalyzerSteps).
-		Scan(&asks, &encoded, &bytes); err != nil || !asks {
+		Scan(&asks, &encoded, &bytes); err != nil {
 		return "", "", err
+	}
+	if !asks {
+		if _, err := s.askOf(ctx, item); library.StorageAway(err) != nil {
+			return "", storage.WaitsAway, nil
+		} else if err != nil {
+			return "", "", err
+		}
+		return "", "", nil
 	}
 	if encoded {
 		waits, err = s.roomFor(ctx, item, "", bytes)
@@ -725,23 +725,36 @@ func (s *Service) ExtraRoom(ctx context.Context, item, extra string, bytes int64
 	return s.roomFor(ctx, item, store.ExtraPlace(extra), bytes)
 }
 
+// askOf asks the storage of the title item for its mark; an Away names it where
+// it is away.
+func (s *Service) askOf(ctx context.Context, item string) (*storage.Disk, error) {
+	on, err := store.StorageOf(ctx, s.st.Pool(), item)
+	if err != nil {
+		return nil, err
+	}
+	d := s.set.ByID(on)
+	if d == nil {
+		return nil, &library.Away{Storage: on, Why: "no storage of the title's is known", Fix: "bring the storage back"}
+	}
+	if err := d.Ask(ctx); err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, err
+	}
+	return d, nil
+}
+
 // roomFor promises the room that needs bytes on the storage of the title item,
 // for what askedFor says: "" where it is there, else what it waits for. A
 // title's step waits behind those that wait longer (store.WaitsBehind).
 func (s *Service) roomFor(ctx context.Context, item, askedFor string, needs int64) (waits string, err error) {
-	on, err := store.StorageOf(ctx, s.st.Pool(), item)
+	d, err := s.askOf(ctx, item)
+	if library.StorageAway(err) != nil {
+		return storage.WaitsAway, nil
+	}
 	if err != nil {
 		return "", err
-	}
-	d := s.set.ByID(on)
-	if d == nil {
-		return storage.WaitsAway, nil
-	}
-	if err := d.Ask(ctx); err != nil {
-		if ctx.Err() != nil {
-			return "", ctx.Err()
-		}
-		return storage.WaitsAway, nil
 	}
 	if askedFor == "" {
 		if behind, err := s.st.WaitsBehind(ctx, item); err != nil {
