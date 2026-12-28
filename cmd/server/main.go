@@ -581,8 +581,9 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store) (*service, er
 	// keeps what it read; nothing here reads media.
 	closedCaptions := captions.New(st).In(cfg)
 
-	// Behind the sign-in: the key of a call of a command that declares one.
-	gate, err := automation.New(capability.Descriptor(), st, cfg.Policy())
+	// Before the sign-in: an automation's pass in its place, and the key of a
+	// call of a command that declares one.
+	gate, err := automation.New(capability.Descriptor(), cfg.PortalAPIURL, st, cfg.Policy())
 	if err != nil {
 		return nil, err
 	}

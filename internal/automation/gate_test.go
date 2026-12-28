@@ -55,7 +55,8 @@ type gated struct {
 
 func newGated(t testing.TB, st *store.Store) *gated {
 	t.Helper()
-	g, err := New(capability.Descriptor(), st, auth.Policy{AdminRole: "zaentrum-admin"})
+	// No pass is checked in these tests: there is no portal-api to ask.
+	g, err := New(capability.Descriptor(), "http://127.0.0.1:1", st, auth.Policy{AdminRole: "zaentrum-admin"})
 	if err != nil {
 		t.Fatal(err)
 	}

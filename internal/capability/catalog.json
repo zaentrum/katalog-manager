@@ -6996,6 +6996,11 @@
     },
     {
       "name": "hold",
+      "automation": true,
+      "key": true,
+      "data": [],
+      "letsGo": false,
+      "secrets": [],
       "summary": "holds a title's originals, so that the catalog never deletes them by itself",
       "method": "POST",
       "path": "/query",
@@ -7033,6 +7038,11 @@
     },
     {
       "name": "unhold",
+      "automation": true,
+      "key": true,
+      "data": ["title"],
+      "letsGo": true,
+      "secrets": [],
       "summary": "lets a title's originals go as the settings say",
       "method": "POST",
       "path": "/query",

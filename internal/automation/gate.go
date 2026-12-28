@@ -45,17 +45,20 @@ const (
 	keyKeep = 30 * time.Second
 )
 
-// Gate stands about the service's sign-in: it keeps the key of a call of a
-// command that declares one.
+// Gate stands before the service's sign-in: it takes an automation's pass in
+// its place, and keeps the key of a call of a command that declares one.
 type Gate struct {
 	commands    *Commands
+	keys        *Keys
 	store       *store.Store
 	policy      auth.Policy
+	now         func() time.Time
 	beat, stale time.Duration
 }
 
-// New is the gate of a service that declares descriptor.
-func New(descriptor []byte, st *store.Store, pol auth.Policy) (*Gate, error) {
+// New is the gate of a service that declares descriptor, checking passes
+// against the keys of portal, portal-api's address inside the platform.
+func New(descriptor []byte, portal string, st *store.Store, pol auth.Policy) (*Gate, error) {
 	commands, err := Load(descriptor)
 	if err != nil {
 		return nil, err
@@ -63,14 +66,23 @@ func New(descriptor []byte, st *store.Store, pol auth.Policy) (*Gate, error) {
 	for name, why := range commands.Refused {
 		log.Printf("automation: %s %s says automation and stays closed: %s", commands.service, name, why)
 	}
-	return &Gate{commands: commands, store: st, policy: pol, beat: keyBeat, stale: keyStale}, nil
+	return &Gate{commands: commands, keys: NewKeys(portal), store: st, policy: pol, now: time.Now,
+		beat: keyBeat, stale: keyStale}, nil
 }
 
 // Authenticate is authn, the sign-in of the service's routes, with the gate
-// behind it.
+// about it: a request that carries a pass is checked as a pass and as nothing
+// else, and every other one signs in as before.
 func (g *Gate) Authenticate(authn func(http.Handler) http.Handler) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
-		return authn(g.personKey(next))
+		person := authn(g.personKey(next))
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if carriesPass(r) {
+				g.automation(w, r, next)
+				return
+			}
+			person.ServeHTTP(w, r)
+		})
 	}
 }
 

@@ -49,6 +49,10 @@ type Config struct {
 	// Stream token (base64-encoded HMAC key; blank -> stream tokens disabled)
 	StreamSigningKey string // STREAM_SIGNING_KEY
 
+	// PortalAPIURL is portal-api inside the platform, whose keys an
+	// automation's pass is checked against (package automation).
+	PortalAPIURL string // PORTAL_API_URL (default http://portal-api)
+
 	// Filesystem roots. With the setting library.layout legacy, the default,
 	// the scanner walks the media root and the packager writes into the
 	// package store, as they always did.
@@ -437,6 +441,7 @@ func Load() (Config, error) {
 		ServiceClients: serviceClients(),
 
 		StreamSigningKey: env("STREAM_SIGNING_KEY"),
+		PortalAPIURL:     envDefault("http://portal-api", "PORTAL_API_URL"),
 
 		NFSRoot:      envDefault("/var/lib/katalog/media", "SCANNER_NFS_ROOT", "NFS_ROOT"),
 		PackagesRoot: packages,

@@ -357,6 +357,33 @@ written down — is taken to have broken off after a minute of silence, and is
 never carried out again for its key: it may have done all of its work, a part
 or none, which the catalog itself and the service's log say.
 
+## Automations
+
+An automation calls a command that says `automation` in its declaration, and
+no other, with a pass of its own (`internal/automation`): a token of type
+`automation+jwt`, good for a minute and for one request, signed by portal-api,
+whose keys the service reads at `PORTAL_API_URL` (default `http://portal-api`,
+`GET /api/portal/pass/keys`). A request that carries one is checked as a pass
+and as nothing else:
+
+- the signature (ES256), the type, `aud` `catalog` and the time;
+- `request`, the SHA-256 of the method, the path with its query and the body as
+  received, a line break between them;
+- `command`: it is open to automations, and the body is that command's own
+  document, or its plan's, with the values of its inputs and nothing more,
+  posted to `/query` or `/api/manage/query`;
+- the `Idempotency-Key`, which is the pass's `run/step/call` and which a
+  change has to have;
+- a pass with `test` changes nothing: what changes is told by the document.
+
+No route that takes a person's bearer or an addon's pass takes it, and its
+holder is no admin: it is answered the fields its command asks for. Where the
+catalog writes who did something, it writes the automation's name and its run,
+and beside them `again` and the newer run that repeats the call. A hold says who
+set it (`db/migrations/082_hold_owners.sql`), and an automation releases only
+its own: a title somebody already holds stays theirs. A `queueReworkMatching`
+of titles that have changed since its plan is refused, `selection-changed`.
+
 ## Data
 
 The base schema comes with the platform's chart (`files/sql/schema-postgres.sql` and
@@ -831,6 +858,9 @@ the base schema in the order of their numbers, and each is idempotent:
   few seconds at a time; without it the catalog has one storage and no second can be made.
 - `081_command_keys.sql` adds the [keys of calls](#the-key-of-a-call): the table
   `com_nalet_katalog_commandkeys`. Applied at startup; without it no call with a key is carried out.
+- `082_hold_owners.sql` keeps [who set a hold](#automations) on a title's originals, and clears
+  the name when a hold is released. Applied at startup after 040, waiting for the titles a few
+  seconds at a time; without it no automation holds or releases a title.
 
 ## Track languages
 

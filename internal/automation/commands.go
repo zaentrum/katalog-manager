@@ -1,8 +1,8 @@
-// Package automation is how this service takes the calls of commands an
-// automation may make (changes R.C31 and R.C32 of the specification): which of
-// the declared commands an automation may call, and the key that has a call
-// made twice act once. Where something is in doubt, the command stays closed
-// and the call is refused.
+// Package automation is how this service takes a call an automation makes
+// (changes R.C31 and R.C32 of the specification): which of the declared
+// commands an automation may call, the pass it calls them with, and the key
+// that has a call made twice act once. Where something is in doubt, the
+// command stays closed and the call is refused.
 package automation
 
 import (

@@ -38,6 +38,8 @@ var openCommands = map[string]declaration{
 	"reencode":        {data: "title", key: true},
 	"rework":          {data: "title file", key: true},
 	"rework matching": {data: "title file", key: true},
+	"hold":            {data: "", key: true},
+	"unhold":          {data: "title", key: true, letsGo: true},
 }
 
 type declaration struct {
@@ -113,8 +115,8 @@ func TestTheOpenCommandsAreTheseAndNoOther(t *testing.T) {
 		t.Errorf("%d open commands declared, %d open, %d written down", seen, len(c.Open()), len(openCommands))
 	}
 	// Only a command that changes something has a key kept.
-	if len(c.keyed) != 5 {
-		t.Errorf("%d calls keep a key, want the 5 that change something", len(c.keyed))
+	if len(c.keyed) != 7 {
+		t.Errorf("%d calls keep a key, want the 7 that change something", len(c.keyed))
 	}
 }
 
