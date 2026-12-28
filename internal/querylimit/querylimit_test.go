@@ -484,6 +484,7 @@ func TestL_C22_ANumberInABlockStringStaysAsItIs(t *testing.T) {
 		`"""say "5000000000" now"""`,
 		`"""a 12" record, 5000000000 copies, "x"""`,
 		`"""a \""" 5000000000 "b" 5000000000 """`,
+		`"""a \""" "5000000000" """`,
 		`"""a \""""""`,
 		`""""""`,
 		`"say \"5000000000\" now"`,

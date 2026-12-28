@@ -93,8 +93,12 @@ func TestL_C22_AFileAScanTookFirstHoldsThePlaceAskedForIt(t *testing.T) {
 			// Another file of that size is under way: its place is its own.
 			f.takes(t, kind, 100)
 			hand("handed over again", "t its steps 200, f new 300")
-			// What its steps asked for before gives way to it as well.
-			storetest.Exec(t, f.st, `UPDATE com_nalet_katalog_storageplaces SET askedby = 'katalog-manager', bytes = 199 WHERE item_id IS NOT NULL`)
+			// What its steps asked for before stays while no place was asked for the
+			// file, and gives way to one that was.
+			storetest.Exec(t, f.st, `DELETE FROM com_nalet_katalog_storageplaces WHERE item_id IS NULL`)
+			storetest.Exec(t, f.st, `UPDATE com_nalet_katalog_storageplaces SET askedby = 'katalog-manager', bytes = 199`)
+			hand("handed over without a place", "t its steps 199")
+			f.takes(t, kind, 100)
 			hand("handed over after its steps asked", "t its steps 200")
 			// A title whose package is whole needs nothing more.
 			storetest.Exec(t, f.st, `DELETE FROM com_nalet_katalog_storageplaces`)
