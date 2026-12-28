@@ -180,7 +180,8 @@ func TestK_C42_MissingEpisodesFromATerminal(t *testing.T) {
 		}
 	}
 	code, body = in.get(t, d.Base+commands["series csv"].Path+"&gaps="+word("series csv", "gaps", "some"), admin)
-	if code != http.StatusOK || !strings.Contains(body, ",missing_episodes\r\n") || !strings.HasSuffix(body, ",p,2\r\n") {
+	if code != http.StatusOK || !strings.Contains(body, ",missing_episodes\r\n") || !strings.HasSuffix(body, ",p,2\r\n") ||
+		strings.Count(body, "\r\n") != 2 {
 		t.Errorf("series csv --gaps some: %d %q", code, body)
 	}
 
