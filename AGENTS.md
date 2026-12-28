@@ -96,11 +96,12 @@ on amd64, not even for x86-64-v3 (`GOAMD64=v3` fuses from Go 1.25 on).
 unless the build fuses, and so `TestTheChecksArithmeticRoundsEachProductFirst`,
 which that job runs too (the compliance check's arithmetic).
 
-The speed test of the list of titles (K.C33,
-`internal/graph/titleviews_speed_test.go`) makes a catalog of 60,000 episodes
-and 8,000 movies and fails where a page of a view takes a second. It has a job
-of its own (`speed`), with nothing running beside it, and `go test -short`
-skips it.
+The speed tests of the list of titles (K.C33,
+`internal/graph/titleviews_speed_test.go`) and of the missing episodes (K.C40,
+`internal/graph/episodegaps_speed_test.go`) make a catalog of 60,000 episodes
+and 8,000 movies and fail where a page takes a second. They have a job of
+their own (`speed`), with nothing running beside them, and `go test -short`
+skips them.
 
 The tests of an export (L.C17, `cmd/server/export_test.go`) join small
 packages they generate, with `ffmpeg` and `ffprobe` on the `PATH` (a build of

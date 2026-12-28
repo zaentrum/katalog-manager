@@ -10,10 +10,11 @@ env:
   # tools, which the job comparisons runs and the groups of the job test leave
   # out. One that is renamed runs in a group again.
   LONG_COMPARISONS: ^(TestThePortAnswersAsTheContract|TestTheRecordCheckTakesNoSourceRecordTheValidatorRefuses)$
-  # The test that times the pages of the list of titles over a large catalog,
-  # which the job speed runs by itself and the groups of the job test leave
-  # out: beside the other packages' tests it would time those too.
-  SPEED_TEST: ^TestK_C33_APageOfEveryViewIsAnsweredWithinASecond$
+  # The tests that time the pages of the list of titles and of the missing
+  # episodes over a large catalog, which the job speed runs by itself and the
+  # groups of the job test leave out: beside the other packages' tests it would
+  # time those too.
+  SPEED_TEST: ^(TestK_C33_APageOfEveryViewIsAnsweredWithinASecond|TestK_C40_TheMissingEpisodesAreAnsweredWithinASecond)$
 
 jobs:
   # The organisation's shared neutrality check.
