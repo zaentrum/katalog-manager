@@ -579,10 +579,10 @@ func Label(d time.Duration) string {
 
 // errUnknownStep refuses a step the pipeline does not have.
 func errUnknownStep(step string) error {
-	return fmt.Errorf("unknown step %q: one of %s", step, strings.Join(processing.StepOrder, ", "))
+	return graph.NothingDone(fmt.Errorf("unknown step %q: one of %s", step, strings.Join(processing.StepOrder, ", ")))
 }
 
 var _ graph.Pipeline = (*Service)(nil)
 
 // errBusy says a retryFailed is running in this instance already.
-var errBusy = errors.New("a retry of the failed steps is running already")
+var errBusy = graph.NothingDone(errors.New("a retry of the failed steps is running already"))

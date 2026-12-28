@@ -20,7 +20,7 @@ import (
 
 // errNotConfigured is returned by service-backed actions when the relevant
 // integration is not wired (e.g. no TMDB key).
-var errNotConfigured = errors.New("feature not configured")
+var errNotConfigured = NothingDone(errors.New("feature not configured"))
 
 // Services bundles the integration services a resolver may call. Fields are
 // optional (nil-safe); main wires the ones that are configured.

@@ -172,7 +172,16 @@ func (h *Handler) answer(ctx context.Context, p params) *graphql.Response {
 		run, cancel = context.WithTimeout(ctx, h.Limits.QueryTime)
 		defer cancel()
 	}
+	// An operation that is watched and runs is judged: one that is refused as
+	// invalid runs nothing.
+	report := reportOf(ctx)
+	if report != nil && len(h.Schema.ValidateWithVariables(p.Query, p.Variables)) > 0 {
+		report = nil
+	}
 	res := h.Schema.Exec(run, doc.floats(p.Query), p.OperationName, p.Variables)
+	if report != nil {
+		report.judge(res)
+	}
 	// Ran out of time: the library drops what it had and says only that the
 	// context ended.
 	if ctx.Err() == nil && errors.Is(run.Err(), context.DeadlineExceeded) && len(res.Data) == 0 {

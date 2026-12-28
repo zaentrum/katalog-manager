@@ -337,10 +337,17 @@ request, and every request without the header, is served as before.
 
 | A further call with the key | is answered |
 |---|---|
-| the same request, its first call answered | the first answer, an error as it is; nothing is done |
+| the same request, its first call answered | the first answer, a refusal as it is; nothing is done |
 | the same request, its first call running | 409 `key-running` |
 | another request | 409 `key-used` |
 | the same request, its first call broke off | 500 `key-broken-off`: what it did is not known |
+
+A call with a key is answered that it failed (`errors`) only where nothing was
+done: it was refused before the first write. Every other error, a panic, and an
+error after a part was done, such as a series of which one episode could not be
+reset, is a call that broke off: it is answered 500 `key-broken-off` at once and
+at every repeat of its key, nothing is started again, and what failed is in the
+service's log.
 
 The key is written down before the call is carried out; where it cannot be,
 nothing is done (503 `unavailable`). A call that is carried out runs to its end

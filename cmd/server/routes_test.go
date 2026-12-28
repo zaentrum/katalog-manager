@@ -22,6 +22,8 @@ import (
 
 	"github.com/zaentrum/katalog-manager/internal/auth"
 	"github.com/zaentrum/katalog-manager/internal/auth/authtest"
+	"github.com/zaentrum/katalog-manager/internal/automation"
+	"github.com/zaentrum/katalog-manager/internal/capability"
 	"github.com/zaentrum/katalog-manager/internal/compliance"
 	"github.com/zaentrum/katalog-manager/internal/config"
 	"github.com/zaentrum/katalog-manager/internal/events"
@@ -331,6 +333,9 @@ type wiring struct {
 	compliance bool
 	// actions packages, validates and removes titles in place of the fakes.
 	actions func(*store.Store, config.Config) titleActions
+	// gate puts the gate that keeps a call's key behind the sign-in, as main
+	// wires it.
+	gate bool
 }
 
 func newInstanceWired(t *testing.T, w wiring) *instance {
@@ -420,7 +425,15 @@ func newInstanceWired(t *testing.T, w wiring) *instance {
 	services.Storages, deps.Storages = storages, storages
 	schema := graph.MustSchema(graph.NewResolver(st, cfg, services))
 	r := chi.NewRouter()
-	routes(r, auth.NewMiddleware(jwt, sv).Handler, cfg.Policy(), schema, stream.NewBroker().Handler, rest.New(deps))
+	authn := auth.NewMiddleware(jwt, sv).Handler
+	if w.gate {
+		gate, err := automation.New(capability.Descriptor(), st, cfg.Policy())
+		if err != nil {
+			t.Fatal(err)
+		}
+		authn = gate.Authenticate(authn)
+	}
+	routes(r, authn, cfg.Policy(), schema, stream.NewBroker().Handler, rest.New(deps))
 	srv := httptest.NewServer(r)
 	t.Cleanup(srv.Close)
 	in := &instance{url: srv.URL, iss: iss, st: st, cfg: cfg, f: f, check: check, list: list}

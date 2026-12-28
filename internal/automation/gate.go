@@ -10,6 +10,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -219,7 +220,17 @@ func (g *Gate) once(w http.ResponseWriter, r *http.Request, next http.Handler, k
 		}
 	}()
 	rec := &recorder{header: http.Header{}}
-	next.ServeHTTP(rec, r.WithContext(ctx))
+	run, report := querylimit.Watched(ctx)
+	if !carriedOut(next, rec, r.WithContext(run)) || report.BrokeOff {
+		// Said so now, as at every further call of the key: nothing says it
+		// failed with nothing done, and it is not made again.
+		for _, e := range report.Errors {
+			log.Printf("%s: it failed: %q", said, e)
+		}
+		refuse(w, http.StatusInternalServerError, CodeKeyBrokenOff,
+			"the call broke off: what it did is not known, and it is not carried out again")
+		return
+	}
 	answered = true
 
 	short, cancel := context.WithTimeout(ctx, keyKeep)
@@ -238,6 +249,18 @@ func (g *Gate) once(w http.ResponseWriter, r *http.Request, next http.Handler, k
 	}
 	w.WriteHeader(a.Status)
 	_, _ = w.Write(a.Body)
+}
+
+// carriedOut makes the call and reports whether it came to an end: a panic
+// ends it, and is logged.
+func carriedOut(next http.Handler, w http.ResponseWriter, r *http.Request) (ended bool) {
+	defer func() {
+		if v := recover(); v != nil {
+			log.Printf("automation: a call panicked: %v\n%s", v, debug.Stack())
+		}
+	}()
+	next.ServeHTTP(w, r)
+	return true
 }
 
 // recorder keeps an answer until it is written down.

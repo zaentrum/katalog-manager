@@ -74,17 +74,18 @@ func (s *Service) reencodeItem(ctx context.Context, id string) (graph.ReencodeRe
 	var typ string
 	err := s.st.Pool().QueryRow(ctx, `SELECT type FROM com_nalet_katalog_items WHERE id = $1`, id).Scan(&typ)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return res, fmt.Errorf("unknown item: %s", id)
+		return res, graph.NothingDone(fmt.Errorf("unknown item: %s", id))
 	}
 	if err != nil {
 		return res, err
 	}
 	typ = strings.ToLower(typ)
 	if typ != "movie" && typ != "episode" && typ != "series" {
-		return res, fmt.Errorf("only a movie, an episode or a series is encoded again, and %s is of type %s", id, typ)
+		return res, graph.NothingDone(fmt.Errorf("only a movie, an episode or a series is encoded again, and %s is of type %s",
+			id, typ))
 	}
 	if why := s.unavailable(ctx); why != "" {
-		return res, errors.New("cannot re-encode: " + why)
+		return res, graph.NothingDone(errors.New("cannot re-encode: " + why))
 	}
 	if typ != "series" {
 		if disc, err := library.IsDiscImageTitle(ctx, s.st.Pool(), id); err != nil {

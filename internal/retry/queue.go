@@ -86,10 +86,10 @@ func (s *Service) queueTable(ctx context.Context) string {
 func (s *Service) EnqueueReencode(ctx context.Context, req graph.ReencodeRequest) (graph.ReencodeEnqueued, error) {
 	out := graph.ReencodeEnqueued{Skipped: []graph.ReencodeSkipped{}}
 	if why := s.queueTable(ctx); why != "" {
-		return out, fmt.Errorf("%w: %s", ErrNoQueue, why)
+		return out, graph.NothingDone(fmt.Errorf("%w: %s", ErrNoQueue, why))
 	}
 	if len(req.Items) == 0 && !req.Held && !req.All {
-		return out, errors.New(`name the titles: {"items": [...]}, {"held": true} or {"all": true}`)
+		return out, graph.NothingDone(errors.New(`name the titles: {"items": [...]}, {"held": true} or {"all": true}`))
 	}
 	pool := s.st.Pool()
 	var titles, selections []string

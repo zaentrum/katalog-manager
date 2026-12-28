@@ -30,10 +30,10 @@ func (s *Service) RetryStep(ctx context.Context, itemID, step string) (graph.Ret
 		return s.retryRetire(ctx, res)
 	}
 	if _, _, ok := Trigger(step); !ok {
-		return res, fmt.Errorf("%s is katalog-manager's own step, which no event triggers: its job runs it", step)
+		return res, graph.NothingDone(fmt.Errorf("%s is katalog-manager's own step, which no event triggers: its job runs it", step))
 	}
 	if why := s.unavailable(ctx); why != "" {
-		return res, errors.New("cannot retry: " + why)
+		return res, graph.NothingDone(errors.New("cannot retry: " + why))
 	}
 	if slices.Contains(processing.OriginalSteps, step) && s.withOriginal(ctx) != "" {
 		o, err := library.OriginalOf(ctx, s.st.Pool(), itemID)
@@ -41,14 +41,15 @@ func (s *Service) RetryStep(ctx context.Context, itemID, step string) (graph.Ret
 			return res, err
 		}
 		if o.Gone() {
-			return res, fmt.Errorf("cannot retry %s: it reads the title's original, and %s", step, o.RetiredAt())
+			return res, graph.NothingDone(fmt.Errorf("cannot retry %s: it reads the title's original, and %s", step, o.RetiredAt()))
 		}
 	}
 	if slices.Contains(processing.FileSteps, step) {
 		if disc, err := library.IsDiscImageTitle(ctx, s.st.Pool(), itemID); err != nil {
 			return res, err
 		} else if disc {
-			return res, fmt.Errorf("cannot retry %s: it reads the title's file, which is a %s", step, processing.DiscImageReason)
+			return res, graph.NothingDone(fmt.Errorf("cannot retry %s: it reads the title's file, which is a %s", step,
+				processing.DiscImageReason))
 		}
 	}
 	timeout := s.pol.Timeout(step)
@@ -95,7 +96,7 @@ func (s *Service) RetryStep(ctx context.Context, itemID, step string) (graph.Ret
 // is left alone, as RetryStep leaves any other.
 func (s *Service) retryRetire(ctx context.Context, res graph.RetryStepResult) (graph.RetryStepResult, error) {
 	if why := s.stepTable(ctx); why != "" {
-		return res, errors.New("cannot retry: " + why)
+		return res, graph.NothingDone(errors.New("cannot retry: " + why))
 	}
 	tag, err := s.st.Pool().Exec(ctx, resetRetire+` AND item_id = $1`, res.ItemID)
 	if err != nil {
@@ -178,7 +179,7 @@ func (s *Service) RetryFailed(ctx context.Context, step string) (graph.RetryFail
 		return s.retryFailedRetire(ctx, res)
 	}
 	if why := s.unavailable(ctx); why != "" {
-		return res, errors.New("cannot retry: " + why)
+		return res, graph.NothingDone(errors.New("cannot retry: " + why))
 	}
 	if !s.retryingFailed.CompareAndSwap(false, true) {
 		return res, errBusy
@@ -232,7 +233,7 @@ func (s *Service) RetryFailed(ctx context.Context, step string) (graph.RetryFail
 // next pass, as retryRetire has one.
 func (s *Service) retryFailedRetire(ctx context.Context, res graph.RetryFailedResult) (graph.RetryFailedResult, error) {
 	if why := s.stepTable(ctx); why != "" {
-		return res, errors.New("cannot retry: " + why)
+		return res, graph.NothingDone(errors.New("cannot retry: " + why))
 	}
 	tag, err := s.st.Pool().Exec(ctx, resetRetire+`
 		AND EXISTS (SELECT 1 FROM com_nalet_katalog_items i WHERE i.id = item_id)`)

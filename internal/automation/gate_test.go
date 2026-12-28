@@ -421,14 +421,12 @@ func TestAHandlerThatFallsOverIsNotCarriedOutAgain(t *testing.T) {
 	in, _ := setUp(t)
 	in.work = func(http.ResponseWriter, *http.Request) { panic("boom") }
 	said := logged(t)
-	func() {
-		defer func() {
-			if recover() == nil {
-				t.Error("the panic went nowhere")
-			}
-		}()
-		in.call("retry", retryM1, "k1")
-	}()
+	if a := in.call("retry", retryM1, "k1"); a.code != 500 || a.what != CodeKeyBrokenOff || in.ran.Load() != 1 {
+		t.Errorf("the call: %+v, ran %d", a, in.ran.Load())
+	}
+	if !strings.Contains(said(), "a call panicked: boom") {
+		t.Errorf("the log: %s", said())
+	}
 	if a := in.call("retry", retryM1, "k1"); a.code != 500 || a.what != CodeKeyBrokenOff || in.ran.Load() != 1 {
 		t.Errorf("made again: %+v, ran %d", a, in.ran.Load())
 	}

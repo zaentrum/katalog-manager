@@ -128,7 +128,7 @@ func (s *Service) ready(ctx context.Context) error {
 			return err
 		}
 		if !ok {
-			return m.why
+			return graph.NothingDone(m.why)
 		}
 	}
 	s.ready51.Store(true)
