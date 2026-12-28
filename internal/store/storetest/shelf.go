@@ -1,7 +1,9 @@
 package storetest
 
 import (
+	"context"
 	"testing"
+	"time"
 
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
@@ -97,4 +99,19 @@ func Shelf(t testing.TB, st *store.Store) {
 		('e11p', 'e11', 'package', 'done'), ('e12p', 'e12', 'enrich', 'done'), ('e13p', 'e13', 'package', 'in_progress'),
 		('e14p', 'e14', 'package', 'not_applicable'), ('s2p', 's2', 'enrich', 'failed'),
 		('o1p', 'o1', 'package', 'done'), ('o0p', 'o0', 'package', 'not_applicable')`)
+}
+
+// ShelfLists gives the shelf's matched series an episode list, with episodes
+// the library lacks among them, one of a season it has nothing of and one to
+// come. No match changes.
+func ShelfLists(t testing.TB, st *store.Store) {
+	t.Helper()
+	if err := st.SaveEpisodeList(context.Background(), "s1", "2", false, []store.ListedEpisode{
+		{Season: 1, Episode: 1, Title: "First light", AirDate: "2021-03-01"},
+		{Season: 1, Episode: 2, Title: "Second light", AirDate: "2021-03-08"},
+		{Season: 1, Episode: 3, Title: "A light unheld", AirDate: "2021-03-15"},
+		{Season: 2, Episode: 1, Title: "Winter", AirDate: "2021-04-01"},
+		{Season: 3, Episode: 1, Title: "Lantern to come", AirDate: "2200-01-01"}}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
 }
