@@ -454,15 +454,62 @@ func (r *Resolver) HoldOriginal(ctx context.Context, args struct {
 	if season {
 		return nil, Refused(http.StatusBadRequest, "SEASON_HAS_NO_ORIGINAL", "%s", seasonNotHeld)
 	}
-	tag, err := r.store.Pool().Exec(ctx, `UPDATE com_nalet_katalog_items SET retirehold = $2
-		WHERE id = $1 OR (type = 'episode' AND (parent_id = $1
-			OR parent_id IN (SELECT s.id FROM com_nalet_katalog_items s WHERE s.parent_id = $1 AND s.type = 'season'))
-			AND EXISTS (SELECT 1 FROM com_nalet_katalog_items t WHERE t.id = $1 AND t.type = 'series'))`, id, args.Hold)
-	if err != nil {
+	if err := r.setHold(ctx, id, args.Hold); err != nil {
 		return nil, err
 	}
-	if tag.RowsAffected() == 0 {
-		return nil, Refused(http.StatusNotFound, "NOT_FOUND", "unknown item: %s", id)
-	}
 	return libraryOf(ctx, r.store, r.lib, id)
+}
+
+// setHold sets or releases the hold of id and says who did: a hold names who
+// set it (migration 082), and an automation releases only its own.
+func (r *Resolver) setHold(ctx context.Context, id string, hold bool) error {
+	p, _ := auth.PrincipalFrom(ctx)
+	var automation string
+	if p != nil && p.Automation != nil {
+		automation = p.Automation.Name
+	}
+	owners, err := r.store.HoldOwnersReady(ctx)
+	if err != nil {
+		return err
+	}
+	if !owners {
+		if automation != "" {
+			return Refused(http.StatusServiceUnavailable, "UNAVAILABLE",
+				"migration 082 (db/migrations/082_hold_owners.sql) is not applied: no hold says who set it")
+		}
+		tag, err := r.store.Pool().Exec(ctx, `UPDATE com_nalet_katalog_items SET retirehold = $2
+			WHERE id = $1 OR (type = 'episode' AND (parent_id = $1
+				OR parent_id IN (SELECT s.id FROM com_nalet_katalog_items s WHERE s.parent_id = $1 AND s.type = 'season'))
+				AND EXISTS (SELECT 1 FROM com_nalet_katalog_items t WHERE t.id = $1 AND t.type = 'series'))`, id, hold)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return Refused(http.StatusNotFound, "NOT_FOUND", "unknown item: %s", id)
+		}
+		return nil
+	}
+	if automation != "" && !hold {
+		err = r.store.ReleaseOwnHold(ctx, id, automation)
+	} else {
+		var found bool
+		if found, err = r.store.SetHold(ctx, id, hold, clipRunes(auth.Actor(ctx, "katalog-manager"), 255), automation); err == nil && !found {
+			err = store.ErrNoItem
+		}
+	}
+	switch {
+	case errors.Is(err, store.ErrNoItem):
+		return Refused(http.StatusNotFound, "NOT_FOUND", "unknown item: %s", id)
+	case errors.Is(err, store.ErrNotItsHold):
+		return Refused(http.StatusForbidden, "refused", "%s", err.Error())
+	}
+	return err
+}
+
+// clipRunes is at most n characters of s.
+func clipRunes(s string, n int) string {
+	if r := []rune(s); len(r) > n {
+		return string(r[:n])
+	}
+	return s
 }

@@ -322,6 +322,10 @@ func run() error {
 	if err := st.EnsureCommandKeys(bgCtx); err != nil {
 		log.Printf("catalog: migration db/migrations/081_command_keys.sql is missing and could not be applied: %v; no call with a key is carried out until it is", err)
 	}
+	// Who set a hold (migration 082).
+	if err := st.EnsureHoldOwners(bgCtx); err != nil {
+		log.Printf("catalog: migration db/migrations/082_hold_owners.sql is missing and could not be applied: %v; no automation holds or releases a title until it is", err)
+	}
 	go func() {
 		if n, err := library.PathsOf(cfg).KnownFolders(bgCtx, st.Pool()); err != nil {
 			log.Printf("catalog: the folders the originals came from could not all be kept, the next start goes on: %v", err)

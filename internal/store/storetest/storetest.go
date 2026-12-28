@@ -145,6 +145,9 @@ func OpenInTimeZone(t testing.TB, tz string) *store.Store {
 	if err := st.EnsureCommandKeys(context.Background()); err != nil {
 		t.Fatalf("apply the command keys migration: %v", err)
 	}
+	if err := st.EnsureHoldOwners(context.Background()); err != nil {
+		t.Fatalf("apply the hold owners migration: %v", err)
+	}
 	return st
 }
 
