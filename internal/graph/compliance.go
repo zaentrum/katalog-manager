@@ -6,12 +6,15 @@ import (
 	"encoding/hex"
 	"fmt"
 	"maps"
+	"net/http"
 	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	graphql "github.com/graph-gophers/graphql-go"
+
+	"github.com/zaentrum/katalog-manager/internal/auth"
 	"github.com/zaentrum/katalog-manager/internal/config"
 )
 
@@ -369,6 +372,11 @@ func (r *Resolver) QueueReworkMatching(ctx context.Context, args struct {
 		return nil, err
 	}
 	if now := int32(len(m.Queueable)); now != args.Expected || Fingerprint(m.Queueable) != strings.TrimSpace(args.Fingerprint) {
+		// An automation is refused, so that its step has not done what its
+		// plan showed; a person is answered with the sentence.
+		if p, _ := auth.PrincipalFrom(ctx); p != nil && p.Automation != nil {
+			return nil, Refused(http.StatusConflict, "selection-changed", "%s", r.svc.Compliance.Changed(args.Expected, now).Message)
+		}
 		return &complianceQueuedResolver{m: r.svc.Compliance.Changed(args.Expected, now)}, nil
 	}
 	return r.rework(ctx, m.Queueable, &m)

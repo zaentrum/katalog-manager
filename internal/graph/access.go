@@ -152,5 +152,9 @@ func (r *Resolver) allow(ctx context.Context, field string) error {
 	if !ok {
 		return &auth.Forbidden{Operation: name, Requires: "an access rule, and it has none", Role: r.access.AdminRole}
 	}
+	// An automation is answered the fields its pass's command asks for.
+	if p, _ := auth.PrincipalFrom(ctx); p != nil && p.Automation != nil && !p.Automation.Fields[field] {
+		return &auth.Forbidden{Operation: name, Requires: "a command that asks for it", Role: r.access.AdminRole}
+	}
 	return r.access.Check(ctx, a, name)
 }

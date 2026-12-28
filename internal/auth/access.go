@@ -92,6 +92,12 @@ func (pol Policy) Allows(p *Principal, a Access) bool {
 	if p == nil {
 		return false
 	}
+	// An automation reaches an admin's operation, and only what its pass's one
+	// command asks for, which internal/automation and the GraphQL fields hold.
+	// It is no admin (IsAdmin), no worker and no addon.
+	if p.Automation != nil {
+		return a == Admin
+	}
 	switch a {
 	case Viewer:
 		return true
@@ -116,6 +122,8 @@ func (pol Policy) Describe(p *Principal) string {
 	}
 	role := "a viewer"
 	switch {
+	case p.Automation != nil:
+		return p.Automation.Actor() + " (an automation, step " + p.Automation.Step + ")"
 	case p.Unrestricted:
 		role = "auth off"
 	case pol.IsAdmin(p):
@@ -170,7 +178,9 @@ func (pol Policy) Require(a Access) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			p, _ := PrincipalFrom(r.Context())
-			if !pol.Allows(p, a) {
+			// No route that takes a person's bearer is an automation's: its
+			// commands are GraphQL operations.
+			if !pol.Allows(p, a) || p.Automation != nil {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusForbidden)
 				refusal := &Forbidden{Requires: pol.Requirement(a), Role: pol.AdminRole}
