@@ -25,6 +25,8 @@ type pageViews struct {
 	numbers    pageRead[store.SeriesNumbers]
 	series     pageRead[*itemResolver]
 	neighbours pageRead[neighbourResolvers]
+	gaps       pageRead[store.SeriesGaps]
+	lists      pageRead[store.EpisodeList]
 }
 
 // neighbourResolvers are the episodes before and after one, nil at an end.

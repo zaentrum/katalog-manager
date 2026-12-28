@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -40,6 +41,9 @@ type Store struct {
 	// episodeLists is set once migration 084 was seen in place
 	// (EpisodeListsReady).
 	episodeLists atomic.Bool
+	// clock is the time that says which day it is for the episodes a series
+	// lacks (gapParts); nil: the system's. A test sets it.
+	clock func() time.Time
 }
 
 // New opens a pool against the given DSN. The DSN may be a postgres:// URL or a

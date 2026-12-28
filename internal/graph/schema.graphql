@@ -114,6 +114,14 @@ type Item {
   series: Item
   previousEpisode: Item
   nextEpisode: Item
+  # of a series: how many of its episodes are missing, those its list has in a
+  # season of number 1 or more, their day past, that it doesn't have, alone or
+  # in another episode's file; null where the number is unknown
+  # (episodeList.state says why), and on every other type
+  gapCount: Int
+  # of a series: the list of its episodes in the database it is matched to; on
+  # every other type null
+  episodeList: EpisodeList
   # how many tracks it has, the rows tracks lists, counted in the database
   # for a page of items at once: 0 where it has none yet. null on a series, a
   # season and an album, which have no file of their own and so no tracks,
@@ -2662,6 +2670,44 @@ enum CatalogStatus {
   WAITING
   DONE
   NOT_APPLICABLE
+}
+
+# A series' list of its episodes. state: whether its missing episodes are
+# known. readAt: when the list of its match was last read, null where none
+# was. absent: the listed episodes of season 1 or more that are not there, by
+# season and number; empty unless the state is READ. unlisted: the series'
+# episodes the list doesn't have, or that have no season or number; empty
+# unless the numbers differ.
+type EpisodeList {
+  state: EpisodeListState!
+  readAt: Time
+  absent: [AbsentEpisode!]!
+  unlisted: [ID!]!
+}
+
+# Where more than one holds, the first of this order after READ: the number is
+# known (READ); the series is not matched, or described by hand; another series
+# has the same match; no list of the match was read yet; the database lists no
+# episode of season 1 or more; the series has one the list doesn't have, or one
+# without a season or a number.
+enum EpisodeListState {
+  READ
+  NOT_MATCHED
+  MATCHED_TWICE
+  NOT_READ
+  NO_LIST
+  NUMBERS_DIFFER
+}
+
+# A listed episode that is not there. airDate: the day the list names, as
+# 2026-12-27, null where it names none. aired: that day is before today (UTC),
+# so the episode is missing; else it is not aired.
+type AbsentEpisode {
+  seasonNumber: Int!
+  episodeNumber: Int!
+  title: String
+  airDate: String
+  aired: Boolean!
 }
 
 # A page of titles. total: how many the filters match. nextCursor: what to pass
