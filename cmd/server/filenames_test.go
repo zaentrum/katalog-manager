@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -22,6 +23,8 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/config"
 	"github.com/zaentrum/katalog-manager/internal/export"
 	"github.com/zaentrum/katalog-manager/internal/filenames"
+	"github.com/zaentrum/katalog-manager/internal/library"
+	"github.com/zaentrum/katalog-manager/internal/names"
 	"github.com/zaentrum/katalog-manager/internal/store"
 	"github.com/zaentrum/katalog-manager/internal/store/storetest"
 )
@@ -460,6 +463,60 @@ func TestL_C38_TheTitlesReadersReadTheVolumes(t *testing.T) {
 	for may, want := range map[string]int{"SELECT": 1, "INSERT": 0, "UPDATE": 0, "DELETE": 0} {
 		if got := storetest.Count(t, st, `SELECT has_table_privilege($1, 'com_nalet_katalog_volumes', $2)::int`, role, may); got != want {
 			t.Errorf("%s: %d, want %d", may, got, want)
+		}
+	}
+}
+
+// An addon that mounts the volume at a place of its own asks where a film goes,
+// copies it into its own place of that folder and hands it over by name; one
+// that mounts it where the catalog does hands over the full path, as ever, and
+// is answered no name.
+func TestL_C41_AnAddonHandsAFileOverByItsName(t *testing.T) {
+	s := newSpeaker(t)
+	mount := filepath.Join(t.TempDir(), "library")
+	if err := os.Symlink(s.dir, mount); err != nil {
+		t.Fatal(err)
+	}
+	own, err := names.ParseTable("media=" + mount)
+	if err != nil {
+		t.Fatal(err)
+	}
+	arrivals := library.PathsOf(s.cfg).Arrivals
+	film := strings.Repeat("the picture and the sound ", 4000)
+	place := func(fields string) string {
+		return s.graph(`mutation { takePlace(kind: MOVIE, use: NEW, bytes: 104000) { `+fields+` } }`, nil)
+	}
+	handOver := func(path, title string) string {
+		return s.ask(http.MethodPost, "/api/ingest", map[string]any{"path": path, "type": "movie", "title": title, "year": 2010})
+	}
+	taken := func(item, path string) {
+		t.Helper()
+		if n := storetest.Count(t, s.st, `SELECT count(*) FROM com_nalet_katalog_playbackassets WHERE item_id = $1 AND path = $2`, item, path); item == "" || n != 1 {
+			t.Errorf("%q: %d files at %s; %s", item, n, path, s.answers[len(s.answers)-1].body)
+		}
+	}
+
+	name := s.in(place("folder folderName"), "data.takePlace.folderName")
+	at, err := own.Path(name)
+	if err != nil {
+		t.Fatalf("%q: %v", name, err)
+	}
+	if at == arrivals {
+		t.Fatalf("the addon mounts it where the catalog does: %s", at)
+	}
+	s.write(at+"/Sintel (2010).mkv", film)
+	taken(s.in(handOver(name+"/Sintel (2010).mkv", "Sintel"), "itemId"), arrivals+"/Sintel (2010).mkv")
+
+	before := len(s.answers)
+	folder := s.in(place("folder"), "data.takePlace.folder")
+	if folder != arrivals {
+		t.Fatalf("the folder is %q, want %q", folder, arrivals)
+	}
+	s.write(folder+"/Big Buck Bunny.mkv", film+"another")
+	taken(s.in(handOver(folder+"/Big Buck Bunny.mkv", "Big Buck Bunny"), "itemId"), arrivals+"/Big Buck Bunny.mkv")
+	for _, a := range s.answers[before:] {
+		if a.header.Get(filenames.Header) != "" || strings.Contains(a.body, "media:/") {
+			t.Errorf("%s\n%v %s", a.what, a.header, a.body)
 		}
 	}
 }

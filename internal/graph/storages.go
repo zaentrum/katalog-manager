@@ -11,6 +11,7 @@ import (
 	graphql "github.com/graph-gophers/graphql-go"
 
 	"github.com/zaentrum/katalog-manager/internal/auth"
+	"github.com/zaentrum/katalog-manager/internal/config"
 	"github.com/zaentrum/katalog-manager/internal/filenames"
 	"github.com/zaentrum/katalog-manager/internal/storage"
 	"github.com/zaentrum/katalog-manager/internal/storageops"
@@ -94,7 +95,10 @@ func (s *storageResolver) UnchangedSince(args struct{ Fingerprint *string }) boo
 
 // ---- StoragePlace ----
 
-type storagePlaceResolver struct{ m *storageops.Place }
+type storagePlaceResolver struct {
+	m   *storageops.Place
+	cfg config.Config
+}
 
 func filled(s string) *string {
 	if s == "" {
@@ -113,6 +117,15 @@ func (p *storagePlaceResolver) ID() *graphql.ID {
 func (p *storagePlaceResolver) Storage() *string { return filled(p.m.Storage) }
 func (p *storagePlaceResolver) Folder(ctx context.Context) (*string, error) {
 	return filenames.PathOf(ctx, "StoragePlace.folder", filled(p.m.Folder))
+}
+
+// FolderName is the folder by its name, whoever asks: an addon that mounts the
+// storages elsewhere copies to its own place of it (L.C41).
+func (p *storagePlaceResolver) FolderName() *string {
+	if p.m.Folder == "" {
+		return nil
+	}
+	return filled(p.cfg.NameOf(p.m.Folder))
 }
 func (p *storagePlaceResolver) Waits() *string {
 	return filled(strings.ToUpper(strings.ReplaceAll(p.m.Waits, "-", "_")))
@@ -261,7 +274,7 @@ func (r *Resolver) TakePlace(ctx context.Context, args struct {
 	if err != nil {
 		return nil, storageError(err)
 	}
-	return &storagePlaceResolver{p}, nil
+	return &storagePlaceResolver{p, r.cfg}, nil
 }
 
 func intOf(n *int32) *int {

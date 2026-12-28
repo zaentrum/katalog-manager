@@ -96,6 +96,21 @@ func (c Config) FileNames() (names.Table, error) {
 	return table, nil
 }
 
+// NameOf is the name of what lies at the full path, volume:/path, whoever asks:
+// "" for what lies on no volume, and while the volumes give the files no names
+// (FileNames).
+func (c Config) NameOf(path string) string {
+	table, err := c.FileNames()
+	if err != nil {
+		return ""
+	}
+	name, err := table.Name(filepath.Clean(path))
+	if err != nil {
+		return ""
+	}
+	return name
+}
+
 // FilePath is FullPath of a value somebody typed: the blanks around a full path
 // are not of it. Those around a name are, as in a file's own.
 func (c Config) FilePath(value string) (string, error) {

@@ -3215,6 +3215,10 @@ type StoragePlace {
   storage: String
   # the folder the file goes to; null while it waits
   folder: String
+  # that folder by its name, volume:/path, whoever asks, for who mounts the
+  # storages elsewhere; null while the file waits, and where the folder lies on
+  # no volume the catalog's files are named by
+  folderName: String
   waits: PlaceWaits
 }
 

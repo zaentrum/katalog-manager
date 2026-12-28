@@ -6,11 +6,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 
 	graphql "github.com/graph-gophers/graphql-go"
 
+	"github.com/zaentrum/katalog-manager/internal/config"
+	"github.com/zaentrum/katalog-manager/internal/filenames"
 	"github.com/zaentrum/katalog-manager/internal/querylimit"
 	"github.com/zaentrum/katalog-manager/internal/storage"
 	"github.com/zaentrum/katalog-manager/internal/storage/storagetest"
@@ -231,5 +234,59 @@ func TestL_C21_AnAddonAsksForAPlace(t *testing.T) {
 	if got := one.as(hands, `mutation { takePlace(kind: MOVIE, use: NEW, bytes: 1) { id storage folder waits } }`, nil); got !=
 		`{"takePlace":{"id":null,"storage":null,"folder":"`+one.media+`/.work/incoming","waits":null}}` {
 		t.Errorf("with one storage: %s", got)
+	}
+}
+
+// takePlace says the folder by its name too, whoever asks, so that who mounts
+// the storages elsewhere finds its own place of it; asked for names, folder is
+// that name. While a file waits, and where the volumes give no names, there is
+// none.
+func TestL_C41_APlaceSaysItsFolderByName(t *testing.T) {
+	f := newStoragesAPI(t, true)
+	storetest.AddItem(t, f.st, "m2", "movie", "Sintel", "")
+	storetest.Exec(t, f.st, `UPDATE com_nalet_katalog_items SET storage_id = $1 WHERE id = 'm2'`, storagetest.FastID)
+	hands := as(addon)
+	cfg := testConfig
+	cfg.Share, cfg.LibraryVolumes = f.media, map[string]string{"fast": f.two.Fast}
+	named, err := filenames.Asked(hands, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const fields = `{ storage folder folderName waits }`
+	for _, c := range []struct{ asks, storage, folder, name string }{
+		{`kind: MOVIE, use: NEW`, "media", f.media + "/.work/incoming", "media:/.work/incoming"},
+		{`itemId: "m2", use: NEW`, "fast", f.two.Fast + "/.work/incoming", "fast:/.work/incoming"},
+		{`itemId: "m2", use: REPLACE`, "fast", f.two.Fast + "/.work/replace", "fast:/.work/replace"},
+		{`itemId: "m2", use: EXTRA`, "fast", f.two.Fast + "/.work/extras", "fast:/.work/extras"},
+	} {
+		q := `mutation { takePlace(` + c.asks + `, bytes: 1) ` + fields + ` }`
+		said := `{"takePlace":{"storage":"` + c.storage + `","folder":"` + c.folder + `","folderName":"` + c.name + `","waits":null}}`
+		if got := f.as(hands, q, nil); got != said {
+			t.Errorf("%s\n got  %s\n want %s", c.asks, got, said)
+		}
+		said = strings.Replace(said, c.folder, c.name, 1)
+		if got := f.as(named, q, nil); got != said {
+			t.Errorf("%s, asked for names\n got  %s\n want %s", c.asks, got, said)
+		}
+	}
+	if got, want := f.as(hands, `mutation { takePlace(itemId: "m2", use: NEW, bytes: `+
+		strconv.FormatInt(900*storagetest.GB, 10)+`.0) `+fields+` }`, nil),
+		`{"takePlace":{"storage":"fast","folder":null,"folderName":null,"waits":"NO_ROOM"}}`; got != want {
+		t.Errorf("a file that waits\n got  %s\n want %s", got, want)
+	}
+	one := newStoragesAPI(t, false)
+	if got, want := one.as(hands, `mutation { takePlace(kind: MOVIE, use: NEW, bytes: 1) `+fields+` }`, nil),
+		`{"takePlace":{"storage":null,"folder":"`+one.media+`/.work/incoming","folderName":"media:/.work/incoming","waits":null}}`; got != want {
+		t.Errorf("with one storage\n got  %s\n want %s", got, want)
+	}
+	// A root outside every volume leaves the files without names, and a folder on
+	// no volume has none.
+	outside := cfg
+	outside.ArrivalsRoot = "/elsewhere/incoming"
+	for folder, of := range map[string]config.Config{f.media + "/.work/incoming": outside, "/elsewhere/incoming": cfg} {
+		p := &storagePlaceResolver{&storageops.Place{Folder: folder}, of}
+		if name := p.FolderName(); name != nil {
+			t.Errorf("%s: a name %q", folder, *name)
+		}
 	}
 }
