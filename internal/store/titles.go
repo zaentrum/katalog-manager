@@ -75,6 +75,9 @@ type TitleFilter struct {
 	// View is one of the console's views (ViewMovies, …), "" every item. It
 	// narrows together with Type.
 	View string `json:"w,omitempty"`
+	// Gaps picks series by their missing episodes (GapsSome, GapsNone,
+	// GapsUnknown). With ViewSeries alone.
+	Gaps string `json:"gp,omitempty"`
 }
 
 // TitleOrder is the list's order. Sort "" is TitlesByAdded. Without
@@ -282,16 +285,27 @@ func (s *Store) titleQueryOf(ctx context.Context, f TitleFilter, o TitleOrder) (
 		}
 	}
 
+	var gaps gapParts
+	if f.Gaps != "" || q.sort == TitlesByGaps {
+		if gaps, err = s.gapParts(ctx); err != nil {
+			return nil, err
+		}
+	}
+
 	key, ok := titleSortKeyOf(q.sort, q.sources)
 	if !ok {
 		var number bool
-		key, number = seriesSortKey(q.sort, q.parts)
+		if q.sort == TitlesByGaps {
+			key, number = gapsSortKey(gaps), true
+		} else {
+			key, number = seriesSortKey(q.sort, q.parts)
+		}
 		switch {
 		case number && f.View != ViewSeries:
 			return nil, refusedTitles("sort is %q: an order of the series, with view SERIES alone", q.sort)
 		case !number && f.View == ViewSeries:
 			return nil, refusedTitles("sort is %q: ADDED, TITLE, YEAR, ORIGINAL_SIZE, PACKAGE_SIZE, SEASONS, EPISODES, "+
-				"READY_EPISODES, GONE_EPISODES or EPISODES_SIZE", q.sort)
+				"READY_EPISODES, GONE_EPISODES, EPISODES_SIZE or GAPS", q.sort)
 		case !number:
 			return nil, refusedTitles("sort is %q: ADDED, TITLE, YEAR, ORIGINAL_SIZE or PACKAGE_SIZE", q.sort)
 		}
@@ -377,6 +391,16 @@ func (s *Store) titleQueryOf(ctx context.Context, f TitleFilter, o TitleOrder) (
 		q.where = append(q.where, "false") // K.C8
 	default:
 		return nil, refusedTitles("match is %q: MATCHED, NOT_MATCHED or BY_HAND", f.Match)
+	}
+	if f.Gaps != "" {
+		picked, ok := gapsPicked[f.Gaps]
+		if !ok {
+			return nil, refusedTitles("gaps is %q: SOME, NONE or UNKNOWN", f.Gaps)
+		}
+		if f.View != ViewSeries {
+			return nil, refusedTitles("gaps is %q: with view SERIES alone", f.Gaps)
+		}
+		q.where = append(q.where, "i.id IN (WITH "+gaps.ctes("")+" SELECT series_id FROM gap_state WHERE "+picked+")")
 	}
 	return q, nil
 }

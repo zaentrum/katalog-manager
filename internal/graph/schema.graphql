@@ -1414,13 +1414,17 @@ type Query {
   # TITLE, its sort title, else its title; YEAR; ORIGINAL_SIZE; PACKAGE_SIZE;
   # and with view SERIES alone the series' numbers (Item.seasonCount,
   # episodeCount, readyEpisodeCount, goneEpisodeCount, episodeBytes): SEASONS,
-  # EPISODES, READY_EPISODES, GONE_EPISODES, EPISODES_SIZE.
+  # EPISODES, READY_EPISODES, GONE_EPISODES, EPISODES_SIZE; and GAPS, the
+  # series by Item.gapCount, the most first and the unknown last. gaps, with
+  # view SERIES alone: SOME, the series with missing episodes; NONE, with none;
+  # UNKNOWN, those whose number is unknown.
   # descending, left out, puts the newest, the largest and A first. An item
   # without the value comes last either way, and items that tie keep the order
   # they were added in. first: 1 to 200 rows, else 50. after: the nextCursor
   # of a page of the same filters and order; any other is refused.
   titles(search: String, type: String, genre: String, year: Int, hasOriginal: Boolean, missing: Boolean, library: ID,
-    match: TitleMatch, view: TitleView, sort: TitleSort, descending: Boolean, first: Int, after: String): TitlePage!
+    match: TitleMatch, view: TitleView, gaps: GapsFilter, sort: TitleSort, descending: Boolean, first: Int,
+    after: String): TitlePage!
   # Every missing episode of the library: the listed episodes of season 1 or
   # more of the series whose number is known, their day past, that are not
   # there (Item.gapCount). search is held by the series' title, sort title or
@@ -2660,6 +2664,14 @@ enum TitleSort {
   READY_EPISODES
   GONE_EPISODES
   EPISODES_SIZE
+  GAPS
+}
+
+# The series by their missing episodes.
+enum GapsFilter {
+  SOME
+  NONE
+  UNKNOWN
 }
 
 # A view of the list of titles: the movies; the series; or every item that is

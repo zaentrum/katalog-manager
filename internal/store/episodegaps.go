@@ -107,6 +107,29 @@ func (g gapParts) ctes(where string) string {
 			LEFT JOIN gap_sums n ON n.series_id = s.series_id) q)`
 }
 
+// TitleFilter.Gaps, GraphQL GapsFilter: the series with missing episodes,
+// those with none, and those whose number is unknown.
+const (
+	GapsSome    = "SOME"
+	GapsNone    = "NONE"
+	GapsUnknown = "UNKNOWN"
+)
+
+// gapsPicked is the condition over gap_state of each TitleFilter.Gaps.
+var gapsPicked = map[string]string{GapsSome: "gaps > 0", GapsNone: "gaps = 0", GapsUnknown: "gaps IS NULL"}
+
+// TitlesByGaps orders the series by how many of their episodes are missing
+// (Item.gapCount).
+const TitlesByGaps = "GAPS"
+
+// gapsSortKey is the key of TitlesByGaps. A series whose number is unknown
+// comes last either way.
+func gapsSortKey(g gapParts) titleSortKey {
+	return titleSortKey{expr: "sk.n", typ: "bigint", last: "'9223372036854775807'::bigint",
+		lastDescending: "'-1'::bigint", join: ` LEFT JOIN sk ON sk.series_id = i.id`,
+		with: `sk AS MATERIALIZED (WITH ` + g.ctes("") + ` SELECT series_id, gaps AS n FROM gap_state)`}
+}
+
 // SeriesGaps are a series' episode list in short: its state, when the list of
 // its match was last read (nil where none was) and how many of its episodes
 // are missing, nil where the number is unknown.

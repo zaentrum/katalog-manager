@@ -215,14 +215,8 @@ func TestK_C40_TheMissingEpisodesInOneList(t *testing.T) {
 	list(t, st, "ostrow", "21", "1 1 2021-03-01 Quay", "1 2 2021-03-08 Lantern Tide", "1 3 2021-04-02 Slack")
 	show(t, st, "unread", "Unread", "22", "1 1")
 	show(t, st, "unmatched", "Unmatched", "", "1 1")
-	storetest.Exec(t, st, `UPDATE com_nalet_katalog_items SET library_id =
-		(SELECT id FROM com_nalet_katalog_libraries WHERE kind = 'series' LIMIT 1) WHERE id IN ('pellam', 'unread')`)
-	storetest.Exec(t, st, `UPDATE com_nalet_katalog_items SET library_id = NULL WHERE id IN ('ostrow', 'unmatched')`)
-	var library string
-	if err := st.Pool().QueryRow(context.Background(),
-		`SELECT id FROM com_nalet_katalog_libraries WHERE kind = 'series' LIMIT 1`).Scan(&library); err != nil {
-		t.Fatal(err)
-	}
+	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_libraries (id, name, kind) VALUES ('kids', 'Kids', 'shows')`)
+	storetest.Exec(t, st, `UPDATE com_nalet_katalog_items SET library_id = 'kids' WHERE id IN ('ostrow', 'unmatched')`)
 
 	byAired := []string{
 		"Pellam Bay S01E04 Lantern 2021-05-01",
@@ -250,7 +244,7 @@ func TestK_C40_TheMissingEpisodesInOneList(t *testing.T) {
 	check(`(search: "lantern")`, "2, 2 unknown", []string{byAired[0], byAired[3]})
 	check(`(search: "OSTROW")`, "2, 2 unknown", []string{byAired[1], byAired[3]})
 	check(`(search: "nothing")`, "0, 2 unknown", nil)
-	check(fmt.Sprintf("(library: %q)", library), "3, 1 unknown", []string{byAired[0], byAired[2], byAired[4]})
+	check(`(library: "kids")`, "2, 1 unknown", []string{byAired[1], byAired[3]})
 	check(`(series: "ostrow")`, "2, 0 unknown", []string{byAired[1], byAired[3]})
 	check(`(series: "unread")`, "0, 1 unknown", nil)
 
@@ -282,6 +276,108 @@ func TestK_C40_TheMissingEpisodesInOneList(t *testing.T) {
 	for _, args := range []string{fmt.Sprintf("(sort: SERIES, after: %q)", next), `(after: "x")`} {
 		if _, _, _, errs := gapsOf(t, st, args); len(errs) != 1 || !strings.HasPrefix(errs[0], "BAD_CURSOR ") {
 			t.Errorf("%s: %v, want BAD_CURSOR", args, errs)
+		}
+	}
+}
+
+// titlesOf asks a page of the list of titles: how many match, the ids in
+// order, the next cursor and the refusals.
+func titlesOf(t *testing.T, st *store.Store, args string) (int, []string, string, []string) {
+	t.Helper()
+	res := MustSchema(NewResolver(st, testConfig, Services{})).Exec(as(admin), `{ titles(`+args+`) {
+		total nextCursor rows { id } } }`, "", nil)
+	var errs []string
+	for _, e := range res.Errors {
+		errs = append(errs, e.Message)
+	}
+	if len(errs) != 0 {
+		return 0, nil, "", errs
+	}
+	var a struct {
+		Titles struct {
+			Total      int
+			NextCursor *string
+			Rows       []struct{ ID string }
+		}
+	}
+	if err := json.Unmarshal(res.Data, &a); err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, r := range a.Titles.Rows {
+		ids = append(ids, r.ID)
+	}
+	next := ""
+	if a.Titles.NextCursor != nil {
+		next = *a.Titles.NextCursor
+	}
+	return a.Titles.Total, ids, next, nil
+}
+
+// K.C40: the view of the series is filtered by its missing episodes and
+// sorted by their number, the unknown last either way.
+func TestK_C40_TheSeriesByTheirMissingEpisodes(t *testing.T) {
+	st := storetest.Open(t)
+	listedShows(t, st)
+	show(t, st, "short", "Short", "29", "1 1")
+	list(t, st, "short", "29", "1 1 "+past+" One", "1 2 "+past+" Two")
+
+	// Those unknown, the first added first.
+	unknown := []string{"differ", "twice-a", "twice-b", "unread", "nolist", "unmatched", "rematched", "unknownid"}
+	most := append([]string{"pellam", "short", "ostrow"}, unknown...)
+	fewest := append([]string{"ostrow", "short", "pellam"}, unknown...)
+	check := func(args string, want []string) {
+		t.Helper()
+		total, ids, _, errs := titlesOf(t, st, "view: SERIES, "+args)
+		if total != len(want) || !slices.Equal(ids, want) || errs != nil {
+			t.Errorf("%s: %d %v %v\nwant %v", args, total, ids, errs, want)
+		}
+	}
+	check("sort: GAPS", most)
+	check("sort: GAPS, descending: false", fewest)
+	check("gaps: SOME, sort: GAPS", []string{"pellam", "short"})
+	check("gaps: SOME, sort: TITLE", []string{"pellam", "short"})
+	check("gaps: NONE", []string{"ostrow"})
+	check("gaps: UNKNOWN, sort: TITLE", []string{"differ", "nolist", "rematched", "twice-a", "twice-b",
+		"unknownid", "unmatched", "unread"})
+
+	// A page at a time, with a filter and without: every series once.
+	for _, args := range []string{"sort: GAPS", "sort: GAPS, descending: false", "gaps: UNKNOWN, sort: GAPS",
+		"gaps: SOME, sort: TITLE"} {
+		total, all, _, _ := titlesOf(t, st, "view: SERIES, "+args)
+		var paged []string
+		after := ""
+		for page := 0; page < 9; page++ {
+			asked := "view: SERIES, first: 2, " + args
+			if after != "" {
+				asked += fmt.Sprintf(", after: %q", after)
+			}
+			n, ids, next, errs := titlesOf(t, st, asked)
+			if n != total || errs != nil {
+				t.Fatalf("%s page %d: %d %v, want %d", args, page, n, errs, total)
+			}
+			paged = append(paged, ids...)
+			if after = next; next == "" {
+				break
+			}
+		}
+		if !slices.Equal(paged, all) {
+			t.Errorf("%s paged %v\nwant %v", args, paged, all)
+		}
+	}
+
+	_, _, next, _ := titlesOf(t, st, "view: SERIES, gaps: UNKNOWN, first: 1")
+	const alone, ordered = ": with view SERIES alone", ": an order of the series, with view SERIES alone"
+	for _, c := range [][2]string{
+		{"gaps: SOME", `gaps is "SOME"` + alone},
+		{"view: MOVIES, gaps: NONE", `gaps is "NONE"` + alone},
+		{"sort: GAPS", `sort is "GAPS"` + ordered},
+		{"view: OTHER, sort: GAPS", `sort is "GAPS"` + ordered},
+		{fmt.Sprintf("view: SERIES, gaps: SOME, after: %q", next),
+			"after is a cursor of other filters or another order: pass the nextCursor of a page of these"},
+	} {
+		if _, _, _, errs := titlesOf(t, st, c[0]); len(errs) != 1 || errs[0] != c[1] {
+			t.Errorf("%s: %v, want %q", c[0], errs, c[1])
 		}
 	}
 }
