@@ -35,7 +35,7 @@ func (h *Handlers) waitsForRoom(ctx context.Context, w http.ResponseWriter, item
 		if step != "" {
 			err = h.stepWaits(ctx, itemID, step, waitsFor+waits)
 		} else {
-			err = h.waitForStorage(ctx, itemID, waits, readingSteps...)
+			err = h.waitForAnalysis(ctx, itemID, waits, readingSteps)
 		}
 	} else if err == nil && step != "" {
 		_, err = h.d.Store.Pool().Exec(ctx, `UPDATE com_nalet_katalog_itemprocessingsteps SET details = NULL
@@ -59,19 +59,57 @@ func (h *Handlers) waitsForRoom(ctx context.Context, w http.ResponseWriter, item
 // counts no attempt; it is not sent any more, and heard of now, so that nobody
 // takes it for silent. A step there is not yet is made, waiting.
 func (h *Handlers) stepWaits(ctx context.Context, itemID, step, details string) error {
-	_, err := h.d.Store.Pool().Exec(ctx, `INSERT INTO com_nalet_katalog_itemprocessingsteps AS t
-			(id, createdat, modifiedat, item_id, step, status, attempts, details)
-		SELECT gen_random_uuid()::varchar, now(), now(), i.id, $2::text, 'pending', 0, $3::text
-		FROM (SELECT id FROM com_nalet_katalog_items WHERE id = $1 FOR KEY SHARE) i
+	_, err := h.d.Store.Pool().Exec(ctx, insertWaiting+`
 		ON CONFLICT (item_id, step) DO UPDATE SET status = 'pending', startedat = NULL, details = excluded.details,
 				attempts = GREATEST(t.attempts - CASE WHEN t.status = 'in_progress' THEN 1 ELSE 0 END, 0), modifiedat = now(), dispatchedat = NULL
 			WHERE t.status IN ('pending', 'in_progress')`, itemID, step, details)
 	return err
 }
 
+// insertWaiting makes the step $2 of the item $1 waiting, its details $3. The
+// item's row is held, so that no step is made for a title being removed.
+const insertWaiting = `INSERT INTO com_nalet_katalog_itemprocessingsteps AS t
+		(id, createdat, modifiedat, item_id, step, status, attempts, details)
+	SELECT gen_random_uuid()::varchar, now(), now(), i.id, $2::text, 'pending', 0, $3::text
+	FROM (SELECT id, type FROM com_nalet_katalog_items WHERE id = $1 FOR KEY SHARE) i`
+
 // readingSteps are the steps that ask for no room: they read the title's
 // original, and move it.
 var readingSteps = append(slices.Clone(processing.AnalyzerSteps), processing.StepTakeIn)
+
+// pipelineSteps are those of the analysis and of what follows it.
+var pipelineSteps = append(slices.Clone(readingSteps), "transcode", "package")
+
+// reportedStepWaits is waitForStorage of the step a worker reports, which is
+// made, waiting, where there is none yet: a title just handed over has no step
+// of the analysis before its worker reports one. A step that is done, failed or
+// skipped stays. The take-in's is not made: katalog-manager makes it as it
+// sends it.
+func (h *Handlers) reportedStepWaits(ctx context.Context, itemID, step, waits string) error {
+	if err := h.waitForStorage(ctx, itemID, waits, step); err != nil || step == processing.StepTakeIn {
+		return err
+	}
+	_, err := h.d.Store.Pool().Exec(ctx, insertWaiting+`
+		ON CONFLICT (item_id, step) DO NOTHING`, itemID, step, waitsFor+waits)
+	return err
+}
+
+// waitForAnalysis is waitForStorage of steps, for what names no step: the read
+// of a title's record, and the analyzer giving up on it. A movie or episode
+// with no step of the analysis, nor of what follows it, as one just handed
+// over, gets one that waits: that is all the sweep needs to send it to the
+// analyzer (retry), which runs every pass that has no answer. A title with such
+// a step gets none, as it would be analysed anew.
+func (h *Handlers) waitForAnalysis(ctx context.Context, itemID, waits string, steps []string) error {
+	if err := h.waitForStorage(ctx, itemID, waits, steps...); err != nil {
+		return err
+	}
+	_, err := h.d.Store.Pool().Exec(ctx, insertWaiting+`
+		WHERE lower(i.type) IN ('movie', 'episode') AND NOT EXISTS (
+			SELECT 1 FROM com_nalet_katalog_itemprocessingsteps s WHERE s.item_id = i.id AND s.step = ANY($4::text[]))
+		ON CONFLICT (item_id, step) DO NOTHING`, itemID, processing.EveryAnalysisSteps[0], waitsFor+waits, pipelineSteps)
+	return err
+}
 
 // waitForStorage puts those of the item's steps that were sent or run back to
 // waiting for its storage: no attempt and no failure is counted, and the sweep

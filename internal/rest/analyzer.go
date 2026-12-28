@@ -639,7 +639,7 @@ func (h *Handlers) failItem(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "fail (storage) failed")
 		return
 	} else if away {
-		if err := h.waitForStorage(ctx, id, storage.WaitsAway, processing.AnalyzerSteps...); err != nil {
+		if err := h.waitForAnalysis(ctx, id, storage.WaitsAway, processing.AnalyzerSteps); err != nil {
 			log.Printf("failItem: the steps of %s wait: %v", id, err)
 			writeError(w, http.StatusInternalServerError, "fail (steps) failed")
 			return
@@ -795,7 +795,7 @@ func (h *Handlers) putStep(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "step upsert failed: "+err.Error())
 		return
 	} else if waits != "" {
-		if err := h.waitForStorage(ctx, id, waits, step); err != nil {
+		if err := h.reportedStepWaits(ctx, id, step, waits); err != nil {
 			log.Printf("putStep: item=%s step=%s waits: %v", id, step, err)
 			writeError(w, http.StatusInternalServerError, "step upsert failed: "+err.Error())
 			return
