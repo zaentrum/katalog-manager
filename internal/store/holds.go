@@ -39,23 +39,56 @@ const heldWith = `id = $1 OR (type = 'episode' AND (parent_id = $1
 	OR parent_id IN (SELECT s.id FROM com_nalet_katalog_items s WHERE s.parent_id = $1 AND s.type = 'season'))
 	AND EXISTS (SELECT 1 FROM com_nalet_katalog_items t WHERE t.id = $1 AND t.type = 'series'))`
 
-// SetHold holds the originals of the title id, a series' episodes' too, or
-// releases them, for a person or an automation: by names who, automation is
-// the automation's full name, empty for a person. An original that is held
-// already stays as it is, its owner too. It reports whether there is such a
-// title. A person releases any hold; an automation releases one with
-// ReleaseOwnHold.
-func (s *Store) SetHold(ctx context.Context, id string, hold bool, by, automation string) (found bool, err error) {
-	// The expressions read the row as it was: held already, it keeps whom it
-	// names. A release names nobody.
-	tag, err := s.pool.Exec(ctx, `UPDATE com_nalet_katalog_items SET retirehold = $2,
-		retireholdby = CASE WHEN retirehold THEN retireholdby WHEN $2 THEN NULLIF($3, '') END,
-		retireholdautomation = CASE WHEN retirehold THEN retireholdautomation WHEN $2 THEN NULLIF($4, '') END
-		WHERE `+heldWith, id, hold, by, automation)
+// Every writer of holds locks the rows in one order, so that two of them never
+// wait for each other: the series first, where the title is one or is an
+// episode, then the title's rows by id.
+
+// lockSeries locks the series that is the title id or that the episode id
+// belongs to, directly or through its season, and reports whether its own hold
+// is somebody else's than the automation's.
+func lockSeries(ctx context.Context, tx pgx.Tx, id, automation string) (others bool, err error) {
+	rows, err := tx.Query(ctx, `SELECT retirehold AND retireholdautomation IS DISTINCT FROM $2
+		FROM com_nalet_katalog_items WHERE type = 'series' AND (id = $1 OR id IN (
+			SELECT CASE WHEN p.type = 'series' THEN p.id ELSE p.parent_id END
+			FROM com_nalet_katalog_items e JOIN com_nalet_katalog_items p ON p.id = e.parent_id
+			WHERE e.id = $1 AND e.type = 'episode')) FOR NO KEY UPDATE`, id, automation)
 	if err != nil {
 		return false, err
 	}
-	return tag.RowsAffected() > 0, nil
+	series, err := pgx.CollectRows(rows, pgx.RowTo[bool])
+	return slices.Contains(series, true), err
+}
+
+// SetHold holds the originals of the title id, a series' episodes' too, or
+// releases them, for a person or an automation: by names who, automation is
+// the automation's full name, empty for a person. It reports whether there is
+// such a title. A person who holds takes over what is held already, and a
+// person releases any hold. An automation that holds leaves what is held as it
+// is, its owner too; it releases one with ReleaseOwnHold.
+func (s *Store) SetHold(ctx context.Context, id string, hold bool, by, automation string) (found bool, err error) {
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := lockSeries(ctx, tx, id, automation); err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, `SELECT id FROM com_nalet_katalog_items WHERE `+heldWith+`
+			ORDER BY id FOR NO KEY UPDATE`, id)
+		if err != nil {
+			return err
+		}
+		ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return err
+		}
+		found = len(ids) > 0
+		// The expressions read the row as it was: held already, it keeps whom
+		// it names against an automation. A release names nobody.
+		_, err = tx.Exec(ctx, `UPDATE com_nalet_katalog_items SET retirehold = $2,
+			retireholdby = CASE WHEN $4 <> '' AND retirehold THEN retireholdby WHEN $2 THEN NULLIF($3, '') END,
+			retireholdautomation = CASE WHEN $4 <> '' AND retirehold THEN retireholdautomation WHEN $2 THEN NULLIF($4, '') END
+			WHERE id = ANY($1)`, ids, hold, by, automation)
+		return err
+	})
+	return found, err
 }
 
 // ErrNotItsHold refuses an automation the release of a hold it did not set.
@@ -72,25 +105,16 @@ var ErrNoItem = errors.New("no such item")
 // nothing.
 func (s *Store) ReleaseOwnHold(ctx context.Context, id, automation string) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		// An episode's series, directly or through its season.
-		var others bool
-		rows, err := tx.Query(ctx, `SELECT retirehold AND retireholdautomation IS DISTINCT FROM $2
-			FROM com_nalet_katalog_items WHERE type = 'series' AND id IN (
-				SELECT CASE WHEN p.type = 'series' THEN p.id ELSE p.parent_id END
-				FROM com_nalet_katalog_items e JOIN com_nalet_katalog_items p ON p.id = e.parent_id
-				WHERE e.id = $1 AND e.type = 'episode') FOR SHARE`, id, automation)
+		covered, err := lockSeries(ctx, tx, id, automation)
 		if err != nil {
 			return err
 		}
-		series, err := pgx.CollectRows(rows, pgx.RowTo[bool])
-		if err != nil {
-			return err
-		}
-		if slices.Contains(series, true) {
+		if covered {
 			return ErrNotItsHold
 		}
-		rows, err = tx.Query(ctx, `SELECT id, retirehold, COALESCE(retireholdautomation = $2, false)
-			FROM com_nalet_katalog_items WHERE `+heldWith+` ORDER BY id FOR UPDATE`, id, automation)
+		var others bool
+		rows, err := tx.Query(ctx, `SELECT id, retirehold, COALESCE(retireholdautomation = $2, false)
+			FROM com_nalet_katalog_items WHERE `+heldWith+` ORDER BY id FOR NO KEY UPDATE`, id, automation)
 		if err != nil {
 			return err
 		}

@@ -3,14 +3,16 @@ package store_test
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/zaentrum/katalog-manager/internal/store"
 	"github.com/zaentrum/katalog-manager/internal/store/storetest"
 )
 
-// A hold says who set it, holding what is held makes nobody its owner, and an
-// automation releases only its own.
+// A hold says who set it, a person who holds takes it over, an automation that
+// holds what is held changes nothing, and an automation releases only its own.
 func TestAnAutomationReleasesOnlyItsOwnHold(t *testing.T) {
 	st := storetest.Open(t)
 	ctx := context.Background()
@@ -59,14 +61,22 @@ func TestAnAutomationReleasesOnlyItsOwnHold(t *testing.T) {
 	holds(a, "s1")
 	want("a series", "e1:ops.one e2:ops.one s1:ops.one")
 	holds(b, "s1")
-	person("s1", true)
-	want("holding what is held", "e1:ops.one e2:ops.one s1:ops.one")
+	want("an automation holding what is held", "e1:ops.one e2:ops.one s1:ops.one")
 	release("another automation", b, "s1", true)
 	release("another automation, an episode", b, "e1", true)
 	want("after another", "e1:ops.one e2:ops.one s1:ops.one")
 	release("its own", a, "s1", false)
 	want("released", "")
 	release("nothing held", a, "s1", false)
+
+	// A person takes an automation's hold over, on the episodes too.
+	holds(a, "s1")
+	person("s1", true)
+	want("a person over an automation's", "e1:person-1 e2:person-1 s1:person-1")
+	release("a series a person took over", a, "s1", true)
+	release("an episode of it", a, "e1", true)
+	want("after", "e1:person-1 e2:person-1 s1:person-1")
+	person("s1", false)
 
 	person("m1", true)
 	holds(a, "m1")
@@ -81,11 +91,15 @@ func TestAnAutomationReleasesOnlyItsOwnHold(t *testing.T) {
 	release("a hold from before", a, "m1", true)
 	person("m1", false)
 
-	// A person's hold of the series covers its episodes, one an automation
-	// held before it too.
+	// A person's hold of the series covers its episodes: an automation that
+	// holds one of them again, after the person released that one alone, does
+	// not release it under the person's series.
 	holds(a, "e1")
 	person("s1", true)
-	want("the series over an episode", "e1:ops.one e2:person-1 s1:person-1")
+	want("the series over an episode", "e1:person-1 e2:person-1 s1:person-1")
+	person("e1", false)
+	holds(a, "e1")
+	want("held again", "e1:ops.one e2:person-1 s1:person-1")
 	release("an episode under a person's series", a, "e1", true)
 	release("the series itself", a, "s1", true)
 	want("after", "e1:ops.one e2:person-1 s1:person-1")
@@ -114,4 +128,50 @@ func TestAnAutomationReleasesOnlyItsOwnHold(t *testing.T) {
 	storetest.Exec(t, st, `UPDATE com_nalet_katalog_items SET retirehold = true WHERE id = 'm1'`)
 	want("released and held again by the old statement", "m1:-")
 	release("after the old statement", a, "m1", true)
+}
+
+// Holds and releases of one series and of an episode of it, many at once, wait
+// for each other and never for good.
+func TestHoldsAtOnceOfOneSeries(t *testing.T) {
+	st := storetest.Open(t)
+	ctx := context.Background()
+	storetest.AddItem(t, st, "s1", "series", "A Series", "")
+	storetest.AddItem(t, st, "e1", "episode", "Pilot", "s1")
+	// Their rows lie in another order than their ids.
+	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_items (id, type, title, parent_id, createdat, modifiedat)
+		SELECT 'x' || to_char((n * 7919) % 1000, 'FM000'), 'episode', 'An Episode', 's1', now(), now()
+		FROM generate_series(1, 300) n`)
+	const a = "ops.one"
+	set := func(hold bool, by, automation string) func() error {
+		return func() error { _, err := st.SetHold(ctx, "s1", hold, by, automation); return err }
+	}
+	release := func(id string) func() error {
+		return func() error {
+			if err := st.ReleaseOwnHold(ctx, id, a); !errors.Is(err, store.ErrNotItsHold) {
+				return err
+			}
+			return nil
+		}
+	}
+	end := time.Now().Add(3 * time.Second)
+	var (
+		wg     sync.WaitGroup
+		failed sync.Once
+	)
+	for _, f := range []func() error{set(true, "person-1", ""), set(false, "person-1", ""), set(true, a+" run r1", a),
+		release("s1"), release("e1")} {
+		for range 3 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for time.Now().Before(end) {
+					if err := f(); err != nil {
+						failed.Do(func() { t.Error(err) })
+						return
+					}
+				}
+			}()
+		}
+	}
+	wg.Wait()
 }
