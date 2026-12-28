@@ -77,7 +77,12 @@ type live struct {
 	// stalled says that an access to a file did not come back, so that no other
 	// is begun until the storage answered again.
 	stalled bool
-	blocked chan struct{}
+	// deletions and changes are how many deletions, and how many other changes,
+	// were given up on and are still out. A share carries them out once it is
+	// back, whatever was done there since: the storage is away until each of them
+	// has come back (open).
+	deletions, changes int
+	blocked            chan struct{}
 	// last is when it was found away last.
 	last time.Time
 	// real are the folders the links above the storage's lead to, as they did
@@ -154,9 +159,10 @@ func (d *Disk) away(why string) *Away {
 
 // Ask asks the storage for its mark and its room, and is nil when it is there:
 // its own mark was read, by a question put after Ask was called. An Away says
-// that it is not, or does not answer in time. While an answer is out, the
-// storage is asked nothing more: who asks meanwhile waits for it, or is told
-// at once that the storage is away when it is over its time.
+// that it is not, or does not answer in time, or that a change given up on is
+// still out. While an answer is out, the storage is asked nothing more: who asks
+// meanwhile waits for it, or is told at once that the storage is away when it is
+// over its time.
 func (d *Disk) Ask(ctx context.Context) error {
 	if d == unknown {
 		return d.away(d.state.Why)
@@ -180,7 +186,10 @@ func (d *Disk) Ask(ctx context.Context) error {
 		select {
 		case <-q.done:
 			if !q.began.Before(called) {
-				return q.err
+				if q.err != nil {
+					return q.err
+				}
+				return d.Connected() // an access may have been given up on since
 			}
 		case <-over.C:
 			d.mu.Lock()
@@ -208,6 +217,9 @@ func (d *Disk) answer(q *question) {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if why := d.open(); err == nil && why != "" {
+		err = d.away(why)
+	}
 	if err == nil {
 		d.stalled = false
 		d.is(State{Word: stateOf(d.LeaveFree, size, free), Size: size, Free: free})
@@ -221,6 +233,54 @@ func (d *Disk) answer(q *question) {
 	}
 	q.err, d.asking = err, nil
 	close(q.done)
+}
+
+// open says, with d.mu held, that a change given up on is still out; "" when
+// none is.
+func (d *Disk) open() string {
+	switch {
+	case d.deletions > 0:
+		return "a deletion from before is still open"
+	case d.changes > 0:
+		return "a change from before is still open"
+	}
+	return ""
+}
+
+// left notes, with d.mu held, that an access was given up on: no other is begun
+// until the storage answered again, and not before what changes something has
+// come back.
+func (d *Disk) left(is access) {
+	d.stalled, d.last = true, time.Now()
+	switch {
+	case !is.changes:
+		return
+	case is.op == opRemove:
+		d.deletions++
+	default:
+		d.changes++
+	}
+	if d.state.Word != IsAway { // else it says why already
+		d.is(State{Word: IsAway, Why: d.open()})
+	}
+}
+
+// cameBack notes that an access that was given up on has come back. After the
+// last of those that change something the storage is asked again.
+func (d *Disk) cameBack(is access) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	switch {
+	case !is.changes:
+		return
+	case is.op == opRemove:
+		d.deletions--
+	default:
+		d.changes--
+	}
+	if d.open() == "" {
+		go func() { _ = d.Ask(context.Background()) }()
+	}
 }
 
 // trimAway is why without the storage's name in front.

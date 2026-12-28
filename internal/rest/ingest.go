@@ -902,6 +902,16 @@ func (h *Handlers) ingestKnown(w http.ResponseWriter, r *http.Request, path stri
 	case k != nil && keptAt(k, path):
 		return original(k)
 	}
+	// The title it is to replace the file of keeps it to itself, so none is named.
+	if waits, err := h.paths().WaitsToReplace(path); err != nil && !library.NotThere(err) {
+		if library.StorageAway(err) == nil || !libraryAway(w, "ingest: "+path, err) {
+			writeError(w, http.StatusInternalServerError, "ingest failed: "+err.Error())
+		}
+		return "", true
+	} else if waits {
+		writeError(w, http.StatusConflict, library.Replacing)
+		return "", true
+	}
 	was, _ := storage.Stat(path)
 	size, qh1, err := library.QH1(path)
 	if err != nil {

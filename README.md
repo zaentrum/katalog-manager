@@ -3902,13 +3902,21 @@ function says where a title's folder, the arrivals and the work folder lie
   is not begun while the storage is away, runs on a thread of its own, is waited
   for 10 seconds, and at most 16 threads wait for one storage. “Not there” is
   answered only where the mark was read after it, and a deletion, a move or a
-  write is made only where the mark was read right before it. Everything else is
+  write is made only where the mark was read right before it; a folder that goes
+  whole has it read once for the files of each folder in it. Everything else is
   an `Away`: “not known”, never “gone”.
   `TestL_C23_NoFileIsAskedForBesideTheStorages` fails where another place asks
   for a file. The health checks ask none. A deletion looks once more under the
   catalog's lock: a storage that goes away there keeps the lock for 20 seconds
-  at most, and one that is away already for none. An access given up on may still
-  be carried out by the share once its server is back.
+  at most, and one that is away already for none.
+- **What is given up on is still carried out** by the share, once its server is
+  back. So a storage with a change that is out, a deletion, a move, a link, a
+  folder, a file made or written, stays `away` until that has come back, also
+  when it answers before; the log says why: “a deletion from before is still
+  open”, or “a change from before is still open”. What is asked for again finds
+  what the change left. Each instance of the service counts its own changes
+  alone, in its memory: of one another instance, or another program, gave up on
+  it knows nothing, and a restart forgets them.
 - **While a storage is away**, nothing on it is marked as gone, retired, removed
   or cleaned, and what is owed to it stays owed; the others go on. A scan lists
   its arrivals as `folder-unavailable`. A removal, a replacement, a check and a
@@ -3932,6 +3940,11 @@ function says where a title's folder, the arrivals and the work folder lie
   scan that meets the original of a title kept on another storage, where it is
   gone, lists it as `wrong-storage` with the folder it belongs in: it may be the
   only one, and is no `copy`.
+- **A replacement whose storage goes away** in the middle leaves the title its
+  file. The new one, in `.work/replace`, may have got its second name in the
+  arrivals by then, or get it later: the answer names that path. With several
+  storages a scan lists such a file as `replacing` and makes no title of it, and
+  a hand-over of it is refused; the replacement asked for again takes it.
 - **Room.** `takePlace` says where a file goes and promises the room it needs:
   three times its size, then twice once it was handed over, until the package
   is whole. What is free, less what is promised, less what is needed, may not

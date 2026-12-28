@@ -49,14 +49,19 @@ type Two struct {
 type Stalls struct {
 	mu    sync.Mutex
 	over  map[string]chan struct{}
+	held  func(op, path string) bool // which accesses Hold keeps, until owed is closed
+	owed  chan struct{}
 	ended bool
 }
 
 // Before is for storage.Hooks: it keeps an access to a storage that does not
 // answer for as long as that is so.
-func (s *Stalls) Before(_, path string) {
+func (s *Stalls) Before(op, path string) {
 	s.mu.Lock()
 	var over chan struct{}
+	if s.held != nil && s.held(op, path) {
+		over = s.owed
+	}
 	for root, ch := range s.over {
 		if path == root || strings.HasPrefix(path, root+"/") {
 			over = ch
@@ -100,6 +105,24 @@ func (s *Stalls) Stall(root string) (back func()) {
 	}
 }
 
+// Hold has the accesses that is says alone not come back, one Hold at a time: as
+// what a share still owes once it answers everything else again. What it returns
+// lets them come back, and be carried out.
+func (s *Stalls) Hold(is func(op, path string) bool) (back func()) {
+	over := make(chan struct{})
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.held, s.owed = is, over
+	return func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.owed == over {
+			s.held, s.owed = nil, nil
+			close(over)
+		}
+	}
+}
+
 // Answers waits until the storage of set at root answers again: right after it is
 // back, what it was asked while it was away is still to be answered.
 func Answers(set *storage.Set, root string) {
@@ -118,11 +141,64 @@ func (s *Two) Stall(root string) (back func()) {
 	return func() { over(); Answers(s.Set, root) }
 }
 
+// Hold is Stalls.Hold; both storages have answered once it is back, and what was
+// held is carried out, also where nothing waited for it.
+func (s *Two) Hold(is func(op, path string) bool) (back func()) {
+	over := s.Stalls.Hold(is)
+	return func() {
+		over()
+		time.Sleep(50 * time.Millisecond)
+		Answers(s.Set, s.Media)
+		Answers(s.Set, s.Fast)
+	}
+}
+
+// Hang is a storage that stops answering in the middle of something.
+type Hang struct {
+	mu    sync.Mutex
+	n     int
+	at    string
+	began time.Time
+	back  func()
+}
+
+// HangFrom has no access to the storage whose top is root come back from the nth
+// on, 0 for none: they are counted.
+func (s *Two) HangFrom(root string, nth int) *Hang {
+	h := &Hang{}
+	h.back = s.Hold(func(op, path string) bool {
+		if path != root && !strings.HasPrefix(path, root+"/") {
+			return false
+		}
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if h.n++; h.n == nth {
+			h.at, h.began = op+" "+strings.TrimPrefix(path, root), time.Now()
+		}
+		return nth > 0 && h.n >= nth
+	})
+	return h
+}
+
+// Over has the storage answer again, and is how many accesses there were, which
+// one was the first not to come back, and how long that was ago.
+func (h *Hang) Over() (n int, at string, ago time.Duration) {
+	h.mu.Lock()
+	n, at, ago = h.n, h.at, time.Since(h.began)
+	h.mu.Unlock()
+	h.back()
+	return n, at, ago
+}
+
 // End is called when the test ends: what still waits ends, and does nothing.
 func (s *Stalls) End() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.ended = true
+	if s.owed != nil {
+		close(s.owed)
+		s.held, s.owed = nil, nil
+	}
 	closed := map[chan struct{}]bool{}
 	for root, over := range s.over {
 		if delete(s.over, root); !closed[over] {

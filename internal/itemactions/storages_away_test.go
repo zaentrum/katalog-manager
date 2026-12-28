@@ -154,6 +154,33 @@ func TestL_C23_ARemovalStopsWhereAStorageGoesAway(t *testing.T) {
 	}
 }
 
+// A deletion does not begin where the title's storage was away since the title was
+// looked at, also when it is back: every access would do its work again, and what
+// could not be read meanwhile is not known.
+func TestL_C23_ADeletionDoesNotBeginWhereItsStorageWasAwayMeanwhile(t *testing.T) {
+	ctx := context.Background()
+	for _, way := range storagetest.Ways {
+		t.Run(way.Name, func(t *testing.T) {
+			r, two := newRemovingStored(t)
+			m := &removal{s: r.svc, caller: ctx, on: map[string]string{rmSeasonal: storagetest.FastID}}
+			if err := m.at(ctx, removedItem{id: rmSeasonal}); err != nil {
+				t.Fatal(err)
+			}
+			f := &footprint{}
+			if err := m.begin(f); err != nil || !f.begun {
+				t.Fatalf("there all along: %v", err)
+			}
+			back := way.Take(t, two, two.Fast)
+			two.Ask(t) // whoever asks finds it away
+			back()
+			f = &footprint{}
+			if err := m.begin(f); err == nil || f.begun {
+				t.Errorf("it was away meanwhile, and the deletion begins: %v", err)
+			}
+		})
+	}
+}
+
 // newLeftStored is newLeftLibrary's with a second storage, and a removed
 // title's package left on each: lfGone's on media and lfNever's on fast.
 func newLeftStored(t *testing.T) (l *leftLibrary, two *storagetest.Two, media, fast string) {

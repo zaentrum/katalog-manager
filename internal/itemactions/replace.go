@@ -212,10 +212,14 @@ func (s *Service) ReplaceSource(ctx context.Context, in graph.ReplaceSourceReque
 	if away := storage.WasAway(ctx, began, own.Root, path); away != nil {
 		return res, graph.RefuseSource(storage.RefusedAway, "%s", storage.RefuseAway(away.Storage).Message)
 	}
-	res, err = s.replaceSource(ctx, asked, in, set, path, itemID, itemPath)
+	left := ""
+	res, err = s.replaceSource(ctx, asked, in, set, path, itemID, itemPath, &left)
 	if err != nil && !res.Replaced {
 		if away := storage.WasAway(ctx, began, own.Root, path); away != nil {
 			log.Printf("replace: %s: %v", id, err)
+			if left != "" {
+				return res, graph.RefuseSource(storage.RefusedAway, "%s", storage.RefuseAwayLeft(away.Storage, left).Message)
+			}
 			return res, graph.RefuseSource(storage.RefusedAway, "%s", storage.RefuseAway(away.Storage).Message)
 		}
 	}
@@ -299,8 +303,10 @@ func orDash(s string) string {
 // replaceSource is ReplaceSource of the title named by itemID or itemPath,
 // which no other's file covers, and the new file at path, absolute and clean;
 // asked is the caller's context, which the wait for the path's lock ends with.
+// left is set to the name in the arrivals that a refused replace may have left
+// the new file.
 func (s *Service) replaceSource(ctx, asked context.Context, in graph.ReplaceSourceRequest, set library.Settings, path, itemID,
-	itemPath string) (graph.ReplaceSourceResult, error) {
+	itemPath string, left *string) (graph.ReplaceSourceResult, error) {
 	var res graph.ReplaceSourceResult
 	pool := s.st.Pool()
 	v2 := set.V2()
@@ -465,17 +471,17 @@ func (s *Service) replaceSource(ctx, asked context.Context, in graph.ReplaceSour
 	// path's lock; until the transaction is committed, it goes again on any
 	// failure.
 	var mv *move
+	committed := false
+	defer func() {
+		if mv != nil && !committed && !mv.undo() {
+			*left = mv.to
+		}
+	}()
 	if handed {
 		if mv, err = reserve(path, arrival); err != nil {
 			return res, err
 		}
 	}
-	committed := false
-	defer func() {
-		if mv != nil && !committed {
-			mv.undo()
-		}
-	}()
 	by := auth.Actor(ctx, "katalog-manager")
 	if src.assetID == "" {
 		// A title whose original was retired is given a file anew.
@@ -654,7 +660,9 @@ var (
 // a link an ask stopped before left — is taken as it is; another is refused
 // (SOURCE_CONFLICT). A filesystem that links no file has it renamed onto a
 // name taken first (renameExclusive): no look at the name, then a rename,
-// between which another's file could take it.
+// between which another's file could take it. Where the storage goes away under
+// it the name may have been given, or be given yet: the move is answered with
+// the error then, to be undone.
 func reserve(from, to string) (*move, error) {
 	if err := library.MkdirAll(filepath.Dir(to)); err != nil {
 		return nil, graph.RefuseSource(codeSourceBusy, "the arrivals cannot take %s: %v", from, err)
@@ -662,12 +670,21 @@ func reserve(from, to string) (*move, error) {
 	conflict := func() error {
 		return graph.RefuseSource(codeSourceConflict, "%s cannot be taken into the arrivals: %s is there already", from, to)
 	}
+	busy := func(err error) error {
+		return graph.RefuseSource(codeSourceBusy, "%s cannot be taken into the arrivals: %v", from, err)
+	}
 	err := linkFile(from, to)
 	switch {
 	case err == nil:
 		return &move{from: from, to: to}, nil
+	case library.StorageAway(err) != nil:
+		return &move{from: from, to: to}, busy(err)
 	case errors.Is(err, os.ErrExist):
-		if same, serr := sameFile(from, to); serr == nil && same {
+		same, serr := sameFile(from, to)
+		if library.StorageAway(serr) != nil {
+			return &move{from: from, to: to}, busy(serr)
+		}
+		if serr == nil && same {
 			return &move{from: from, to: to}, nil
 		}
 		return nil, conflict()
@@ -675,12 +692,14 @@ func reserve(from, to string) (*move, error) {
 		switch err := renameExclusive(from, to); {
 		case errors.Is(err, os.ErrExist):
 			return nil, conflict()
+		case library.StorageAway(err) != nil:
+			return &move{from: from, to: to}, busy(err)
 		case err != nil:
-			return nil, graph.RefuseSource(codeSourceBusy, "%s cannot be taken into the arrivals: %v", from, err)
+			return nil, busy(err)
 		}
 		return &move{from: from, to: to, renamed: true}, nil
 	}
-	return nil, graph.RefuseSource(codeSourceBusy, "%s cannot be taken into the arrivals: %v", from, err)
+	return nil, busy(err)
 }
 
 // renameExclusive renames the file at from to the name to, which no one has:
@@ -705,19 +724,29 @@ func renameExclusive(from, to string) error {
 }
 
 // undo gives the arrivals back what the move took: its link goes, while it is
-// the file handed over still; a renamed file goes back.
-func (m *move) undo() {
+// the file handed over still; a renamed file goes back. It reports whether the
+// file is certain to lie in the arrivals no more.
+func (m *move) undo() (undone bool) {
 	if m.renamed {
-		if err := storage.Rename(m.to, m.from); err != nil {
+		err := storage.Rename(m.to, m.from)
+		if err != nil {
 			log.Printf("replace: %s could not be handed back to %s after the replace failed: %v", m.to, m.from, err)
 		}
-		return
+		return err == nil
 	}
-	if same, err := sameFile(m.from, m.to); err == nil && same {
-		if err := storage.Remove(m.to); err != nil {
-			log.Printf("replace: the link %s could not be removed after the replace failed: %v", m.to, err)
-		}
+	same, err := sameFile(m.from, m.to)
+	if err != nil {
+		_, err := storage.Lstat(m.to)
+		return errors.Is(err, os.ErrNotExist)
 	}
+	if !same {
+		return true
+	}
+	err = storage.Remove(m.to)
+	if err != nil {
+		log.Printf("replace: the link %s could not be removed after the replace failed: %v", m.to, err)
+	}
+	return err == nil
 }
 
 // done ends the move once the replace is committed: the name in

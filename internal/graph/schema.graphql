@@ -2899,8 +2899,9 @@ enum ScanOutcome {
 # gone; or, of one passed over, still-changing, unsupported, not-linked,
 # no-episode-number, unreadable, copy, already-held, superseded, extra-unplaced,
 # details-unreadable (a details file beside a title that can't be read),
-# wrong-storage (the file of a title that is kept on another storage) or
-# folder-unavailable. reason says it in a sentence. itemId is its title, also
+# other-storage (a link that leads to another storage), wrong-storage (the file
+# of a title that is kept on another storage), replacing (a file that waits to
+# replace a title's) or folder-unavailable. reason says it in a sentence. itemId is its title, also
 # one that is deleted since, and title that title's name now.
 type ScanFile {
   folder: String

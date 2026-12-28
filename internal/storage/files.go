@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -25,7 +26,15 @@ import (
 //     read after it: an empty mount point, or another volume, has nothing of
 //     its titles either, and says nothing of them;
 //   - deletes, moves or makes something only when the mark was read right
-//     before it.
+//     before it, once it has its thread. RemoveAll reads it once for the files
+//     of each folder.
+//
+// What is given up on is not undone: the share carries it out once it is back.
+// So a storage with a change that is out, a deletion, a move, a link, a folder, a
+// file made or written, is away until that has come back, also when it answers
+// before: whatever is done there next finds what the change left, and none of it
+// is undone behind its back. This process knows of its own changes alone; of
+// another's, as a second instance's, it knows nothing.
 //
 // Every other answer is an Away. Whoever calls one of these takes it for “not
 // known”, never for “gone”.
@@ -34,9 +43,19 @@ import (
 // of the process has several, or the path is on one this process does not know.
 func guarded(path string) bool { return index.all.Load() != nil || Unknown(path) }
 
-// run runs do, an access of the kind op to path, on a thread of its own while
-// the storage d answers.
-func run[T any](d *Disk, op, path string, do func() (T, error)) (T, error) {
+// access is what is asked of a storage: the kind of it and the path, whether it
+// changes something there, and the storages whose marks are read right before it.
+type access struct {
+	op, path string
+	changes  bool
+	asks     []*Disk
+}
+
+// opRemove is the kind of an access that deletes.
+const opRemove = "remove"
+
+// run runs do, the access is, on a thread of its own while the storage d answers.
+func run[T any](d *Disk, is access, do func() (T, error)) (T, error) {
 	var none T
 	if err := d.Connected(); err != nil {
 		return none, err
@@ -48,14 +67,34 @@ func run[T any](d *Disk, op, path string, do func() (T, error)) (T, error) {
 	case <-over.C:
 		return none, d.away(fmt.Sprintf("%d accesses to it wait for an answer", mostBlocked))
 	}
+	// Only now, as the wait for a thread may have been long.
+	for _, of := range is.asks {
+		if err := of.Ask(context.Background()); err != nil {
+			<-d.blocked
+			return none, err
+		}
+		over.Reset(d.limit)
+	}
+	if err := d.Connected(); err != nil {
+		<-d.blocked
+		return none, err
+	}
 	type answer struct {
 		of  T
 		err error
 	}
-	done := make(chan answer, 1)
+	done, left := make(chan answer, 1), false // left is set with d.mu held
 	go func() {
-		defer func() { <-d.blocked }()
-		d.hook(op, path)
+		defer func() {
+			d.mu.Lock()
+			late := left
+			d.mu.Unlock()
+			if late {
+				d.cameBack(is)
+			}
+			<-d.blocked
+		}()
+		d.hook(is.op, is.path)
 		of, err := do()
 		done <- answer{of, err}
 	}()
@@ -65,7 +104,14 @@ func run[T any](d *Disk, op, path string, do func() (T, error)) (T, error) {
 	case <-over.C:
 	}
 	d.mu.Lock()
-	d.stalled, d.last = true, time.Now()
+	select {
+	case a := <-done: // it came in the very moment
+		d.mu.Unlock()
+		return a.of, a.err
+	default:
+	}
+	left = true
+	d.left(is)
 	d.mu.Unlock()
 	go func() { _ = d.Ask(context.Background()) }() // it is there again once it answers this
 	return none, d.away("it does not answer")
@@ -78,11 +124,11 @@ func look[T any](path, op string, do func() (T, error)) (T, error) {
 	if d == nil {
 		return do()
 	}
-	return lookAt(d, path, op, do)
+	return lookAt(d, access{op: op, path: path}, do)
 }
 
-func lookAt[T any](d *Disk, path, op string, do func() (T, error)) (T, error) {
-	of, err := run(d, op, path, do)
+func lookAt[T any](d *Disk, is access, do func() (T, error)) (T, error) {
+	of, err := run(d, is, do)
 	if notThere(err) {
 		if away := d.Ask(context.Background()); away != nil {
 			var none T
@@ -104,12 +150,7 @@ func change(paths []string, op string, do func() error) error {
 	if len(on) == 0 {
 		return do()
 	}
-	for _, d := range on {
-		if err := d.Ask(context.Background()); err != nil {
-			return err
-		}
-	}
-	_, err := lookAt(on[0], paths[0], op, func() (struct{}, error) { return struct{}{}, do() })
+	_, err := lookAt(on[0], access{op: op, path: paths[0], changes: true, asks: on}, func() (struct{}, error) { return struct{}{}, do() })
 	return err
 }
 
@@ -262,7 +303,7 @@ func ReadDir(path string) ([]fs.DirEntry, error) {
 	if d == nil {
 		return os.ReadDir(path)
 	}
-	all, err := lookAt(d, path, "readdir", func() ([]fs.DirEntry, error) { return os.ReadDir(path) })
+	all, err := lookAt(d, access{op: "readdir", path: path}, func() ([]fs.DirEntry, error) { return os.ReadDir(path) })
 	if err != nil {
 		return nil, err
 	}
@@ -353,12 +394,15 @@ func Glob(pattern string) ([]string, error) {
 
 // Remove is os.Remove.
 func Remove(path string) error {
-	return change([]string{path}, "remove", func() error { return os.Remove(path) })
+	return change([]string{path}, opRemove, func() error { return os.Remove(path) })
 }
 
-// RemoveAll is os.RemoveAll. On a storage it goes file by file, each asked for
-// as every deletion is; the storage being away when nothing was found is an
-// error, and not a folder that is gone.
+// RemoveAll is os.RemoveAll. On a storage it goes folder by folder, and file by
+// file in it. The mark is read once for the files of a folder, right after they
+// were listed and before the first of them goes: a package has thousands, and a
+// share takes its time for each. The folder itself is asked for as every deletion
+// is. The storage being away when nothing was found is an error, and not a folder
+// that is gone.
 func RemoveAll(path string) error {
 	d := diskOf(path)
 	if d == nil {
@@ -373,20 +417,38 @@ func RemoveAll(path string) error {
 	case !fi.IsDir():
 		return Remove(path)
 	}
-	all, err := ReadDir(path)
+	all, err := ReadDir(path) // the mark is read after it
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
+	// The files first, as long as the mark was read lately.
+	slices.SortStableFunc(all, func(a, b fs.DirEntry) int {
+		switch {
+		case a.IsDir() == b.IsDir():
+			return 0
+		case b.IsDir():
+			return -1
+		}
+		return 1
+	})
 	var first error
 	for _, e := range all {
-		if err := RemoveAll(filepath.Join(path, e.Name())); err != nil && first == nil {
+		at, err := filepath.Join(path, e.Name()), error(nil)
+		if e.IsDir() || diskOf(at) != d {
+			err = RemoveAll(at)
+		} else if _, err = lookAt(d, access{op: opRemove, path: at, changes: true}, func() (struct{}, error) {
+			return struct{}{}, os.Remove(at)
+		}); errors.Is(err, fs.ErrNotExist) {
+			err = nil
+		}
+		if err != nil && first == nil {
 			first = err
-			if away := new(Away); errors.As(err, &away) {
-				return err
-			}
+		}
+		if away := new(Away); errors.As(err, &away) {
+			return err
 		}
 	}
 	if err := Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -436,6 +498,9 @@ func Do(path, op string, do func() error) error {
 type File struct {
 	*os.File
 	d *Disk
+	// changes says that it was opened to be written: what is given up on of it
+	// may still be written.
+	changes bool
 }
 
 // Open is os.Open.
@@ -444,21 +509,20 @@ func Open(path string) (*File, error) { return OpenFile(path, os.O_RDONLY, 0) }
 // OpenFile is os.OpenFile.
 func OpenFile(path string, flag int, mode fs.FileMode) (*File, error) {
 	d := diskOf(path)
-	if d != nil && flag&(os.O_WRONLY|os.O_RDWR|os.O_CREATE) != 0 {
-		if err := d.Ask(context.Background()); err != nil {
-			return nil, err
-		}
-	}
 	open := func() (*os.File, error) { return os.OpenFile(path, flag, mode) }
 	if d == nil {
 		f, err := open()
 		if err != nil {
 			return nil, err
 		}
-		return &File{f, nil}, nil
+		return &File{File: f}, nil
+	}
+	is := access{op: "open", path: path}
+	if flag&(os.O_WRONLY|os.O_RDWR|os.O_CREATE|os.O_TRUNC) != 0 {
+		is.changes, is.asks = true, []*Disk{d}
 	}
 	left := make(chan struct{})
-	f, err := lookAt(d, path, "open", func() (*os.File, error) {
+	f, err := lookAt(d, is, func() (*os.File, error) {
 		f, err := open()
 		select {
 		case <-left: // nobody waits for it any more
@@ -474,7 +538,7 @@ func OpenFile(path string, flag int, mode fs.FileMode) (*File, error) {
 		close(left)
 		return nil, err
 	}
-	return &File{f, d}, nil
+	return &File{f, d, is.changes}, nil
 }
 
 // buffered runs do on a buffer of its own: an access given up on may still
@@ -488,7 +552,7 @@ func (f *File) buffered(op string, b []byte, do func([]byte) (int, error)) (int,
 	if op == "write" {
 		copy(own, b)
 	}
-	g, err := run(f.d, op, f.Name(), func() (got, error) {
+	g, err := run(f.d, access{op: op, path: f.Name(), changes: op == "write"}, func() (got, error) {
 		n, err := do(own)
 		return got{n, err}, nil
 	})
@@ -556,7 +620,7 @@ func (f *File) do(op string, do func() error) error {
 	if f.d == nil {
 		return do()
 	}
-	_, err := run(f.d, op, f.Name(), func() (struct{}, error) { return struct{}{}, do() })
+	_, err := run(f.d, access{op: op, path: f.Name(), changes: f.changes}, func() (struct{}, error) { return struct{}{}, do() })
 	return err
 }
 
@@ -568,9 +632,19 @@ func (f *File) Close() error {
 	if f.d == nil {
 		return f.File.Close()
 	}
-	if f.d.Connected() != nil { // it is closed once the storage is back
-		go func() { _ = f.File.Close() }()
-		return f.d.Connected()
+	if err := f.d.Connected(); err != nil { // it is closed once the storage is back
+		is := access{op: "close", path: f.Name(), changes: f.changes}
+		if is.changes { // it may still write
+			f.d.mu.Lock()
+			f.d.left(is)
+			f.d.mu.Unlock()
+		}
+		go func() {
+			defer f.d.cameBack(is)
+			f.d.hook(is.op, is.path)
+			_ = f.File.Close()
+		}()
+		return err
 	}
 	return f.do("close", f.File.Close)
 }
@@ -580,7 +654,7 @@ func (f *File) Stat() (fs.FileInfo, error) {
 	if f.d == nil {
 		return f.File.Stat()
 	}
-	return run(f.d, "stat", f.Name(), f.File.Stat)
+	return run(f.d, access{op: "stat", path: f.Name()}, f.File.Stat)
 }
 
 // Readdirnames is os.File's. The end of the folder is said by a storage that is
@@ -589,7 +663,7 @@ func (f *File) Readdirnames(n int) ([]string, error) {
 	if f.d == nil {
 		return f.File.Readdirnames(n)
 	}
-	names, err := run(f.d, "readdir", f.Name(), func() ([]string, error) { return f.File.Readdirnames(n) })
+	names, err := run(f.d, access{op: "readdir", path: f.Name()}, func() ([]string, error) { return f.File.Readdirnames(n) })
 	if err == nil && len(names) > 0 {
 		return names, nil
 	}

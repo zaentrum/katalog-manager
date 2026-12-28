@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 )
 
@@ -55,11 +56,27 @@ var ErrNoAnswer = errors.New("it does not answer")
 
 // Within runs do, which accesses the volume root, on a thread of its own, and
 // is ErrNoAnswer when it did not end within the limit: it then goes on by
-// itself, and what it answers is dropped.
+// itself, and what it answers is dropped. Until it has ended every other is
+// ErrNoAnswer at once: what one still does, as it takes a mark away, would undo
+// what the next one did.
 func Within(limit time.Duration, root string, do func() error) error {
-	done := make(chan error, 1)
+	root = filepath.Clean(root)
+	volumes.Lock()
+	n := volumes.left[root]
+	volumes.Unlock()
+	if n > 0 {
+		return ErrNoAnswer
+	}
+	done, left := make(chan error, 1), false // left is set with volumes held
 	h := hooks.Load()
 	go func() {
+		defer func() {
+			volumes.Lock()
+			defer volumes.Unlock()
+			if left {
+				volumes.left[root]--
+			}
+		}()
 		if h != nil && h.Before != nil {
 			h.Before("try", root)
 		}
@@ -71,9 +88,24 @@ func Within(limit time.Duration, root string, do func() error) error {
 	case err := <-done:
 		return err
 	case <-over.C:
-		return ErrNoAnswer
 	}
+	volumes.Lock()
+	defer volumes.Unlock()
+	select {
+	case err := <-done: // it ended in the very moment
+		return err
+	default:
+	}
+	left = true
+	volumes.left[root]++
+	return ErrNoAnswer
 }
+
+// volumes counts, for each, what was given up on Within and still runs.
+var volumes = struct {
+	sync.Mutex
+	left map[string]int
+}{left: map[string]int{}}
 
 // ErrNotMounted says that the folder a volume is mounted at is not there.
 var ErrNotMounted = errors.New("the volume's folder is not there")

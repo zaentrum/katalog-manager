@@ -3,6 +3,7 @@ package storageops
 import (
 	"context"
 	"log"
+	"strings"
 	"time"
 
 	"github.com/zaentrum/katalog-manager/internal/storage"
@@ -44,10 +45,11 @@ func (s *Service) look(ctx context.Context, was map[string]string) {
 	}
 	for _, d := range s.set.All() {
 		is := d.State()
-		if before, known := was[d.ID]; before != is.Word && (known || is.Word != storage.Connected) {
-			log.Printf("storages: %s is %s %s", d.Name, is.Word, is.Why)
+		now := strings.TrimSpace(is.Word + " " + is.Why) // one that answers again may be away still
+		if before, known := was[d.ID]; before != now && (known || is.Word != storage.Connected) {
+			log.Printf("storages: %s is %s", d.Name, now)
 		}
-		was[d.ID] = is.Word
+		was[d.ID] = now
 		if err := s.st.KeepStorageState(ctx, store.StorageRow{ID: d.ID, State: is.Word, Since: is.Since, Size: is.Size, Free: is.Free}); err != nil {
 			log.Printf("storages: how %s is could not be kept: %v", d.Name, err)
 		}

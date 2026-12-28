@@ -27,6 +27,8 @@ import (
 //     the log; so is any original the library has at the file's very path
 //     that is no title's file now (one kept beside the file that took its
 //     place), whatever its quick hash, which an older row may not hold;
+//   - one that waits to replace a title's file, and has its name here already,
+//     is no title of its own (library.WaitsToReplace), and is asked nothing;
 //   - any other is a new title, taken in as before, with its source.
 // A file known at its path whose size changed before its record was written
 // gets its quick hash again.
@@ -42,6 +44,14 @@ type fixity struct {
 // taken care of: moved, or left alone; nil with false when it cannot be read,
 // and the walk passes over it for now.
 func (s *Scanner) knownArrival(ctx context.Context, lib library.Paths, path string, res *scanResult) (*fixity, bool) {
+	if waits, err := lib.WaitsToReplace(path); err != nil {
+		logf("scanner: whether %s waits to replace a title's file could not be read, and it is passed over: %v", path, err)
+		return nil, true
+	} else if waits {
+		logf("scanner: %s waits to replace a title's file, and is no title of its own", path)
+		res.passes(ctx, path, model.ScanReplacing, nil)
+		return nil, true
+	}
 	was, _ := storage.Stat(path)
 	size, qh1, err := library.QH1(path)
 	if err != nil {
@@ -68,7 +78,15 @@ func (s *Scanner) knownArrival(ctx context.Context, lib library.Paths, path stri
 	for _, k := range known {
 		switch k.State {
 		case library.SourcePresent:
-			if k.ArrivalPath != nil && fileThere(*k.ArrivalPath) {
+			there, away := false, false
+			if k.ArrivalPath != nil {
+				there, away = fileThere(*k.ArrivalPath)
+			}
+			if away {
+				s.wrongStorage(ctx, lib, k, path, res)
+				return f, true
+			}
+			if there {
 				logf("scanner: %s is a copy of the original of item %s at %s, and is no title of its own", path,
 					k.ItemID, *k.ArrivalPath)
 				res.passes(ctx, path, model.ScanCopy, &k.ItemID)
@@ -108,16 +126,7 @@ func (s *Scanner) moved(ctx context.Context, lib library.Paths, k *library.Sourc
 		old = *k.ArrivalPath
 	}
 	if err := lib.Follow(ctx, pool, k, path, was); errors.Is(err, library.ErrOtherStorage) {
-		// No title moves from one storage to another. Its own file is gone, so this
-		// may be the only one there is: it is listed with where it belongs, and is
-		// no copy that could go.
-		logf("scanner: %s holds the original of item %s, which is kept on another storage, and is no title of its own", path, k.ItemID)
-		no, err := lib.Elsewhere(ctx, pool, k.ItemID, path, func(p library.Paths) string { return p.Arrivals })
-		if err != nil || no == nil {
-			logf("scanner: the storage of item %s could not be read, the next scan lists %s: %v", k.ItemID, path, err)
-			return
-		}
-		res.lists(ctx, path, model.ScanPassed, model.ScanWrongStorage, &k.ItemID, &no.Message)
+		s.wrongStorage(ctx, lib, k, path, res)
 		return
 	} else if err != nil {
 		logf("scanner: the original of item %s moved to %s, and the item could not follow, the next scan sees what is there: %v",
@@ -129,6 +138,21 @@ func (s *Scanner) moved(ctx context.Context, lib library.Paths, k *library.Sourc
 	why := "The file moved here from “" + old + "”."
 	res.lists(ctx, path, model.ScanChanged, model.ScanMoved, &k.ItemID, &why)
 	s.scanSidecars(ctx, pool, path, k.ItemID)
+}
+
+// wrongStorage lists the file at path, which holds the original k of a title that
+// is kept on another storage. No title moves from one storage to another. Its own
+// file is gone there, or its storage is away and can't say, so this may be the
+// only one there is: it is listed with where it belongs, and is no copy that could
+// go.
+func (s *Scanner) wrongStorage(ctx context.Context, lib library.Paths, k *library.Source, path string, res *scanResult) {
+	logf("scanner: %s holds the original of item %s, which is kept on another storage, and is no title of its own", path, k.ItemID)
+	no, err := lib.Elsewhere(ctx, s.st.Pool(), k.ItemID, path, func(p library.Paths) string { return p.Arrivals })
+	if err != nil || no == nil {
+		logf("scanner: the storage of item %s could not be read, the next scan lists %s: %v", k.ItemID, path, err)
+		return
+	}
+	res.lists(ctx, path, model.ScanPassed, model.ScanWrongStorage, &k.ItemID, &no.Message)
 }
 
 // addSource takes the new title's file in as its source, which its asset
@@ -171,8 +195,8 @@ func (s *Scanner) refix(ctx context.Context, lib library.Paths, itemID, path str
 	}
 }
 
-// fileThere reports whether a file is at path, or may be: its storage is away.
-func fileThere(path string) bool {
+// fileThere reports whether a file is at path, or may be, as its storage is away.
+func fileThere(path string) (there, away bool) {
 	fi, err := storage.Stat(path)
-	return err == nil && fi.Mode().IsRegular() || library.StorageAway(err) != nil
+	return err == nil && fi.Mode().IsRegular(), library.StorageAway(err) != nil
 }

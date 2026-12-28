@@ -407,6 +407,7 @@ const (
 	// The original of a title that is kept on another storage, where it is gone:
 	// its reason names that storage and its folder.
 	ScanWrongStorage      = "wrong-storage"
+	ScanReplacing         = "replacing" // it waits to replace a title's file
 	ScanDetailsUnreadable = "details-unreadable"
 )
 
@@ -426,6 +427,7 @@ var scanSentences = map[string]string{
 	ScanExtraUnplaced:     "This looks like an extra, but its folder holds more than one title.",
 	ScanFolderUnavailable: "The folder can't be reached. Nothing in it was marked as gone.",
 	ScanOtherStorage:      "The link leads to another storage.",
+	ScanReplacing:         "This file waits to replace the file of a title.",
 	ScanDetailsUnreadable: "The details file can't be read. It has to be XML that starts with movie, tvshow or episodedetails.",
 }
 

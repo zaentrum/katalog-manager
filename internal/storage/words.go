@@ -3,6 +3,7 @@ package storage
 import (
 	"fmt"
 	"net/http"
+	"strings"
 )
 
 // The refusals of what is asked of storages, and why something waits for one
@@ -83,6 +84,15 @@ func RefuseAway(name string) *Refused {
 		text = fmt.Sprintf("The storage “%s” is away. Nothing was changed.", name)
 	}
 	return &Refused{http.StatusServiceUnavailable, RefusedAway, text}
+}
+
+// RefuseAwayLeft is RefuseAway of a file that replaces another and may have been
+// given its name path already.
+func RefuseAwayLeft(name, path string) *Refused {
+	r := RefuseAway(name)
+	r.Message = strings.TrimSuffix(r.Message, " Nothing was changed.") +
+		fmt.Sprintf(" The title keeps its file. The new file may lie at “%s” too.", path)
+	return r
 }
 
 // RefuseOther refuses a file for a title of the storage of the name that lies

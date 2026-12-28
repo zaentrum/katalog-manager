@@ -71,6 +71,10 @@ func TestL_C21_AnOriginalOnAnotherStorageIsNoCopyWhereItsOwnIsGone(t *testing.T)
 	lists("its own gone", "wrong-storage", "This title is kept on the storage “fast”. Put the file into its folder “"+folder+"”.")
 	writeTo(t, folder, bunny)
 	lists("its own there", "copy", "This is a copy of a file the library already has.")
+	back := two.Stall(two.Fast)
+	two.Ask(t)
+	lists("its own not known", "wrong-storage", "This title is kept on the storage “fast”. Put the file into its folder “"+folder+"”.")
+	back()
 	if n := storetest.Count(t, f.st, `SELECT count(*) FROM com_nalet_katalog_playbackassets WHERE path = $1`, own); n != 1 ||
 		storetest.Count(t, f.st, `SELECT count(*) FROM com_nalet_katalog_items`) != 1 {
 		t.Error("the title follows the file, or another was made of it")

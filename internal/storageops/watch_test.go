@@ -3,6 +3,10 @@ package storageops
 import (
 	"context"
 	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -66,6 +70,50 @@ func TestL_C23_TheWatchKeepsHowEachStorageIs(t *testing.T) {
 	}
 	if waiting, err := r.Waiting(ctx, m1); waiting || err != nil {
 		t.Errorf("the title still waits: %v, %v", waiting, err)
+	}
+}
+
+// A storage that answers again and still has a deletion to carry out is away: the
+// log says why, once, and it can't be taken out.
+func TestL_C23_AStorageThatOwesADeletionIsAway(t *testing.T) {
+	r := newRig(t)
+	fast, ctx, was := r.add("fast"), context.Background(), map[string]string{}
+	r.look(ctx, was)
+	path := filepath.Join(r.fast, ".work/incoming/Sintel.mkv")
+	if err := os.WriteFile(path, []byte("a film"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	owed, server := r.Hold(func(op, at string) bool { return op == "remove" && at == path }), r.Stall(r.fast)
+	var said strings.Builder // written by this goroutine alone
+	log.SetOutput(&said)
+	defer log.SetOutput(os.Stderr)
+	r.look(ctx, was)
+	server()
+	if err := storage.Remove(path); err == nil {
+		t.Fatal("the deletion came back")
+	}
+	for range 3 {
+		r.look(ctx, was)
+	}
+	const why = "storages: fast is away a deletion from before is still open\n"
+	if strings.Count(said.String(), why) != 1 || strings.Count(said.String(), "\n") != 2 {
+		t.Errorf("the log says\n%swant once\n%s", said.String(), why)
+	}
+	if d := r.set.Named("fast"); d.State().Word != storage.IsAway || r.kept(fast.ID) != fmt.Sprintf("%s %d %d", storage.IsAway, 1000*gb, 500*gb) {
+		t.Errorf("the storage is %+v, kept as %q", d.State(), r.kept(fast.ID))
+	}
+	refused(t, "taking it out", r.Remove(ctx, "fast", "admin"), storage.RefusedAway)
+	owed()
+	for range 100 {
+		if _, err := os.Lstat(path); err != nil {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	storagetest.Answers(r.set, r.fast)
+	r.look(ctx, was)
+	if _, err := os.Lstat(path); err == nil || r.set.Named("fast").Connected() != nil {
+		t.Errorf("once it has come back: %v, %+v", err, r.set.Named("fast").State())
 	}
 }
 

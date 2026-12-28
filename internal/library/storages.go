@@ -3,7 +3,11 @@ package library
 import (
 	"context"
 	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -164,6 +168,47 @@ func (p Paths) LinksElsewhere(path string) bool {
 	}
 	return err == nil && p.LeadsElsewhere(path, target)
 }
+
+// WaitsToReplace reports whether the file at path, in the arrivals, is one that
+// was handed over to replace a title's file and lies in its storage's folder for
+// those too: a replace gives it its name in the arrivals before the title has it,
+// and one whose storage went away then leaves it both. It is no title of its own,
+// and the replace takes it as it is once it is asked again. With one storage none
+// is.
+func (p Paths) WaitsToReplace(path string) (bool, error) {
+	at := p.Holding(path)
+	if !p.Set().Several() || filepath.Dir(path) != filepath.Clean(at.Arrivals) {
+		return false, nil
+	}
+	fi, err := storage.Lstat(path)
+	if err != nil || !fi.Mode().IsRegular() {
+		return false, err
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok && st.Nlink < 2 {
+		return false, nil
+	}
+	is := false
+	err = storage.WalkDir(at.ReplaceDir(), func(name string, e fs.DirEntry, err error) error {
+		if NotThere(err) || err == nil && (e.IsDir() || e.Name() != filepath.Base(path)) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if other, err := e.Info(); err == nil && os.SameFile(fi, other) {
+			is = true
+			return fs.SkipAll
+		} else if err != nil && !NotThere(err) {
+			return err
+		}
+		return nil
+	})
+	return is, err
+}
+
+// Replacing is why a scan passes over a file that waits to replace a title's
+// (WaitsToReplace), and an ingest refuses one.
+const Replacing = "This file waits to replace the file of a title."
 
 // OtherStorage is why a scan passes over a link that leads to another storage,
 // and an ingest refuses one.

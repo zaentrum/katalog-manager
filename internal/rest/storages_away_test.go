@@ -281,6 +281,39 @@ func TestL_C23_NothingIsTakenInFromAnAwayStorage(t *testing.T) {
 	}
 }
 
+// A file that waits to replace a title's and has its name in the arrivals already is
+// no new title, whoever hands it over; one that only shares its name with such a
+// file is.
+func TestL_C23_AFileThatWaitsToReplaceAnotherIsNotTakenIn(t *testing.T) {
+	f := newKeeping(t)
+	f.twoFilms(t)
+	waits := f.arrival(t, f.two.Fast, "../replace/of-a-title/Pioneer One.mkv", "a better file")
+	f.arrival(t, f.two.Fast, "../replace/Elephants Dream.mkv", "another file")
+	arrived := filepath.Join(f.two.Fast, ".work/incoming/Pioneer One.mkv")
+	if err := os.Link(waits, arrived); err != nil {
+		t.Fatal(err)
+	}
+	hand := func(path, title string) (int, map[string]any) {
+		return f.ingest(t, map[string]any{"path": path, "type": "movie", "title": title})
+	}
+	if code, answer := hand(arrived, "Pioneer One"); code != http.StatusConflict || answer["itemId"] != nil ||
+		answer["error"] != "This file waits to replace the file of a title." {
+		t.Errorf("%d %v, want it refused", code, answer)
+	}
+	if n := storetest.Count(t, f.st, `SELECT count(*) FROM com_nalet_katalog_items`); n != 2 {
+		t.Errorf("%d titles, want 2", n)
+	}
+	if code, answer := hand(f.arrival(t, f.two.Fast, "Elephants Dream.mkv", "a film"), "Elephants Dream"); code != http.StatusOK {
+		t.Errorf("a file of the same name: %d %v", code, answer)
+	}
+	if err := os.Remove(waits); err != nil { // it waits for nothing any more
+		t.Fatal(err)
+	}
+	if code, answer := hand(arrived, "Pioneer One"); code != http.StatusOK || answer["created"] != true {
+		t.Errorf("once it does not wait: %d %v", code, answer)
+	}
+}
+
 // What a packager made is neither taken nor refused while the storage is away:
 // it stays where it is, with the original in it, and is handed over again.
 func TestL_C23_AHandOverWaitsForItsStorage(t *testing.T) {
