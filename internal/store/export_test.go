@@ -46,6 +46,9 @@ func (s *Store) ExplainTitles(ctx context.Context, f TitleFilter, o TitleOrder, 
 // NoJIT is, for a test, what a view of the list does to its transaction.
 var NoJIT = noJIT
 
+// SetClock has, for a test, the time now be the one that says which day it is.
+func (s *Store) SetClock(now func() time.Time) { s.clock = now }
+
 // SetStyledLockWaits makes,for a test, migration 053 wait for each lock no
 // longer than timeout, attempts times, pause apart; it answers what sets them
 // back.

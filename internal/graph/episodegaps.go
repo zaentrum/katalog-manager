@@ -9,7 +9,8 @@ import (
 )
 
 // The episodes a series lacks (K.C40): Item.gapCount and Item.episodeList,
-// each read for a page of items at once, as a series' numbers are.
+// each read for a page of items at once, as a series' numbers are, and the
+// list of every missing episode (episodeGaps).
 
 // seriesGaps is a series' list in short; nil on every other type, and of a
 // page that could not be read.
@@ -91,6 +92,76 @@ func (l *episodeListResolver) Unlisted(ctx context.Context) ([]graphql.ID, error
 	for i, id := range e.Unlisted {
 		out[i] = graphql.ID(id)
 	}
+	return out, nil
+}
+
+type episodeGapsArgs struct {
+	Search     *string
+	Library    *graphql.ID
+	Series     *graphql.ID
+	Sort       *string
+	Descending *bool
+	First      *int32
+	After      *string
+}
+
+type episodeGapPageResolver struct {
+	rows []*episodeGapResolver
+	page store.EpisodeGapPage
+}
+
+func (p *episodeGapPageResolver) Rows() []*episodeGapResolver { return p.rows }
+func (p *episodeGapPageResolver) Total() int32                { return p.page.Total }
+func (p *episodeGapPageResolver) UnknownSeries() int32        { return p.page.UnknownSeries }
+func (p *episodeGapPageResolver) NextCursor() *string         { return p.page.NextCursor }
+
+type episodeGapResolver struct {
+	g      store.EpisodeGap
+	series *itemResolver
+}
+
+func (g *episodeGapResolver) Series() *itemResolver { return g.series }
+func (g *episodeGapResolver) SeasonNumber() int32   { return g.g.Season }
+func (g *episodeGapResolver) EpisodeNumber() int32  { return g.g.Episode }
+func (g *episodeGapResolver) Title() *string        { return g.g.Title }
+func (g *episodeGapResolver) AirDate() string       { return g.g.AirDate }
+
+// EpisodeGaps is a page of the missing episodes, their series read as one page
+// of items.
+func (r *Resolver) EpisodeGaps(ctx context.Context, args episodeGapsArgs) (*episodeGapPageResolver, error) {
+	if err := r.allow(ctx, "Query.episodeGaps"); err != nil {
+		return nil, err
+	}
+	page, err := r.store.EpisodeGaps(ctx, store.GapFilter{
+		Search: strDeref(args.Search), Library: strDeref(idStr(args.Library)), Series: strDeref(idStr(args.Series)),
+	}, store.GapOrder{Sort: strDeref(args.Sort), Descending: args.Descending}, deref32(args.First), strDeref(args.After))
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, g := range page.Rows {
+		ids = append(ids, g.Series)
+	}
+	items, err := r.store.ItemsBase(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	series := map[string]*itemResolver{}
+	var of []*itemResolver
+	out := &episodeGapPageResolver{page: page, rows: make([]*episodeGapResolver, 0, len(page.Rows))}
+	for _, g := range page.Rows {
+		s := series[g.Series]
+		if s == nil {
+			m, ok := items[g.Series]
+			if !ok {
+				continue // removed since the page was read
+			}
+			s = &itemResolver{m: m, s: r.store, lib: r.lib}
+			series[g.Series], of = s, append(of, s)
+		}
+		out.rows = append(out.rows, &episodeGapResolver{g: g, series: s})
+	}
+	onePage(of, r.store)
 	return out, nil
 }
 

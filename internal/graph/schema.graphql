@@ -1421,6 +1421,17 @@ type Query {
   # of a page of the same filters and order; any other is refused.
   titles(search: String, type: String, genre: String, year: Int, hasOriginal: Boolean, missing: Boolean, library: ID,
     match: TitleMatch, view: TitleView, sort: TitleSort, descending: Boolean, first: Int, after: String): TitlePage!
+  # Every missing episode of the library: the listed episodes of season 1 or
+  # more of the series whose number is known, their day past, that are not
+  # there (Item.gapCount). search is held by the series' title, sort title or
+  # original title, or by the episode's title as the list has it; library, a
+  # library's id; series, one series. sort: AIRED, the day the list names, the
+  # default, newest first; SERIES, the series' title, A first, then season and
+  # episode. descending turns the day or the title round. first and after as
+  # titles takes them. total: how many the filters match; unknownSeries: how
+  # many series of the library or the series asked for have no number.
+  episodeGaps(search: String, library: ID, series: ID, sort: EpisodeGapSort, descending: Boolean, first: Int,
+    after: String): EpisodeGapPage!
   movies(genre: String, year: Int, search: String, limit: Int, offset: Int): [Item!]!
   series(genre: String, year: Int, search: String, limit: Int, offset: Int): [Item!]!
   episodes(seriesId: ID, seasonId: ID, limit: Int, offset: Int): [Item!]!
@@ -2708,6 +2719,29 @@ type AbsentEpisode {
   title: String
   airDate: String
   aired: Boolean!
+}
+
+enum EpisodeGapSort {
+  AIRED
+  SERIES
+}
+
+# A page of missing episodes.
+type EpisodeGapPage {
+  rows: [EpisodeGap!]!
+  total: Int!
+  unknownSeries: Int!
+  nextCursor: String
+}
+
+# A missing episode: its series, season and number, the title the list has,
+# null where it has none, and the day it aired, as 2026-12-27.
+type EpisodeGap {
+  series: Item!
+  seasonNumber: Int!
+  episodeNumber: Int!
+  title: String
+  airDate: String!
 }
 
 # A page of titles. total: how many the filters match. nextCursor: what to pass
