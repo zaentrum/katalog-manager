@@ -400,7 +400,7 @@ func (r *itemResolver) Assets(ctx context.Context) ([]*playbackAssetResolver, er
 	}
 	out := make([]*playbackAssetResolver, 0, len(rows))
 	for _, x := range rows {
-		out = append(out, &playbackAssetResolver{m: x, s: r.s})
+		out = append(out, &playbackAssetResolver{m: x, s: r.s, cfg: r.lib.Config()})
 	}
 	return out, nil
 }
@@ -458,7 +458,7 @@ func (r *itemResolver) Diagnostics(ctx context.Context) (*diagnosticsResolver, e
 	if err != nil || d == nil {
 		return nil, err
 	}
-	return &diagnosticsResolver{m: d}, nil
+	return &diagnosticsResolver{m: d, cfg: r.lib.Config()}, nil
 }
 
 func (r *itemResolver) ProcessingSteps(ctx context.Context) ([]*processingStepResolver, error) {
@@ -468,7 +468,7 @@ func (r *itemResolver) ProcessingSteps(ctx context.Context) ([]*processingStepRe
 	}
 	out := make([]*processingStepResolver, 0, len(rows))
 	for _, x := range rows {
-		out = append(out, &processingStepResolver{m: x})
+		out = append(out, &processingStepResolver{m: x, cfg: r.lib.Config()})
 	}
 	return out, nil
 }

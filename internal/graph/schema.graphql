@@ -465,7 +465,13 @@ type AgeRating {
 type PlaybackAsset {
   id: ID!
   itemId: ID!
-  path: String!
+  path: String! @deprecated(reason: "The path inside the service's own container. Show storage and storagePath.")
+  # the storage the file is on, by its name (media with one storage), as a
+  # library's folders write it; null for a path that lies on none
+  storage: String
+  # the path within that storage, without a leading slash; the whole path for
+  # one on no storage
+  storagePath: String!
   codec: String
   resolution: String
   bitrateKbps: Int
@@ -699,7 +705,10 @@ type ItemDiagnostics {
   id: ID!
   itemId: ID!
   generatedAt: Time
-  sourcePath: String
+  sourcePath: String @deprecated(reason: "The path inside the service's own container. Show sourceStorage and sourceStoragePath.")
+  # sourcePath as PlaybackAsset says a path: its storage and the path within it
+  sourceStorage: String
+  sourceStoragePath: String
   sourceSize: Float
   sourceMtime: Time
   ffprobeData: String
@@ -1292,7 +1301,10 @@ type Leftover {
   title: String
   removedAt: Time
   kind: LeftoverKind!
-  path: String!
+  path: String! @deprecated(reason: "The path inside the service's own container. Show storage and storagePath.")
+  # path as PlaybackAsset says one: its storage and the path within it
+  storage: String
+  storagePath: String!
   sizeBytes: Float
   state: LeftoverState!
   detail: String
@@ -1303,7 +1315,9 @@ type Leftover {
 type LeftoverPage {
   rows: [Leftover!]!
   total: Int!
-  unread: [String!]!
+  unread: [String!]! @deprecated(reason: "Paths inside the service's own container. Show unreadFolders.")
+  # unread, each as a library's folder is written: media:/movies/…
+  unreadFolders: [String!]!
 }
 
 # What removeLeftovers did: the folders removed and their size, those of the id
@@ -1313,7 +1327,8 @@ type LeftoverRemoval {
   removed: Int!
   bytes: Float!
   kept: [Leftover!]!
-  unread: [String!]!
+  unread: [String!]! @deprecated(reason: "Paths inside the service's own container. Show unreadFolders.")
+  unreadFolders: [String!]!
 }
 
 type PackageResult {
@@ -1332,8 +1347,13 @@ type ValidateFinding {
 type ValidateResult {
   code: String!
   message: String!
-  sourcePath: String
-  packagePath: String
+  sourcePath: String @deprecated(reason: "The path inside the service's own container. Show sourceStorage and sourceStoragePath.")
+  packagePath: String @deprecated(reason: "The path inside the service's own container. Show packageStorage and packageStoragePath.")
+  # the two paths as PlaybackAsset says one: storage and the path within it
+  sourceStorage: String
+  sourceStoragePath: String
+  packageStorage: String
+  packageStoragePath: String
   findings: [ValidateFinding!]!
 }
 

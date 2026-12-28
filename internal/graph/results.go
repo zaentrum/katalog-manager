@@ -3,6 +3,7 @@ package graph
 import (
 	graphql "github.com/graph-gophers/graphql-go"
 
+	"github.com/zaentrum/katalog-manager/internal/config"
 	"github.com/zaentrum/katalog-manager/internal/sourceprobe"
 	"github.com/zaentrum/katalog-manager/internal/sourcetracks"
 )
@@ -164,17 +165,17 @@ type PackageResult struct {
 	EpisodesTotal    *int32
 }
 
-type deleteItemResultResolver struct{ m RemoveResult }
+type deleteItemResultResolver struct {
+	m   RemoveResult
+	cfg config.Config
+}
 
 func (r *deleteItemResultResolver) Deleted() bool          { return r.m.Deleted }
 func (r *deleteItemResultResolver) ItemsRemoved() int32    { return r.m.ItemsRemoved }
 func (r *deleteItemResultResolver) FilesRemoved() int32    { return r.m.FilesRemoved }
 func (r *deleteItemResultResolver) PackagesRemoved() int32 { return r.m.PackagesRemoved }
 func (r *deleteItemResultResolver) Errors() []string {
-	if r.m.Errors == nil {
-		return []string{}
-	}
-	return r.m.Errors
+	return sentences(r.cfg, r.m.Errors)
 }
 func (r *deleteItemResultResolver) Unlinked() []graphql.ID {
 	out := make([]graphql.ID, 0, len(r.m.Unlinked))
@@ -188,7 +189,10 @@ func (r *deleteItemResultResolver) OnlyCopies() []string {
 	return append([]string{}, r.m.OnlyCopies...)
 }
 
-type removalPreviewResolver struct{ m RemovalPreview }
+type removalPreviewResolver struct {
+	m   RemovalPreview
+	cfg config.Config
+}
 
 func (r *removalPreviewResolver) Items() int32         { return r.m.Items }
 func (r *removalPreviewResolver) Seasons() int32       { return r.m.Seasons }
@@ -197,8 +201,8 @@ func (r *removalPreviewResolver) Files() int32         { return r.m.Files }
 func (r *removalPreviewResolver) Packages() int32      { return r.m.Packages }
 func (r *removalPreviewResolver) OnlyCopies() []string { return append([]string{}, r.m.OnlyCopies...) }
 func (r *removalPreviewResolver) Unlinked() []string   { return append([]string{}, r.m.Unlinked...) }
-func (r *removalPreviewResolver) Kept() []string       { return append([]string{}, r.m.Kept...) }
-func (r *removalPreviewResolver) Refused() *string     { return r.m.Refused }
+func (r *removalPreviewResolver) Kept() []string       { return sentences(r.cfg, r.m.Kept) }
+func (r *removalPreviewResolver) Refused() *string     { return sentenceOf(r.cfg, r.m.Refused) }
 
 type packageResultResolver struct{ m PackageResult }
 
@@ -213,10 +217,13 @@ type ValidateFinding struct {
 	Message string
 }
 
-type validateFindingResolver struct{ m ValidateFinding }
+type validateFindingResolver struct {
+	m   ValidateFinding
+	cfg config.Config
+}
 
 func (r *validateFindingResolver) Code() string    { return r.m.Code }
-func (r *validateFindingResolver) Message() string { return r.m.Message }
+func (r *validateFindingResolver) Message() string { return sentence(r.cfg, r.m.Message) }
 
 type ValidateResult struct {
 	Code        string
@@ -226,16 +233,40 @@ type ValidateResult struct {
 	Findings    []ValidateFinding
 }
 
-type validateResultResolver struct{ m ValidateResult }
+type validateResultResolver struct {
+	m   ValidateResult
+	cfg config.Config
+}
 
 func (r *validateResultResolver) Code() string         { return r.m.Code }
-func (r *validateResultResolver) Message() string      { return r.m.Message }
+func (r *validateResultResolver) Message() string      { return sentence(r.cfg, r.m.Message) }
 func (r *validateResultResolver) SourcePath() *string  { return r.m.SourcePath }
 func (r *validateResultResolver) PackagePath() *string { return r.m.PackagePath }
+
+func (r *validateResultResolver) SourceStorage() *string {
+	on, _ := onStorageOf(r.cfg, r.m.SourcePath)
+	return on
+}
+
+func (r *validateResultResolver) SourceStoragePath() *string {
+	_, within := onStorageOf(r.cfg, r.m.SourcePath)
+	return within
+}
+
+func (r *validateResultResolver) PackageStorage() *string {
+	on, _ := onStorageOf(r.cfg, r.m.PackagePath)
+	return on
+}
+
+func (r *validateResultResolver) PackageStoragePath() *string {
+	_, within := onStorageOf(r.cfg, r.m.PackagePath)
+	return within
+}
+
 func (r *validateResultResolver) Findings() []*validateFindingResolver {
 	out := make([]*validateFindingResolver, 0, len(r.m.Findings))
 	for i := range r.m.Findings {
-		out = append(out, &validateFindingResolver{m: r.m.Findings[i]})
+		out = append(out, &validateFindingResolver{m: r.m.Findings[i], cfg: r.cfg})
 	}
 	return out
 }

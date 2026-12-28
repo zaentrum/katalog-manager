@@ -59,6 +59,14 @@ func PathsOf(cfg config.Config) Paths {
 // folder of the record, of the arrivals or of the work folder, so that all of it
 // stays on the storage of its title.
 
+// Config is the configuration the paths are of.
+func (p Paths) Config() config.Config {
+	if p.cfg == nil {
+		return config.Config{}
+	}
+	return *p.cfg
+}
+
 // Set are the storages the catalog has; it has none with one.
 func (p Paths) Set() *storage.Set {
 	if p.cfg == nil {

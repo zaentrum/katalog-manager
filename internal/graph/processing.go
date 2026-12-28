@@ -5,6 +5,7 @@ import (
 	"time"
 
 	graphql "github.com/graph-gophers/graphql-go"
+	"github.com/zaentrum/katalog-manager/internal/config"
 )
 
 // Pipeline retries the processing steps, encodes a title again, and says
@@ -164,7 +165,7 @@ func (r *Resolver) ProcessingOverview(ctx context.Context, args struct {
 	if err != nil {
 		return nil, err
 	}
-	return &processingOverviewResolver{m: o}, nil
+	return &processingOverviewResolver{m: o, cfg: r.cfg}, nil
 }
 
 // RetryPolicy says how the service retries a step.
@@ -231,7 +232,10 @@ func (r *Resolver) ReencodeItem(ctx context.Context, args struct{ ID graphql.ID 
 	return &reencodeResultResolver{m: res}, nil
 }
 
-type processingOverviewResolver struct{ m ProcessingOverview }
+type processingOverviewResolver struct {
+	m   ProcessingOverview
+	cfg config.Config
+}
 
 func (r *processingOverviewResolver) Steps() []*stepCountsResolver {
 	out := make([]*stepCountsResolver, 0, len(r.m.Steps))
@@ -243,7 +247,7 @@ func (r *processingOverviewResolver) Steps() []*stepCountsResolver {
 func (r *processingOverviewResolver) Failed() []*failedStepResolver {
 	out := make([]*failedStepResolver, 0, len(r.m.Failed))
 	for i := range r.m.Failed {
-		out = append(out, &failedStepResolver{m: r.m.Failed[i]})
+		out = append(out, &failedStepResolver{m: r.m.Failed[i], cfg: r.cfg})
 	}
 	return out
 }
@@ -317,7 +321,10 @@ func (r *stepCountsResolver) Retrying() int32       { return r.m.Retrying }
 func (r *stepCountsResolver) Stalled() int32        { return r.m.Stalled }
 func (r *stepCountsResolver) TimeoutSeconds() int32 { return r.m.TimeoutSeconds }
 
-type failedStepResolver struct{ m FailedStep }
+type failedStepResolver struct {
+	m   FailedStep
+	cfg config.Config
+}
 
 func (r *failedStepResolver) ItemID() graphql.ID         { return gid(r.m.ItemID) }
 func (r *failedStepResolver) ItemTitle() string          { return r.m.ItemTitle }
@@ -329,7 +336,7 @@ func (r *failedStepResolver) EpisodeNumber() *int32      { return r.m.EpisodeNum
 func (r *failedStepResolver) Year() *int32               { return r.m.Year }
 func (r *failedStepResolver) Step() string               { return r.m.Step }
 func (r *failedStepResolver) Failures() int32            { return r.m.Failures }
-func (r *failedStepResolver) LastError() *string         { return r.m.LastError }
+func (r *failedStepResolver) LastError() *string         { return sentenceOf(r.cfg, r.m.LastError) }
 func (r *failedStepResolver) FailedAt() *graphql.Time    { return gtime(r.m.FailedAt) }
 func (r *failedStepResolver) NextRetryAt() *graphql.Time { return gtime(r.m.NextRetryAt) }
 

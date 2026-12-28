@@ -6,6 +6,7 @@ import (
 
 	graphql "github.com/graph-gophers/graphql-go"
 	"github.com/zaentrum/katalog-manager/internal/auth"
+	"github.com/zaentrum/katalog-manager/internal/config"
 	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/model"
 	"github.com/zaentrum/katalog-manager/internal/store"
@@ -22,8 +23,19 @@ func i32fromI64(v *int64) *int32 {
 // ---- PlaybackAsset ----
 
 type playbackAssetResolver struct {
-	m *model.PlaybackAsset
-	s *store.Store
+	m   *model.PlaybackAsset
+	s   *store.Store
+	cfg config.Config
+}
+
+func (r *playbackAssetResolver) Storage() *string {
+	on, _ := onStorage(r.cfg, r.m.Path)
+	return on
+}
+
+func (r *playbackAssetResolver) StoragePath() string {
+	_, within := onStorage(r.cfg, r.m.Path)
+	return within
 }
 
 func (r *playbackAssetResolver) ID() graphql.ID             { return gid(r.m.ID) }
@@ -84,7 +96,10 @@ func (r *itemChapterResolver) Ordinal() *int32    { return r.m.Ordinal }
 
 // ---- ItemProcessingStep ----
 
-type processingStepResolver struct{ m *model.ItemProcessingStep }
+type processingStepResolver struct {
+	m   *model.ItemProcessingStep
+	cfg config.Config
+}
 
 func (r *processingStepResolver) ID() graphql.ID            { return gid(r.m.ID) }
 func (r *processingStepResolver) ItemID() graphql.ID        { return gid(r.m.ItemID) }
@@ -93,11 +108,11 @@ func (r *processingStepResolver) Status() string            { return r.m.Status 
 func (r *processingStepResolver) StartedAt() *graphql.Time  { return gtime(r.m.StartedAt) }
 func (r *processingStepResolver) FinishedAt() *graphql.Time { return gtime(r.m.FinishedAt) }
 func (r *processingStepResolver) Attempts() *int32          { return r.m.Attempts }
-func (r *processingStepResolver) Error() *string            { return r.m.Error }
+func (r *processingStepResolver) Error() *string            { return sentenceOf(r.cfg, r.m.Error) }
 func (r *processingStepResolver) Details() *string          { return r.m.Details }
 func (r *processingStepResolver) StatusCriticality() *int32 { return r.m.StatusCriticality }
 func (r *processingStepResolver) Failures() int32           { return r.m.Failures }
-func (r *processingStepResolver) LastError() *string        { return r.m.LastError }
+func (r *processingStepResolver) LastError() *string        { return sentenceOf(r.cfg, r.m.LastError) }
 func (r *processingStepResolver) NextRetryAt() *graphql.Time {
 	return gtime(r.m.NextRetryAt)
 }
@@ -290,7 +305,20 @@ func (r *trailerLinkResolver) LocalPath() *string          { return r.m.LocalPat
 
 // ---- ItemDiagnostics ----
 
-type diagnosticsResolver struct{ m *model.ItemDiagnostics }
+type diagnosticsResolver struct {
+	m   *model.ItemDiagnostics
+	cfg config.Config
+}
+
+func (r *diagnosticsResolver) SourceStorage() *string {
+	on, _ := onStorageOf(r.cfg, r.m.SourcePath)
+	return on
+}
+
+func (r *diagnosticsResolver) SourceStoragePath() *string {
+	_, within := onStorageOf(r.cfg, r.m.SourcePath)
+	return within
+}
 
 func (r *diagnosticsResolver) ID() graphql.ID             { return gid(r.m.ID) }
 func (r *diagnosticsResolver) ItemID() graphql.ID         { return gid(r.m.ItemID) }
@@ -338,7 +366,10 @@ func (r *scanNoteResolver) Reason() string      { return r.m.Reason }
 
 // ---- ActivityEvent ----
 
-type activityEventResolver struct{ m *store.ActivityRow }
+type activityEventResolver struct {
+	m   *store.ActivityRow
+	cfg config.Config
+}
 
 func (r *activityEventResolver) ID() graphql.ID            { return gid(r.m.ID) }
 func (r *activityEventResolver) ItemID() graphql.ID        { return gid(r.m.ItemID) }
@@ -347,7 +378,7 @@ func (r *activityEventResolver) ItemType() string          { return r.m.ItemType
 func (r *activityEventResolver) Step() string              { return r.m.Step }
 func (r *activityEventResolver) Status() string            { return r.m.Status }
 func (r *activityEventResolver) Attempts() *int32          { return r.m.Attempts }
-func (r *activityEventResolver) Error() *string            { return r.m.Error }
+func (r *activityEventResolver) Error() *string            { return sentenceOf(r.cfg, r.m.Error) }
 func (r *activityEventResolver) StartedAt() *graphql.Time  { return gtime(r.m.StartedAt) }
 func (r *activityEventResolver) FinishedAt() *graphql.Time { return gtime(r.m.FinishedAt) }
 func (r *activityEventResolver) UpdatedAt() *graphql.Time  { return gtime(r.m.UpdatedAt) }

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	graphql "github.com/graph-gophers/graphql-go"
+	"github.com/zaentrum/katalog-manager/internal/config"
 )
 
 // Compliance is the library's compliance check: the rules the workers report
@@ -301,7 +302,7 @@ func (r *Resolver) LibraryCompliance(ctx context.Context, args struct {
 	if err != nil {
 		return nil, err
 	}
-	return &complianceReportResolver{m: rep}, nil
+	return &complianceReportResolver{m: rep, cfg: r.cfg}, nil
 }
 
 // QueueRework queues the titles items names to be encoded again under the
@@ -428,7 +429,10 @@ func (r *ruleSettingResolver) Label() string   { return r.m.Label }
 func (r *ruleSettingResolver) Value() string   { return r.m.Value }
 func (r *ruleSettingResolver) Detail() *string { return r.m.Detail }
 
-type complianceReportResolver struct{ m ComplianceReport }
+type complianceReportResolver struct {
+	m   ComplianceReport
+	cfg config.Config
+}
 
 func (r *complianceReportResolver) Rules() *pipelineRulesResolver {
 	return &pipelineRulesResolver{m: r.m.Rules}
@@ -463,7 +467,7 @@ func (r *complianceReportResolver) Summary() []*complianceSummaryResolver {
 func (r *complianceReportResolver) Rows() []*complianceRowResolver {
 	out := make([]*complianceRowResolver, 0, len(r.m.Rows))
 	for i := range r.m.Rows {
-		out = append(out, &complianceRowResolver{m: r.m.Rows[i]})
+		out = append(out, &complianceRowResolver{m: r.m.Rows[i], cfg: r.cfg})
 	}
 	return out
 }
@@ -512,7 +516,10 @@ func (r *complianceSummaryResolver) PackageBytes() float64    { return r.m.Packa
 func (r *complianceSummaryResolver) EstimatedBytes() *float64 { return r.m.EstimatedBytes }
 func (r *complianceSummaryResolver) WithoutEstimate() int32   { return r.m.WithoutEstimate }
 
-type complianceRowResolver struct{ m ComplianceRow }
+type complianceRowResolver struct {
+	m   ComplianceRow
+	cfg config.Config
+}
 
 func (r *complianceRowResolver) ItemID() graphql.ID      { return gid(r.m.ItemID) }
 func (r *complianceRowResolver) Title() string           { return r.m.Title }
@@ -529,7 +536,7 @@ func (r *complianceRowResolver) EstimatedBytes() *float64 {
 }
 func (r *complianceRowResolver) Queue() *string         { return r.m.Queue }
 func (r *complianceRowResolver) QueueReason() *string   { return r.m.QueueReason }
-func (r *complianceRowResolver) QueueDetail() *string   { return r.m.QueueDetail }
+func (r *complianceRowResolver) QueueDetail() *string   { return sentenceOf(r.cfg, r.m.QueueDetail) }
 func (r *complianceRowResolver) Resolution() *string    { return r.m.Resolution }
 func (r *complianceRowResolver) VideoCodec() *string    { return r.m.VideoCodec }
 func (r *complianceRowResolver) VideoBitrate() *float64 { return r.m.VideoBitrate }

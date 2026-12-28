@@ -395,7 +395,7 @@ func (r *Resolver) Activity(ctx context.Context, args struct{ Limit *int32 }) ([
 	}
 	out := make([]*activityEventResolver, 0, len(rows))
 	for _, x := range rows {
-		out = append(out, &activityEventResolver{m: x})
+		out = append(out, &activityEventResolver{m: x, cfg: r.cfg})
 	}
 	return out, nil
 }
@@ -789,7 +789,7 @@ func (r *Resolver) ValidateItem(ctx context.Context, args struct{ ID graphql.ID 
 	if err != nil {
 		return nil, err
 	}
-	return &validateResultResolver{m: res}, nil
+	return &validateResultResolver{m: res, cfg: r.cfg}, nil
 }
 
 type itemInput struct {
@@ -872,7 +872,7 @@ func (r *Resolver) RemovalPreview(ctx context.Context, args struct{ ID graphql.I
 	if err != nil {
 		return nil, err
 	}
-	return &removalPreviewResolver{m: p}, nil
+	return &removalPreviewResolver{m: p, cfg: r.cfg}, nil
 }
 
 func (r *Resolver) DeleteItem(ctx context.Context, args struct {
@@ -901,7 +901,7 @@ func (r *Resolver) DeleteItem(ctx context.Context, args struct {
 	if err != nil {
 		return nil, busyError(err)
 	}
-	return &deleteItemResultResolver{m: res}, nil
+	return &deleteItemResultResolver{m: res, cfg: r.cfg}, nil
 }
 
 func (r *Resolver) SetItemGenres(ctx context.Context, args struct {
