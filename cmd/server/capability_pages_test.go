@@ -79,6 +79,7 @@ func TestTheCatalogDeclaresTheCommandsOfATitlesPages_K_C31(t *testing.T) {
 func TestTheFilesAndTheHoldFromATerminal_K_C31(t *testing.T) {
 	c := newPagesCLI(t)
 	st := c.in.st
+	filesView(t, st)
 
 	bare := c.does(t, "files", given{"id": "m1"}).out
 	has(t, "files of a title without a record", bare, "Hold the original: off",
@@ -143,6 +144,43 @@ func TestTheFilesAndTheHoldFromATerminal_K_C31(t *testing.T) {
 	if r := c.run(t, "hold", given{"id": "gone"}); r.refused != "unknown item: gone" {
 		t.Errorf("hold of no title: %q", r.refused)
 	}
+}
+
+// filesView is the view a title's files are read through.
+func filesView(t *testing.T, st *store.Store) {
+	t.Helper()
+	storetest.Exec(t, st, `CREATE VIEW katalogservice_playbackassets AS SELECT id, item_id, path, codec, resolution,
+		bitratekbps, sizebytes, hash, isprimary, kind, audiocodec, audiolanguage, audiochannels, audiobitratekbps,
+		audiotrackcount, subtitletrackcount, durationms, NULL::int AS sizemb FROM com_nalet_katalog_playbackassets`)
+}
+
+// K.C43: files lists the title's files on disk, and every track of each as its
+// record has it.
+func TestTheFilesOnDiskAndTheirTracksFromATerminal_K_C43(t *testing.T) {
+	c := newPagesCLI(t)
+	st := c.in.st
+	filesView(t, st)
+	// the library's layout, with made-up ids
+	film := filepath.Join(t.TempDir(), "movies/3f/3f0c2a9e-5b41-4d7a-9c1e-8a2b4c6d0e11")
+	dir := filepath.Join(film, "sources/77d04a9b-1c8e-4f62-b3a7-2e5d9c14f806")
+	original := filepath.Join(film, "versions/91ab7c34-2d58-4e0f-b6a1-5c3e9f7d2a40/original.mkv")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	record := `{"streams":[{"type":"video","codec":"hevc","width":1920,"height":804,"bitDepth":10,"hdr":{"format":"sdr"}},
+		{"type":"audio","codec":"aac","languageRaw":"eng","channels":6},
+		{"type":"subtitle","codec":"subrip","languageRaw":"ger","purpose":"sdh"}]}`
+	if err := os.WriteFile(filepath.Join(dir, "source.json"), []byte(record), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_itemsources (id, item_id, filename, sizebytes, state, recorddir)
+		VALUES ('s1', 'm1', 'original.mkv', 100, 'present', $1)`, dir)
+	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_playbackassets (id, item_id, path, sizebytes, isprimary, kind, sourceid)
+		VALUES ('a1', 'm1', $1, 100, true, 'primary', 's1')`, original)
+
+	out := c.does(t, "files", given{"id": "m1"}).out
+	has(t, "files on disk", out, "kind original", "path "+original, "size 100", "file original",
+		"track audio", "language English", "format AAC 5.1", "track subtitle", "language German", "format SRT", "note CC")
 }
 
 // K.C31: the extras are listed, taken in from the storage, packaged again and

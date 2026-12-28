@@ -7104,12 +7104,12 @@
       "data": ["file", "log"],
       "letsGo": false,
       "secrets": [],
-      "summary": "what the library holds of a title: whether it is held, its originals and its versions",
+      "summary": "what the library holds of a title: whether it is held, its originals and its versions, and its files with every track in each",
       "method": "POST",
       "path": "/query",
       "role": "admin",
       "body": {
-        "query": "query Files($id: ID!) { item(id: $id) { id library { hold note sources { filename sizeBytes stateName stateLine } versions { id createdAt stateName stateLine } } } }",
+        "query": "query Files($id: ID!) { item(id: $id) { id library { hold note sources { filename sizeBytes stateName stateLine } versions { id createdAt stateName stateLine } } assets { kind storage storagePath sizeBytes checked } fileTracks { file track language said note } } }",
         "variables": {
           "id": "{id}"
         },
@@ -7218,6 +7218,89 @@
               {
                 "heading": "",
                 "path": "stateLine",
+                "values": {
+                  "null": ""
+                }
+              }
+            ]
+          },
+          {
+            "title": "files on disk",
+            "when": {
+              "path": "assets",
+              "set": true
+            },
+            "items": "assets",
+            "columns": [
+              {
+                "heading": "kind",
+                "path": "kind",
+                "values": {
+                  "primary": "original",
+                  "packaged": "package",
+                  "trailer": "trailer",
+                  "original": "deleted original",
+                  "null": "original"
+                }
+              },
+              {
+                "heading": "storage",
+                "path": "storage"
+              },
+              {
+                "heading": "path",
+                "path": "storagePath"
+              },
+              {
+                "heading": "size",
+                "path": "sizeBytes",
+                "format": "bytes"
+              },
+              {
+                "heading": "checked",
+                "path": "checked",
+                "values": {
+                  "null": ""
+                }
+              }
+            ]
+          },
+          {
+            "title": "tracks",
+            "when": {
+              "path": "fileTracks",
+              "set": true
+            },
+            "items": "fileTracks",
+            "columns": [
+              {
+                "heading": "file",
+                "path": "file",
+                "values": {
+                  "primary": "original",
+                  "packaged": "package",
+                  "trailer": "trailer",
+                  "original": "deleted original"
+                }
+              },
+              {
+                "heading": "track",
+                "path": "track"
+              },
+              {
+                "heading": "language",
+                "path": "language",
+                "values": {
+                  "null": ""
+                }
+              },
+              {
+                "heading": "format",
+                "path": "said"
+              },
+              {
+                "heading": "note",
+                "path": "note",
                 "values": {
                   "null": ""
                 }

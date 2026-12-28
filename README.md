@@ -167,7 +167,7 @@ the admin's sign-in, each one a GraphQL operation or a route of this service:
 | `zae catalog settings add <key> <value>` | `createSetting` |
 | `zae catalog settings set <id> <value>`, `remove <id>` | `updateSetting`, `deleteSetting`; their plan `setting` |
 | `zae catalog keys set <key>`, `keys clear <key>` | `setSecretSetting`, `clearSecretSetting`; `keys clear`'s plan `settings` |
-| `zae catalog files <id>` | `item`, its `library` |
+| `zae catalog files <id>` | `item`, its `library`, `assets` and `fileTracks` |
 | `zae catalog hold <id>`, `unhold <id>` | `holdOriginal`; `unhold`'s plan `item` |
 | `zae catalog extras <id>` | `item`, its `extras` |
 | `zae catalog extras add <id> <path>` | `addExtra` |

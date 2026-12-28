@@ -54,6 +54,9 @@ type Item {
   externalIds: [ItemExternalId!]!
   artwork: [ItemArtwork!]!
   assets: [PlaybackAsset!]!
+  # the tracks of the title's files in words, one a line, the files in their
+  # order; null in a list (PlaybackAsset.video says when a file has none)
+  fileTracks: [FileTrack!]
   subtitles: [SubtitleAsset!]!
   segments: [MediaSegment!]!
   chapters: [ItemChapter!]!
@@ -478,7 +481,7 @@ type PlaybackAsset {
   # library's folders write it; null for a path that lies on none
   storage: String
   # the path within that storage, without a leading slash; the whole path for
-  # one on no storage
+  # one on no storage. Of a package it is the package's folder
   storagePath: String!
   codec: String
   resolution: String
@@ -504,6 +507,80 @@ type PlaybackAsset {
   # someone deleted: its titles have a time here until it is back. Add its
   # folder to the library, and they have none.
   missingSince: Time
+  # What the file holds, from the title's record in the library: a package's
+  # package.json, an original's source.json, also of one that is deleted. Read
+  # when one title is asked for by its id (item). Null in a list; for a file
+  # without a record; while its storage is away, which is then not asked; and
+  # where the record can't be read. video is null for a file without a picture,
+  # too
+  video: FileVideo
+  audio: [FileAudio!]
+  # the file's own subtitles, of an original then the subtitle files that came
+  # with it, and after them those added to the title later, on its package, or
+  # on its original while it has no package
+  subtitles: [FileSubtitle!]
+  # of a package, when it was verified last and how far, in the words of the
+  # tab files: "12 Nov 2026 · every file", "12 Nov 2026 · the records only",
+  # "not verified yet". Null for any other file, for a package the catalog has
+  # no version of, and in a list
+  checked: String
+}
+
+# The picture of a file.
+type FileVideo {
+  # by its name: HEVC, H.264, AV1, VP9, MPEG-2, VC-1, MPEG-4; another as the
+  # record has it
+  codec: String
+  # of a package as its codec string says it, null where it says none
+  bitDepth: Int
+  width: Int
+  height: Int
+  # SDR, HDR10, HDR10+, HLG, Dolby Vision; HDR where an older record says no more
+  range: String
+  # the picture's own bit rate, null where the record says none, and for a copy
+  bitrateKbps: Int
+  # whether a package's picture is the original's, not encoded again
+  copied: Boolean!
+}
+
+type FileAudio {
+  # the record's code (eng, de, zh-Hans), null where unknown
+  language: String
+  # a region or a dialect, as the record names it
+  variant: String
+  # by its name: AAC, E-AC-3, AC-3, DTS, DTS-HD MA, TrueHD, FLAC, Opus, MP3,
+  # PCM, with Atmos where the record says so; another as the record has it
+  codec: String
+  channels: Int
+  default: Boolean!
+  # main, commentary or description
+  purpose: String
+}
+
+type FileSubtitle {
+  language: String
+  variant: String
+  # dialogue, sdh, forced, signs-songs, commentary or lyrics
+  kind: String!
+  # WebVTT, PGS, VobSub, SRT, ASS, or as the record has it
+  format: String
+  # file, or added for one added later
+  from: String!
+}
+
+# One track of one file, in words.
+type FileTrack {
+  # the file's kind, as PlaybackAsset.kind says it, primary for none
+  file: String!
+  # video, audio or subtitle
+  track: String!
+  # the language's English name
+  language: String
+  # "HEVC 10 bit · 1920 × 804 · SDR · copied", "AAC 5.1", "WebVTT"
+  said: String!
+  # commentary, audio description, CC, foreign-language parts, signs and
+  # songs, lyrics, added
+  note: String
 }
 
 type SubtitleAsset {

@@ -2,6 +2,7 @@ package graph
 
 import (
 	"context"
+	"path/filepath"
 	"sort"
 
 	graphql "github.com/graph-gophers/graphql-go"
@@ -27,20 +28,31 @@ type playbackAssetResolver struct {
 	m   *model.PlaybackAsset
 	s   *store.Store
 	cfg config.Config
+	// files is what the title's files hold, nil in a list
+	files *titleFiles
 }
 
 func (r *playbackAssetResolver) Storage() *string {
-	on, _ := onStorage(r.cfg, r.m.Path)
+	on, _ := onStorage(r.cfg, r.where())
 	return on
 }
 
 func (r *playbackAssetResolver) StoragePath(ctx context.Context) (string, error) {
-	_, within := onStorage(r.cfg, r.m.Path)
-	return filenames.Within(ctx, "PlaybackAsset.storagePath", r.m.Path, within)
+	_, within := onStorage(r.cfg, r.where())
+	return filenames.Within(ctx, "PlaybackAsset.storagePath", r.where(), within)
 }
 
 func (r *playbackAssetResolver) Path(ctx context.Context) (string, error) {
 	return filenames.Path(ctx, "PlaybackAsset.path", r.m.Path)
+}
+
+// where is what storage and storagePath name: the file, and of a package its
+// folder, as path names the record in it.
+func (r *playbackAssetResolver) where() string {
+	if kindOf(r.m) == "packaged" && filepath.Base(r.m.Path) == library.PackageFile {
+		return filepath.Dir(r.m.Path)
+	}
+	return r.m.Path
 }
 
 func (r *playbackAssetResolver) ID() graphql.ID             { return gid(r.m.ID) }

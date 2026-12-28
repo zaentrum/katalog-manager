@@ -1378,12 +1378,24 @@ func TrackCorrections(ctx context.Context, q Querier, s *Source) (Corrections, e
 		Scan(&current); err != nil || !current {
 		return nil, err
 	}
+	return CorrectionsOf(ctx, q, s.ItemID, s.ID)
+}
+
+// CorrectionsOf are the corrections that can be of the original sourceID of the
+// title itemID, whichever of its originals that is: those that say who set them
+// and were set since it was recorded. TrackCorrections gives them to the source
+// the title plays; the caller says which original they are of where the title
+// has none any more. None on a catalog without migration 037.
+func CorrectionsOf(ctx context.Context, q Querier, itemID, sourceID string) (Corrections, error) {
+	if ok, err := relationReady(ctx, q, "com_nalet_katalog_itemtracklanguages"); err != nil || !ok {
+		return nil, err
+	}
 	// a correction older than the original was made for the file the title
 	// had before: none of this one's (the table doesn't say which file)
 	rows, err := q.Query(ctx, `SELECT kind, ordinal, language, modifiedby, modifiedat FROM com_nalet_katalog_itemtracklanguages
 		WHERE item_id = $1 AND COALESCE(btrim(modifiedby), '') <> ''
 		  AND modifiedat >= (SELECT COALESCE(recordedat, createdat) FROM com_nalet_katalog_itemsources WHERE id = $2)`,
-		s.ItemID, s.ID)
+		itemID, sourceID)
 	if err != nil {
 		return nil, err
 	}

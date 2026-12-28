@@ -31,6 +31,11 @@ type itemResolver struct {
 	// sizes is the page the item came in, whose sizes are read at once
 	// (itemSizes).
 	sizes *itemSizes
+	// alone is that this title was asked for by its id: what its files hold
+	// is read then, and for no list (filecontents.go).
+	alone     bool
+	filesOnce sync.Once
+	files     *titleFiles
 }
 
 func newItemResolver(m *model.Item, s *store.Store, lib library.Paths) *itemResolver {
@@ -400,7 +405,7 @@ func (r *itemResolver) Assets(ctx context.Context) ([]*playbackAssetResolver, er
 	}
 	out := make([]*playbackAssetResolver, 0, len(rows))
 	for _, x := range rows {
-		out = append(out, &playbackAssetResolver{m: x, s: r.s, cfg: r.lib.Config()})
+		out = append(out, &playbackAssetResolver{m: x, s: r.s, cfg: r.lib.Config(), files: r.titleFiles()})
 	}
 	return out, nil
 }

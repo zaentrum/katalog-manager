@@ -165,6 +165,7 @@ func structs(t *testing.T, dir string, each func(typ, field string)) {
 
 // graphOther are the GraphQL fields named like a place that say no full path.
 var graphOther = map[string]string{
+	"FileTrack.file":            "the file's kind, a word",
 	"LibrarySource.filename":    "a file's own name",
 	"LibrarySource.libraryPath": "where the file is to lie within the title's folder",
 	"LibraryFolder.path":        "the path on its volume, which volume says",

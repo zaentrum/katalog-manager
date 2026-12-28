@@ -219,7 +219,9 @@ func (r *Resolver) Item(ctx context.Context, args struct{ ID graphql.ID }) (*ite
 	if err != nil || row == nil {
 		return nil, err
 	}
-	return newItemResolver(&row.Item, r.store, r.lib), nil
+	it := newItemResolver(&row.Item, r.store, r.lib)
+	it.alone = true
+	return it, nil
 }
 
 type itemsArgs struct {

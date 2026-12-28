@@ -39,7 +39,7 @@ func TestK_C39_AFileOnOneStorage(t *testing.T) {
 	f.want(t, shownFiles, `{"item":{"assets":[`+
 		`{"kind":null,"storage":"media","storagePath":"`+anOriginal+`"},`+
 		`{"kind":"original","storage":null,"storagePath":"/srv/elsewhere/film.mkv"},`+
-		`{"kind":"packaged","storage":"media","storagePath":"`+aPackage+`"}]}}`)
+		`{"kind":"packaged","storage":"media","storagePath":"`+aVersion+`"}]}}`)
 	// path is kept as it was
 	f.want(t, `{ item(id: "m1") { assets { path } } }`, `{"item":{"assets":[{"path":"`+f.media+
 		"/"+anOriginal+`"},{"path":"/srv/elsewhere/film.mkv"},{"path":"`+f.media+"/"+aPackage+`"}]}}`)
@@ -51,7 +51,7 @@ func TestK_C39_AFileOnASecondStorageNamesItAlsoWhileItIsAway(t *testing.T) {
 	want := `{"item":{"assets":[` +
 		`{"kind":null,"storage":"media","storagePath":"` + anOriginal + `"},` +
 		`{"kind":"original","storage":null,"storagePath":"/srv/elsewhere/film.mkv"},` +
-		`{"kind":"packaged","storage":"fast","storagePath":"` + aPackage + `"}]}}`
+		`{"kind":"packaged","storage":"fast","storagePath":"` + aVersion + `"}]}}`
 	f.want(t, shownFiles, want)
 	defer f.two.Stall(f.two.Fast)()
 	f.want(t, shownFiles, want)
