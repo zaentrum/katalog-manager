@@ -172,7 +172,7 @@ func TestAHoldIsAnsweredFromItsOwnWrite(t *testing.T) {
 // log: an automation is told that the call failed, and nothing else. An
 // administrator is told what went wrong, as before.
 func TestAnAutomationIsToldNothingOfTheInside(t *testing.T) {
-	in := automatedWith(t, wiring{})
+	in := automatedWith(t, retrying(&recordingBus{}))
 	id, dir := unreadableEvents(t, in.instance)
 	body := callBody(t, declaredCalls(t)["files"], `{"id":"`+id+`"}`)
 	said := &syncLog{}
@@ -192,11 +192,11 @@ func TestAnAutomationIsToldNothingOfTheInside(t *testing.T) {
 		t.Errorf("an administrator: %d %s", code, answer)
 	}
 	// A change that fails before it does anything is told the same way.
-	code, answer, _ = in.call(t, "reencode", `{"id":"m1"}`)
-	if code != http.StatusOK || !strings.Contains(answer, `"message":"failed"`) || strings.Contains(answer, "configured") {
+	code, answer, _ = in.call(t, "reencode", `{"id":"nothing-there"}`)
+	if code != http.StatusOK || !strings.Contains(answer, `"message":"failed"`) || strings.Contains(answer, "unknown item") {
 		t.Errorf("an automation's change: %d %s", code, answer)
 	}
-	if lines := said.String(); !strings.Contains(lines, "feature not configured") {
+	if lines := said.String(); !strings.Contains(lines, "unknown item: nothing-there") {
 		t.Errorf("the log: %s", lines)
 	}
 }
