@@ -710,6 +710,7 @@ var bare = map[string]string{
 	"internal/folderwatch/storage_linux.go": "reads the kernel's list of mounts, and a folder's kind on a thread of its own",
 	"internal/library/renamenew_linux.go":   "within Moves",
 	"internal/library/renamenew_darwin.go":  "within Moves",
+	"internal/names/names.go":               "the rule's code as the schemas have it: what asks there is Table.Check, which nothing here calls",
 	"internal/events/events.go":             "the event bus's certificates",
 	"internal/export/join.go":               "a join's temporary files",
 	"internal/library/librarytest/":         "tests",
