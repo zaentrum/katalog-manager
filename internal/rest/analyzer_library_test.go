@@ -3,11 +3,14 @@ package rest
 import (
 	"encoding/json"
 	"net/http"
+	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/library/librarytest"
+	"github.com/zaentrum/katalog-manager/internal/storage/storagetest"
 	"github.com/zaentrum/katalog-manager/internal/store"
 	"github.com/zaentrum/katalog-manager/internal/store/storetest"
 )
@@ -81,6 +84,68 @@ func TestTheSiblingsOfAnEpisodeWithARetiredOne(t *testing.T) {
 		VALUES ('p3', $1, $2, true)`, sibE3, gone)
 	if got = siblings(); len(got) != 2 || got[1].ID != sibE3 || got[1].Path == nil || *got[1].Path != gone {
 		t.Errorf("the siblings beside one whose original is not there: %+v", got)
+	}
+}
+
+// A sibling whose original was deleted after packaging is one still while its
+// package's storage is away, its path its version's folder, which the analyzer
+// finds to be on a storage that is not there. One whose storage is there and
+// whose package names no audio, or is not there, is none.
+func TestL_C23_ASiblingOfAnAwayStorageStaysInTheSeason(t *testing.T) {
+	for _, way := range storagetest.Ways {
+		t.Run(way.Name, func(t *testing.T) {
+			st := storetest.Open(t)
+			v2Layout(t, st)
+			dir := t.TempDir()
+			version := aSeasonWithARetiredEpisode(t, st, dir)
+			cfg := v2Config(dir)
+			two := storagetest.New(t, st, &cfg, t.TempDir()+"/fast")
+			two.KeepOnFast(t, st, sibE2, filepath.Dir(filepath.Dir(version)))
+			version = two.OnFast(version)
+			h, iss := server(t, st, cfg)
+			worker := iss.Service(t, "zaentrum-manager")
+			// the path of the retired sibling, "" when it is none
+			retired := func() string {
+				t.Helper()
+				w := do(h, http.MethodGet, "/api/analyze/items/"+sibE1+"/siblings", "", worker)
+				var body struct{ Items []analyzeItemView }
+				if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &body) != nil {
+					t.Fatalf("siblings: %d %s", w.Code, w.Body.String())
+				}
+				for _, it := range body.Items {
+					if it.ID == sibE2 && it.Path != nil {
+						return *it.Path
+					}
+				}
+				return ""
+			}
+			playlist := filepath.Join(version, "hls/a0/playlist.m3u8")
+			if got := retired(); got != playlist {
+				t.Fatalf("with its storage there: %q, want %q", got, playlist)
+			}
+			back := way.Take(t, two, two.Fast)
+			began := time.Now()
+			if got := retired(); got != version {
+				t.Errorf("with its storage away: %q, want %q", got, version)
+			}
+			if took := time.Since(began); took > 20*storagetest.Limit {
+				t.Errorf("the answer took %s", took)
+			}
+			back()
+			if got := retired(); got != playlist {
+				t.Errorf("with its storage back: %q, want %q", got, playlist)
+			}
+			librarytest.Write(t, filepath.Join(version, library.PackageFile), []byte(`{"renditions":{"audio":[]}}`))
+			if got := retired(); got != "" {
+				t.Errorf("a package that names no audio: %q", got)
+			}
+			if err := os.Remove(filepath.Join(version, library.PackageFile)); err != nil {
+				t.Fatal(err)
+			}
+			if got := retired(); got != "" {
+				t.Errorf("no package on a storage that is there: %q", got)
+			}
+		})
 	}
 }
 

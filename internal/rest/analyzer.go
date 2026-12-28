@@ -425,7 +425,10 @@ func (h *Handlers) getSiblings(w http.ResponseWriter, r *http.Request) {
 // its current version's first audio rendition (the package's stereo AAC),
 // which the analyzer's chromaprint pass reads as it reads an original; a
 // sibling's original a run left in a version's folder whose handover was
-// lost is read there.
+// lost is read there. One whose package cannot be read, its storage being
+// away, is a sibling still, its path its version's folder: the analyzer finds
+// by the mark above it that the storage is not there, and does not take the
+// season for one without that episode.
 func (h *Handlers) librarySiblings(w http.ResponseWriter, r *http.Request, id string, limit int) {
 	rows, err := h.d.Store.Pool().Query(reqCtx(r), `
 		SELECT s.id, s.type, s.title, s.year, s.durationms, p.path, v.dir
@@ -482,9 +485,14 @@ func (h *Handlers) librarySiblings(w http.ResponseWriter, r *http.Request, id st
 }
 
 // packageAudio is the playlist of the first audio rendition of the version
-// folder dir, as its package.json names it: nil when it names none.
+// folder dir, as its package.json names it: nil when it names none. While the
+// storage of dir is away, which says nothing of what the package names, it is
+// dir.
 func packageAudio(dir string) *string {
 	b, err := storage.ReadFile(filepath.Join(dir, library.PackageFile))
+	if library.StorageAway(err) != nil {
+		return &dir
+	}
 	if err != nil {
 		return nil
 	}
