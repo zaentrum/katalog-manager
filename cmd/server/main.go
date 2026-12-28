@@ -48,6 +48,40 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/tmdb"
 )
 
+// keepVolumes keeps where the volumes are mounted here (migration 083), which
+// names the files to the other services. Its error is that the catalog's records
+// name files where a volume is no more, or that this can't be told: the service
+// does not start then. A place no record names is put right, which it says. Where
+// a root of the environment lies in no volume's place, files have no name: it says
+// so, writes no place, and full paths go to everybody.
+func keepVolumes(ctx context.Context, st *store.Store, cfg config.Config) error {
+	table, err := cfg.Table()
+	if err != nil {
+		return err
+	}
+	_, off := cfg.FileNames()
+	if off != nil {
+		log.Printf("file names: %v: files are named by full paths to every service, and no place is written, until MEDIA_VOLUMES has a volume there", off)
+	}
+	if err := st.EnsureVolumes(ctx); err != nil {
+		log.Printf("catalog: migration db/migrations/083_volumes.sql is missing and could not be applied: %v; katalog-api names files by full paths until it is", err)
+		return nil
+	}
+	right, err := st.KeepVolumes(ctx, table.Places(), off == nil)
+	if errors.Is(err, store.ErrVolumesUnkept) {
+		log.Printf("catalog: %v; katalog-api names files by what the table says, and by full paths where it can't read it", err)
+		return nil
+	}
+	for _, v := range right {
+		if v.Now == "" {
+			log.Printf("catalog: the volume %s is not mounted, and no record names a file at %s, where it was: its place is not kept any more", v.Volume, v.Kept)
+		} else {
+			log.Printf("catalog: the volume %s was at %s, where no record names a file, and is kept at %s now", v.Volume, v.Kept, v.Now)
+		}
+	}
+	return err
+}
+
 func main() {
 	if err := run(); err != nil {
 		log.Fatalf("fatal: %v", err)
@@ -79,6 +113,11 @@ func run() error {
 	// Before that, the jobs end what they do under their locks, whose
 	// connections are none of the pool's.
 	defer dblock.Wait(st.Pool())
+
+	// Before anything is done with a path of the records.
+	if err := keepVolumes(bgCtx, st, cfg); err != nil {
+		return err
+	}
 
 	// The deletion log (migration 029). Item deletes record themselves there in
 	// their own transaction and fail without it, so a missing table must be loud;

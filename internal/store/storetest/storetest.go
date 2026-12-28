@@ -148,6 +148,9 @@ func OpenInTimeZone(t testing.TB, tz string) *store.Store {
 	if err := st.EnsureHoldOwners(context.Background()); err != nil {
 		t.Fatalf("apply the hold owners migration: %v", err)
 	}
+	if err := st.EnsureVolumes(context.Background()); err != nil {
+		t.Fatalf("apply the volumes migration: %v", err)
+	}
 	return st
 }
 
