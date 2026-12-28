@@ -142,8 +142,8 @@ Configuration names. The reference demo serves the GraphQL API at
 - `zae`: the commands of `internal/capability/catalog.json` are run against
   the service (`cmd/server/capability_test.go`, `capability_title_test.go`,
   `capability_libraries_test.go`, `capability_scans_test.go`,
-  `capability_settings_test.go`, `capability_pages_test.go` and
-  `capability_series_test.go`), not through
+  `capability_settings_test.go`, `capability_pages_test.go`,
+  `capability_series_test.go` and `capability_missing_test.go`), not through
   `zae`, and portal-api's rules for a descriptor are not held to it here.
 - TMDB, fanart.tv and OMDB answer from fake servers. `internal/chaptersdb`
   and `internal/stream` have no test file of their own, but tests run both:
