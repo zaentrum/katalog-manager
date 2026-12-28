@@ -325,6 +325,31 @@ A refused request answers in the GraphQL error form, `extensions.code`
 time: what it does would stop where it is, so it runs as long as its caller
 waits. A `GET` with its query in the URL, and a batch, are not taken.
 
+## The key of a call
+
+A command whose declaration says `key` may be called with an
+`Idempotency-Key` header (1 to 700 printable ASCII characters), so that a call
+made twice acts once (`internal/automation`). The service keeps the key with
+the call's first answer for 7 days (`db/migrations/081_command_keys.sql`). A
+key is its caller's alone. It is kept for a call that is the command's own
+document posted to the GraphQL endpoint by an administrator; every other
+request, and every request without the header, is served as before.
+
+| A further call with the key | is answered |
+|---|---|
+| the same request, its first call answered | the first answer, an error as it is; nothing is done |
+| the same request, its first call running | 409 `key-running` |
+| another request | 409 `key-used` |
+| the same request, its first call broke off | 500 `key-broken-off`: what it did is not known |
+
+The key is written down before the call is carried out; where it cannot be,
+nothing is done (503 `unavailable`). A call that is carried out runs to its end
+whether or not its caller waits, and says every 10 s that it runs. One that
+ended without an answer — the service was stopped, or the answer could not be
+written down — is taken to have broken off after a minute of silence, and is
+never carried out again for its key: it may have done all of its work, a part
+or none, which the catalog itself and the service's log say.
+
 ## Data
 
 The base schema comes with the platform's chart (`files/sql/schema-postgres.sql` and
@@ -797,6 +822,8 @@ the base schema in the order of their numbers, and each is idempotent:
   and `com_nalet_katalog_storageplaces`, the room promised on them. It writes no row and no path: a
   catalog with one storage has none in either table. Applied at startup, waiting for the titles a
   few seconds at a time; without it the catalog has one storage and no second can be made.
+- `081_command_keys.sql` adds the [keys of calls](#the-key-of-a-call): the table
+  `com_nalet_katalog_commandkeys`. Applied at startup; without it no call with a key is carried out.
 
 ## Track languages
 

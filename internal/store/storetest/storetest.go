@@ -142,6 +142,9 @@ func OpenInTimeZone(t testing.TB, tz string) *store.Store {
 	if err := st.EnsureStorages(context.Background()); err != nil {
 		t.Fatalf("apply the storages migration: %v", err)
 	}
+	if err := st.EnsureCommandKeys(context.Background()); err != nil {
+		t.Fatalf("apply the command keys migration: %v", err)
+	}
 	return st
 }
 

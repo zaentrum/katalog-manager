@@ -20,6 +20,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/zaentrum/katalog-manager/internal/auth"
+	"github.com/zaentrum/katalog-manager/internal/automation"
+	"github.com/zaentrum/katalog-manager/internal/capability"
 	"github.com/zaentrum/katalog-manager/internal/captions"
 	"github.com/zaentrum/katalog-manager/internal/chapters"
 	"github.com/zaentrum/katalog-manager/internal/chaptersdb"
@@ -316,6 +318,10 @@ func run() error {
 	if err := storageops.New(st, cfg).Load(bgCtx); err != nil {
 		log.Printf("catalog: %v; the titles of a further storage count as away until they are", err)
 	}
+	// The keys of the calls of commands (migration 081).
+	if err := st.EnsureCommandKeys(bgCtx); err != nil {
+		log.Printf("catalog: migration db/migrations/081_command_keys.sql is missing and could not be applied: %v; no call with a key is carried out until it is", err)
+	}
 	go func() {
 		if n, err := library.PathsOf(cfg).KnownFolders(bgCtx, st.Pool()); err != nil {
 			log.Printf("catalog: the folders the originals came from could not all be kept, the next start goes on: %v", err)
@@ -571,8 +577,14 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store) (*service, er
 	// keeps what it read; nothing here reads media.
 	closedCaptions := captions.New(st).In(cfg)
 
+	// Behind the sign-in: the key of a call of a command that declares one.
+	gate, err := automation.New(capability.Descriptor(), st, cfg.Policy())
+	if err != nil {
+		return nil, err
+	}
+
 	// Authenticated surface.
-	routes(r, authMW.Handler, cfg.Policy(), schema, broker.Handler,
+	routes(r, gate.Authenticate(authMW.Handler), cfg.Policy(), schema, broker.Handler,
 		rest.New(rest.Deps{Store: st, Cfg: cfg, Steps: steps, Events: eventProducer, Packager: actions, Extras: extrasSvc,
 			Reencode: retries, TakeIn: retries, Analyses: retries, Compliance: check, Picture: pictures, Chapters: chapterReads,
 			Captions: closedCaptions, Export: exports, Storages: storages}))
