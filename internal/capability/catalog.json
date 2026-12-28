@@ -322,7 +322,7 @@
       "path": "/query",
       "role": "admin",
       "body": {
-        "query": "query Series($search: String, $genre: String, $year: Int, $library: ID, $match: TitleMatch, $missing: Boolean, $sort: TitleSort, $descending: Boolean, $first: Int, $after: String) { titles(view: SERIES, search: $search, genre: $genre, year: $year, library: $library, match: $match, missing: $missing, sort: $sort, descending: $descending, first: $first, after: $after) { rows { id title year seasonCount episodeCount readyEpisodeCount goneEpisodeCount episodeBytes match catalogStatus } total nextCursor } }",
+        "query": "query Series($search: String, $genre: String, $year: Int, $library: ID, $match: TitleMatch, $missing: Boolean, $gaps: GapsFilter, $sort: TitleSort, $descending: Boolean, $first: Int, $after: String) { titles(view: SERIES, search: $search, genre: $genre, year: $year, library: $library, match: $match, missing: $missing, gaps: $gaps, sort: $sort, descending: $descending, first: $first, after: $after) { rows { id title year seasonCount episodeCount gapCount readyEpisodeCount goneEpisodeCount episodeBytes match catalogStatus } total nextCursor } }",
         "variables": {
           "search": "{search}",
           "genre": "{genre}",
@@ -330,6 +330,7 @@
           "library": "{library}",
           "match": "{match}",
           "missing": "{missing}",
+          "gaps": "{gaps}",
           "sort": "{sort}",
           "descending": "{descending}",
           "first": "{first}",
@@ -380,6 +381,17 @@
           "summary": "series with an episode whose file is gone; --missing=false for those with none"
         },
         {
+          "name": "gaps",
+          "in": "body",
+          "type": "string",
+          "summary": "series by their missing episodes: some, none, or unknown",
+          "values": {
+            "some": "SOME",
+            "none": "NONE",
+            "unknown": "UNKNOWN"
+          }
+        },
+        {
           "name": "sort",
           "in": "body",
           "type": "string",
@@ -392,7 +404,8 @@
             "episodes": "EPISODES",
             "ready-episodes": "READY_EPISODES",
             "gone-episodes": "GONE_EPISODES",
-            "episodes-size": "EPISODES_SIZE"
+            "episodes-size": "EPISODES_SIZE",
+            "gaps": "GAPS"
           }
         },
         {
@@ -457,6 +470,11 @@
               {
                 "heading": "episodes",
                 "path": "episodeCount",
+                "format": "count"
+              },
+              {
+                "heading": "missing",
+                "path": "gapCount",
                 "format": "count"
               },
               {
@@ -551,6 +569,17 @@
           "summary": "series with an episode whose file is gone; --missing=false for those with none"
         },
         {
+          "name": "gaps",
+          "in": "query",
+          "type": "string",
+          "summary": "series by their missing episodes: some, none, or unknown",
+          "values": {
+            "some": "SOME",
+            "none": "NONE",
+            "unknown": "UNKNOWN"
+          }
+        },
+        {
           "name": "sort",
           "in": "query",
           "type": "string",
@@ -563,7 +592,8 @@
             "episodes": "EPISODES",
             "ready-episodes": "READY_EPISODES",
             "gone-episodes": "GONE_EPISODES",
-            "episodes-size": "EPISODES_SIZE"
+            "episodes-size": "EPISODES_SIZE",
+            "gaps": "GAPS"
           }
         },
         {
@@ -571,6 +601,176 @@
           "in": "query",
           "type": "bool",
           "summary": "the direction; left out, the newest, the largest and A come first"
+        }
+      ],
+      "output": {
+        "file": true
+      }
+    },
+    {
+      "name": "missing",
+      "summary": "the missing episodes, the newest first, as the view missing lists them",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "query MissingEpisodes($search: String, $library: ID, $series: ID, $sort: EpisodeGapSort, $descending: Boolean, $first: Int, $after: String) { episodeGaps(search: $search, library: $library, series: $series, sort: $sort, descending: $descending, first: $first, after: $after) { rows { series { id title } seasonNumber episodeNumber title airDate } total unknownSeries nextCursor } }",
+        "variables": {
+          "search": "{search}",
+          "library": "{library}",
+          "series": "{series}",
+          "sort": "{sort}",
+          "descending": "{descending}",
+          "first": "{first}",
+          "after": "{after}"
+        },
+        "result": "episodeGaps"
+      },
+      "params": [
+        {
+          "name": "search",
+          "in": "body",
+          "type": "string",
+          "summary": "episodes whose title, or whose series' title, holds this"
+        },
+        {
+          "name": "library",
+          "in": "body",
+          "type": "string",
+          "summary": "episodes of this library's series, by its id"
+        },
+        {
+          "name": "series",
+          "in": "body",
+          "type": "string",
+          "summary": "episodes of this series, by its id"
+        },
+        {
+          "name": "sort",
+          "in": "body",
+          "type": "string",
+          "summary": "the order; aired without",
+          "values": {
+            "aired": "AIRED",
+            "series": "SERIES"
+          }
+        },
+        {
+          "name": "descending",
+          "in": "body",
+          "type": "bool",
+          "summary": "the direction; left out, the newest and A come first"
+        },
+        {
+          "name": "first",
+          "in": "body",
+          "type": "int"
+        },
+        {
+          "name": "after",
+          "in": "body",
+          "type": "string"
+        }
+      ],
+      "page": {
+        "size": "first",
+        "default": 50,
+        "max": 200,
+        "cursor": "after",
+        "next": "nextCursor"
+      },
+      "output": {
+        "sections": [
+          {
+            "fields": [
+              {
+                "label": "missing",
+                "path": "total",
+                "format": "count"
+              },
+              {
+                "label": "series unknown",
+                "path": "unknownSeries",
+                "format": "count"
+              }
+            ]
+          },
+          {
+            "when": {
+              "path": "rows",
+              "set": true
+            },
+            "items": "rows",
+            "columns": [
+              {
+                "heading": "series id",
+                "path": "series.id"
+              },
+              {
+                "heading": "series",
+                "path": "series.title"
+              },
+              {
+                "heading": "season",
+                "path": "seasonNumber"
+              },
+              {
+                "heading": "episode",
+                "path": "episodeNumber"
+              },
+              {
+                "heading": "title",
+                "path": "title"
+              },
+              {
+                "heading": "aired",
+                "path": "airDate"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "missing csv",
+      "summary": "write every missing episode the filters match as CSV",
+      "method": "GET",
+      "path": "/gaps.csv",
+      "role": "admin",
+      "params": [
+        {
+          "name": "search",
+          "in": "query",
+          "type": "string",
+          "summary": "episodes whose title, or whose series' title, holds this"
+        },
+        {
+          "name": "library",
+          "in": "query",
+          "type": "string",
+          "summary": "episodes of this library's series, by its id"
+        },
+        {
+          "name": "series",
+          "in": "query",
+          "type": "string",
+          "summary": "episodes of this series, by its id"
+        },
+        {
+          "name": "sort",
+          "in": "query",
+          "type": "string",
+          "summary": "the order; aired without",
+          "values": {
+            "aired": "AIRED",
+            "series": "SERIES"
+          }
+        },
+        {
+          "name": "descending",
+          "in": "query",
+          "type": "bool",
+          "summary": "the direction; left out, the newest and A come first"
         }
       ],
       "output": {
@@ -697,7 +897,7 @@
       "path": "/query",
       "role": "admin",
       "body": {
-        "query": "query Item($id: ID!) { item(id: $id) { id type title year rating isPackaged metadataLocked catalogStatus overallStatus { overallStatus doneCount totalSteps } seasonCount episodeCount readyEpisodeCount goneEpisodeCount episodeBytes series { id title } previousEpisode { id title } nextEpisode { id title } tagline description runtimeMin genres { name } tags externalIds { source externalId } } }",
+        "query": "query Item($id: ID!) { item(id: $id) { id type title year rating isPackaged metadataLocked catalogStatus overallStatus { overallStatus doneCount totalSteps } seasonCount episodeCount gapCount episodeList { state readAt } readyEpisodeCount goneEpisodeCount episodeBytes series { id title } previousEpisode { id title } nextEpisode { id title } tagline description runtimeMin genres { name } tags externalIds { source externalId } } }",
         "variables": {
           "id": "{id}"
         },
@@ -870,6 +1070,39 @@
                 "label": "episodes",
                 "path": "episodeCount",
                 "format": "count"
+              },
+              {
+                "label": "missing",
+                "path": "gapCount",
+                "format": "count"
+              },
+              {
+                "label": "episode list",
+                "path": "episodeList.readAt",
+                "format": "date",
+                "when": {
+                  "path": "episodeList.state",
+                  "is": [
+                    "READ"
+                  ]
+                }
+              },
+              {
+                "label": "episode list",
+                "path": "episodeList.state",
+                "when": {
+                  "path": "episodeList.state",
+                  "not": [
+                    "READ"
+                  ]
+                },
+                "values": {
+                  "NOT_MATCHED": "not matched",
+                  "MATCHED_TWICE": "matched twice",
+                  "NOT_READ": "not read",
+                  "NO_LIST": "no list",
+                  "NUMBERS_DIFFER": "numbers differ"
+                }
               },
               {
                 "label": "ready",

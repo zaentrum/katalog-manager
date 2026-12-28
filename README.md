@@ -147,6 +147,7 @@ the admin's sign-in, each one a GraphQL operation or a route of this service:
 | `zae catalog titles csv` | `GET /api/manage/titles.csv` |
 | `zae catalog series` | `titles`, its `view` `SERIES` |
 | `zae catalog series csv` | `GET /api/manage/titles.csv`, its `view` `SERIES` |
+| `zae catalog missing`, `missing csv` | `episodeGaps`, `GET /api/manage/gaps.csv` |
 | `zae catalog episodes <series>` | `episodes`, and `item` for how many there are |
 | `zae catalog title <id>`, `person <id>` | `item`, `person` |
 | `zae catalog match <id>`, `enrich <id>` | `identify`, `enrichOne` |
@@ -198,7 +199,10 @@ built.
 `titles` takes `--view movies` or `--view other`, and `titles csv` does too;
 `titles`, `series`, `episodes` and `title` say a title's status
 ([The list of titles](#the-list-of-titles)), and `title` a series' numbers and
-an episode's series and the episodes before and after. `episodes` lists a
+an episode's series and the episodes before and after. `series` and `title`
+say how many of a series' episodes are missing, `series` and `series csv` take
+`--gaps some`, `none` or `unknown` and `--sort gaps`, and `missing` lists every
+missing episode, 50 at a time ([Episode lists](#episode-lists)). `episodes` lists a
 series' episodes as the query `episodes` answers them, the newest first, 200 at
 a time from `--offset`, with how many the series has.
 

@@ -69,8 +69,8 @@ func TestK_C36_SeriesAndEpisodesFromATerminal(t *testing.T) {
 		}
 	}
 	for name, want := range map[string]string{
-		"series":     "search genre year library match missing sort descending first after",
-		"series csv": "search genre year library match missing sort descending",
+		"series":     "search genre year library match missing gaps sort descending first after",
+		"series csv": "search genre year library match missing gaps sort descending",
 		"episodes":   "<series> offset",
 	} {
 		if inputs[name] != want {
