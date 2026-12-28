@@ -334,8 +334,9 @@ type wiring struct {
 	// actions packages, validates and removes titles in place of the fakes.
 	actions func(*store.Store, config.Config) titleActions
 	// gate puts the gate that keeps a call's key behind the sign-in, as main
-	// wires it.
-	gate bool
+	// wires it, checking passes against the keys of the portal-api at portal.
+	gate   bool
+	portal string
 }
 
 func newInstanceWired(t *testing.T, w wiring) *instance {
@@ -427,7 +428,7 @@ func newInstanceWired(t *testing.T, w wiring) *instance {
 	r := chi.NewRouter()
 	authn := auth.NewMiddleware(jwt, sv).Handler
 	if w.gate {
-		gate, err := automation.New(capability.Descriptor(), st, cfg.Policy())
+		gate, err := automation.New(capability.Descriptor(), w.portal, st, cfg.Policy())
 		if err != nil {
 			t.Fatal(err)
 		}

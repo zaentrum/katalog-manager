@@ -104,6 +104,36 @@ func TestAKeyedCallThatPanicsBrokeOff(t *testing.T) {
 	}
 }
 
+// seriesWhoseSecondEpisodeFails adds a series of two episodes, the second of
+// whose steps can't be changed.
+func seriesWhoseSecondEpisodeFails(t *testing.T, in *instance) {
+	t.Helper()
+	storetest.AddItem(t, in.st, "s1", "series", "A Series", "")
+	for i, id := range []string{"e1", "e2"} {
+		storetest.AddItem(t, in.st, id, "episode", "An Episode", "s1")
+		storetest.Exec(t, in.st, `UPDATE com_nalet_katalog_items SET episodenumber = $2 WHERE id = $1`, id, i+1)
+		storetest.Exec(t, in.st, `INSERT INTO com_nalet_katalog_playbackassets (id, item_id, path, isprimary)
+			VALUES ('a-' || $1, $1, '/media/' || $1 || '.mkv', true)`, id)
+		storetest.Exec(t, in.st, `INSERT INTO com_nalet_katalog_itemprocessingsteps
+			(id, createdat, modifiedat, item_id, step, status, attempts)
+			VALUES ('st-' || $1, now(), now(), $1, 'transcode', 'done', 1)`, id)
+	}
+	breaking(t, in.st, "e2")
+}
+
+// stepsWhoseSecondBatchFails makes, with m1's, 201 failed steps: a batch of
+// 200, and one more, the last by the steps' ids, which can't be changed.
+func stepsWhoseSecondBatchFails(t *testing.T, in *instance) {
+	t.Helper()
+	storetest.Exec(t, in.st, `INSERT INTO com_nalet_katalog_items (id, type, title, createdat, modifiedat)
+		SELECT 'x' || to_char(n, 'FM000'), 'movie', 'A Film', now(), now() FROM generate_series(1, 200) n`)
+	storetest.Exec(t, in.st, `INSERT INTO com_nalet_katalog_itemprocessingsteps
+		(id, createdat, modifiedat, item_id, step, status, attempts, failures)
+		SELECT 'z' || to_char(n, 'FM000'), now(), now(), 'x' || to_char(n, 'FM000'), 'transcode', 'failed', 1, 1
+		FROM generate_series(1, 200) n`)
+	breaking(t, in.st, "x200")
+}
+
 // A call that fails after a part of it was done broke off: a re-encode of a
 // series whose second episode fails, and a retry of every failed step whose
 // second batch fails.
@@ -116,17 +146,7 @@ func TestAKeyedCallThatFailsAfterAPartBrokeOff(t *testing.T) {
 	}
 	t.Run("a series", func(t *testing.T) {
 		in, b := setup(t)
-		storetest.AddItem(t, in.st, "s1", "series", "A Series", "")
-		for i, id := range []string{"e1", "e2"} {
-			storetest.AddItem(t, in.st, id, "episode", "An Episode", "s1")
-			storetest.Exec(t, in.st, `UPDATE com_nalet_katalog_items SET episodenumber = $2 WHERE id = $1`, id, i+1)
-			storetest.Exec(t, in.st, `INSERT INTO com_nalet_katalog_playbackassets (id, item_id, path, isprimary)
-				VALUES ('a-' || $1, $1, '/media/' || $1 || '.mkv', true)`, id)
-			storetest.Exec(t, in.st, `INSERT INTO com_nalet_katalog_itemprocessingsteps
-				(id, createdat, modifiedat, item_id, step, status, attempts)
-				VALUES ('st-' || $1, now(), now(), $1, 'transcode', 'done', 1)`, id)
-		}
-		breaking(t, in.st, "e2")
+		seriesWhoseSecondEpisodeFails(t, in)
 		brokeOff(t, in, "reencode", "k1", `{"id":"s1"}`)
 		if sent := b.take(); strings.Count(sent, "e1") != 1 || strings.Contains(sent, "e2") {
 			t.Errorf("sent %q, want the first episode's once", sent)
@@ -134,15 +154,7 @@ func TestAKeyedCallThatFailsAfterAPartBrokeOff(t *testing.T) {
 	})
 	t.Run("a second batch", func(t *testing.T) {
 		in, b := setup(t)
-		// With m1's, 201 failed steps: a batch of 200, and one more, the last
-		// by the steps' ids.
-		storetest.Exec(t, in.st, `INSERT INTO com_nalet_katalog_items (id, type, title, createdat, modifiedat)
-			SELECT 'x' || to_char(n, 'FM000'), 'movie', 'A Film', now(), now() FROM generate_series(1, 200) n`)
-		storetest.Exec(t, in.st, `INSERT INTO com_nalet_katalog_itemprocessingsteps
-			(id, createdat, modifiedat, item_id, step, status, attempts, failures)
-			SELECT 'z' || to_char(n, 'FM000'), now(), now(), 'x' || to_char(n, 'FM000'), 'transcode', 'failed', 1, 1
-			FROM generate_series(1, 200) n`)
-		breaking(t, in.st, "x200")
+		stepsWhoseSecondBatchFails(t, in)
 		brokeOff(t, in, "retry all", "k1", `{}`)
 		if sent := b.take(); strings.Count(sent, "; ")+1 != 200 {
 			t.Errorf("sent %d events, want the first batch's once", strings.Count(sent, "; ")+1)

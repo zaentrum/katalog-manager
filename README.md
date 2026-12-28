@@ -347,7 +347,9 @@ done: it was refused before the first write. Every other error, a panic, and an
 error after a part was done, such as a series of which one episode could not be
 reset, is a call that broke off: it is answered 500 `key-broken-off` at once and
 at every repeat of its key, nothing is started again, and what failed is in the
-service's log.
+service's log. What was done and committed is answered as done: `hold` and
+`unhold` answer from their own write, also where the title's library cannot be
+read afterwards.
 
 The key is written down before the call is carried out; where it cannot be,
 nothing is done (503 `unavailable`). A call that is carried out runs to its end
@@ -376,13 +378,25 @@ and as nothing else:
   change has to have;
 - a pass with `test` changes nothing: what changes is told by the document.
 
+A pass is good if the key it names is in the set portal-api serves at
+`PORTAL_API_URL`; its `iss` is not checked. While a key cannot be looked up
+anew, a pass that names one the service does not hold is answered 503, not 401.
+
 No route that takes a person's bearer or an addon's pass takes it, and its
-holder is no admin: it is answered the fields its command asks for. Where the
-catalog writes who did something, it writes the automation's name and its run,
-and beside them `again` and the newer run that repeats the call. A hold says who
-set it (`db/migrations/082_hold_owners.sql`), and an automation releases only
-its own: a title somebody already holds stays theirs. A `queueReworkMatching`
-of titles that have changed since its plan is refused, `selection-changed`.
+holder is no admin: it is answered the fields its command asks for. An error
+without a code of its own is answered to it as `failed` and nothing else; its
+text is in the service's log, with the run's id. Where the catalog writes who
+did something, it writes the automation's name and its run, and beside them
+`again` and the newer run that repeats the call. A `queueReworkMatching` of
+titles that have changed since its plan is refused, `selection-changed`.
+
+An automation retires by `retire due` alone: `retry` and `retry all` with the
+step `retire` refuse it. A hold says who set it
+(`db/migrations/082_hold_owners.sql`), and an automation releases only its own:
+a title somebody already holds stays theirs. A person who holds a title takes
+the hold over, a series' episodes' too, and no automation releases it then. Two
+automations cannot both hold one title: the second's `hold` leaves it the
+first's.
 
 ## Data
 
