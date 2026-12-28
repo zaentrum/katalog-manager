@@ -73,7 +73,10 @@ type gapQuery struct {
 	// missing episode the filter picks, with its series' title (series_title)
 	// and what the series is ordered by (k).
 	with string
-	args []any
+	// unknown is the query of how many of the series picked by the library
+	// and the series filter have no number.
+	unknown string
+	args    []any
 }
 
 func (q *gapQuery) arg(v any) string {
@@ -108,20 +111,24 @@ func (s *Store) gapQueryOf(ctx context.Context, f GapFilter, o GapOrder) (*gapQu
 		return nil, err
 	}
 
-	// The series the library and the series filter pick: they are what has no
-	// number is counted of too.
-	var of []string
+	// The library and the series filter pick series: those that have no number
+	// are counted among them. One series is worked out alone; a library's are
+	// picked from all of them, which is faster than picking by their episodes.
+	found := []string{"r.listed", "NOT r.there", "r.airdate < " + q.parts.day()}
+	of := ""
+	q.unknown = `SELECT count(*) FROM gap_state s WHERE s.gaps IS NULL`
 	if f.Library != "" {
 		if !q.libraries {
 			return nil, refusedTitles("the catalog has no libraries yet, so no series can be picked by one")
 		}
-		of = append(of, "i.library_id = "+q.arg(f.Library))
+		p := q.arg(f.Library)
+		found = append(found, "i.library_id = "+p)
+		q.unknown += ` AND s.series_id IN (SELECT id FROM com_nalet_katalog_items WHERE library_id = ` + p + `)`
 	}
 	if f.Series != "" {
-		of = append(of, "i.id = "+q.arg(f.Series))
+		of = "i.id = " + q.arg(f.Series)
 	}
 
-	found := []string{"r.listed", "NOT r.there", "r.airdate < " + q.parts.day()}
 	if f.Search != "" {
 		p := q.arg(f.Search)
 		columns := titleSearchColumns
@@ -133,7 +140,7 @@ func (s *Store) gapQueryOf(ctx context.Context, f GapFilter, o GapOrder) (*gapQu
 		found = append(found, "("+holdsTextSQL(columns, "i", p)+
 			" OR strpos("+searchForm("r.title")+", "+searchForm(p+"::text")+") > 0)")
 	}
-	q.with = q.parts.ctes(strings.Join(of, " AND ")) + `,
+	q.with = q.parts.ctes(of) + `,
 	gap_found AS MATERIALIZED (SELECT r.series_id, r.season, r.episode, r.title, r.airdate, i.title AS series_title,
 			` + titleKey + ` AS k
 		FROM gap_rows r
@@ -320,7 +327,7 @@ func (s *Store) EpisodeGaps(ctx context.Context, f GapFilter, o GapOrder, first 
 	rows, err := tx.Query(ctx, `WITH `+q.with+`
 		SELECT c.total, c.unknown, p.series_id, p.season, p.episode, p.title, p.airdate::text, p.k
 		FROM (SELECT (SELECT count(*) FROM gap_found) AS total,
-				(SELECT count(*) FROM gap_state WHERE gaps IS NULL) AS unknown) c
+				(`+q.unknown+`) AS unknown) c
 		LEFT JOIN LATERAL (SELECT * FROM gap_found`+past+q.orderSQL("")+` LIMIT `+strconv.Itoa(n+1)+`) p ON true`+
 		q.orderSQL("p."), q.args...)
 	if err != nil {
