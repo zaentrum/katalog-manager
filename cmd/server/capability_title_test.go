@@ -666,7 +666,7 @@ func TestTheCatalogsCommandsForATitle_K_C28(t *testing.T) {
 	}
 	kept, dropped := file("m2", "sintel.mkv"), file("e1", "earthfall.mkv")
 	has(t, "the plan of remove", plan("remove", "m2"),
-		"removes “Sintel, restored” from the catalog. this cannot be undone.", "kind primary", "path "+kept)
+		"removes “Sintel, restored” from the catalog. this cannot be undone.", "kind original", "storage —", "path "+kept)
 	has(t, "the plan of remove", plan("remove", "s1"),
 		"removes “Pioneer One” from the catalog — including ALL of its episodes. this cannot be undone.")
 	if p := in.run(t, d.Base, admin, plans["remove"].Body, map[string]any{"id": "m2"}, nil); p.(map[string]any)["item"].(map[string]any)["title"] != "Sintel, restored" {

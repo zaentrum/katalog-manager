@@ -1374,7 +1374,7 @@
       "confirm": {
         "plan": {
           "body": {
-            "query": "query Removal($id: ID!) { preview: removalPreview(id: $id) { seasons episodes files packages onlyCopies unlinked kept refused } item(id: $id) { id type title assets { path kind } } }",
+            "query": "query Removal($id: ID!) { preview: removalPreview(id: $id) { seasons episodes files packages onlyCopies unlinked kept refused } item(id: $id) { id type title assets { kind storage storagePath } } }",
             "variables": {
               "id": "{id}"
             }
@@ -1442,12 +1442,19 @@
                     "heading": "kind",
                     "path": "kind",
                     "values": {
-                      "null": "primary"
+                      "null": "original",
+                      "primary": "original",
+                      "original": "deleted original",
+                      "packaged": "package"
                     }
                   },
                   {
+                    "heading": "storage",
+                    "path": "storage"
+                  },
+                  {
                     "heading": "path",
-                    "path": "path"
+                    "path": "storagePath"
                   }
                 ]
               },
@@ -1614,7 +1621,7 @@
       "path": "/query",
       "role": "admin",
       "body": {
-        "query": "query Leftovers($titleId: ID, $first: Int, $offset: Int) { leftovers(titleId: $titleId, first: $first, offset: $offset) { total unread rows { titleId title kind path sizeBytes state detail } } }",
+        "query": "query Leftovers($titleId: ID, $first: Int, $offset: Int) { leftovers(titleId: $titleId, first: $first, offset: $offset) { total unreadFolders rows { titleId title kind storage storagePath sizeBytes state detail } } }",
         "variables": {
           "titleId": "{titleId}",
           "first": "{first}",
@@ -1660,11 +1667,11 @@
           },
           {
             "when": {
-              "path": "unread",
+              "path": "unreadFolders",
               "set": true
             },
             "title": "folders not read",
-            "items": "unread"
+            "items": "unreadFolders"
           },
           {
             "when": {
@@ -1710,8 +1717,12 @@
                 }
               },
               {
+                "heading": "storage",
+                "path": "storage"
+              },
+              {
                 "heading": "path",
-                "path": "path"
+                "path": "storagePath"
               },
               {
                 "heading": "details",
@@ -1729,7 +1740,7 @@
       "path": "/query",
       "role": "admin",
       "body": {
-        "query": "mutation RemoveLeftovers($titleId: ID!) { removeLeftovers(titleId: $titleId) { removed bytes unread kept { kind path state detail } } }",
+        "query": "mutation RemoveLeftovers($titleId: ID!) { removeLeftovers(titleId: $titleId) { removed bytes unreadFolders kept { kind storage storagePath state detail } } }",
         "variables": {
           "titleId": "{id}"
         },
@@ -1748,7 +1759,7 @@
       "confirm": {
         "plan": {
           "body": {
-            "query": "query LeftoversOf($id: ID!) { leftovers(titleId: $id, first: 200) { total rows { title kind path sizeBytes state detail } } }",
+            "query": "query LeftoversOf($id: ID!) { leftovers(titleId: $id, first: 200) { total rows { title kind storage storagePath sizeBytes state detail } } }",
             "variables": {
               "id": "{id}"
             }
@@ -1806,8 +1817,12 @@
                     }
                   },
                   {
+                    "heading": "storage",
+                    "path": "storage"
+                  },
+                  {
                     "heading": "path",
-                    "path": "path"
+                    "path": "storagePath"
                   }
                 ]
               },
@@ -1848,11 +1863,11 @@
           },
           {
             "when": {
-              "path": "unread",
+              "path": "unreadFolders",
               "set": true
             },
             "title": "folders not read",
-            "items": "unread"
+            "items": "unreadFolders"
           },
           {
             "when": {
@@ -1886,8 +1901,12 @@
                 }
               },
               {
+                "heading": "storage",
+                "path": "storage"
+              },
+              {
                 "heading": "path",
-                "path": "path"
+                "path": "storagePath"
               },
               {
                 "heading": "details",
@@ -2058,7 +2077,7 @@
       "path": "/query",
       "role": "admin",
       "body": {
-        "query": "mutation Validate($id: ID!) { validateItem(id: $id) { code message sourcePath packagePath findings { code message } } }",
+        "query": "mutation Validate($id: ID!) { validateItem(id: $id) { code message sourceStorage sourceStoragePath packageStorage packageStoragePath findings { code message } } }",
         "variables": {
           "id": "{id}"
         },
@@ -2105,20 +2124,38 @@
                     "ok"
                   ]
                 }
+              }
+            ]
+          },
+          {
+            "when": {
+              "path": "sourceStoragePath",
+              "set": true
+            },
+            "fields": [
+              {
+                "label": "source storage",
+                "path": "sourceStorage"
               },
               {
-                "text": "source path: {sourcePath}",
-                "when": {
-                  "path": "sourcePath",
-                  "set": true
-                }
+                "label": "source path",
+                "path": "sourceStoragePath"
+              }
+            ]
+          },
+          {
+            "when": {
+              "path": "packageStoragePath",
+              "set": true
+            },
+            "fields": [
+              {
+                "label": "package storage",
+                "path": "packageStorage"
               },
               {
-                "text": "package path: {packagePath}",
-                "when": {
-                  "path": "packagePath",
-                  "set": true
-                }
+                "label": "package path",
+                "path": "packageStoragePath"
               }
             ]
           },
