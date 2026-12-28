@@ -260,6 +260,7 @@ account, whose token carries the addon role. Everyone else signed in is a
 | GraphQL `takePlace` (where a file goes) | admin, service account, addon |
 | `GET /api/manage/stream` (the console's live stream) | admin |
 | `GET /api/manage/titles.csv` (and `/titles.csv`) | admin |
+| `GET /api/manage/gaps.csv` (and `/gaps.csv`) | admin |
 | `GET /.well-known/zaentrum-capability-v2.json` (what the service declares to the CLI) | anyone, without a sign-in |
 | `GET /api/artwork/...`, `/api/manage/artwork/...` (also a person's portrait) | any signed-in caller, or a stream token; a capped viewer, or one limited to some libraries, is answered for a title it may not be served as for a title there is not |
 | `GET /api/play/...`, `GET /api/subtitles/...` | any signed-in caller; a capped or limited viewer as for the artwork |
@@ -4217,6 +4218,27 @@ or export of the catalog shows one.
 - **A read that fails** leaves the list and its day as they are and is tried
   again a day later. A list is replaced as a whole or not at all. A series that
   is given another match has the list of the new one, or none until it is read.
+
+**Missing** is a listed episode whose day is past (from 00:00 UTC after it)
+and that the series has neither in a file of its own nor in another episode's;
+a file that is gone is there. A listed episode with a day to come, or none, is
+not aired. Specials are left out. The number is unknown for a series that is
+`NOT_MATCHED`, `MATCHED_TWICE` (another series has the match), `NOT_READ`,
+`NO_LIST`, or whose `NUMBERS_DIFFER` (it has an episode the list doesn't have,
+or one without a season or a number), the first of these that holds. Nothing
+is stored as missing: the answer is worked out when it is asked for.
+
+- `Item.gapCount` and `Item.episodeList` (state, when read, the episodes that
+  are not there, the ids of those the list doesn't have), of a series.
+- `episodeGaps`: every missing episode, by `AIRED` (the default, newest first)
+  or `SERIES`, searched, of a library or a series, a page at a time, with how
+  many series have no number.
+- `titles` with view `SERIES`: `gaps` `SOME`, `NONE` or `UNKNOWN`, and `sort:
+  GAPS`, the most first and the unknown last.
+- `GET /api/manage/gaps.csv` (and `/gaps.csv`): the arguments of `episodeGaps`
+  by their names (`search`, `library`, `series`, `sort`, `descending`), every
+  episode they match: `series`, `season`, `episode`, `title`, `aired`,
+  `library`, `series_id`. The file is `missing-episodes-<UTC time>.csv`.
 
 ## One file, several episodes
 

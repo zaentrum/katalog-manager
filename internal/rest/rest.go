@@ -79,7 +79,8 @@ func (h *Handlers) Config() config.Config { return h.d.Cfg }
 //     /api/items/{id}/takein, a title's take-in without a package, and GET
 //     /api/manage/compliance.csv (and /compliance.csv, beside /query), the
 //     compliance report's rows as CSV, GET /api/manage/titles.csv (and
-//     /titles.csv), the titles as CSV, and GET
+//     /titles.csv), the titles as CSV, GET /api/manage/gaps.csv (and
+//     /gaps.csv), the missing episodes, and GET
 //     /api/manage/scans/{id}/files.csv (and /scans/{id}/files.csv), the files
 //     a scan lists;
 //   - admins, or a ticket of requestExport: GET /api/manage/export/{itemId},
@@ -215,6 +216,10 @@ func (h *Handlers) Register(r chi.Router) {
 	// each endpoint the same way.
 	r.With(pol.Require(auth.Admin)).Get("/api/manage/titles.csv", h.getTitlesCSV)
 	r.With(pol.Require(auth.Admin)).Get("/titles.csv", h.getTitlesCSV)
+	// The missing episodes as CSV, as GraphQL's episodeGaps picks and orders
+	// them, beside each endpoint the same way.
+	r.With(pol.Require(auth.Admin)).Get("/api/manage/gaps.csv", h.getGapsCSV)
+	r.With(pol.Require(auth.Admin)).Get("/gaps.csv", h.getGapsCSV)
 	// The files of a scan as CSV, for admins as GraphQL's scanFiles is.
 	r.With(pol.Require(auth.Admin)).Get("/api/manage/scans/{id}/files.csv", h.getScanFilesCSV)
 	r.With(pol.Require(auth.Admin)).Get("/scans/{id}/files.csv", h.getScanFilesCSV)

@@ -124,8 +124,15 @@ func TestTheServiceAsRunWiresIt(t *testing.T) {
 	if code, _ := call(http.MethodGet, "/api/manage/compliance.csv", service, ""); code != http.StatusForbidden {
 		t.Errorf("the report's CSV, for the service account: %d, want 403", code)
 	}
-	// The titles as CSV, admins' too, on both of its paths.
-	for _, path := range []string{"/api/manage/titles.csv", "/titles.csv"} {
+	// The titles and the missing episodes as CSV, admins' too, on both of their
+	// paths.
+	for _, path := range []string{"/api/manage/gaps.csv", "/gaps.csv"} {
+		if code, b := call(http.MethodGet, path, admin, ""); code != http.StatusOK ||
+			!strings.HasPrefix(b, "series,season,episode,title,aired,library,series_id") {
+			t.Errorf("%s, for an admin: %d %.80s", path, code, b)
+		}
+	}
+	for _, path := range []string{"/api/manage/titles.csv", "/titles.csv", "/api/manage/gaps.csv", "/gaps.csv"} {
 		if code, _ := call(http.MethodGet, path, service, ""); code != http.StatusForbidden {
 			t.Errorf("%s, for the service account: %d, want 403", path, code)
 		}

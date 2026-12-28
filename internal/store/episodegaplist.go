@@ -226,6 +226,69 @@ func (q *gapQuery) afterSQL(cursor string) (string, error) {
 		" AND (k > " + key + " OR k = " + key + " AND " + rest + "))", nil
 }
 
+// EpisodeGapRecord is a missing episode as the CSV has it: beside the episode
+// its series' title and the name of the series' library (nil where there are
+// no libraries).
+type EpisodeGapRecord struct {
+	EpisodeGap
+	SeriesTitle string
+	Library     *string
+}
+
+// EachEpisodeGap reads every missing episode f picks, in the order o, one at a
+// time and all of one view of the catalog: start is called once, when the
+// query has answered, then row for each. An error of either ends the read.
+func (s *Store) EachEpisodeGap(ctx context.Context, f GapFilter, o GapOrder, start func(),
+	row func(EpisodeGapRecord) error) error {
+	q, err := s.gapQueryOf(ctx, f, o)
+	if err != nil {
+		return err
+	}
+	library, join := "NULL::text", ""
+	if q.libraries {
+		library = "l.name"
+		join = ` JOIN com_nalet_katalog_items i ON i.id = g.series_id
+			LEFT JOIN ` + LibrariesTable + ` l ON l.id = i.library_id AND l.deletedat IS NULL`
+	}
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if err := noJIT(ctx, tx); err != nil {
+		return err
+	}
+	rows, err := tx.Query(ctx, `WITH `+q.with+`
+		SELECT g.series_id, g.season, g.episode, g.title, g.airdate::text, g.series_title, `+library+`
+		FROM gap_found g`+join+q.orderSQL("g."), q.args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	started := false
+	for rows.Next() {
+		var r EpisodeGapRecord
+		if err := rows.Scan(&r.Series, &r.Season, &r.Episode, &r.Title, &r.AirDate, &r.SeriesTitle,
+			&r.Library); err != nil {
+			return err
+		}
+		if !started {
+			start()
+			started = true
+		}
+		if err := row(r); err != nil {
+			return err
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if !started {
+		start()
+	}
+	return nil
+}
+
 // EpisodeGaps is a page of the missing episodes f picks, in the order o: at
 // most first (1 to 200, else 50) after the cursor after ("" for the first
 // page), with how many f picks in all and how many series have no number, all
