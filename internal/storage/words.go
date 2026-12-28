@@ -20,6 +20,10 @@ const (
 	RefusedOther         = "STORAGE_OTHER"
 	RefusedUnavailable   = "UNAVAILABLE"
 	RefusedBadInput      = "BAD_INPUT"
+	// How a file is named to the other services: a name that is none, and a
+	// file that has none.
+	RefusedFileName = "FILE_NAME"
+	RefusedNoVolume = "NO_VOLUME"
 
 	WaitsNoRoom = "no-room"
 	WaitsAway   = "storage-away"
@@ -48,10 +52,15 @@ var sentences = map[string]struct {
 	text   string
 }{
 	RefusedVolumeUnknown: {http.StatusBadRequest, "No volume with this name is mounted."},
-	RefusedLayoutLegacy:  {http.StatusConflict, "Storages need the library layout v2."},
-	RefusedInUse:         {http.StatusConflict, "The volume holds a library's folder or files of titles."},
-	RefusedMarked:        {http.StatusConflict, "The volume is a storage of another platform."},
-	RefusedUnavailable:   {http.StatusServiceUnavailable, "The catalog's storages can't be changed until its database is updated."},
+	RefusedFileName: {http.StatusBadRequest,
+		"A file is named by its volume and a path: “media:/.work/incoming/film.mkv”."},
+	// Nothing is wrong with what was asked, nor with the title: a worker asks
+	// again for a while and marks nothing.
+	RefusedNoVolume:     {http.StatusInternalServerError, "This file lies on no volume the catalog has mounted."},
+	RefusedLayoutLegacy: {http.StatusConflict, "Storages need the library layout v2."},
+	RefusedInUse:        {http.StatusConflict, "The volume holds a library's folder or files of titles."},
+	RefusedMarked:       {http.StatusConflict, "The volume is a storage of another platform."},
+	RefusedUnavailable:  {http.StatusServiceUnavailable, "The catalog's storages can't be changed until its database is updated."},
 }
 
 // unfit is the end of STORAGE_UNFIT's sentence, by an Unfit's Why.

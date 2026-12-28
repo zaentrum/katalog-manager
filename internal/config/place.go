@@ -8,6 +8,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/zaentrum/katalog-manager/internal/names"
 	"github.com/zaentrum/katalog-manager/internal/storage"
 )
 
@@ -45,13 +46,10 @@ func (c Config) OnVolume(path string) (volume, within string, ok bool) {
 	}
 	path = filepath.Clean(path)
 	mounts := c.mounts()
-	under := func(root string) bool {
-		rest, found := strings.CutPrefix(path, strings.TrimSuffix(root, "/"))
-		if !found || rest != "" && rest[0] != '/' {
-			return false
-		}
-		within = strings.TrimPrefix(rest, "/")
-		return true
+	// the rule files are named by to the other services, whole parts
+	under := func(root string) (in bool) {
+		within, in = names.Within(root, path)
+		return in
 	}
 	for _, m := range mounts {
 		if under(m.root) {

@@ -68,10 +68,10 @@ type Config struct {
 	ExtrasRoot   string // EXTRAS_ROOT
 	// Share is the export's mount, under which the roots the environment
 	// does not set lie.
-	Share string // /var/lib/katalog
+	Share string // the volume media of MEDIA_VOLUMES (default /var/lib/katalog)
 	// LibraryVolumes are the further volumes the libraries' folders may lie
-	// on, each name with the folder it is mounted at (volumes.go).
-	LibraryVolumes map[string]string // LIBRARY_VOLUMES
+	// on, each name with the folder it is mounted at (volumes.go, names.go).
+	LibraryVolumes map[string]string // MEDIA_VOLUMES, LIBRARY_VOLUMES
 	// Storages are the storages titles are kept on, as the catalog has them, the
 	// same for every copy of the configuration: none while there is one.
 	// internal/storageops fills it.
@@ -407,7 +407,8 @@ func (c Config) Policy() auth.Policy {
 // Load reads configuration from the process environment. A value that cannot
 // mean anything sensible fails it: KATALOG_CREDIT_ROLES naming something that
 // is not a role TMDB's credits give, KATALOG_ROLES_CLAIM no claim path,
-// LIBRARY_VOLUMES no volumes and where they are mounted, or a retry setting
+// LIBRARY_VOLUMES or MEDIA_VOLUMES no volumes and where they are mounted, a
+// volume twice, or one inside another (mountTable), or a retry setting
 // (KATALOG_RETRY_*, KATALOG_STEP_TIMEOUTS) that is no number or duration it
 // can take.
 func Load() (Config, error) {
@@ -419,11 +420,11 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	volumes, err := libraryVolumes(env("LIBRARY_VOLUMES"))
+	share, volumes, err := mountTable()
 	if err != nil {
 		return Config{}, err
 	}
-	packages := envDefault("/var/lib/katalog/packages", "PACKAGES_ROOT")
+	packages := envDefault(filepath.Join(share, "packages"), "PACKAGES_ROOT")
 	c := Config{
 		Port:             envDefault("8080", "SERVER_PORT"),
 		DatabaseURL:      normalizeDSN(env("SPRING_DATASOURCE_URL", "DATABASE_URL")),
@@ -443,13 +444,13 @@ func Load() (Config, error) {
 		StreamSigningKey: env("STREAM_SIGNING_KEY"),
 		PortalAPIURL:     envDefault("http://portal-api", "PORTAL_API_URL"),
 
-		NFSRoot:      envDefault("/var/lib/katalog/media", "SCANNER_NFS_ROOT", "NFS_ROOT"),
+		NFSRoot:      envDefault(filepath.Join(share, "media"), "SCANNER_NFS_ROOT", "NFS_ROOT"),
 		PackagesRoot: packages,
 		LibraryRoot:  cleanRoot(env("LIBRARY_ROOT")),
 		WorkRoot:     cleanRoot(env("WORK_ROOT")),
 		ArrivalsRoot: cleanRoot(env("ARRIVALS_ROOT")),
 		ExtrasRoot:   cleanRoot(env("EXTRAS_ROOT")),
-		Share:        "/var/lib/katalog",
+		Share:        share,
 
 		LibraryVolumes: volumes,
 		Storages:       &storage.Set{},
