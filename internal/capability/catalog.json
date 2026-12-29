@@ -5172,7 +5172,7 @@
       "wait": {
         "read": {
           "body": {
-            "query": "query MoveStands($id: ID!, $storage: String!) { storageMoves(itemId: $id, storage: $storage, first: 200) { state rows { itemId title from to state waitsFor sizeBytes done } } }",
+            "query": "query MoveStands($id: ID!, $storage: String!) { storageMoves(itemId: $id, storage: $storage, first: 200) { state rows { itemId title from to state waitsFor sizeBytes done file } } }",
             "variables": {
               "id": "{id}",
               "storage": "{storage}"
@@ -5239,6 +5239,10 @@
             {
               "heading": "done",
               "path": "done"
+            },
+            {
+              "heading": "file",
+              "path": "file"
             }
           ]
         },
@@ -5287,7 +5291,7 @@
       "path": "/query",
       "role": "admin",
       "body": {
-        "query": "query StorageMoves($item: ID, $storage: String, $state: StorageMoveState, $first: Int, $after: String) { storageMoves(itemId: $item, storage: $storage, state: $state, first: $first, after: $after) { total nextCursor rows { title itemId from to state waitsFor sizeBytes done } } }",
+        "query": "query StorageMoves($item: ID, $storage: String, $state: StorageMoveState, $first: Int, $after: String) { storageMoves(itemId: $item, storage: $storage, state: $state, first: $first, after: $after) { total nextCursor rows { title itemId from to state waitsFor sizeBytes done file } } }",
         "variables": {
           "item": "{item}",
           "storage": "{storage}",
@@ -5398,6 +5402,10 @@
               {
                 "heading": "done",
                 "path": "done"
+              },
+              {
+                "heading": "file",
+                "path": "file"
               }
             ]
           }

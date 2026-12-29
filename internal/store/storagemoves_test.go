@@ -506,6 +506,73 @@ func TestL_C27_WhatTheRowsOfAMoveSay(t *testing.T) {
 	}
 }
 
+// An order of a series is one of its episodes too, under a season or not, but not of one
+// another's file covers, which is asked of as that one; and each stands with the storage
+// it lies on and its move to the one that is asked for, no other move.
+func TestL_C27_TheTitlesOfAnOrder(t *testing.T) {
+	ctx, st := context.Background(), storetest.Open(t)
+	for _, i := range [][3]string{{"s", "series", ""}, {"s1", "season", "s"}, {"e1", "episode", "s1"}, {"e2", "episode", "s1"}, {"e3", "episode", "s"},
+		{"m", "movie", ""}, {"other", "series", ""}, {"o1", "episode", "other"}} {
+		storetest.AddItem(t, st, i[0], i[1], i[0], i[2])
+	}
+	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_storages (id, name, newtitles, leavefree, whenfull)
+		VALUES ('a', 'media', true, 5, 'wait'), ('b', 'fast', false, 5, 'wait'), ('c', 'large', false, 5, 'wait')`)
+	storetest.Exec(t, st, `UPDATE com_nalet_katalog_items SET coveredby = 'e1' WHERE id = 'e2'`)
+	storetest.Exec(t, st, `UPDATE com_nalet_katalog_items SET storage_id = 'b' WHERE id = 'e3'`)
+	order := func(id, to string) store.StorageMove {
+		t.Helper()
+		out, err := st.OrderMoves(ctx, to, []store.MoveOrder{{ItemID: id, From: "a", Folders: []string{"x"}}}, "ada")
+		if err != nil || len(out) != 1 {
+			t.Fatalf("%v, %v", out, err)
+		}
+		return out[0]
+	}
+	order("s", "c")
+	stays := order("e1", "b")
+	if there, err := st.TitleStays(ctx, stays.ID, store.StaysDamaged, "versions/v/original.mkv"); err != nil || !there {
+		t.Fatal(there, err)
+	}
+	for id, want := range map[string]string{
+		"s":  "e1  stays, e3 b , s  ",
+		"e1": "e1  stays", "e2": "e1  stays", "e3": "e3 b ",
+		"m": "m  ", "s1": "", "nobody": "",
+	} {
+		all, err := st.OrderedTitles(ctx, id, "b")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, i := range all {
+			got = append(got, i.ID+" "+i.Storage+" "+i.Move)
+		}
+		slices.Sort(got)
+		if is := strings.Join(got, ", "); is != want {
+			t.Errorf("%s: %q, not %q", id, is, want)
+		}
+	}
+
+	// The file is told as long as the title stays for it, and no longer.
+	file := func(want string) {
+		t.Helper()
+		all, _, _, err := st.StorageMoves(ctx, store.MoveFilter{Items: []string{"e1"}})
+		if err != nil || len(all) != 1 || all[0].File != want {
+			t.Errorf("the file: %+v, not %q: %v", all, want, err)
+		}
+	}
+	file("versions/v/original.mkv")
+	order("e1", "b")
+	file("")
+	for _, is := range []string{store.MoveStays, store.MoveWaiting} {
+		if _, err := st.TitleStays(ctx, stays.ID, store.StaysNotAFile, "a link"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.MoveIs(ctx, stays.ID, is, ""); err != nil {
+			t.Fatal(err)
+		}
+		file("")
+	}
+}
+
 // Whoever moves a title waits for nobody that works on it, and nobody begins with
 // it while it is held.
 func TestL_C27_ATitleThatIsHeld(t *testing.T) {

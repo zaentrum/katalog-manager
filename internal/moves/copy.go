@@ -230,7 +230,7 @@ func (r *run) copyFile(ctx context.Context, i int, rel string, was file) error {
 			if try == 1 { // read once more, past what this machine has in memory
 				continue
 			}
-			return &stays{store.StaysDamaged, fmt.Sprintf("%s has the hash %s, and its record says %s", from, sum, want)}
+			return &stays{store.StaysDamaged, fmt.Sprintf("it has the hash %s, and its record says %s", sum, want), from}
 		}
 		r.s.at("written")
 		back, err := r.readBack(ctx, part(to))

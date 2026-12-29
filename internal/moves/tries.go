@@ -55,7 +55,7 @@ func (s *Service) judged(m store.StorageMove, err error) error {
 	}
 	if f.times > len(s.tries) {
 		s.forget(m.ID)
-		return &stays{store.StaysFailed, fmt.Sprintf("it was tried %d times: %v", f.times, err)}
+		return &stays{reason: store.StaysFailed, why: fmt.Sprintf("it was tried %d times: %v", f.times, err)}
 	}
 	var wait time.Duration
 	if len(s.tries) > 0 {

@@ -702,25 +702,27 @@ func TestL_C27_TheHours(t *testing.T) {
 }
 
 // What the record contradicts, what is no file, and a file outside the folder keep a
-// title where it is; its copy goes.
+// title where it is, and the move says which file it is; its copy goes.
 func TestL_C27_ATitleThatStays(t *testing.T) {
+	version := "versions/" + versionOf(film) + "/"
 	for _, c := range []struct {
-		name, want string
-		do         func(w *world, dir string)
+		name, want, file string
+		do               func(w *world, dir string)
 	}{
-		{"a segment that is not as its package lists it", "stays damaged", func(w *world, dir string) {
-			at := library.VersionDir(dir, versionOf(film)) + "/" + library.SumsFile
-			b, err := os.ReadFile(at)
-			must(w.t, err)
-			lines := strings.SplitAfter(string(b), "\n")
-			_, name, _ := strings.Cut(strings.TrimSpace(lines[0]), " ")
-			path := library.VersionDir(dir, versionOf(film)) + "/" + strings.TrimLeft(name, " *")
+		{"a segment that is not as its package lists it", "stays damaged", version + "hls/v0/seg0.m4s", func(w *world, dir string) {
+			path := dir + "/" + version + "hls/v0/seg0.m4s"
 			was, err := os.ReadFile(path)
 			must(w.t, err)
 			was[0] ^= 1
 			must(w.t, os.WriteFile(path, was, 0o644))
 		}},
-		{"an original whose hash is another", "stays damaged", func(w *world, dir string) {
+		{"a package that lacks a segment", "stays file-gone", version + "hls/v0/seg0.m4s", func(w *world, dir string) {
+			must(w.t, os.Remove(dir+"/"+version+"hls/v0/seg0.m4s"))
+		}},
+		{"a list of a package that is none", "stays damaged", version + library.SumsFile, func(w *world, dir string) {
+			must(w.t, os.WriteFile(dir+"/"+version+library.SumsFile, []byte("nothing\n"), 0o644))
+		}},
+		{"an original whose hash is another", "stays damaged", version + "original.mkv", func(w *world, dir string) {
 			at := library.VersionDir(dir, versionOf(film)) + "/original.mkv"
 			b, err := os.ReadFile(at)
 			must(w.t, err)
@@ -728,30 +730,27 @@ func TestL_C27_ATitleThatStays(t *testing.T) {
 			must(w.t, os.WriteFile(at, b, 0o644))
 			w.exec(`UPDATE com_nalet_katalog_itemsources SET qh1 = NULL`)
 		}},
-		{"an original whose record has its quick hash alone", "stays damaged", func(w *world, dir string) {
+		{"an original whose record has its quick hash alone", "stays damaged", version + "original.mkv", func(w *world, dir string) {
 			librarytest.WriteSource(w.t, library.SourceDir(dir, sourceOf(film)), librarytest.Recorded(map[string]any{"sourceId": sourceOf(film)}), nil)
 			w.exec(`UPDATE com_nalet_katalog_itemsources SET qh1 = $1`, "sha256:"+strings.Repeat("0", 64))
 		}},
-		{"an original that is gone", "stays file-gone", func(w *world, dir string) {
+		{"an original that is gone", "stays file-gone", version + "original.mkv", func(w *world, dir string) {
 			must(w.t, os.Remove(library.VersionDir(dir, versionOf(film))+"/original.mkv"))
 		}},
-		{"a segment that is gone", "stays file-gone", func(w *world, dir string) {
-			must(w.t, os.Remove(library.VersionDir(dir, versionOf(film))+"/hls/v0/seg0.m4s"))
-		}},
-		{"a package.json that is not the one its version was completed with", "stays damaged", func(w *world, dir string) {
+		{"a package.json that is not the one its version was completed with", "stays damaged", version + library.CompleteFile, func(w *world, dir string) {
 			at := library.VersionDir(dir, versionOf(film)) + "/" + library.PackageFile
 			b, err := os.ReadFile(at)
 			must(w.t, err)
 			must(w.t, os.WriteFile(at, append(b, '\n'), 0o644))
 		}},
-		{"a file outside its folder", "stays file-gone", func(w *world, dir string) {
+		{"a file outside its folder", "stays file-gone", "film.mkv", func(w *world, dir string) {
 			w.exec(`UPDATE com_nalet_katalog_playbackassets SET path = '/elsewhere/film.mkv' WHERE kind = 'primary'`)
 		}},
-		{"a folder that is gone", "stays file-gone", func(w *world, dir string) { must(w.t, os.RemoveAll(dir)) }},
-		{"a link", "stays not-a-file", func(w *world, dir string) {
+		{"a folder that is gone", "stays file-gone", "", func(w *world, dir string) { must(w.t, os.RemoveAll(dir)) }},
+		{"a link", "stays not-a-file", version + "link.mkv", func(w *world, dir string) {
 			must(w.t, os.Symlink("/elsewhere/film.mkv", dir+"/versions/"+versionOf(film)+"/link.mkv"))
 		}},
-		{"a socket", "stays not-a-file", func(w *world, dir string) { must(w.t, syscall.Mkfifo(dir+"/pipe", 0o644)) }},
+		{"a socket", "stays not-a-file", "pipe", func(w *world, dir string) { must(w.t, syscall.Mkfifo(dir+"/pipe", 0o644)) }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			w := newWorld(t)
@@ -762,6 +761,12 @@ func TestL_C27_ATitleThatStays(t *testing.T) {
 			w.pass()
 			w.moves(film, c.want)
 			w.clean("it stays")
+			if all, err := w.st.MovesIn(context.Background(), store.MoveStays); err != nil || len(all) != 1 || all[0].File != c.file {
+				t.Errorf("it does not say that it is %q: %+v, %v", c.file, all, err)
+			}
+			if again := w.order(film, "fast"); again[0].File != "" {
+				t.Errorf("ordered again it names %q still", again[0].File)
+			}
 			if w.lies(film) != w.two.Media || storageFiles(w, dir) != before {
 				t.Error("its folder changed")
 			}

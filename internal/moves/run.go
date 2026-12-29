@@ -20,19 +20,38 @@ import (
 
 // How a move ends that does not come to its switch. held waits for its reason, and
 // begins anew, or goes on with the copy it keeps; stays is a title that doesn't
-// move, and why; over is a move there is not any more.
+// move, why, and the path of the file it is for, "" for none; over is a move there is
+// not any more.
 type (
 	held struct {
 		reason string
 		keep   bool
 	}
-	stays struct{ reason, why string }
+	stays struct{ reason, why, file string }
 	over  struct{ why string }
 )
 
 func (e *held) Error() string  { return "it waits: " + e.reason }
 func (e *stays) Error() string { return "it stays: " + e.why }
 func (e *over) Error() string  { return "it is over: " + e.why }
+
+// inFolder is path as whoever ordered the move is told it, which names no storage: its
+// path in the title's folder, in the folder of an episode its file covers after that
+// episode's id, and of a file that lies in neither its name.
+func (r *run) inFolder(path string) string {
+	if path == "" {
+		return ""
+	}
+	for i, dir := range r.src {
+		if rel, err := filepath.Rel(dir, path); err == nil && rel != "." && filepath.IsLocal(rel) {
+			if i > 0 {
+				rel = filepath.Join(r.ids[i], rel)
+			}
+			return rel
+		}
+	}
+	return filepath.Base(path)
+}
 
 // Run carries out what is ordered, in one instance at a time, until ctx ends.
 func (s *Service) Run(ctx context.Context) {
@@ -63,7 +82,10 @@ func (s *Service) Pass(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	search := s.searchDue()
+	search, err := s.searchDue(ctx)
+	if err != nil {
+		return err
+	}
 	if len(some) == 0 && !search && !s.copies(ctx) {
 		return nil
 	}
@@ -189,7 +211,7 @@ func (s *Service) ended(ctx context.Context, r *run, err error) error {
 		}
 	case errors.As(err, &stay):
 		log.Printf("moves: title %s stays on %s and does not go to %s: %s: %s", id, r.m.FromName, r.m.ToName, stay.reason, stay.why)
-		if _, err := s.st.MoveIs(ctx, r.m.ID, store.MoveStays, stay.reason); err != nil {
+		if _, err := s.st.TitleStays(ctx, r.m.ID, stay.reason, r.inFolder(stay.file)); err != nil {
 			return err
 		}
 	case errors.As(err, &waits):
@@ -394,7 +416,7 @@ func unfinished(waits string) error {
 	case "":
 		return nil
 	case store.StaysFileGone:
-		return &stays{waits, "the catalog has no whole version of it"}
+		return &stays{reason: waits, why: "the catalog has no whole version of it"}
 	}
 	return &held{reason: waits}
 }
@@ -496,7 +518,7 @@ func (r *run) carry(ctx context.Context) error {
 			continue
 		}
 		if len(now[0].dirs) == 0 && r.pl.Type != "series" {
-			return &stays{store.StaysFileGone, "its folder is not there"}
+			return &stays{reason: store.StaysFileGone, why: "its folder is not there"}
 		}
 		if !r.begun {
 			err = r.ready(ctx, now, print)
@@ -538,7 +560,7 @@ func (r *run) carry(ctx context.Context) error {
 func plainly(err error) error {
 	var no *notAFile
 	if errors.As(err, &no) {
-		return &stays{store.StaysNotAFile, no.Error()}
+		return &stays{store.StaysNotAFile, no.Error(), no.path}
 	}
 	return err
 }
@@ -595,7 +617,7 @@ func (r *run) recorded(ctx context.Context, now []tree) error {
 		}
 	}
 	if outside != "" {
-		return &stays{store.StaysFileGone, outside + " lies outside its folder"}
+		return &stays{store.StaysFileGone, outside + " lies outside its folder", outside}
 	}
 	began := time.Now()
 	for i, t := range now {
@@ -610,7 +632,7 @@ func (r *run) recorded(ctx context.Context, now []tree) error {
 			} else if library.StorageAway(err) != nil || unread(err) != nil {
 				return err
 			} else if err != nil {
-				return &stays{store.StaysDamaged, err.Error()}
+				return &stays{store.StaysDamaged, err.Error(), filepath.Join(dir, library.SumsFile)}
 			}
 			for name, sum := range listed {
 				r.sums[filepath.Join(dir, name)] = sum
@@ -637,10 +659,15 @@ func (r *run) recorded(ctx context.Context, now []tree) error {
 				if no := unread(err); no != nil {
 					return no
 				}
+				stay := &stays{reason: store.StaysDamaged, why: err.Error()}
 				if isGone(err) {
-					return &stays{store.StaysFileGone, err.Error()}
+					stay.reason = store.StaysFileGone
 				}
-				return &stays{store.StaysDamaged, err.Error()}
+				var no *library.Broken
+				if errors.As(err, &no) {
+					stay.file = no.File
+				}
+				return stay
 			}
 			if chain.Pending {
 				r.all = false
@@ -674,7 +701,7 @@ func (r *run) original(s *library.Source, now []tree) error {
 		}
 	}
 	if !there {
-		return &stays{store.StaysFileGone, path + " is not there"}
+		return &stays{store.StaysFileGone, path + " is not there", path}
 	}
 	if sum, err := library.RecordedSum(library.SourceDir(r.src[0], s.ID)); err != nil {
 		return err
@@ -692,7 +719,7 @@ func (r *run) original(s *library.Source, now []tree) error {
 		return err
 	}
 	if size != s.SizeBytes || qh1 != *s.QH1 {
-		return &stays{store.StaysDamaged, path + " is not the file its record names"}
+		return &stays{store.StaysDamaged, path + " is not the file its record names", path}
 	}
 	return nil
 }

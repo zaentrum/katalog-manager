@@ -45,6 +45,7 @@ func (m *storageMoveResolver) From() *string          { return filled(m.m.FromNa
 func (m *storageMoveResolver) To() *string            { return filled(m.m.ToName) }
 func (m *storageMoveResolver) State() string          { return word(m.m.State) }
 func (m *storageMoveResolver) Reason() *string        { return filled(word(m.m.Reason)) }
+func (m *storageMoveResolver) File() *string          { return filled(m.m.File) }
 func (m *storageMoveResolver) WaitsFor() *string      { return filled(moves.WaitsFor(m.m)) }
 func (m *storageMoveResolver) Done() *string          { return filled(moves.Done(m.m)) }
 func (m *storageMoveResolver) Since() graphql.Time    { return graphql.Time{Time: m.m.Since.UTC()} }

@@ -1,17 +1,24 @@
 package moves
 
 import (
+	"bytes"
 	"context"
+	"log"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/zaentrum/katalog-manager/internal/library"
+	"github.com/zaentrum/katalog-manager/internal/library/librarytest"
 	"github.com/zaentrum/katalog-manager/internal/storage"
 	"github.com/zaentrum/katalog-manager/internal/storage/storagetest"
 	"github.com/zaentrum/katalog-manager/internal/store"
+	"github.com/zaentrum/katalog-manager/internal/store/storetest"
 )
 
 // restored has the catalog say again that the titles in the folders rels lie on
@@ -195,22 +202,212 @@ func (w *world) third() string {
 	return large
 }
 
-// The old folder was being deleted when the backup was made, or after it: from its
-// first file on the title is found at its new place.
+// The service stopped in the middle of the deletion of an old folder, and an older
+// backup was restored then: the title, an older version of it too, is found whole at
+// its new place, for at its old one lies nothing of it.
 func TestL_C27_ATitleWhoseOldFolderHalfWent(t *testing.T) {
-	for nth := 2; nth < 6; nth++ {
+	for _, c := range []struct {
+		step string
+		nth  int
+	}{{"taken away", 1}, {"one old file", 1}, {"one old file", 12}} {
 		w := newWorld(t)
-		w.movie(film)
+		dir := w.movie(film)
+		older := of(film, "9")
+		librarytest.WriteVersion(t, library.VersionDir(dir, older), librarytest.Version{VersionID: older, PackageID: of(film, "8"),
+			SourceIDs: []string{sourceOf(film)}, CreatedAt: "2026-02-01T12:00:00Z"})
+		w.keep(folder(film, ""))
 		w.order(film, "fast")
 		w.pass()
+		w.whole("moved")
+		w.exec(`INSERT INTO com_nalet_katalog_itemversions (id, item_id, sourceids, state, packageid, dir, completedat, createdat)
+			VALUES ($1, $2, ARRAY[$3], 'superseded', $4, $5, '2026-02-01', '2026-02-01')`, older, film, sourceOf(film), of(film, "8"),
+			library.VersionDir(w.two.OnFast(dir), older)) // one that is replaced holds up a move
 		w.later(Kept + time.Hour)
-		if step := w.dies(nth); step != "one old file" {
-			t.Fatalf("step %d is %q", nth, step)
-		}
+		w.diesAt(c.step, c.nth)
+		w.gone(c.step, w.two.Media, folder(film, ""))
 		w.restored(folder(film, ""))
 		w.pass()
 		w.whole("its old folder went in part")
 		w.onTop("its old folder went in part", w.two.Fast, film)
+	}
+}
+
+// logs is what is logged from now on.
+func logs(t *testing.T) *bytes.Buffer {
+	var said bytes.Buffer
+	log.SetOutput(&said)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	return &said
+}
+
+// again is restored of a catalog whose service runs on.
+func (w *world) again(rels ...string) {
+	w.t.Helper()
+	s := w.s
+	w.restored(rels...)
+	w.s = s
+}
+
+// The daily search keeps to the hours titles move in; the one at the start does not,
+// nor does the one after a storage came back.
+func TestL_C27_TheHoursOfTheSearch(t *testing.T) {
+	w := newWorld(t)
+	w.movie(film)
+	w.moved()
+	now := time.Now().Add(w.late)
+	closed := now.Add(2*time.Hour).Format("15:04") + "-" + now.Add(3*time.Hour).Format("15:04")
+	w.set("library.move.window", closed)
+	w.restored(folder(film, ""))
+	w.pass()
+	w.onTop("at the start", w.two.Fast, film)
+
+	w.again(folder(film, ""))
+	w.later(24 * time.Hour)
+	w.pass()
+	w.onTop("a day later, not in its hours", w.two.Media, film)
+	w.set("library.move.window", "")
+	w.pass()
+	w.onTop("a day later, in its hours", w.two.Fast, film)
+
+	w.set("library.move.window", closed)
+	w.again(folder(film, ""))
+	w.s.searchedOn = []string{storagetest.MediaID} // fast was away then
+	w.later(searchLeast + time.Minute)
+	w.pass()
+	w.onTop("a storage came back", w.two.Fast, film)
+}
+
+// A storage that went away in the middle of the search, and was back at its end,
+// counts as not searched.
+func TestL_C27_AStorageThatWentAwayDuringTheSearch(t *testing.T) {
+	w := newWorld(t)
+	w.movie(film)
+	w.movie(other)
+	w.moved()
+	w.restored(folder(film, ""), folder(other, ""))
+	back, n := func() {}, 0
+	w.s.at = func(step string) {
+		if step == "not there" {
+			if n++; n == 1 {
+				back = storagetest.Ways[0].Take(t, w.two, w.two.Fast)
+				_ = w.two.Set.Named("fast").Ask(context.Background())
+			} else if n == 2 {
+				back()
+			}
+		}
+	}
+	w.pass()
+	w.goesOn()
+	w.onTop("fast was away", w.two.Media, film)
+	w.onTop("fast was back", w.two.Fast, other)
+	w.pass()
+	w.onTop("a moment later", w.two.Media, film)
+	w.later(searchLeast + time.Minute)
+	w.pass()
+	w.whole("an hour later")
+	w.onTop("an hour later", w.two.Fast, film)
+}
+
+// What changed since the titles were listed is no title that is gone: each that is not
+// there is asked for again, one that got another version, and one that was moved.
+func TestL_C27_WhatChangesWhileTheTitlesAreLookedFor(t *testing.T) {
+	const third = "3f0c0000-0000-4000-8000-000000000003"
+	w := newWorld(t)
+	w.movie(film)
+	dir := w.movie(other)
+	moves := w.movie(third)
+	w.restored()
+	said := logs(t)
+	must(t, os.Rename(w.two.Media+"/"+folder(film, ""), w.two.Media+"/"+folder(film, "")+".away"))
+	met := w.on("not there", 1, func() { // film is; the others are listed and not looked at yet
+		was, is := library.VersionDir(dir, versionOf(other)), library.VersionDir(dir, of(other, "9"))
+		must(t, os.Rename(was, is))
+		w.exec(`UPDATE com_nalet_katalog_itemversions SET dir = $2 WHERE item_id = $1`, other, is)
+		must(t, os.MkdirAll(filepath.Dir(w.two.OnFast(moves)), 0o755))
+		must(t, os.Rename(moves, w.two.OnFast(moves)))
+		w.exec(`UPDATE com_nalet_katalog_itemversions SET dir = $2 WHERE item_id = $1`, third, library.VersionDir(w.two.OnFast(moves), versionOf(third)))
+		w.exec(`UPDATE com_nalet_katalog_items SET storage_id = $2 WHERE id = $1`, third, storagetest.FastID)
+	})
+	w.pass()
+	if n := strings.Count(said.String(), "\n"); !*met || n != 1 || !strings.Contains(said.String(), "moves: 1 titles are not on their storage") {
+		t.Errorf("it says:\n%s", said)
+	}
+}
+
+// Titles that can't be looked at on a storage are one line of the log, once.
+func TestL_C27_TitlesThatCantBeLookedAt(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads everything")
+	}
+	w := newWorld(t)
+	w.movie(film)
+	w.movie(other)
+	said := logs(t)
+	top := w.two.Media + "/movies/3f"
+	must(t, os.Chmod(top, 0))
+	defer func() { _ = os.Chmod(top, 0o755) }()
+	for range 2 {
+		w.pass()
+		w.later(25 * time.Hour)
+	}
+	if n := strings.Count(said.String(), "\n"); n != 1 || !strings.Contains(said.String(), "moves: 2 titles can't be looked for on media, title "+film) {
+		t.Errorf("it says:\n%s", said)
+	}
+	must(t, os.Chmod(top, 0o755))
+	w.pass()
+	w.whole("they are there")
+}
+
+// What a wait asks every few seconds, the page of a title's moves and their end take as
+// many statements for a series of 1,000 episodes as for one of a single episode.
+func TestL_C27_AskingForALongSeriesIsCheap(t *testing.T) {
+	ctx := context.Background()
+	asked := map[int][]int{}
+	for _, n := range []int{1, 1000} {
+		w := newWorld(t)
+		storetest.AddItem(t, w.st, series, "series", "Caminandes", "")
+		w.exec(`INSERT INTO com_nalet_katalog_items (id, type, title, parent_id, seasonnumber, episodenumber, createdat, modifiedat)
+			SELECT '5e1e0000-0000-4000-8000-1' || lpad(n::text, 11, '0'), 'episode', 'Episode', $1, 1, n, now(), now() FROM generate_series(1, $2) n`, series, n)
+		if moves := w.order(series, "fast"); len(moves) != n+1 {
+			t.Fatalf("%d moves", len(moves))
+		}
+		st, sent := storetest.Counted(t, w.st)
+		s := New(st, w.cfg)
+		if _, err := s.State(ctx, series, "fast"); err != nil { // what is asked once
+			t.Fatal(err)
+		}
+		sent.Take()
+		if is, err := s.State(ctx, series, "fast"); err != nil || is != store.MoveWaiting {
+			t.Errorf("%q, %v", is, err)
+		}
+		asked[n] = append(asked[n], len(sent.Take()))
+		if _, total, _, err := s.List(ctx, series, "fast", store.MoveFilter{}); err != nil || int(total) != n+1 {
+			t.Errorf("%d moves, %v", total, err)
+		}
+		asked[n] = append(asked[n], len(sent.Take()))
+		must(t, s.End(ctx, series))
+		asked[n] = append(asked[n], len(sent.Take()))
+		if left := w.count(`SELECT count(*) FROM com_nalet_katalog_storagemoves`); left != 0 {
+			t.Errorf("%d moves are left", left)
+		}
+	}
+	t.Logf("statements for the state, a page and the end: %v", asked[1000])
+	if !slices.Equal(asked[1], asked[1000]) || asked[1000][0] != 1 || asked[1000][1] != 3 {
+		t.Errorf("statements: %v", asked)
+	}
+}
+
+// A file in the folder of an episode another's file covers is told with that
+// episode's id before it, and one that lies nowhere in the title by its name.
+func TestL_C27_TheFileOfATitleThatStays(t *testing.T) {
+	r := &run{ids: []string{ep1, ep2}, src: []string{"/srv/media/" + folder(ep1, series), "/srv/media/" + folder(ep2, series)}}
+	for path, want := range map[string]string{
+		"": "", r.src[0] + "/item.json": "item.json", r.src[1] + "/metadata/a.jpg": ep2 + "/metadata/a.jpg",
+		r.src[0]: ep1, "/srv/media/elsewhere/film.mkv": "film.mkv",
+	} {
+		if is := r.inFolder(path); is != want {
+			t.Errorf("%s: %q, not %q", path, is, want)
+		}
 	}
 }
 
@@ -256,9 +453,9 @@ func TestL_C27_WhereAnOrderStands(t *testing.T) {
 			t.Errorf("%s: %q, %v, not %q", when, is, err, want)
 		}
 	}
-	stands("not ordered", film, "fast", "")
+	stands("not ordered", film, "fast", "stays")
 	stands("where it lies", film, "media", "moved")
-	stands("nobody's", "3f0c0000-0000-4000-8000-00000000dead", "fast", "")
+	stands("nobody's", "3f0c0000-0000-4000-8000-00000000dead", "fast", "stays")
 	if _, err := w.s.State(ctx, film, "large"); code(err) != "NOT_FOUND" {
 		t.Errorf("no storage: %v", err)
 	}
@@ -273,7 +470,26 @@ func TestL_C27_WhereAnOrderStands(t *testing.T) {
 	w.order(ep1, "fast")
 	w.pass()
 	stands("all moved", series, "fast", "moved")
-	stands("all moved, there before", series, "media", "")
+	stands("all moved, there before", series, "media", "stays")
+
+	// It stayed once, and was found there later, as after a restore.
+	w.order(film, "fast")
+	w.exec(`UPDATE com_nalet_katalog_storagemoves SET state = 'stays', reason = 'damaged' WHERE item_id = $1`, film)
+	stands("it stays", film, "fast", "stays")
+	w.exec(`UPDATE com_nalet_katalog_items SET storage_id = $2 WHERE id = $1`, film, storagetest.FastID)
+	stands("it lies there, whatever the row says", film, "fast", "moved")
+	w.exec(`UPDATE com_nalet_katalog_storagemoves SET state = 'waiting', reason = 'turn' WHERE item_id = $1`, film)
+	stands("it lies there, and its move waits still", film, "fast", "moved")
+	w.exec(`UPDATE com_nalet_katalog_items SET storage_id = NULL WHERE id = $1`, film)
+	must(t, w.s.End(ctx, film))
+	stands("ended", film, "fast", "stays")
+	w.exec(`INSERT INTO com_nalet_katalog_storagemoves (id, item_id, "from", "to", state) VALUES ('over', $1, $2, $3, 'over')`,
+		film, storagetest.MediaID, storagetest.FastID)
+	stands("ended, and its copy to be seen to", film, "fast", "stays")
+	w.exec(`DELETE FROM com_nalet_katalog_storagemoves WHERE id = 'over'`)
+	w.order(film, "fast")
+	w.removed(film)
+	stands("removed", film, "fast", "stays")
 
 	for _, c := range []struct {
 		m           store.StorageMove
@@ -286,7 +502,7 @@ func TestL_C27_WhereAnOrderStands(t *testing.T) {
 		{store.StorageMove{State: store.MoveWaiting, Reason: store.MoveForStorage}, "", "storage"},
 		{store.StorageMove{State: store.MoveWaiting, Reason: store.MoveForNotMounted, ToName: "large"}, "", "large: not mounted"},
 		{store.StorageMove{State: store.MoveStays, Reason: store.StaysFileGone}, "", "file gone"},
-		{store.StorageMove{State: store.MoveStays, Reason: store.StaysNotPlain}, "", "not plain"},
+		{store.StorageMove{State: store.MoveStays, Reason: store.StaysNotAFile}, "", "not a file"},
 		{store.StorageMove{State: store.MoveMoved, Bytes: 5}, "100 %", ""},
 	} {
 		if done, waits := Done(c.m), WaitsFor(c.m); done != c.done || waits != c.waits {

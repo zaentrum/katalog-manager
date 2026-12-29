@@ -59,13 +59,15 @@ const (
 
 // StorageMove is a move. From and To are the storages' ids, FromName and ToName
 // their names, "" for one that is no storage any more. Title is nil for a title
-// that was removed.
+// that was removed. File is which file the title stays for, by its path in the
+// title's folder, "" for none.
 type StorageMove struct {
 	ID, ItemID              string
 	From, To                string
 	FromName, ToName        string
 	Title                   *string
 	State, Reason, AskedBy  string
+	File                    string
 	Bytes, Copied, ReadBack int64
 	Since, CreatedAt        time.Time
 	SwitchedAt              *time.Time
@@ -96,7 +98,7 @@ func (s *Store) StorageMovesReady(ctx context.Context) (bool, error) {
 }
 
 const moveRead = `SELECT m.id, m.item_id, m."from", m."to", COALESCE(f.name, ''), COALESCE(t.name, ''), i.title, m.state,
-		COALESCE(m.reason, ''), COALESCE(m.askedby, ''), m.bytes, m.copied, m.readback, m.since, m.createdat, m.switchedat, m.folders
+		COALESCE(m.reason, ''), COALESCE(m.file, ''), COALESCE(m.askedby, ''), m.bytes, m.copied, m.readback, m.since, m.createdat, m.switchedat, m.folders
 	FROM ` + movesTable + ` m LEFT JOIN ` + storagesTable + ` f ON f.id = m."from" LEFT JOIN ` + storagesTable + ` t ON t.id = m."to"
 	LEFT JOIN com_nalet_katalog_items i ON i.id = m.item_id `
 
@@ -105,7 +107,7 @@ func readMoves(rows pgx.Rows, err error) ([]StorageMove, error) {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (m StorageMove, err error) {
-		err = row.Scan(&m.ID, &m.ItemID, &m.From, &m.To, &m.FromName, &m.ToName, &m.Title, &m.State, &m.Reason, &m.AskedBy,
+		err = row.Scan(&m.ID, &m.ItemID, &m.From, &m.To, &m.FromName, &m.ToName, &m.Title, &m.State, &m.Reason, &m.File, &m.AskedBy,
 			&m.Bytes, &m.Copied, &m.ReadBack, &m.Since, &m.CreatedAt, &m.SwitchedAt, &m.Folders)
 		return m, err
 	})
@@ -140,7 +142,7 @@ func (s *Store) OrderMoves(ctx context.Context, to string, orders []MoveOrder, b
 			const anew = `(state = 'stays' OR state = 'waiting' AND COALESCE(reason, '') = '` + MoveForRetry + `')`
 			err := tx.QueryRow(ctx, `UPDATE `+movesTable+` SET
 					state = CASE WHEN `+anew+` THEN 'waiting' ELSE state END,
-					reason = CASE WHEN `+anew+` THEN $3 ELSE reason END,
+					reason = CASE WHEN `+anew+` THEN $3 ELSE reason END, file = NULL,
 					since = CASE WHEN `+anew+` THEN now() ELSE since END
 				WHERE item_id = $1 AND "to" = $2 AND `+notSwitched+` RETURNING id`, o.ItemID, to, MoveForTurn).Scan(&id)
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -217,7 +219,7 @@ func movesOver(ctx context.Context, tx pgx.Tx, where string, arg any) (n int, er
 		return 0, err
 	}
 	for _, sql := range []string{
-		`UPDATE ` + movesTable + ` SET state = '` + MoveOver + `', reason = NULL, since = now() WHERE ` + where + ` AND ` + notSwitched + ` AND placed`,
+		`UPDATE ` + movesTable + ` SET state = '` + MoveOver + `', reason = NULL, file = NULL, since = now() WHERE ` + where + ` AND ` + notSwitched + ` AND placed`,
 		`DELETE FROM ` + movesTable + ` WHERE ` + where + ` AND ` + notSwitched,
 	} {
 		tag, err := tx.Exec(ctx, sql, arg)
@@ -277,16 +279,37 @@ func (s *Store) StorageMoves(ctx context.Context, f MoveFilter) (out []StorageMo
 	return out, total, next, err
 }
 
-// MovesStand is where the moves of the items ids to the storage to stand together:
-// the state of the one that has the furthest to go, MoveStays where none goes on and
-// one stays, "" where none is there that was not switched.
-func (s *Store) MovesStand(ctx context.Context, ids []string, to string) (state string, err error) {
-	if ok, err := s.StorageMovesReady(ctx); err != nil || !ok {
-		return "", err
+// OrderedTitle is a title an order is of: the storage it lies on, "" for the first
+// one, and the state of its move to a storage, "" where none goes there.
+type OrderedTitle struct{ ID, Storage, Move string }
+
+// OrderedTitles are the titles an order of the title id is of: itself, or the
+// episode whose file covers it, and of a series its episodes, but those another's
+// file covers; each with its move to the storage to. None is a title that is not
+// there. It is asked in one statement, however many episodes there are, so that no
+// title is switched between where it lies and where its move stands.
+func (s *Store) OrderedTitles(ctx context.Context, id, to string) ([]OrderedTitle, error) {
+	move := `''`
+	if ok, err := s.StorageMovesReady(ctx); err != nil {
+		return nil, err
+	} else if ok {
+		move = `COALESCE((SELECT m.state FROM ` + movesTable + ` m WHERE m.item_id = i.id AND m."to" = $2 AND m.` + notSwitched + `), '')`
 	}
-	err = s.pool.QueryRow(ctx, `SELECT COALESCE((SELECT state FROM `+movesTable+` WHERE item_id = ANY($1) AND "to" = $2 AND state <> 'moved'
-		ORDER BY array_position(ARRAY['waiting', 'copying', 'checking', 'stays'], state::text) LIMIT 1), '')`, ids, to).Scan(&state)
-	return state, err
+	rows, err := s.pool.Query(ctx, `WITH own AS (SELECT i.id, lower(btrim(i.type)) = 'series' AS series FROM com_nalet_katalog_items i
+			WHERE i.id = (SELECT COALESCE(to_jsonb(c)->>'coveredby', c.id) FROM com_nalet_katalog_items c WHERE c.id = $1)
+				AND lower(btrim(i.type)) IN ('movie', 'series', 'episode')),
+		above AS (SELECT id FROM own WHERE series
+			UNION SELECT s.id FROM com_nalet_katalog_items s JOIN own ON own.series AND s.parent_id = own.id),
+		ordered AS (SELECT id FROM own UNION SELECT e.id FROM com_nalet_katalog_items e JOIN above ON e.parent_id = above.id
+			WHERE lower(btrim(e.type)) = 'episode' AND to_jsonb(e)->>'coveredby' IS NULL)
+		SELECT i.id, COALESCE(`+StorageIDSQL("i")+`, ''), `+move+` FROM ordered o JOIN com_nalet_katalog_items i ON i.id = o.id
+		WHERE $2::text IS NOT NULL`, id, to)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (t OrderedTitle, err error) {
+		return t, row.Scan(&t.ID, &t.Storage, &t.Move)
+	})
 }
 
 // MovesIn are all the moves in one of the states, the one ordered first first.
@@ -299,10 +322,20 @@ func (s *Store) MovesIn(ctx context.Context, states ...string) ([]StorageMove, e
 // place from then on, which the row keeps. there is false for a move that was ended,
 // or switched.
 func (s *Store) MoveIs(ctx context.Context, id, state, reason string) (there bool, err error) {
+	return s.moveIs(ctx, id, state, reason, "")
+}
+
+// TitleStays notes that the title of the move id stays where it is for reason, and
+// for which file, "" for none, as MoveIs does.
+func (s *Store) TitleStays(ctx context.Context, id, reason, file string) (there bool, err error) {
+	return s.moveIs(ctx, id, MoveStays, reason, file)
+}
+
+func (s *Store) moveIs(ctx context.Context, id, state, reason, file string) (there bool, err error) {
 	tag, err := s.pool.Exec(ctx, `UPDATE `+movesTable+` SET
 			since = CASE WHEN state = $2::text AND reason IS NOT DISTINCT FROM NULLIF($3::text, '') THEN since ELSE now() END,
-			state = $2::text, reason = NULLIF($3::text, ''), placed = placed OR $2::text = '`+MoveChecking+`'
-		WHERE id = $1 AND `+notSwitched, id, state, reason)
+			state = $2::text, reason = NULLIF($3::text, ''), file = NULLIF($4::text, ''), placed = placed OR $2::text = '`+MoveChecking+`'
+		WHERE id = $1 AND `+notSwitched, id, state, reason, file)
 	return tag.RowsAffected() == 1, err
 }
 

@@ -220,8 +220,9 @@ stops a scan, which no operation does.
 `storages move --wait` ends once the title, a series with all its episodes, lies
 on the storage, and fails where one stays. It reads one value every 5 seconds,
 `StorageMovePage.state`; `StorageMove.waitsFor` (`large: not mounted`) and
-`StorageMove.done` (`40 %`) are there for these commands too. A move that was
-ended has no state, so the wait goes on for its 60 minutes.
+`StorageMove.done` (`40 %`) are there for these commands too, and
+`StorageMove.file` names the file a title stays for. A move that was ended, or
+whose title was removed, ends the wait as failed.
 
 The commands that change a library or move titles send the `fingerprint` of the
 library their plan showed, so a library changed since is not touched
@@ -4137,7 +4138,8 @@ instances.
   `NOT_MOUNTED`, `HOURS`, `TURN` and `RETRY`. A title that is `DAMAGED` (a file's hash
   is not the one on record), whose file is gone or lies outside its folder
   (`FILE_GONE`), or whose folder holds a link or another thing that is no file
-  (`NOT_A_FILE`), stays where it is until it is ordered again.
+  (`NOT_A_FILE`), stays where it is until it is ordered again; `StorageMove.file` says
+  which file it is, by its path in the title's folder.
 - **What fails**, as a file that can't be read or a copy that can't be read back as it
   was written, waits for another try (`RETRY`), after 1, 5, 15 and 60 minutes. After
   the fifth failure one after another the title stays (`FAILED`) until it is ordered
@@ -4150,8 +4152,9 @@ instances.
 - **Nobody is told**: no message on the bus. The log has a line when a move begins,
   is switched, is over, and when its title stays.
 - **A title is found again** after an older backup of the catalog was restored, which
-  names the storage it was on then. At the start, once a day, and when a storage is
-  there that was not, one file of each title is asked for on its storage. A title that
+  names the storage it was on then. At the start, when a storage is there that was not
+  all through the last search, and once a day within the hours titles move in, one file
+  of each title is asked for on its storage. A title that
   is not there, with that storage connected, is looked for at the same path on the
   others, and gets the one where its folder is whole: every path on record, the
   title's record, each version's chain and each original's size. Of two others it is

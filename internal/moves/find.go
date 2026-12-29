@@ -17,11 +17,11 @@ import (
 )
 
 // A title found again. An older backup of the catalog that was restored names the
-// storage a title was on then, and it may have moved since. So once a day, at the
-// start, and when a storage is there that wasn't, each title is looked for on its
-// storage, and one that is not there on the others: where its folder is whole on
-// one, that is its storage from then on. No file is touched, and a title that is
-// nowhere whole stays as it is.
+// storage a title was on then, and it may have moved since. So at the start, when a
+// storage is there that wasn't, and once a day in the hours titles move in, each title
+// is looked for on its storage, and one that is not there on the others: where its
+// folder is whole on one, that is its storage from then on. No file is touched, and a
+// title that is nowhere whole stays as it is.
 
 // How often the titles are looked for: searchLeast apart at least, also where a
 // storage came back.
@@ -34,13 +34,23 @@ const (
 // has there as long as it is there at all, "" for a series, whose record it is.
 type lying struct{ id, storage, file string }
 
-// searchDue reports whether the titles are to be looked for now.
-func (s *Service) searchDue() bool {
+// searchDue reports whether the titles are to be looked for now: at the start, and an
+// hour after the last time where a title was held then, or a storage is there that was
+// not all the while; else after a day, within the hours.
+func (s *Service) searchDue(ctx context.Context) (bool, error) {
 	since := s.now().Sub(s.searched)
-	if since >= searchEvery || since < searchLeast {
-		return since >= searchEvery
+	switch {
+	case s.searched.IsZero():
+		return true, nil
+	case since < searchLeast:
+		return false, nil
+	case s.searchAgain, slices.ContainsFunc(s.connected(), func(id string) bool { return !slices.Contains(s.searchedOn, id) }):
+		return true, nil
+	case since < searchEvery:
+		return false, nil
 	}
-	return slices.ContainsFunc(s.connected(), func(id string) bool { return !slices.Contains(s.searchedOn, id) })
+	set, err := library.ReadSettings(ctx, s.st.Pool())
+	return err == nil && s.inHours(set), err
 }
 
 func (s *Service) connected() (ids []string) {
@@ -58,24 +68,37 @@ func (s *Service) search(ctx context.Context) error {
 	for _, d := range s.set.All() {
 		_ = d.Ask(ctx) // one that is away is passed over
 	}
-	on := s.connected()
-	all, err := s.lying(ctx)
+	began, on := time.Now(), s.connected()
+	all, err := s.lying(ctx, "")
 	if err != nil {
 		return err
 	}
-	var nowhere, held int
+	nowhere, held := 0, 0
+	odd := map[string]*unseen{} // by the storage's id; "" is elsewhere
 	for _, t := range all {
 		if err := errors.Join(ctx.Err(), dblock.Lost(ctx)); err != nil {
 			return err
 		}
-		d := s.set.ByID(t.storage)
-		if d == nil || d.Connected() != nil || !library.ValidID(t.id) {
-			continue
-		}
-		if there, err := s.isThere(ctx, t, d); err != nil || there {
-			if err != nil && library.StorageAway(err) == nil {
-				s.say("find "+t.id, "title "+t.id+" can't be looked for on "+d.Name+": "+err.Error())
+		d, there, err := s.isThere(ctx, t)
+		if err == nil && !there && d != nil {
+			// The list is as old as the search is long: what is so now is asked again.
+			s.at("not there")
+			now, no := s.lying(ctx, t.id)
+			if no != nil {
+				return no
 			}
+			if len(now) == 0 {
+				continue // it was removed, or has no whole version any more
+			}
+			if now[0] != t {
+				t = now[0]
+				d, there, err = s.isThere(ctx, t)
+			}
+		}
+		if err != nil {
+			odd[d.ID] = odd[d.ID].and(t.id, err)
+			continue
+		} else if d == nil || there {
 			continue
 		}
 		to, err := s.find(ctx, t, d)
@@ -85,35 +108,71 @@ func (s *Service) search(ctx context.Context) error {
 		case err != nil && errors.Join(ctx.Err(), dblock.Lost(ctx)) != nil:
 			return err
 		case err != nil:
-			s.say("find "+t.id, "title "+t.id+" is not on "+d.Name+", and can't be looked for elsewhere: "+err.Error())
+			odd[""] = odd[""].and(t.id, err)
 		case to == nil:
 			nowhere++
 		default:
 			log.Printf("moves: title %s is not on %s, and was found on %s", t.id, d.Name, to.Name)
 		}
 	}
+	for _, d := range s.set.All() {
+		s.say("find "+d.ID, odd[d.ID].on(d.Name))
+	}
+	s.say("find", odd[""].on("another storage than the one they are not on"))
 	if nowhere > 0 {
 		log.Printf("moves: %d titles are not on their storage, and not whole on another that is connected", nowhere)
 	}
-	s.searched, s.searchedOn = s.now(), on
-	if held > 0 { // again in an hour
-		s.searched = s.searched.Add(searchLeast - searchEvery)
-	}
+	// One that was away at any moment counts as not searched.
+	s.searchedOn = slices.DeleteFunc(on, func(id string) bool {
+		d := s.set.ByID(id)
+		return d == nil || storage.WasAway(ctx, began, s.files.On(d).Root) != nil
+	})
+	s.searched, s.searchAgain = s.now(), held > 0
 	return nil
 }
 
-// lying are the titles that have files of their own: a whole version, or the record
-// of a series. The file is of those that go first when a folder a title left is
-// deleted (old.delete): where it is there, so is the rest.
-func (s *Service) lying(ctx context.Context) ([]lying, error) {
+// unseen are titles that can't be looked at: how many, one of them, and why that is.
+type unseen struct {
+	n       int
+	id, why string
+}
+
+// and is u with the title id too, but for one whose storage went away.
+func (u *unseen) and(id string, err error) *unseen {
+	if library.StorageAway(err) != nil {
+		return u
+	}
+	if u == nil {
+		u = &unseen{id: id, why: err.Error()}
+	}
+	u.n++
+	return u
+}
+
+// on says it in one line of the storage of the name, "" of none.
+func (u *unseen) on(name string) string {
+	if u == nil {
+		return ""
+	}
+	return fmt.Sprintf("%d titles can't be looked for on %s, title %s among them: %s", u.n, name, u.id, u.why)
+}
+
+// lying are the titles that have files of their own, or the title id alone: a whole
+// version, or the record of a series. A folder a title left leaves its place in one
+// step, or its record first (aside): where the file is there, so is the rest.
+func (s *Service) lying(ctx context.Context, id string) ([]lying, error) {
+	one := `$1 = ''`
+	if id != "" {
+		one = `i.id = $1`
+	}
 	rows, err := s.st.Pool().Query(ctx, `SELECT i.id, COALESCE(`+store.StorageIDSQL("i")+`, ''),
 			CASE v.state WHEN 'complete' THEN v.dir || '/`+library.CompleteFile+`' WHEN 'taken' THEN COALESCE(
 				(SELECT s.arrivalpath FROM `+store.SourcesTable+` s WHERE s.id = ANY(v.sourceids) AND s.state = 'present'
 					AND starts_with(s.arrivalpath, v.dir || '/') ORDER BY s.id LIMIT 1), v.dir) ELSE '' END
 		FROM com_nalet_katalog_items i LEFT JOIN LATERAL (SELECT dir, state, sourceids FROM com_nalet_katalog_itemversions
 			WHERE item_id = i.id AND state IN ('complete', 'taken') AND dir IS NOT NULL ORDER BY createdat DESC, id LIMIT 1) v ON true
-		WHERE v.dir IS NOT NULL OR lower(btrim(i.type)) = 'series' AND i.recordedat IS NOT NULL
-		ORDER BY i.id`)
+		WHERE `+one+` AND (v.dir IS NOT NULL OR lower(btrim(i.type)) = 'series' AND i.recordedat IS NOT NULL)
+		ORDER BY i.id`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -129,19 +188,21 @@ func (s *Service) lying(ctx context.Context) ([]lying, error) {
 	return out, rows.Err()
 }
 
-// isThere reports whether the title t is on its storage d. false is proven: the
-// storage's mark was read after its file was not there.
-func (s *Service) isThere(ctx context.Context, t lying, d *storage.Disk) (bool, error) {
+// isThere reports whether the title t is on its storage d, nil for one that is not
+// connected, or a title that has no folder. false is proven: the storage's mark was
+// read after its file was not there.
+func (s *Service) isThere(ctx context.Context, t lying) (d *storage.Disk, there bool, err error) {
+	if d = s.set.ByID(t.storage); d == nil || d.Connected() != nil || !library.ValidID(t.id) {
+		return nil, false, nil
+	}
 	file := t.file
 	if file == "" {
-		dir := s.files.On(d).SeriesDir(t.id)
-		file = filepath.Join(dir, library.ItemFile)
+		file = filepath.Join(s.files.On(d).SeriesDir(t.id), library.ItemFile)
 	}
-	_, err := storage.Lstat(file)
-	if library.NotThere(err) {
-		return false, nil
+	if _, err = storage.Lstat(file); library.NotThere(err) {
+		return d, false, nil
 	}
-	return err == nil, err
+	return d, err == nil, err
 }
 
 // find looks for the title t, which is not on its storage from, on the others, and
@@ -310,7 +371,7 @@ func (r *run) found(ctx context.Context, t lying, print string) (bool, error) {
 	if is, err := r.print(ctx, tx); err != nil || is != print {
 		return false, err
 	}
-	if there, err := r.s.isThere(ctx, t, r.from); err != nil || there {
+	if d, there, err := r.s.isThere(ctx, t); err != nil || there || d != r.from {
 		return false, err
 	}
 	if err := r.rewrite(ctx, tx); err != nil {
@@ -322,40 +383,41 @@ func (r *run) found(ctx context.Context, t lying, print string) (bool, error) {
 	return true, tx.Commit(ctx)
 }
 
+// goes are the states of a move that is not over, the one with the furthest to go
+// first.
+var goes = []string{store.MoveWaiting, store.MoveCopying, store.MoveChecking}
+
 // State is where what Order was given with the title id and the storage of the name
-// stands: the state of the move there that has the furthest to go, store.MoveStays
-// where none goes on and one stays, store.MoveMoved once the title lies there, a
-// series with all its episodes. "" is a title that lies elsewhere and has no move
-// there.
+// stands: store.MoveMoved once the title lies there, a series with all its episodes,
+// whatever moves it had; else the state of the move there that has the furthest to go;
+// and store.MoveStays where none goes on: one stays, or the title lies elsewhere and
+// has no move there, as when an admin ended it, or it was removed.
 func (s *Service) State(ctx context.Context, id, name string) (string, error) {
 	if !s.set.Several() {
 		if name == storage.First {
 			return store.MoveMoved, nil
 		}
-		return "", nil
+		return "", unknown("storage", name)
 	}
 	d := s.set.Named(name)
 	if d == nil {
 		return "", unknown("storage", name)
 	}
-	all, err := s.titles(ctx, id)
-	var no *storage.Refused
-	if errors.As(err, &no) { // it was removed
-		return "", nil
-	} else if err != nil {
+	all, err := s.ordered(ctx, id, d.ID)
+	if err != nil {
 		return "", err
 	}
-	var ids []string
-	lies := true
+	lies, is := len(all) > 0, store.MoveStays
 	for _, t := range all {
-		ids = append(ids, t.pl.ID)
-		lies = lies && s.set.ByID(t.pl.Storage) == d
+		lies = lies && s.set.ByID(t.Storage) == d
+		if n := slices.Index(goes, t.Move); n >= 0 && (is == store.MoveStays || n < slices.Index(goes, is)) {
+			is = t.Move
+		}
 	}
-	is, err := s.st.MovesStand(ctx, ids, d.ID)
-	if err == nil && is == "" && lies {
+	if lies {
 		is = store.MoveMoved
 	}
-	return is, err
+	return is, nil
 }
 
 // Done is how much of the copying and the reading back of the move m is done, as it
@@ -371,7 +433,7 @@ func Done(m store.StorageMove) string {
 }
 
 // WaitsFor is what the move m waits for, or why its title stays, in words: “room”,
-// “large: not mounted”, “file gone”.
+// “large: not mounted”, “file gone”, “not a file”.
 func WaitsFor(m store.StorageMove) string {
 	switch m.Reason {
 	case store.MoveForRoom:

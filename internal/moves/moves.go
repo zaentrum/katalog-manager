@@ -21,6 +21,7 @@ import (
 	"errors"
 	"log"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -69,9 +70,11 @@ type Service struct {
 	small  map[string]string
 	stayed map[string]time.Time
 	// searched is when the titles were looked for on their storages last, and
-	// searchedOn the storages that were there then (search).
-	searched   time.Time
-	searchedOn []string
+	// searchedOn the storages that were there all the while (search); searchAgain
+	// says that others held a title then.
+	searched    time.Time
+	searchedOn  []string
+	searchAgain bool
 }
 
 // New is the moves of the titles of cfg.
@@ -339,18 +342,23 @@ func (s *Service) with(ctx context.Context, id string) ([]string, error) {
 	if !s.set.Several() {
 		return nil, nil
 	}
-	all, err := s.titles(ctx, id)
-	var no *storage.Refused
-	if errors.As(err, &no) {
-		return []string{id}, nil
-	} else if err != nil {
+	all, err := s.ordered(ctx, id, "")
+	if err != nil {
 		return nil, err
 	}
-	var ids []string
+	ids := []string{id}
 	for _, t := range all {
-		ids = append(ids, t.pl.ID)
+		ids = append(ids, t.ID)
 	}
 	return ids, nil
+}
+
+// ordered are the titles an order of the title id is of, as titles has them, with
+// where each lies and its move to the storage to, by its id: in one statement, for
+// those who ask again and again.
+func (s *Service) ordered(ctx context.Context, id, to string) ([]store.OrderedTitle, error) {
+	all, err := s.st.OrderedTitles(ctx, id, to)
+	return slices.DeleteFunc(all, func(t store.OrderedTitle) bool { return !library.ValidID(t.ID) }), err // that one has no folder
 }
 
 // List is a page of the moves: those of the title item, of a series with its

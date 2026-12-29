@@ -3313,6 +3313,10 @@ type StorageMove {
   state: StorageMoveState!
   # null while it copies or checks, and once it moved
   reason: StorageMoveReason
+  # which file a title STAYS for, by its path in the title's folder:
+  # versions/<id>/original.mkv; by its name alone where it lies outside it. null
+  # where it is no single one, and of every other move
+  file: String
   # reason in words: “room”, “large: not mounted”, “file gone”
   waitsFor: String
   # since when state and reason are so
@@ -3339,10 +3343,10 @@ type StorageMovePage {
   total: Int!
   nextCursor: String
   # Of a page with itemId and storage: where the title's way to that storage
-  # stands, a series' with its episodes. The state of the move that has the
-  # furthest to go; STAYS where none goes on and one stays; MOVED once all of it
-  # lies there. null where it lies elsewhere and no move goes there, as after
-  # endMove, and of any other page.
+  # stands, a series' with its episodes. MOVED once all of it lies there; else the
+  # state of the move that has the furthest to go; STAYS where none goes on: one
+  # stays, or the title lies elsewhere and no move goes there, as after endMove,
+  # or it was removed. null of any other page.
   state: StorageMoveState
 }
 

@@ -58,7 +58,7 @@ func TestTheStoragesMoveCommands_L_C27(t *testing.T) {
 	hasNot(t, "storages move", moved.out, "nothing to change")
 	has(t, "the plan of a series' move", c.does(t, "storages move", given{"id": series, "storage": "archive"}).plan, "title: Pioneer One", "episodes: 1")
 	has(t, "storages moves", c.does(t, "storages moves", nil).out, "moves: 3", "title Sintel", "id "+film, "title Earthfall", "from media",
-		"to archive", "state waiting", "waits for turn", "size 0", "done —")
+		"to archive", "state waiting", "waits for turn", "size 0", "done —", "file —")
 	has(t, "a series' moves", c.does(t, "storages moves", given{"item": series, "storage": "archive", "state": "waiting"}).out, "moves: 2")
 	has(t, "moves of a state", c.does(t, "storages moves", given{"state": "copying"}).out, "moves: 0")
 
@@ -71,19 +71,20 @@ func TestTheStoragesMoveCommands_L_C27(t *testing.T) {
 	} else {
 		has(t, "a wait whose time is up", out, "state copying", "done 40 %", "waits for —")
 	}
-	storetest.Exec(t, st, `UPDATE com_nalet_katalog_storagemoves SET state = 'stays', reason = 'file-gone' WHERE item_id = $1`, film)
+	storetest.Exec(t, st, `UPDATE com_nalet_katalog_storagemoves SET state = 'stays', reason = 'file-gone', file = 'versions/1/original.mkv' WHERE item_id = $1`, film)
 	if ended, failed, out := c.waits(t, "storages move", to); !ended || !failed {
 		t.Errorf("a title that stays: ended %v, failed %v", ended, failed)
 	} else {
-		has(t, "a wait that failed", out, "state stays", "waits for file gone")
+		has(t, "a wait that failed", out, "state stays", "waits for file gone", "file versions/1/original.mkv")
 	}
+	has(t, "the move of a title that stays", c.does(t, "storages moves", given{"state": "stays"}).out, "file versions/1/original.mkv")
 
 	has(t, "storages end-move", c.does(t, "storages end-move", given{"id": film}).out, "Move ended")
 	if r := c.run(t, "storages end-move", given{"id": film}); r.refused != "No move of this title waits or runs." {
 		t.Errorf("ended twice: %+v", r)
 	}
-	if ended, _, _ := c.waits(t, "storages move", to); ended {
-		t.Error("the wait for a move that was ended says that the title moved")
+	if ended, failed, _ := c.waits(t, "storages move", to); !ended || !failed {
+		t.Errorf("the wait for a move that was ended: ended %v, failed %v", ended, failed)
 	}
 	home := given{"id": film, "storage": "media"}
 	has(t, "a move to where it lies", c.does(t, "storages move", home).out, "nothing to change")
