@@ -104,6 +104,8 @@ var routes = []route{
 		`{"language": "de", "origin": "provider", "content": "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHallo\n"}`, "ingest"},
 	{http.MethodDelete, "/api/library/items/m2/subtitles/sub-gone", "", "ingest"},
 
+	{http.MethodPut, "/api/segments/items/m1/byhand/intro", "", "admin"},
+	{http.MethodDelete, "/api/segments/items/m1/byhand/intro", "", "admin"},
 	{http.MethodPost, "/api/items/m1/package", "", "admin"},
 	{http.MethodPost, "/api/items/m1/takein", "", "admin"},
 	{http.MethodGet, "/api/manage/compliance.csv", "", "admin"},
@@ -215,6 +217,7 @@ func TestEveryRouteIsForWhomItIsFor(t *testing.T) {
 		"the extra taken in":    storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_itemextras WHERE kind = 'trailer'`),
 		"the extra's report": storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_itemextras
 			WHERE state <> 'queued' OR heartbeatat IS NOT NULL`),
+		"a removed mark":                     storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_removedmarks`),
 		"a title queued to be encoded again": storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_reencodequeue`),
 		"a worker's rules":                   storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_workerrules`),
 		"a subtitle attached": storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_subtitleassets
