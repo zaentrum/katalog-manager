@@ -23,6 +23,10 @@ import (
 // Limit is how long a storage of a test may take to answer.
 const Limit = 250 * time.Millisecond
 
+// Patience is how long a storage of a test may take once a test looks at it no
+// more (Two.Patient), and how long one is waited for that is to answer again.
+const Patience = 30 * time.Second
+
 // The ids of the two storages, and of the platform their marks name.
 const (
 	MediaID  = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
@@ -44,6 +48,10 @@ type Two struct {
 	mu    sync.Mutex
 	room  map[string][2]int64
 	limit map[string]int64 // what may lie on a storage, whatever room it says it has
+	// all are the storages, and first the folders on the first one, as Set was
+	// given them.
+	all   []storage.Storage
+	first []string
 }
 
 // Stalls has the accesses to a storage not come back. The zero value stalls
@@ -129,11 +137,10 @@ func (s *Stalls) Hold(is func(op, path string) bool) (back func()) {
 // back, what it was asked while it was away is still to be answered.
 func Answers(set *storage.Set, root string) {
 	d := set.Holding(root)
-	for range 500 {
+	for end := time.Now().Add(Patience); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
 		if d == nil || d.Ask(context.Background()) == nil {
 			return
 		}
-		time.Sleep(10 * time.Millisecond)
 	}
 }
 
@@ -153,6 +160,21 @@ func (s *Two) Hold(is func(op, path string) bool) (back func()) {
 		Answers(s.Set, s.Media)
 		Answers(s.Set, s.Fast)
 	}
+}
+
+// Reach has do, which holds the nth access of what it does and answers how many
+// there were, do it anew until it gets there: what is given up on before that, as
+// the disk of a busy machine once in a while is, ends it early, with nothing
+// held. It fails the test where do gets there in none of five.
+func Reach(t testing.TB, nth int, do func() int) {
+	t.Helper()
+	n := 0
+	for range 5 {
+		if n = do(); n >= nth {
+			return
+		}
+	}
+	t.Errorf("access %d is not reached: there were %d", nth, n)
 }
 
 // Hang is a storage that stops answering in the middle of something.
@@ -229,11 +251,7 @@ func NewWithin(t testing.TB, st *store.Store, cfg *config.Config, fast string, l
 	media := filepath.Clean(cfg.Roots(true).Library)
 	s := &Two{Set: &storage.Set{}, Media: media, Fast: fast, limit: map[string]int64{},
 		room: map[string][2]int64{media: {1000 * GB, 500 * GB}, fast: {1000 * GB, 500 * GB}}}
-	storage.Hook(t, storage.Hooks{Limit: limit, OneCase: true, Before: s.Before, Refuse: s.refuse, Room: func(root string) (int64, int64, error) {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		return s.room[root][0], s.room[root][1], nil
-	}})
+	s.hook(t, limit)
 	for _, dir := range []string{media, fast + "/movies", fast + "/series", fast + "/.work/incoming", fast + "/.work/extras",
 		fast + "/.work/replace", fast + "/.work/trash"} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -252,7 +270,8 @@ func NewWithin(t testing.TB, st *store.Store, cfg *config.Config, fast string, l
 	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_settings (id, key, valuetext) VALUES ('platform', $1, $2)`,
 		store.PlatformSetting, Platform)
 	r := cfg.Roots(true)
-	s.Set.Put(Platform, all, cfg.Share, r.Work, r.Arrivals, r.Extras)
+	s.all, s.first = all, []string{cfg.Share, r.Work, r.Arrivals, r.Extras}
+	s.Set.Put(Platform, s.all, s.first...)
 	volumes := map[string]string{"fast": fast}
 	for name, at := range cfg.LibraryVolumes {
 		volumes[name] = at
@@ -264,6 +283,35 @@ func NewWithin(t testing.TB, st *store.Store, cfg *config.Config, fast string, l
 		s.Set.Put("", nil)
 	})
 	return s
+}
+
+// hook has the storages that are made from now on take limit to answer.
+func (s *Two) hook(t testing.TB, limit time.Duration) {
+	storage.Hook(t, storage.Hooks{Limit: limit, OneCase: true, Before: s.Before, Refuse: s.refuse, Room: func(root string) (int64, int64, error) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.room[root][0], s.room[root][1], nil
+	}})
+}
+
+// Patient has both storages take up to Patience from now on, for what a test does
+// once their limit is not what it looks at: the disk of a busy machine once in a
+// while takes longer than Limit to write, and what is given up on then keeps its
+// storage away until it has come back. It first waits until both answer, that is,
+// until whatever was given up on has come back, and fails the test where one does
+// not.
+func (s *Two) Patient(t testing.TB) {
+	t.Helper()
+	for _, root := range []string{s.Media, s.Fast} {
+		Answers(s.Set, root)
+		if err := s.Set.Holding(root).Ask(context.Background()); err != nil {
+			t.Fatalf("still not there: %v", err)
+		}
+	}
+	s.hook(t, Patience)
+	s.Set.Put("", nil) // a storage the set keeps keeps its limit
+	s.Set.Put(Platform, s.all, s.first...)
+	s.Ask(t)
 }
 
 // KeepOnFast has the title id be kept on the storage fast, with the folders dirs

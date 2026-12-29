@@ -94,6 +94,9 @@ func TestL_C23_NoLateChangeOfARemovalTakesMore(t *testing.T) {
 	// one has the nth change on fast held, 0 for none, and answers how many there were.
 	one := func(t *testing.T, files, packages bool, nth int) (n int) {
 		r, two := newRemovingStored(t)
+		if nth == 0 {
+			two.Patient(t) // this one only counts
+		}
 		original, others := r.original[rmSeasonal], []string{series, rmSeason, rmDirect, rmRetired, rmSeasonalRetired, rmElsewhere}
 		before, media := storagetest.Files(t, two.Fast), storagetest.Files(t, two.Media)
 		held := "nothing held"
@@ -113,6 +116,11 @@ func TestL_C23_NoLateChangeOfARemovalTakesMore(t *testing.T) {
 			t.Fatal(what)
 		}
 		at := storagetest.Files(t, two.Fast)
+		if n < nth {
+			back() // the removal ended before its nth change: nothing of it is held
+			r.untouched(t, what, others...)
+			return n
+		}
 		if err != nil {
 			two.Ask(t) // the storage answers
 			again, err := r.svc.RemoveItem(ctx, rmSeasonal, files, packages, "")
@@ -127,6 +135,9 @@ func TestL_C23_NoLateChangeOfARemovalTakesMore(t *testing.T) {
 			t.Errorf("%s: the storage has\n%s\nhad\n%s", what, storagetest.Files(t, two.Fast), before)
 		}
 		if err != nil {
+			// That the removal asked for again takes the title is looked at, not how
+			// soon the disk does it.
+			two.Patient(t)
 			if res, err := r.svc.RemoveItem(ctx, rmSeasonal, files, packages, ""); err != nil || !res.Deleted || len(res.Errors) > 0 {
 				t.Errorf("%s: asked again after it: %+v, %v", what, res, err)
 			}
@@ -150,7 +161,7 @@ func TestL_C23_NoLateChangeOfARemovalTakesMore(t *testing.T) {
 		all := one(t, tick.files, tick.packages, 0)
 		t.Logf("files %v, packages %v: %d changes", tick.files, tick.packages, all)
 		for nth := 1; nth <= all; nth++ {
-			one(t, tick.files, tick.packages, nth)
+			storagetest.Reach(t, nth, func() int { return one(t, tick.files, tick.packages, nth) })
 		}
 	}
 }

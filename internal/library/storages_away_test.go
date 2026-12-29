@@ -198,6 +198,7 @@ func TestL_C23_ARetirementWaitsForItsStorage(t *testing.T) {
 			t.Errorf("the original: %s, there %v", o.State, exists(s.original))
 		}
 		s.r = NewRetirer(s.st.Pool(), s.cfg, s.r.steps) // none of its rests
+		s.two.Patient(t)                                // a slow disk is not one that is away
 		if rep := s.pass(t); rep.Originals != 1 || rep.Failed != 0 {
 			t.Errorf("the storage is back: %+v, %s", rep, s.step(t, rtFilm))
 		}

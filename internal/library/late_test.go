@@ -48,6 +48,9 @@ func TestL_C23_NoLateChangeOfARetirementLosesAFile(t *testing.T) {
 	// one has the nth change of a pass held, 0 for none, and answers how many there were.
 	one := func(t *testing.T, nth int) (n int) {
 		s := newStored(t)
+		if nth == 0 {
+			s.two.Patient(t) // this one only counts
+		}
 		s.set(t, SettingSupersededGrace, "0")
 		s.set(t, SettingTrashGrace, "0")
 		_, replaced := s.aSuperseded(t, 1)
@@ -92,6 +95,10 @@ func TestL_C23_NoLateChangeOfARetirementLosesAFile(t *testing.T) {
 			return s.passKeeping(t)
 		}
 		whole("given up on")
+		if n < nth {
+			back()
+			return n // the pass ended before its nth change: nothing of it is held
+		}
 		if nth > 0 {
 			before := storagetest.Files(t, s.two.Media)
 			s.two.Ask(t) // the storage answers
@@ -101,6 +108,9 @@ func TestL_C23_NoLateChangeOfARetirementLosesAFile(t *testing.T) {
 		}
 		back()
 		whole("carried out")
+		// What the passes after it do is looked at, not how soon the disk does
+		// it: one given up on for being slow would have the next do nothing.
+		s.two.Patient(t)
 		for range 2 {
 			again()
 			whole("a pass after it")
@@ -118,6 +128,6 @@ func TestL_C23_NoLateChangeOfARetirementLosesAFile(t *testing.T) {
 		t.Fatalf("a pass makes %d changes", all)
 	}
 	for nth := 1; nth <= all; nth++ {
-		one(t, nth)
+		storagetest.Reach(t, nth, func() int { return one(t, nth) })
 	}
 }

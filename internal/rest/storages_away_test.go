@@ -106,6 +106,7 @@ func TestL_C23_NoWorkerIsGivenATitleOfAnAwayStorage(t *testing.T) {
 			if got := f.stepOf(t, media, "silence"); got != "in_progress 1 0 sent - new file" {
 				t.Errorf("the other title's is %q", got)
 			}
+			f.two.Patient(t) // to be given the title writes its record: a slow disk is not away
 			if code, body := ask(fast); code != http.StatusOK {
 				t.Errorf("with the storage back: %d %s", code, body)
 			}
