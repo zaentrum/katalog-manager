@@ -1168,10 +1168,13 @@ func (s *Service) applyChaptersDb(ctx context.Context, itemID, title string, yea
 			labelArg = &label
 		}
 		if kind != "" {
+			// a mark set by hand is its kind's mark: none is added beside it
 			s.pool.Exec(ctx,
 				`INSERT INTO com_nalet_katalog_mediasegments
 				 (id, createdat, modifiedat, item_id, kind, startms, endms, source, confidence, label)
-				 VALUES (gen_random_uuid()::varchar, now(), now(), $1, $2, $3, $4, 'chaptersdb', $5, $6)`,
+				 SELECT gen_random_uuid()::varchar, now(), now(), $1::varchar, $2::varchar, $3, $4, 'chaptersdb', $5, $6
+				 WHERE NOT EXISTS (SELECT 1 FROM com_nalet_katalog_mediasegments
+				   WHERE item_id = $1::varchar AND kind = $2::varchar AND source = 'manual')`,
 				itemID, kind, startMs, endMs, 0.95, labelArg)
 		} else {
 			s.pool.Exec(ctx,

@@ -84,3 +84,47 @@ func TestMarksSetByHandOutliveTheAnalyzers(t *testing.T) {
 	}
 	marks("deleted")
 }
+
+// An intro set by hand stays as it is through a new analysis, the retry of a
+// single pass, which reports that pass's marks alone, and a series' reset with
+// the analysis that follows it.
+func TestACorrectedIntroSurvivesANewAnalysisARetryAndAReset(t *testing.T) {
+	st := storetest.Open(t)
+	h, iss := server(t, st, v2Config(t.TempDir()))
+	worker, admin := iss.Service(t, "zaentrum-manager"), iss.Admin(t)
+	storetest.AddItem(t, st, "s1", "series", "A Series", "")
+	storetest.AddItem(t, st, "e1", "episode", "An Episode", "s1")
+	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_playbackassets (id, item_id, path, isprimary)
+		VALUES ('a1', 'e1', '/media/episode.mkv', true)`)
+	call := func(method, path, body, token string) {
+		t.Helper()
+		if w := do(h, method, path, body, token); w.Code != http.StatusOK {
+			t.Fatalf("%s %s: %d %s", method, path, w.Code, w.Body.String())
+		}
+	}
+	const marksOf, analysis = "/api/segments/items/e1", `{"segments": [
+		{"kind": "intro", "startMs": 10, "endMs": 40, "source": "chromaprint"},
+		{"kind": "credits", "startMs": 700, "endMs": 900, "source": "blackframe"}]}`
+	marks := func(what string, want ...string) {
+		t.Helper()
+		if got := handAndFound(t, st, "e1"); !slices.Equal(got, want) {
+			t.Errorf("%s: %v, want %v", what, got, want)
+		}
+	}
+
+	call(http.MethodPut, marksOf, analysis, worker)
+	call(http.MethodPut, marksOf, `{"segments": [
+		{"kind": "intro", "startMs": 20, "endMs": 50, "source": "manual"},
+		{"kind": "credits", "startMs": 700, "endMs": 900, "source": "blackframe"}]}`, admin)
+
+	call(http.MethodPut, marksOf, analysis, worker)
+	marks("a new analysis", "intro 20 manual", "credits 700 blackframe")
+
+	call(http.MethodPut, marksOf, `{"segments": [{"kind": "intro", "startMs": 11, "endMs": 41, "source": "chapter"}]}`, worker)
+	marks("a retry of one pass", "intro 20 manual")
+
+	call(http.MethodPost, "/api/analyze/series/s1/reset", "", worker)
+	marks("a series' reset", "intro 20 manual")
+	call(http.MethodPut, marksOf, analysis, worker)
+	marks("the analysis after the reset", "intro 20 manual", "credits 700 blackframe")
+}
