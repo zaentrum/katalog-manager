@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -40,8 +41,9 @@ type Two struct {
 	Media, Fast string
 
 	Stalls
-	mu   sync.Mutex
-	room map[string][2]int64
+	mu    sync.Mutex
+	room  map[string][2]int64
+	limit map[string]int64 // what may lie on a storage, whatever room it says it has
 }
 
 // Stalls has the accesses to a storage not come back. The zero value stalls
@@ -225,9 +227,9 @@ func New(t testing.TB, st *store.Store, cfg *config.Config, fast string) *Two {
 func NewWithin(t testing.TB, st *store.Store, cfg *config.Config, fast string, limit time.Duration) *Two {
 	t.Helper()
 	media := filepath.Clean(cfg.Roots(true).Library)
-	s := &Two{Set: &storage.Set{}, Media: media, Fast: fast,
+	s := &Two{Set: &storage.Set{}, Media: media, Fast: fast, limit: map[string]int64{},
 		room: map[string][2]int64{media: {1000 * GB, 500 * GB}, fast: {1000 * GB, 500 * GB}}}
-	storage.Hook(t, storage.Hooks{Limit: limit, OneCase: true, Before: s.Before, Room: func(root string) (int64, int64, error) {
+	storage.Hook(t, storage.Hooks{Limit: limit, OneCase: true, Before: s.Before, Refuse: s.refuse, Room: func(root string) (int64, int64, error) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		return s.room[root][0], s.room[root][1], nil
@@ -301,6 +303,44 @@ func (s *Two) Room(root string, size, free int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.room[root] = [2]int64{size, free}
+}
+
+// Takes has no more than bytes lie on the storage whose top is root, 0 for as much as
+// there is: it refuses a write past that, whatever room it says it has (Room), as a share
+// with a limit does.
+func (s *Two) Takes(root string, bytes int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.limit[root] = bytes; bytes == 0 {
+		delete(s.limit, root)
+	}
+}
+
+func (s *Two) refuse(path string, n int) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for root, most := range s.limit {
+		if !strings.HasPrefix(path, root+"/") {
+			continue
+		}
+		used := int64(n)
+		if err := filepath.WalkDir(root, func(_ string, e os.DirEntry, err error) error {
+			if err != nil || !e.Type().IsRegular() {
+				return err
+			}
+			fi, err := e.Info()
+			if err == nil {
+				used += fi.Size()
+			}
+			return err
+		}); err != nil {
+			return err
+		}
+		if used > most {
+			return syscall.ENOSPC
+		}
+	}
+	return nil
 }
 
 // Way is a way a storage is away.

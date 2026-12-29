@@ -6,9 +6,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/zaentrum/katalog-manager/db/migrations"
 	"github.com/zaentrum/katalog-manager/internal/store"
 	"github.com/zaentrum/katalog-manager/internal/store/storetest"
 )
@@ -63,10 +65,112 @@ func TestL_C27_TheSwitchWritesEveryPathOfTheCatalog(t *testing.T) {
 	}
 }
 
+// threeStorages has the catalog have the storages media, fast and large: a, b and c.
+func threeStorages(t *testing.T, st *store.Store) {
+	t.Helper()
+	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_storages (id, name, newtitles, leavefree, whenfull)
+		VALUES ('a', 'media', true, 5, 'wait'), ('b', 'fast', false, 5, 'wait'), ('c', 'large', false, 5, 'wait')`)
+}
+
+// The table of the moves is made where it is missing, whole, and made once.
+func TestL_C27_TheTableOfTheMovesIsMade(t *testing.T) {
+	ctx, st := context.Background(), storetest.Open(t)
+	threeStorages(t, st)
+	storetest.Exec(t, st, `DROP TABLE com_nalet_katalog_storagemoves`)
+	for _, when := range []string{"there is none", "it is there"} {
+		if err := st.EnsureStorageMoves(ctx); err != nil {
+			t.Fatalf("%s: %v", when, err)
+		}
+		if n := storetest.Count(t, st, `SELECT count(*) FROM pg_attribute WHERE attrelid = 'com_nalet_katalog_storagemoves'::regclass
+			AND attnum > 0 AND NOT attisdropped`); n != 16 {
+			t.Errorf("%s: it has %d columns", when, n)
+		}
+		if _, err := st.OrderMoves(ctx, "b", []store.MoveOrder{{ItemID: "m1", From: "a", Folders: []string{"movies/m1"}}}, "ada"); err != nil {
+			t.Errorf("%s: an order: %v", when, err)
+		}
+		if n := storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_storagemoves WHERE file IS NULL`); n != 1 {
+			t.Errorf("%s: %d moves", when, n)
+		}
+	}
+	storetest.Exec(t, st, migrations.StorageMoves)
+	if n := storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_storagemoves`); n != 1 {
+		t.Errorf("run again it left %d moves", n)
+	}
+}
+
+// A title is ordered to a storage in the moment it is taken out: whoever comes first, no
+// move goes to a storage that is none.
+func TestL_C27_AStorageTakenOutWhileATitleIsOrderedThere(t *testing.T) {
+	ctx := context.Background()
+	for _, first := range []string{"the order", "the removal"} {
+		st := storetest.Open(t)
+		threeStorages(t, st)
+		storetest.AddItem(t, st, "m1", "movie", "Sintel", "")
+		order := func() error {
+			_, err := st.OrderMoves(ctx, "b", []store.MoveOrder{{ItemID: "m1", From: "a", Folders: []string{"movies/m1"}}}, "ada")
+			return err
+		}
+		remove := func() error { return st.RemoveStorage(ctx, "fast") }
+		table, one, two := "storagemoves", order, remove
+		if first == "the removal" {
+			table, one, two = "storages", remove, order
+		}
+		// The first of the two waits, with what it wrote, until the second waits for it.
+		storetest.Exec(t, st, `CREATE FUNCTION waits() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+			PERFORM pg_advisory_xact_lock(hashtext('the test/' || current_schema())); RETURN NULL; END $$`)
+		storetest.Exec(t, st, `CREATE TRIGGER waits AFTER INSERT OR DELETE ON com_nalet_katalog_`+table+` FOR EACH ROW EXECUTE FUNCTION waits()`)
+		tx, err := st.Pool().Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('the test/' || current_schema()))`); err != nil {
+			t.Fatal(err)
+		}
+		waiting := func(n int) {
+			t.Helper()
+			for range 1000 {
+				var is int
+				if err := tx.QueryRow(ctx, `SELECT count(DISTINCT pid) FROM pg_locks WHERE NOT granted
+					AND (locktype = 'advisory' AND objid = (hashtext('the test/' || current_schema())::bigint & 4294967295)::oid
+						OR $1 = 2 AND pg_blocking_pids(pid) && ARRAY(SELECT w.pid FROM pg_locks w WHERE NOT w.granted AND w.locktype = 'advisory'
+							AND w.objid = (hashtext('the test/' || current_schema())::bigint & 4294967295)::oid))`, n).Scan(&is); err != nil {
+					t.Fatal(err)
+				}
+				if is == n {
+					return
+				}
+				time.Sleep(3 * time.Millisecond)
+			}
+			t.Errorf("%s comes first: the other one does not wait for it", first)
+		}
+		answers := [2]chan error{make(chan error, 1), make(chan error, 1)}
+		go func() { answers[0] <- one() }()
+		waiting(1)
+		go func() { answers[1] <- two() }()
+		waiting(2)
+		if err := tx.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-answers[0]; err != nil {
+			t.Errorf("%s comes first: %v", first, err)
+		}
+		err = <-answers[1]
+		var holds *store.StorageHolds
+		if first == "the order" && (!errors.As(err, &holds) || holds.OnTheWay != 1) || first == "the removal" && !errors.Is(err, store.ErrNoStorage) {
+			t.Errorf("%s comes first, and the other is answered: %v", first, err)
+		}
+		if n := storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_storagemoves m
+			WHERE NOT EXISTS (SELECT 1 FROM com_nalet_katalog_storages s WHERE s.id = m."to")`); n != 0 {
+			t.Errorf("%s comes first: a move goes to a storage that is none", first)
+		}
+	}
+}
+
 // An order there is answered again, one that stays is tried again, and one to
 // another storage takes its place; a folder that is owed stays owed beside it.
 func TestL_C27_OneOrderATitle(t *testing.T) {
 	ctx, st := context.Background(), storetest.Open(t)
+	threeStorages(t, st)
 	order := func(to string) store.StorageMove {
 		t.Helper()
 		out, err := st.OrderMoves(ctx, to, []store.MoveOrder{{ItemID: "m1", From: "a", Bytes: 5, Folders: []string{"movies/m1"}}}, "ada")
@@ -335,6 +439,7 @@ func TestL_C27_TheFilesOfATitleAreOthers(t *testing.T) {
 func TestL_C27_WhatTheRowsOfAMoveSay(t *testing.T) {
 	ctx, st := context.Background(), storetest.Open(t)
 	storetest.AddItem(t, st, "m1", "movie", "Sintel", "")
+	threeStorages(t, st)
 	order := func(from, to string) store.StorageMove {
 		t.Helper()
 		out, err := st.OrderMoves(ctx, to, []store.MoveOrder{{ItemID: "m1", From: from, Folders: []string{"movies/m1"}}}, "ada")

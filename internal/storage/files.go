@@ -586,7 +586,14 @@ func (f *File) Write(b []byte) (int, error) {
 	if f.d == nil {
 		return f.File.Write(b)
 	}
-	return f.buffered("write", b, f.File.Write)
+	return f.buffered("write", b, func(b []byte) (int, error) {
+		if f.d.refuse != nil {
+			if err := f.d.refuse(f.Name(), len(b)); err != nil {
+				return 0, &fs.PathError{Op: "write", Path: f.Name(), Err: err}
+			}
+		}
+		return f.File.Write(b)
+	})
 }
 
 // WriteString is os.File's.

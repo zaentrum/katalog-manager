@@ -252,6 +252,7 @@ var notRecordPaths = map[string]string{
 	"com_nalet_katalog_scanfiles.folder":              "a library's folder by its volume, archive:/films",
 	"com_nalet_katalog_scanfiles.path":                "the path in that folder",
 	"com_nalet_katalog_settings.valuetext":            "a setting",
+	"com_nalet_katalog_storagemoves.file":             "the path in the title's folder, or a file's own name",
 	"com_nalet_katalog_storagemoves.folders":          "a title's folders below the top of any storage, movies/3f/3f0c…",
 	"com_nalet_katalog_volumes.place":                 "where a volume is, which this is about",
 }

@@ -46,7 +46,7 @@ func TestL_C27_TheMovesAreAnswered(t *testing.T) {
 			`"since":"2026-03-01T12:00:00Z","until":"2026-03-02T12:00:00Z"}]}}`)
 	for word, enum := range map[string]string{"no-room": "NO_ROOM", "storage-away": "STORAGE_AWAY", "not-mounted": "NOT_MOUNTED", "work": "WORK",
 		"original": "ORIGINAL", "hours": "HOURS", "turn": "TURN", "retry": "RETRY", "damaged": "DAMAGED", "file-gone": "FILE_GONE",
-		"not-plain": "NOT_PLAIN", "failed": "FAILED"} {
+		"not-a-file": "NOT_A_FILE", "failed": "FAILED"} {
 		storetest.Exec(t, f.st, `UPDATE com_nalet_katalog_storagemoves SET reason = $1 WHERE state = 'waiting'`, word)
 		f.want(t, `{ storageMoves(itemId: "`+movedSeries+`", state: WAITING) { rows { reason } } }`, `{"storageMoves":{"rows":[{"reason":"`+enum+`"}]}}`)
 	}

@@ -62,12 +62,14 @@ type Service struct {
 	said  map[string]string // what was logged last, by what it is of
 	swept time.Time
 	// What is known of a move by its id: when it was looked at last, how often it
-	// failed, what the catalog had of the files of one that waits for room, and until
-	// when its old folder, which has to stay, is not looked at.
+	// failed, what the catalog had of its title's files when their size was found, and
+	// until when its old folder, or the copy it left, which has to stay, is not looked at.
 	tried  map[string]time.Time
 	failed map[string]failure
 	small  map[string]string
 	stayed map[string]time.Time
+	// refused are the storages that refused a write, by their ids.
+	refused map[string]*refusal
 }
 
 // New is the moves of the titles of cfg.
@@ -75,7 +77,7 @@ func New(st *store.Store, cfg config.Config) *Service {
 	return &Service{st: st, cfg: cfg, set: cfg.Storages, files: library.PathsOf(cfg), every: 20 * time.Second, look: time.Second,
 		asks: 10 * time.Second, retry: time.Minute, commits: 30 * time.Second, rest: time.Hour, tries: tries, now: time.Now,
 		at: func(string) {}, said: map[string]string{}, tried: map[string]time.Time{}, failed: map[string]failure{},
-		small: map[string]string{}, stayed: map[string]time.Time{}}
+		small: map[string]string{}, stayed: map[string]time.Time{}, refused: map[string]*refusal{}}
 }
 
 // say logs msg of what key names once, until it is another; "" is nothing more to
@@ -288,7 +290,11 @@ func (s *Service) Order(ctx context.Context, id, name, by string) ([]store.Stora
 		}
 		orders = append(orders, store.MoveOrder{ItemID: t.pl.ID, From: from.ID, Bytes: t.bytes, Folders: s.foldersOf(t.pl, t.covered)})
 	}
-	return s.st.OrderMoves(ctx, d.ID, orders, by)
+	out, err := s.st.OrderMoves(ctx, d.ID, orders, by)
+	if errors.Is(err, store.ErrNoStorage) { // it was taken out a moment ago
+		err = unknown("storage", name)
+	}
+	return out, err
 }
 
 // foldersOf are the folders of the title pl and of the episodes its file covers,

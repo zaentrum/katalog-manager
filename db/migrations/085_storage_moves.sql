@@ -16,8 +16,10 @@
 --               go. Nobody is shown one that is over;
 --   reason      what a waiting one waits for: work, original, no-room,
 --               storage-away, not-mounted, hours, turn or retry (it failed, and is
---               tried again); and why one stays: damaged, file-gone, not-plain or
+--               tried again); and why one stays: damaged, file-gone, not-a-file or
 --               failed;
+--   file        which file of it one stays for, by its path in the title's folder,
+--               as versions/<id>/original.mkv; null where it is no single one;
 --   askedby     who ordered it, null for one that began by itself;
 --   bytes       what the title's folder holds;
 --   copied, readback
@@ -49,6 +51,7 @@ CREATE TABLE IF NOT EXISTS com_nalet_katalog_storagemoves (
   state VARCHAR(10) NOT NULL DEFAULT 'waiting'
     CONSTRAINT ck_storagemoves_state CHECK (state IN ('waiting', 'copying', 'checking', 'moved', 'stays', 'over')),
   reason VARCHAR(20),
+  file TEXT,
   askedby VARCHAR(255),
   bytes BIGINT NOT NULL DEFAULT 0,
   copied BIGINT NOT NULL DEFAULT 0,

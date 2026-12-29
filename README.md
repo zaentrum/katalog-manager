@@ -4085,7 +4085,17 @@ instances.
   meanwhile, and switches.
 - **Room** is asked for before the first file, and promised to the move until it is
   switched or ends. A move that waits for room is asked with the size that is known
-  of it, before its folder is listed again.
+  of it, before its folder is listed again; after a restart that is listed once more,
+  as the title may have become smaller. A title that has room passes a bigger one that
+  waits for it.
+- **A storage that says it has room and refuses the write**, as a share with a limit
+  does (`ENOSPC`, `EDQUOT`): it is remembered of the storage how much of the title it
+  had taken. For 1, 5, 15 and then each time 60 minutes only a title that needs no more
+  than that goes there, and what goes there comes off it; every other one waits
+  (`NO_ROOM`), and nothing of it is listed. Then one title is tried. Once one came
+  through that needs more, all go again. So no more than 27 copies a day are begun for
+  nothing, however many titles wait, and once the storage takes writes again all of them
+  move within the hour. An instance knows it for itself, and anew after a restart.
 - **Other work comes first.** The move asks `library.Finished` whether anything is
   done with the title, or is to be, each ten seconds and once more under the title's
   lock. Where something is, the copy goes and the move waits (`WORK`, `ORIGINAL`);
@@ -4098,7 +4108,14 @@ instances.
 - **A move that is ended**, by an admin, by an order to another storage or with its
   title, is over at once. What its copy may have put at the title's new place goes
   into the trash of that storage; where that is away, the row stays with the state
-  `over`, which nobody is shown, until it was asked.
+  `over`, which nobody is shown, until it was asked. It goes only where it surely is a
+  copy, which after an older backup of the catalog was restored it need not be: under
+  the title's lock all that the catalog names in the title's folder is looked for on the
+  storage it names, the record with the title's id, each whole version with its chain,
+  each original with its size and quick hash, each subtitle; or the catalog has it that
+  the title was removed. Else nothing is touched, the log says once which file is
+  missing where, and it is looked at again after an hour. Of a title the catalog has no
+  file of at all, a copy with a version in it stays.
 - **The old folder** stays for 24 hours (`until`) and goes then, in the hours titles
   move in; after four already, at any hour, where a step waits for room on its storage,
   and later while that is away: only with both storages there, while no export reads it, and once
@@ -4112,7 +4129,7 @@ instances.
   `NOT_MOUNTED`, `HOURS`, `TURN` and `RETRY`. A title that is `DAMAGED` (a file's hash
   is not the one on record), whose file is gone or lies outside its folder
   (`FILE_GONE`), or whose folder holds a link or another thing that is no file
-  (`NOT_PLAIN`), stays where it is until it is ordered again.
+  (`NOT_A_FILE`), stays where it is until it is ordered again.
 - **What fails**, as a file that can't be read or a copy that can't be read back as it
   was written, waits for another try (`RETRY`), after 1, 5, 15 and 60 minutes. After
   the fifth failure one after another the title stays (`FAILED`) until it is ordered

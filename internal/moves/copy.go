@@ -84,10 +84,10 @@ func (t tree) deepest() []string {
 	return out
 }
 
-// notPlain is something in a title's folder that is no file and no folder.
-type notPlain struct{ path string }
+// notAFile is something in a title's folder that is no file and no folder.
+type notAFile struct{ path string }
 
-func (e *notPlain) Error() string { return e.path + " is no file and no folder" }
+func (e *notAFile) Error() string { return e.path + " is no file and no folder" }
 
 // errAgain says that the title's folder changed while it was looked at.
 var errAgain = errors.New("the title's folder changed")
@@ -107,7 +107,7 @@ func list(root, but string, each func() error) (tree, error) {
 			return err
 		}
 		if !fi.IsDir() {
-			return &notPlain{at}
+			return &notAFile{at}
 		}
 		all, err := storage.ReadDir(at)
 		if err != nil {
@@ -123,7 +123,7 @@ func list(root, but string, each func() error) (tree, error) {
 					return err
 				}
 			case !e.Type().IsRegular():
-				return &notPlain{filepath.Join(root, name)}
+				return &notAFile{filepath.Join(root, name)}
 			default:
 				fi, err := e.Info()
 				if err != nil {
@@ -288,17 +288,16 @@ func (r *run) write(ctx context.Context, from, to string, was file, past bool) (
 			_ = out.Close()
 		}
 	}()
-	r.m.Copied, r.m.ReadBack = r.done, r.done
+	r.m.Copied, r.m.ReadBack, r.open = r.done, r.done, 0
 	sum := sha256.New()
-	var open int64 // written and not synced
 	var took time.Duration
 	sync := func() error {
 		began := time.Now()
 		if err := out.Sync(); err != nil {
 			return r.noRoom(err)
 		}
-		r.writing.took(open, took+time.Since(began))
-		open, took = 0, 0
+		r.writing.took(r.open, took+time.Since(began))
+		r.open, took = 0, 0
 		return nil
 	}
 	err = r.each(ctx, in, &r.reading, &r.reads, sum, func(b []byte) error {
@@ -309,9 +308,10 @@ func (r *run) write(ctx context.Context, from, to string, was file, past bool) (
 				return r.noRoom(err)
 			}
 			took += time.Since(began)
-			b, open = b[n:], open+n
+			b = b[n:]
+			r.open += n
 			r.m.Copied += n
-			if open >= r.writing.size {
+			if r.open >= r.writing.size {
 				if err := sync(); err != nil {
 					return err
 				}
@@ -393,9 +393,11 @@ func (r *run) each(ctx context.Context, f *storage.File, p *portion, m *meter, s
 	}
 }
 
-// noRoom is err, and where it says that the disk is full what the move waits for.
+// noRoom is err, and where it says that the storage the title goes to refused a write,
+// for which it had said to have room, what the move waits for (Service.wrote).
 func (r *run) noRoom(err error) error {
 	if errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT) {
+		r.refused = true
 		return &held{reason: store.MoveForRoom}
 	}
 	return err

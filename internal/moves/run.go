@@ -96,6 +96,8 @@ func (s *Service) tidy(ctx context.Context) error {
 	if err := errors.Join(ctx.Err(), dblock.Lost(ctx)); err != nil {
 		return err
 	}
+	now := s.now()
+	maps.DeleteFunc(s.stayed, func(_ string, until time.Time) bool { return !now.Before(until) })
 	return errors.Join(s.takeBack(ctx), s.leave(ctx), s.sweep(ctx))
 }
 
@@ -142,7 +144,8 @@ func (s *Service) next(ctx context.Context, tried map[string]bool) (ran bool, er
 				return false, err
 			}
 			log.Printf("moves: title %s goes from %s to %s", m.ItemID, r.from.Name, r.to.Name)
-			err = r.carry(ctx)
+			err = r.noRoom(r.carry(ctx))
+			s.wrote(r, err)
 			s.tried[m.ID] = time.Now()
 			return true, s.ended(ctx, r, err)
 		}
@@ -235,6 +238,10 @@ type run struct {
 	// read each file: what was copied by one before it is not read again.
 	done int64
 	all  bool
+	// open is how much of what is copied is written and not synced, and refused says
+	// that the new storage refused a write.
+	open    int64
+	refused bool
 	// begun says that the copy was begun, and known what the catalog had of the
 	// title's files when its record was read.
 	begun bool
@@ -308,7 +315,7 @@ func (s *Service) begin(ctx context.Context, m store.StorageMove, set library.Se
 	}
 	if some, err := s.st.StepsWait(ctx, r.to.ID, r.to.IsFirst(), store.MoveForRoom); err != nil {
 		return nil, err
-	} else if some {
+	} else if some || !s.takes(r.to.ID, r.m.Bytes) {
 		return nil, &held{reason: store.MoveForRoom}
 	}
 	if err := r.hasRoom(ctx); err != nil {
@@ -318,23 +325,18 @@ func (s *Service) begin(ctx context.Context, m store.StorageMove, set library.Se
 }
 
 // hasRoom asks for the room of a move that waited for it, with the size that is known
-// of its title since, before anything of it is listed. One whose files changed in the
-// catalog since is looked at again.
+// of its title since (ready), before anything of it is listed. One whose files changed in
+// the catalog since is looked at again, and so is one whose size another instance found:
+// it may have become smaller meanwhile.
 func (r *run) hasRoom(ctx context.Context) error {
-	known, id := r.s.small, r.m.ID
-	if r.m.State != store.MoveWaiting || r.m.Reason != store.MoveForRoom {
-		delete(known, id)
+	was, there := r.s.small[r.m.ID]
+	if !there || r.m.State != store.MoveWaiting || r.m.Reason != store.MoveForRoom {
 		return nil
 	}
 	print, err := r.print(ctx, r.s.st.Pool())
-	if err != nil {
+	if err != nil || was != print {
 		return err
 	}
-	if was, there := known[id]; there && was != print {
-		delete(known, id)
-		return nil
-	}
-	known[id] = print
 	fits, err := r.s.st.MoveFits(ctx, r.pl.ID, r.to.ID, r.m.Bytes, r.fits(r.m.Bytes))
 	if err == nil && !fits {
 		err = &held{reason: store.MoveForRoom}
@@ -490,7 +492,7 @@ func (r *run) carry(ctx context.Context) error {
 			return &stays{store.StaysFileGone, "its folder is not there"}
 		}
 		if !r.begun {
-			err = r.ready(ctx, now)
+			err = r.ready(ctx, now, print)
 		} else if print != r.known { // another version, another original
 			r.all = false
 			err = r.recorded(ctx, now)
@@ -527,16 +529,17 @@ func (r *run) carry(ctx context.Context) error {
 // plainly is err, and where a title's folder holds what is no file and no folder
 // that it stays.
 func plainly(err error) error {
-	var no *notPlain
+	var no *notAFile
 	if errors.As(err, &no) {
-		return &stays{store.StaysNotPlain, no.Error()}
+		return &stays{store.StaysNotAFile, no.Error()}
 	}
 	return err
 }
 
 // ready is what is done before the first file: the record is read, what was copied
-// before is taken up, and the room is asked for.
-func (r *run) ready(ctx context.Context, now []tree) error {
+// before is taken up, and the room is asked for. print is what the catalog had of the
+// title's files before they were listed as now.
+func (r *run) ready(ctx context.Context, now []tree, print string) error {
 	r.since, r.done = r.s.now(), 0
 	for i := range r.have {
 		r.have[i], r.dirs[i] = map[string]file{}, map[string]bool{}
@@ -549,6 +552,10 @@ func (r *run) ready(ctx context.Context, now []tree) error {
 		total += t.bytes()
 	}
 	r.m.Bytes, r.m.Copied, r.m.ReadBack = total, 0, 0
+	r.s.small[r.m.ID] = print
+	if !r.s.takes(r.to.ID, total) {
+		return &held{reason: store.MoveForRoom}
+	}
 	for i, t := range now {
 		if err := r.takeUp(ctx, i, t); err != nil {
 			return err

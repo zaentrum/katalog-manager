@@ -94,6 +94,8 @@ type live struct {
 	// before is called on the thread of each access to the storage before it,
 	// with what it is and the path: in tests, to have it not come back.
 	before func(op, path string)
+	// refuse is what a write ends with that the storage does not carry out, in tests.
+	refuse func(path string, n int) error
 	// measured stands for what the file system says of its room, in tests.
 	measured func() (size, free int64, err error)
 }

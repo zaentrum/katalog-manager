@@ -748,10 +748,10 @@ func TestL_C27_ATitleThatStays(t *testing.T) {
 			w.exec(`UPDATE com_nalet_katalog_playbackassets SET path = '/elsewhere/film.mkv' WHERE kind = 'primary'`)
 		}},
 		{"a folder that is gone", "stays file-gone", func(w *world, dir string) { must(w.t, os.RemoveAll(dir)) }},
-		{"a link", "stays not-plain", func(w *world, dir string) {
+		{"a link", "stays not-a-file", func(w *world, dir string) {
 			must(w.t, os.Symlink("/elsewhere/film.mkv", dir+"/versions/"+versionOf(film)+"/link.mkv"))
 		}},
-		{"a socket", "stays not-plain", func(w *world, dir string) { must(w.t, syscall.Mkfifo(dir+"/pipe", 0o644)) }},
+		{"a socket", "stays not-a-file", func(w *world, dir string) { must(w.t, syscall.Mkfifo(dir+"/pipe", 0o644)) }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			w := newWorld(t)

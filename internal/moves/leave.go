@@ -40,8 +40,6 @@ func (s *Service) leave(ctx context.Context) error {
 			}
 		}
 	}
-	now := s.now()
-	maps.DeleteFunc(s.stayed, func(_ string, until time.Time) bool { return !now.Before(until) })
 	for _, m := range owed {
 		if err := errors.Join(ctx.Err(), dblock.Lost(ctx)); err != nil {
 			return err
@@ -172,24 +170,9 @@ func (o *old) find(ctx context.Context) error {
 	o.ids = ids
 	pl, err := library.PlaceOf(ctx, q, o.m.ItemID)
 	if errors.Is(err, library.ErrNoItem) {
-		if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM com_nalet_katalog_deleteditems WHERE id = $1)`, o.m.ItemID).
-			Scan(&o.removed); err != nil {
-			return err
-		}
-		if !o.removed {
-			return errors.New("the catalog does not know its title")
-		}
-		// The episodes its file covered go only with it.
-		for _, id := range o.ids[1:] {
-			var there bool
-			if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM com_nalet_katalog_items WHERE id = $1)`, id).Scan(&there); err != nil {
-				return err
-			}
-			if there {
-				return fmt.Errorf("episode %s, which its file covered, is in the catalog", id)
-			}
-		}
-		return nil
+		err := removed(ctx, q, []string{o.m.ItemID}, o.ids[1:])
+		o.removed = err == nil
+		return err
 	} else if err != nil {
 		return err
 	}
@@ -464,7 +447,7 @@ func (o *old) delete(ctx context.Context, i int) error {
 	}
 	for _, dir := range dirs {
 		t, err := list(dir, "", func() error { return o.goesOn(ctx) })
-		var no *notPlain
+		var no *notAFile
 		if errors.As(err, &no) {
 			log.Printf("moves: what is left of title %s in %s goes with its day: %v", o.ids[i], dir, no)
 			continue
@@ -504,7 +487,9 @@ func (o *old) delete(ctx context.Context, i int) error {
 
 // takeBack has what the copies of the moves that were ended may have put at their
 // titles' places go into the trash there, and their rows out. Where the storage is
-// away, or others hold the title, that is done later.
+// away, or others hold the title, that is done later. A copy that may be all there is
+// of its title, which is not whole on its own storage, stays, and so does its row: it is
+// looked at again an hour later (Service.rest).
 func (s *Service) takeBack(ctx context.Context) error {
 	ended, err := s.st.MovesIn(ctx, store.MoveOver)
 	if err != nil {
@@ -513,6 +498,9 @@ func (s *Service) takeBack(ctx context.Context) error {
 	for _, m := range ended {
 		if err := errors.Join(ctx.Err(), dblock.Lost(ctx)); err != nil {
 			return err
+		}
+		if _, stays := s.stayed[m.ID]; stays {
+			continue
 		}
 		d := s.set.ByID(m.To)
 		if d != nil {
@@ -527,14 +515,23 @@ func (s *Service) takeBack(ctx context.Context) error {
 			return stop
 		}
 		msg := ""
-		if err != nil && library.StorageAway(err) == nil && !store.HeldUp(err) {
+		if err != nil {
+			if library.StorageAway(err) != nil || store.HeldUp(err) {
+				continue // with the next pass
+			}
 			msg = fmt.Sprintf("what the ended move of title %s left on %s stays for now: %v", m.ItemID, m.ToName, err)
+			if !unanswered(err) { // the title was looked at in full for it: not again at once
+				s.stayed[m.ID] = s.now().Add(s.rest)
+			}
 		}
 		s.say("over "+m.ID, msg)
 	}
 	return nil
 }
 
+// takeBackOne puts what lies at the places of the titles of m on the storage d into its
+// trash, all of it or nothing: with the titles held, each whole where the catalog says it
+// is, or removed.
 func (s *Service) takeBackOne(ctx context.Context, d *storage.Disk, m store.StorageMove) error {
 	ids, err := idsOf(m.Folders)
 	if err != nil {
@@ -548,18 +545,21 @@ func (s *Service) takeBackOne(ctx context.Context, d *storage.Disk, m store.Stor
 		return err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }() // it writes nothing
+	goes := make([]bool, len(ids))
 	if err := hold(ctx, tx, ids); err != nil {
 		return err
 	}
 	for i, id := range ids {
-		var lies bool // the title came there since
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM com_nalet_katalog_items i
-			WHERE i.id = $1 AND COALESCE(`+store.StorageIDSQL("i")+`, $2) = $3)`, id, s.set.ByID("").ID, d.ID).Scan(&lies); err != nil {
-			return err
-		} else if lies {
+		if goes[i], err = s.needless(ctx, tx, d, m, i); err != nil {
+			return fmt.Errorf("title %s: %w", id, err)
+		}
+	}
+	for i, id := range ids {
+		if !goes[i] {
 			continue
 		}
 		dir, but := filepath.Join(s.files.On(d).Root, m.Folders[i]), butOf(m.Folders, i)
+		s.at("taking back")
 		if err := errors.Join(ctx.Err(), dblock.Lost(ctx), storage.There(ctx, dir)); err != nil {
 			return err
 		}
@@ -573,6 +573,88 @@ func (s *Service) takeBackOne(ctx context.Context, d *storage.Disk, m store.Stor
 		}
 	}
 	s.at("taken back")
+	return nil
+}
+
+// needless reports whether something lies on the storage d at the place of the i-th title
+// of m, which is held in tx, and may go. It is not where the title lies there, as one that
+// came since. An error is why it may be all there is of the title, as after an older
+// backup of the catalog was restored: only what the catalog says to be elsewhere, and is
+// there, makes it needless.
+func (s *Service) needless(ctx context.Context, tx store.Querier, d *storage.Disk, m store.StorageMove, i int) (bool, error) {
+	id, dir, but := filepath.Base(m.Folders[i]), filepath.Join(s.files.On(d).Root, m.Folders[i]), butOf(m.Folders, i)
+	pl, err := library.PlaceOf(ctx, tx, id)
+	known := !errors.Is(err, library.ErrNoItem)
+	if known && err != nil {
+		return false, err
+	}
+	var home *storage.Disk
+	if known {
+		if home = s.set.ByID(pl.Storage); home == nil {
+			return false, errors.New("its storage is not known here")
+		} else if home.ID == d.ID {
+			return false, nil
+		}
+	}
+	all, err := storage.ReadDir(dir)
+	if err != nil && !library.NotThere(err) {
+		return false, err
+	}
+	if !slices.ContainsFunc(all, func(e fs.DirEntry) bool { return e.Name() != but }) {
+		return len(all) == 0 && err == nil, nil // an empty folder at the most
+	}
+	if some, err := store.FilesIn(ctx, tx, dir, but); err != nil {
+		return false, err
+	} else if some {
+		return false, fmt.Errorf("the catalog has a file in %s on record", dir)
+	}
+	if !known {
+		ids := []string{filepath.Base(m.Folders[0])}
+		if i == 0 {
+			for _, f := range m.Folders[1:] {
+				ids = append(ids, filepath.Base(f))
+			}
+			return true, removed(ctx, tx, ids[:1], ids[1:])
+		}
+		return true, removed(ctx, tx, []string{id, ids[0]}, nil) // with the title whose file covered it, or for itself
+	}
+	files, err := s.atHome(ctx, tx, pl, home)
+	if err != nil {
+		return false, fmt.Errorf("it is not whole on %s: %w", home.Name, err)
+	}
+	if !files { // nothing says what is to be there
+		t, err := list(dir, but, func() error { return errors.Join(ctx.Err(), dblock.Lost(ctx)) })
+		if err != nil {
+			return false, err
+		}
+		for rel := range t.files {
+			if ofAVersion(rel) {
+				return false, fmt.Errorf("the catalog has no file of it, and %s is there", filepath.Join(dir, rel))
+			}
+		}
+	}
+	return true, nil
+}
+
+// removed is nil where the catalog says, in q, that one of the titles ids was removed, and
+// has none of the episodes covered, which its file covered: they go only with it. A title
+// it merely has no row of may be one from after its backup.
+func removed(ctx context.Context, q store.Querier, ids, covered []string) error {
+	var is bool
+	if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM com_nalet_katalog_deleteditems WHERE id = ANY($1))`, ids).Scan(&is); err != nil {
+		return err
+	} else if !is {
+		return errors.New("the catalog does not know its title")
+	}
+	for _, id := range covered {
+		var there bool
+		if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM com_nalet_katalog_items WHERE id = $1)`, id).Scan(&there); err != nil {
+			return err
+		}
+		if there {
+			return fmt.Errorf("episode %s, which its file covered, is in the catalog", id)
+		}
+	}
 	return nil
 }
 

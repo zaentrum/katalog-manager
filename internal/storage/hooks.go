@@ -16,6 +16,10 @@ type Hooks struct {
 	Before func(op, path string)
 	// Room is the size and the free space of the storage whose top is root.
 	Room func(root string) (size, free int64, err error)
+	// Refuse is what the storage answers a write of n bytes to the file at path
+	// with, nil for one it carries out: a share with a limit says that it has room
+	// (Room), and refuses what is written.
+	Refuse func(path string, n int) error
 	// OneCase has a volume that does not tell capitals from small letters, as the
 	// disk of a developer's machine, count as one that does.
 	OneCase bool
@@ -36,7 +40,7 @@ func hooked(d *Disk) *Disk {
 	if h == nil {
 		return d
 	}
-	if d.before = h.Before; h.Limit > 0 {
+	if d.before, d.refuse = h.Before, h.Refuse; h.Limit > 0 {
 		d.limit = h.Limit
 	}
 	if h.Room != nil {

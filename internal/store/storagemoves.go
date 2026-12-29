@@ -53,8 +53,8 @@ const (
 
 	StaysDamaged  = "damaged" // a file's hash is not the one on record
 	StaysFileGone = "file-gone"
-	StaysNotPlain = "not-plain" // a link, or whatever is no file and no folder
-	StaysFailed   = "failed"    // no try came to its end
+	StaysNotAFile = "not-a-file" // a link, or whatever is no file and no folder
+	StaysFailed   = "failed"     // no try came to its end
 )
 
 // StorageMove is a move. From and To are the storages' ids, FromName and ToName
@@ -122,10 +122,18 @@ type MoveOrder struct {
 // OrderMoves orders the titles to the storage to, in their order, and answers
 // their moves. A title on its way there keeps the move it has, and one that
 // stays, or waits for another try, is tried anew; an order to another storage
-// ends. ErrBusy where others held the moves for too long.
+// ends. ErrBusy where others held the moves for too long, and ErrNoStorage where the
+// storage is none any more: its row is held, so that whoever takes it out at the same
+// moment (RemoveStorage) comes before the order, or finds it.
 func (s *Store) OrderMoves(ctx context.Context, to string, orders []MoveOrder, by string) ([]StorageMove, error) {
 	var ids []string
 	err := s.changeMoves(ctx, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `SELECT 1 FROM `+storagesTable+` WHERE id = $1 FOR KEY SHARE`, to)
+		if err != nil {
+			return err
+		} else if tag.RowsAffected() == 0 {
+			return ErrNoStorage
+		}
 		ids = ids[:0]
 		for n, o := range orders {
 			var id string
@@ -442,6 +450,40 @@ func (s *Store) TitlePaths(ctx context.Context, ids []string) ([]string, error) 
 		return nil, err
 	}
 	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+// RecordedPaths are the full paths, in q, of all the item id has on record that is to
+// be there: own is what it plays and keeps, its files, the folders of its versions and
+// its originals; beside are its subtitles, fonts, trailers and extras, and the records
+// of its originals.
+func RecordedPaths(ctx context.Context, q Querier, id string) (own, beside []string, err error) {
+	rows, err := q.Query(ctx, `SELECT COALESCE(kind, 'primary') <> 'trailer', path FROM com_nalet_katalog_playbackassets WHERE item_id = $1 AND path IS NOT NULL
+		UNION SELECT true, dir FROM com_nalet_katalog_itemversions WHERE item_id = $1 AND state IN ('complete', 'taken', 'superseded') AND dir IS NOT NULL
+		UNION SELECT true, arrivalpath FROM `+SourcesTable+` WHERE item_id = $1 AND state IN ('present', 'superseded', 'retiring') AND arrivalpath IS NOT NULL
+		UNION SELECT false, recorddir FROM `+SourcesTable+` WHERE item_id = $1 AND state <> 'removed' AND recorddir IS NOT NULL
+		UNION SELECT false, path FROM com_nalet_katalog_subtitleassets WHERE item_id = $1 AND path IS NOT NULL
+		UNION SELECT false, styledpath FROM com_nalet_katalog_subtitleassets WHERE item_id = $1 AND styledpath IS NOT NULL
+		UNION SELECT false, path FROM com_nalet_katalog_fontassets WHERE item_id = $1 AND path IS NOT NULL
+		UNION SELECT false, recordpath FROM `+extrasTable+` WHERE item_id = $1 AND removedat IS NULL AND recordpath IS NOT NULL
+		UNION SELECT false, packagepath FROM `+extrasTable+` WHERE item_id = $1 AND removedat IS NULL AND packagepath IS NOT NULL
+		ORDER BY 2`, id)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var is bool
+		var path string
+		if err := rows.Scan(&is, &path); err != nil {
+			return nil, nil, err
+		}
+		if is {
+			own = append(own, path)
+		} else {
+			beside = append(beside, path)
+		}
+	}
+	return own, beside, rows.Err()
 }
 
 // TitlePrint tells the files of the items ids apart from those of a moment ago, as

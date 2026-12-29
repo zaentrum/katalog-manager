@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/zaentrum/katalog-manager/internal/config"
 	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/library/librarytest"
@@ -193,7 +195,7 @@ func (w *world) titled(id, rel string) string {
 	w.t.Helper()
 	dir, v, s := filepath.Join(w.two.Media, rel), versionOf(id), sourceOf(id)
 	content := "the film " + id + strings.Repeat(".", 200)
-	w.write(dir+"/item.json", `{"id": "`+id+`"}`)
+	w.write(dir+"/item.json", `{"itemId": "`+id+`"}`)
 	w.write(dir+"/metadata.json", `{"of": "`+id+`"}`)
 	w.write(dir+"/metadata/poster.jpg", "a picture of "+id)
 	w.write(dir+"/events/20260301T120000Z-00000001-taken/event.json", `{}`)
@@ -225,7 +227,7 @@ func (w *world) show(episodes ...string) string {
 	storetest.AddItem(w.t, w.st, series, "series", "Caminandes", "")
 	rel := "series/" + series[:2] + "/" + series
 	dir := filepath.Join(w.two.Media, rel)
-	w.write(dir+"/item.json", `{"id": "`+series+`"}`)
+	w.write(dir+"/item.json", `{"itemId": "`+series+`"}`)
 	w.write(dir+"/metadata.json", `{}`)
 	w.write(dir+"/metadata/poster.jpg", "a picture")
 	must(w.t, os.MkdirAll(dir+"/seasons", 0o755)) // an empty folder
@@ -544,6 +546,36 @@ func (w *world) ends(when, to string) {
 	if n := w.count(`SELECT count(*) FROM com_nalet_katalog_storageplaces`); n != 0 {
 		w.t.Fatalf("%s: %d places are promised still", when, n)
 	}
+}
+
+// moved has everything there is go to fast, and its old folders go.
+func (w *world) moved() {
+	w.t.Helper()
+	for rel := range w.has {
+		w.order(idOf(rel), "fast")
+	}
+	w.ends("moved", w.two.Fast)
+}
+
+// restored has the catalog say again that the titles in the folders rels lie on
+// media, as an older backup of it does, and know of no move.
+func (w *world) restored(rels ...string) {
+	w.t.Helper()
+	must(w.t, pgx.BeginFunc(context.Background(), w.st.Pool(), func(tx pgx.Tx) error {
+		for _, rel := range rels {
+			f := store.MovedFolder{From: filepath.Join(w.two.Fast, rel), To: filepath.Join(w.two.Media, rel)}
+			f.But = filepath.Join(f.From, "episodes")
+			if err := store.MovePaths(context.Background(), tx, []store.MovedFolder{f}); err != nil {
+				return err
+			}
+			if err := store.MoveItems(context.Background(), tx, "", []string{idOf(rel)}); err != nil {
+				return err
+			}
+		}
+		_, err := tx.Exec(context.Background(), `DELETE FROM com_nalet_katalog_storagemoves`)
+		return err
+	}))
+	w.s = w.instance()
 }
 
 func code(err error) string {
