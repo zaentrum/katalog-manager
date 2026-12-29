@@ -101,7 +101,7 @@ func finished(status string) bool {
 // not begun left them alone: its run reads the new file.
 func (s *Service) resetForNewFile(ctx context.Context, itemID string, encode bool) (stale bool, why string, waiting bool,
 	err error) {
-	_, why, err = s.resetUnless(ctx, itemID, replacedSet, func(cur map[string]chainStep) string {
+	_, why, err = s.resetUnless(ctx, itemID, replacedSet, nil, func(cur map[string]chainStep) string {
 		tr, has := cur["transcode"]
 		stale = has && finished(tr.status) && !finished(cur["package"].status)
 		if !encode && !stale {
@@ -213,7 +213,7 @@ func (s *Service) AnalyzeReplaced(ctx context.Context, id string, encode bool) (
 // those every title runs and noted them as sent already.
 func (s *Service) claimAnalysis(ctx context.Context, itemID, typ string) ([]claimed, error) {
 	return s.claim(ctx, `UPDATE `+tbl+` s SET status = 'pending', startedat = NULL, finishedat = NULL, error = NULL,
-			modifiedat = now(), failures = 0, nextretryat = NULL, dispatchedat = now()
+			modifiedat = now(), failures = 0, nextretryat = NULL, dispatchedat = now(), runid = NULL
 		WHERE s.item_id = $1 AND s.step = ANY($2::text[])
 		RETURNING s.id, s.item_id, s.step, s.status, $3::text`, itemID, processing.AnalyzerSteps, typ)
 }

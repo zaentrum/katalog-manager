@@ -193,12 +193,12 @@ func (s *Service) EnqueueReencode(ctx context.Context, req graph.ReencodeRequest
 	if len(queue) == 0 {
 		return out, nil
 	}
-	tag, err := pool.Exec(ctx, `INSERT INTO `+queueTbl+` (id, item_id, selection, enqueuedby)
-		SELECT gen_random_uuid()::varchar, t.item, t.selection, $3
+	tag, err := pool.Exec(ctx, `INSERT INTO `+queueTbl+` (id, item_id, selection, enqueuedby, runid)
+		SELECT gen_random_uuid()::varchar, t.item, t.selection, $3, $4::text
 		FROM unnest($1::text[], $2::text[]) WITH ORDINALITY AS t(item, selection, n)
 		ORDER BY t.n
 		ON CONFLICT (item_id) WHERE state IN ('queued', 'sent') DO NOTHING`,
-		queue, of, auth.Actor(ctx, "katalog-manager"))
+		queue, of, auth.Actor(ctx, "katalog-manager"), runOf(ctx))
 	if err != nil {
 		return out, fmt.Errorf("queue the titles: %w", err)
 	}
@@ -579,15 +579,18 @@ func (s *Service) sendQueued(ctx context.Context, set library.Settings, p *Queue
 	if budget <= 0 {
 		return nil
 	}
-	type row struct{ id, item string }
+	type row struct {
+		id, item string
+		run      *string // of the automation that queued it
+	}
 	var queued []row
-	rows, err := pool.Query(ctx, `SELECT id, item_id FROM `+queueTbl+` WHERE state = 'queued' ORDER BY seq LIMIT $1`, batch)
+	rows, err := pool.Query(ctx, `SELECT id, item_id, runid FROM `+queueTbl+` WHERE state = 'queued' ORDER BY seq LIMIT $1`, batch)
 	if err != nil {
 		return err
 	}
 	for rows.Next() {
 		var r row
-		if err := rows.Scan(&r.id, &r.item); err != nil {
+		if err := rows.Scan(&r.id, &r.item, &r.run); err != nil {
 			rows.Close()
 			return err
 		}
@@ -638,7 +641,7 @@ func (s *Service) sendQueued(ctx context.Context, set library.Settings, p *Queue
 			p.Refused++
 			continue
 		}
-		tr, busy, err := s.reset(ctx, r.item, reencodeSet)
+		tr, busy, err := s.reset(ctx, r.item, reencodeSet, r.run)
 		if err != nil {
 			failed = fmt.Errorf("re-encode %s: %w", r.item, err)
 			break

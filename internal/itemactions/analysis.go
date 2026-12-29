@@ -105,7 +105,8 @@ func forgetTheAnalysis(ctx context.Context, tx pgx.Tx, itemID string, retries bo
 	}
 	set := `status = 'pending', startedat = NULL, finishedat = NULL, error = NULL, modifiedat = now(), details = $3`
 	if retries {
-		set += `, failures = 0, nextretryat = NULL, dispatchedat = now()`
+		// the analysis of a new file is no automation's run (runid)
+		set += `, failures = 0, nextretryat = NULL, dispatchedat = now(), runid = NULL`
 	}
 	_, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_itemprocessingsteps SET `+set+` WHERE item_id = $1 AND step = ANY($2)`,
 		itemID, processing.AnalyzerSteps, processing.NewFileNote)

@@ -57,7 +57,7 @@ func (s *Service) RetryStep(ctx context.Context, itemID, step string) (graph.Ret
 			SELECT s.id, s.status FROM `+tbl+` s
 			WHERE s.item_id = $1 AND s.step = $2
 			FOR UPDATE)
-		UPDATE `+tbl+` s SET `+claimSet(true)+`
+		UPDATE `+tbl+` s SET `+claimSet("$4")+`
 		FROM cur
 		WHERE s.id = cur.id AND (cur.status = 'failed'
 			OR (cur.status = 'in_progress' AND `+heard+` < localtimestamp - make_interval(secs => $3::float8))
@@ -65,7 +65,7 @@ func (s *Service) RetryStep(ctx context.Context, itemID, step string) (graph.Ret
 			    AND COALESCE(s.dispatchedat, (`+heard+`)::timestamptz) < now() - make_interval(secs => $3::float8)))
 		RETURNING s.id, s.item_id, s.step, cur.status,
 			COALESCE((SELECT i.type FROM com_nalet_katalog_items i WHERE i.id = s.item_id), '')`,
-		itemID, step, timeout.Seconds())
+		itemID, step, timeout.Seconds(), runOf(ctx))
 	if err != nil {
 		return res, err
 	}
@@ -98,7 +98,7 @@ func (s *Service) retryRetire(ctx context.Context, res graph.RetryStepResult) (g
 	if why := s.stepTable(ctx); why != "" {
 		return res, graph.NothingDone(errors.New("cannot retry: " + why))
 	}
-	tag, err := s.st.Pool().Exec(ctx, resetRetire+` AND item_id = $1`, res.ItemID)
+	tag, err := s.st.Pool().Exec(ctx, resetRetire+` AND item_id = $2`, runOf(ctx), res.ItemID)
 	if err != nil {
 		return res, err
 	}
@@ -121,9 +121,10 @@ func (s *Service) retryRetire(ctx context.Context, res graph.RetryStepResult) (g
 }
 
 // resetRetire sets the failed retire steps waiting for the retire job, their
-// failures in a row afresh.
+// failures in a row afresh; $1 is the run of the automation that asks (runOf).
 const resetRetire = `UPDATE ` + tbl + ` SET status = 'pending', startedat = NULL, finishedat = NULL, error = NULL,
-		nextretryat = NULL, dispatchedat = NULL, failures = 0, modifiedat = now()
+		nextretryat = NULL, dispatchedat = NULL, failures = 0, modifiedat = now(),
+		runid = $1::text, runsetat = statement_timestamp()
 	WHERE step = 'retire' AND status = 'failed'`
 
 // whyNot says why a step was left alone.
@@ -196,10 +197,11 @@ func (s *Service) RetryFailed(ctx context.Context, step string) (graph.RetryFail
 				ORDER BY s.id
 				LIMIT $2
 				FOR UPDATE SKIP LOCKED)
-			UPDATE `+tbl+` s SET `+claimSet(true)+`
+			UPDATE `+tbl+` s SET `+claimSet("$4")+`
 			FROM failed WHERE s.id = failed.id
 			RETURNING s.id, s.item_id, s.step, failed.status,
-				COALESCE((SELECT i.type FROM com_nalet_katalog_items i WHERE i.id = s.item_id), '')`, step, batch, triggered)
+				COALESCE((SELECT i.type FROM com_nalet_katalog_items i WHERE i.id = s.item_id), '')`,
+			step, batch, triggered, runOf(ctx))
 		if err != nil {
 			return res, err
 		}
@@ -236,7 +238,7 @@ func (s *Service) retryFailedRetire(ctx context.Context, res graph.RetryFailedRe
 		return res, graph.NothingDone(errors.New("cannot retry: " + why))
 	}
 	tag, err := s.st.Pool().Exec(ctx, resetRetire+`
-		AND EXISTS (SELECT 1 FROM com_nalet_katalog_items i WHERE i.id = item_id)`)
+		AND EXISTS (SELECT 1 FROM com_nalet_katalog_items i WHERE i.id = item_id)`, runOf(ctx))
 	if err != nil {
 		return res, err
 	}

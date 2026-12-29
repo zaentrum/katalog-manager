@@ -124,7 +124,7 @@ func (s *Service) reencodeItem(ctx context.Context, id string) (graph.ReencodeRe
 	var whys []string
 	var failed error
 	for _, t := range titles {
-		row, why, err := s.reset(ctx, t, reencodeSet)
+		row, why, err := s.reset(ctx, t, reencodeSet, runOf(ctx))
 		if err != nil {
 			failed = fmt.Errorf("re-encode %s: %w", t, err)
 			break
@@ -255,15 +255,16 @@ type chainStep struct {
 // transaction: the steps it lacks are added (waiting, no run yet), its steps
 // are locked, and unless the title is busy both are reset (set: reencodeSet).
 // It returns the transcode's row, or why the title was left alone, in which
-// case nothing changed (the steps added go with the transaction).
-func (s *Service) reset(ctx context.Context, itemID, set string) (transcode, why string, err error) {
-	return s.resetUnless(ctx, itemID, set, s.busy)
+// case nothing changed (the steps added go with the transaction). Both are
+// then the run's of the automation that asks (run, nil for anybody else).
+func (s *Service) reset(ctx context.Context, itemID, set string, run *string) (transcode, why string, err error) {
+	return s.resetUnless(ctx, itemID, set, run, s.busy)
 }
 
 // resetUnless is reset with left saying, of the steps the title had, why they
 // are left alone ("" when they are not).
-func (s *Service) resetUnless(ctx context.Context, itemID, set string, left func(map[string]chainStep) string) (
-	transcode, why string, err error) {
+func (s *Service) resetUnless(ctx context.Context, itemID, set string, run *string,
+	left func(map[string]chainStep) string) (transcode, why string, err error) {
 	tx, err := s.st.Pool().Begin(ctx)
 	if err != nil {
 		return "", "", err
@@ -302,9 +303,9 @@ func (s *Service) resetUnless(ctx context.Context, itemID, set string, left func
 		return "", why, nil
 	}
 
-	rows, err = tx.Query(ctx, `UPDATE `+tbl+` s SET `+set+`
+	rows, err = tx.Query(ctx, `UPDATE `+tbl+` s SET `+set+`, runid = $3::text, runsetat = statement_timestamp()
 		WHERE s.item_id = $1 AND s.step = ANY($2)
-		RETURNING s.id, s.step`, itemID, chain)
+		RETURNING s.id, s.step`, itemID, chain, run)
 	if err != nil {
 		return "", "", err
 	}

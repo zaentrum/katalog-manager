@@ -55,6 +55,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/zaentrum/katalog-manager/internal/auth"
 	"github.com/zaentrum/katalog-manager/internal/events"
 	"github.com/zaentrum/katalog-manager/internal/graph"
 	"github.com/zaentrum/katalog-manager/internal/library"
@@ -383,16 +384,28 @@ type claimed struct {
 	was                        string // its status before the claim
 }
 
+// runOf is the run of the automation that asks in ctx, nil for anybody else:
+// the steps it sets back keep it, for the facts of their ends (runId).
+func runOf(ctx context.Context) *string {
+	if p, ok := auth.PrincipalFrom(ctx); ok && p.Automation != nil && p.Automation.Run != "" {
+		return &p.Automation.Run
+	}
+	return nil
+}
+
 // claimSet is what a claim does to a step: it waits for its worker again
 // (pending; the scan step done, see the package doc), the trigger sent again
-// noted. An admin's claim starts its failures in a row afresh.
-func claimSet(manual bool) string {
+// noted. An admin's claim starts its failures in a row afresh, and the step
+// is then the run's who asks (run is the query's parameter of it, runOf); a
+// claim of the sweep's own, with run "", leaves the step the run's it was.
+func claimSet(run string) string {
 	// the scan step done by a claim is no end of it (factquiet)
 	set := `status = CASE WHEN s.step = 'scan' THEN 'done' ELSE 'pending' END,
 		startedat = NULL, finishedat = CASE WHEN s.step = 'scan' THEN now() ELSE NULL END,
-		error = NULL, nextretryat = NULL, dispatchedat = now(), modifiedat = now(), factquiet = statement_timestamp()`
-	if manual {
-		set += `, failures = 0`
+		error = NULL, nextretryat = NULL, dispatchedat = now(), modifiedat = now(), factquiet = statement_timestamp(),
+		runsetat = statement_timestamp()`
+	if run != "" {
+		set += `, failures = 0, runid = ` + run + `::text`
 	}
 	return set
 }
@@ -411,7 +424,7 @@ func (s *Service) claimDue(ctx context.Context) ([]claimed, error) {
 			ORDER BY s.nextretryat, s.id
 			LIMIT $1
 			FOR UPDATE SKIP LOCKED)
-		UPDATE `+tbl+` s SET `+claimSet(false)+`
+		UPDATE `+tbl+` s SET `+claimSet("")+`
 		FROM due WHERE s.id = due.id
 		RETURNING s.id, s.item_id, s.step, due.status,
 			COALESCE((SELECT i.type FROM com_nalet_katalog_items i WHERE i.id = s.item_id), '')`, batch, triggered)
