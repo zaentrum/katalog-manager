@@ -27,7 +27,8 @@
 // store.EnsureRemovedExtras, store.EnsureHeldPackages,
 // store.EnsureExportTickets, store.EnsureCommandKeys,
 // store.EnsureHoldOwners, store.EnsureEpisodeLists,
-// store.EnsureStorageMoves and store.EnsureRemovedMarks).
+// store.EnsureStorageMoves, store.EnsureRemovedMarks and
+// store.EnsureFinishedTo, which applies 087 after 080 and 085).
 // It applies 035, which drops what is left of a retired integration, at every
 // start when any of that is there (store.DropRetiredJobTables), and 049, the
 // catalog search, in the background after startup, one statement at a time:

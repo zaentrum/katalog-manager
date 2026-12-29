@@ -67,6 +67,7 @@ type StorageMove struct {
 	FromName, ToName        string
 	Title                   *string
 	State, Reason, AskedBy  string
+	By                      string // whose order it is: ByAdmin, ByFlow, ByField
 	File                    string
 	Bytes, Copied, ReadBack int64
 	Since, CreatedAt        time.Time
@@ -85,12 +86,12 @@ func storageMovesReady(ctx context.Context, q querier) (ok bool, err error) {
 	return ok, err
 }
 
-// StorageMovesReady reports whether migration 085 is in place.
+// StorageMovesReady reports whether migrations 085 and 087 are in place.
 func (s *Store) StorageMovesReady(ctx context.Context) (bool, error) {
 	if s.moves.Load() {
 		return true, nil
 	}
-	ok, err := storageMovesReady(ctx, s.pool)
+	ok, err := finishedToReady(ctx, s.pool)
 	if ok {
 		s.moves.Store(true)
 	}
@@ -98,7 +99,7 @@ func (s *Store) StorageMovesReady(ctx context.Context) (bool, error) {
 }
 
 const moveRead = `SELECT m.id, m.item_id, m."from", m."to", COALESCE(f.name, ''), COALESCE(t.name, ''), i.title, m.state,
-		COALESCE(m.reason, ''), COALESCE(m.file, ''), COALESCE(m.askedby, ''), m.bytes, m.copied, m.readback, m.since, m.createdat, m.switchedat, m.folders
+		COALESCE(m.reason, ''), COALESCE(m.file, ''), COALESCE(m.askedby, ''), m.bytes, m.copied, m.readback, m.since, m.createdat, m.switchedat, m.folders, m.orderedby
 	FROM ` + movesTable + ` m LEFT JOIN ` + storagesTable + ` f ON f.id = m."from" LEFT JOIN ` + storagesTable + ` t ON t.id = m."to"
 	LEFT JOIN com_nalet_katalog_items i ON i.id = m.item_id `
 
@@ -108,7 +109,7 @@ func readMoves(rows pgx.Rows, err error) ([]StorageMove, error) {
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (m StorageMove, err error) {
 		err = row.Scan(&m.ID, &m.ItemID, &m.From, &m.To, &m.FromName, &m.ToName, &m.Title, &m.State, &m.Reason, &m.File, &m.AskedBy,
-			&m.Bytes, &m.Copied, &m.ReadBack, &m.Since, &m.CreatedAt, &m.SwitchedAt, &m.Folders)
+			&m.Bytes, &m.Copied, &m.ReadBack, &m.Since, &m.CreatedAt, &m.SwitchedAt, &m.Folders, &m.By)
 		return m, err
 	})
 }
@@ -126,8 +127,25 @@ type MoveOrder struct {
 // stays, or waits for another try, is tried anew; an order to another storage
 // ends. ErrBusy where others held the moves for too long, and ErrNoStorage where the
 // storage is none any more: its row is held, so that whoever takes it out at the same
-// moment (RemoveStorage) comes before the order, or finds it.
+// moment (RemoveStorage) comes before the order, or finds it. A storage that passes its
+// finished titles on is refused (storage.RefusePassesOn).
+//
+// It is an admin's order, OrderMovesAs one of origin's: ByFlow, or ByField, which leaves
+// a title alone that has a move of anybody's, but for one that stayed and got a new
+// version since, and which is ErrNoStorage where the field says otherwise by now. A move
+// keeps whoever ordered it first until one that goes before orders it, or, where it
+// stayed, anybody.
 func (s *Store) OrderMoves(ctx context.Context, to string, orders []MoveOrder, by string) ([]StorageMove, error) {
+	return s.OrderMovesAs(ctx, ByAdmin, to, orders, by)
+}
+
+// inTurn is the turn of a move by whose order it is, its name in SQL being given.
+func inTurn(by string) string {
+	return `array_position(ARRAY['` + ByAdmin + `', '` + ByFlow + `', '` + ByField + `'], ` + by + `::text)`
+}
+
+// OrderMovesAs is OrderMoves of origin's.
+func (s *Store) OrderMovesAs(ctx context.Context, origin, to string, orders []MoveOrder, by string) ([]StorageMove, error) {
 	var ids []string
 	err := s.changeMoves(ctx, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `SELECT 1 FROM `+storagesTable+` WHERE id = $1 FOR KEY SHARE`, to)
@@ -136,23 +154,39 @@ func (s *Store) OrderMoves(ctx context.Context, to string, orders []MoveOrder, b
 		} else if tag.RowsAffected() == 0 {
 			return ErrNoStorage
 		}
+		if err := passesOn(ctx, tx, to, origin, orders); err != nil {
+			return err
+		}
 		ids = ids[:0]
 		for n, o := range orders {
 			var id string
+			if origin == ByField {
+				var has bool
+				if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM `+movesTable+` m WHERE m.item_id = $1 AND m.`+notSwitched+`
+					AND NOT (m.state = 'stays' AND EXISTS (SELECT 1 FROM com_nalet_katalog_itemversions v WHERE v.item_id = m.item_id
+						AND v.state IN ('complete', 'taken') AND COALESCE(v.completedat, v.createdat) > m.since)))`, o.ItemID).Scan(&has); err != nil {
+					return err
+				} else if has {
+					continue
+				}
+			}
 			const anew = `(state = 'stays' OR state = 'waiting' AND COALESCE(reason, '') = '` + MoveForRetry + `')`
+			before := `(state = 'stays' OR ` + inTurn("$4") + ` < ` + inTurn("orderedby") + `)`
 			err := tx.QueryRow(ctx, `UPDATE `+movesTable+` SET
+					orderedby = CASE WHEN `+before+` THEN $4 ELSE orderedby END,
+					askedby = CASE WHEN `+before+` THEN NULLIF($5::text, '') ELSE askedby END,
 					state = CASE WHEN `+anew+` THEN 'waiting' ELSE state END,
 					reason = CASE WHEN `+anew+` THEN $3 ELSE reason END, file = NULL,
 					since = CASE WHEN `+anew+` THEN now() ELSE since END
-				WHERE item_id = $1 AND "to" = $2 AND `+notSwitched+` RETURNING id`, o.ItemID, to, MoveForTurn).Scan(&id)
+				WHERE item_id = $1 AND "to" = $2 AND `+notSwitched+` RETURNING id`, o.ItemID, to, MoveForTurn, origin, by).Scan(&id)
 			if errors.Is(err, pgx.ErrNoRows) {
 				if _, err := movesOver(ctx, tx, `item_id = $1`, o.ItemID); err != nil {
 					return err
 				}
-				err = tx.QueryRow(ctx, `INSERT INTO `+movesTable+` (id, item_id, "from", "to", state, reason, askedby, bytes, folders, createdat)
-					VALUES (gen_random_uuid()::varchar, $1, $2, $3, 'waiting', $4, NULLIF($5, ''), $6, $7,
-						now() + make_interval(secs => $8::float8 / 1000000)) RETURNING id`,
-					o.ItemID, o.From, to, MoveForTurn, by, o.Bytes, o.Folders, n).Scan(&id)
+				err = tx.QueryRow(ctx, `INSERT INTO `+movesTable+` (id, item_id, "from", "to", state, reason, askedby, bytes, folders, createdat, orderedby)
+					VALUES (gen_random_uuid()::varchar, $1, $2, $3, 'waiting', $4, NULLIF($5, ''), $6, COALESCE($7::text[], '{}'),
+						now() + make_interval(secs => $8::float8 / 1000000), $9) RETURNING id`,
+					o.ItemID, o.From, to, MoveForTurn, by, o.Bytes, o.Folders, n, origin).Scan(&id)
 			}
 			if err != nil {
 				return err
@@ -323,9 +357,10 @@ func (s *Store) OrderedTitles(ctx context.Context, id, to string) ([]OrderedTitl
 	})
 }
 
-// MovesIn are all the moves in one of the states, the one ordered first first.
+// MovesIn are all the moves in one of the states, in their turn: an admin's before a
+// flow's before the field's, and of each the one ordered first first.
 func (s *Store) MovesIn(ctx context.Context, states ...string) ([]StorageMove, error) {
-	return readMoves(s.pool.Query(ctx, moveRead+`WHERE m.state = ANY($1) ORDER BY m.createdat, m.id`, states))
+	return readMoves(s.pool.Query(ctx, moveRead+`WHERE m.state = ANY($1) ORDER BY `+inTurn("m.orderedby")+`, m.createdat, m.id`, states))
 }
 
 // MoveIs notes the state of the move id, with its reason: since when it is so

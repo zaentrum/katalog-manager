@@ -368,6 +368,10 @@ func run() error {
 	if err := st.EnsureRemovedMarks(bgCtx); err != nil {
 		log.Printf("catalog: migration db/migrations/086_removed_marks.sql is missing and could not be applied: %v; no mark is recorded as removed until it is", err)
 	}
+	// Where a storage's finished titles go (migration 087).
+	if err := st.EnsureFinishedTo(bgCtx); err != nil {
+		log.Printf("catalog: migration db/migrations/087_finished_to.sql is missing and could not be applied: %v; no title moves to another storage until it is", err)
+	}
 	if err := storageops.New(st, cfg).Load(bgCtx); err != nil {
 		log.Printf("catalog: %v; the titles of a further storage count as away until they are", err)
 	}

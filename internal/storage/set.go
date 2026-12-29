@@ -26,6 +26,10 @@ const First = "media"
 // names the storage they go to.
 const Wait = "wait"
 
+// Where the finished titles of a storage go: they stay. Any other value names the
+// storage they go to.
+const Stay = "stay"
+
 // Storage is a storage as the catalog keeps it.
 type Storage struct {
 	ID   string
@@ -38,10 +42,23 @@ type Storage struct {
 	NewTitles bool
 	LeaveFree int
 	WhenFull  string
+	// FinishedTo is Stay, "" too, or the storage its finished titles go to.
+	FinishedTo string
 }
 
 // IsFirst reports whether it is the first storage.
 func (s Storage) IsFirst() bool { return s.Name == First }
+
+// PassesOn reports whether its finished titles go to another storage.
+func (s Storage) PassesOn() bool { return s.FinishedTo != "" && s.FinishedTo != Stay }
+
+// Key is its id as its titles name it: none for the first storage.
+func (s Storage) Key() string {
+	if s.IsFirst() {
+		return ""
+	}
+	return s.ID
+}
 
 // Set is the storages of a catalog, the first one first; none while it has
 // one. The zero value and nil have none.

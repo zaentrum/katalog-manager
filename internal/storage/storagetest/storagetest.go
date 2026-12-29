@@ -258,8 +258,8 @@ func NewWithin(t testing.TB, st *store.Store, cfg *config.Config, fast string, l
 			t.Fatal(err)
 		}
 	}
-	all := []storage.Storage{{ID: MediaID, Name: storage.First, Root: media, NewTitles: true, LeaveFree: 1, WhenFull: storage.Wait},
-		{ID: FastID, Name: "fast", Root: fast, LeaveFree: 5, WhenFull: storage.Wait}}
+	all := []storage.Storage{{ID: MediaID, Name: storage.First, Root: media, NewTitles: true, LeaveFree: 1, WhenFull: storage.Wait, FinishedTo: storage.Stay},
+		{ID: FastID, Name: "fast", Root: fast, LeaveFree: 5, WhenFull: storage.Wait, FinishedTo: storage.Stay}}
 	for _, is := range all {
 		storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_storages (id, name, newtitles, leavefree, whenfull)
 			VALUES ($1, $2, $3, $4, $5)`, is.ID, is.Name, is.NewTitles, is.LeaveFree, is.WhenFull)

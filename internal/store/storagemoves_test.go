@@ -81,8 +81,11 @@ func TestL_C27_TheTableOfTheMovesIsMade(t *testing.T) {
 		if err := st.EnsureStorageMoves(ctx); err != nil {
 			t.Fatalf("%s: %v", when, err)
 		}
+		if err := st.EnsureFinishedTo(ctx); err != nil { // migration 087 adds the last column
+			t.Fatalf("%s: %v", when, err)
+		}
 		if n := storetest.Count(t, st, `SELECT count(*) FROM pg_attribute WHERE attrelid = 'com_nalet_katalog_storagemoves'::regclass
-			AND attnum > 0 AND NOT attisdropped`); n != 16 {
+			AND attnum > 0 AND NOT attisdropped`); n != 17 {
 			t.Errorf("%s: it has %d columns", when, n)
 		}
 		if _, err := st.OrderMoves(ctx, "b", []store.MoveOrder{{ItemID: "m1", From: "a", Folders: []string{"movies/m1"}}}, "ada"); err != nil {

@@ -157,6 +157,9 @@ func OpenInTimeZone(t testing.TB, tz string) *store.Store {
 	if err := st.EnsureStorageMoves(context.Background()); err != nil {
 		t.Fatalf("apply the storage moves migration: %v", err)
 	}
+	if err := st.EnsureFinishedTo(context.Background()); err != nil {
+		t.Fatalf("apply the finished titles migration: %v", err)
+	}
 	return st
 }
 

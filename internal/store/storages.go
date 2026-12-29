@@ -32,10 +32,13 @@ const PlaceKept = 6 * time.Hour
 // StorageRow is a storage as the catalog keeps it, with its last known state;
 // Since is the zero time where none is known.
 type StorageRow struct {
-	ID, Name   string
-	NewTitles  bool
-	LeaveFree  int
-	WhenFull   string
+	ID, Name  string
+	NewTitles bool
+	LeaveFree int
+	WhenFull  string
+	// FinishedTo is storage.Stay, or the name of the storage its finished titles go
+	// to (migration 087); one there is not counts as storage.Stay.
+	FinishedTo string
 	State      string
 	Since      time.Time
 	Size, Free int64
@@ -89,7 +92,8 @@ func (s *Store) StoragesReady(ctx context.Context) (bool, error) {
 }
 
 const storageCols = `id, name, newtitles, leavefree, whenfull, COALESCE(state, ''), COALESCE(statesince, '0001-01-01Z'),
-	COALESCE(sizebytes, 0), COALESCE(freebytes, 0)`
+	COALESCE(sizebytes, 0), COALESCE(freebytes, 0),
+	COALESCE((SELECT o.name FROM ` + storagesTable + ` o WHERE o.name = to_jsonb(s)->>'finishedto' AND o.id <> s.id), '` + storage.Stay + `')`
 
 // Storages are the storages, the first one first; none while the catalog has
 // one.
@@ -101,12 +105,12 @@ func (s *Store) Storages(ctx context.Context) ([]StorageRow, error) {
 }
 
 func storagesIn(ctx context.Context, q querier) ([]StorageRow, error) {
-	rows, err := q.Query(ctx, `SELECT `+storageCols+` FROM `+storagesTable+` ORDER BY name <> $1, name`, MediaVolume)
+	rows, err := q.Query(ctx, `SELECT `+storageCols+` FROM `+storagesTable+` s ORDER BY name <> $1, name`, MediaVolume)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (r StorageRow, err error) {
-		err = row.Scan(&r.ID, &r.Name, &r.NewTitles, &r.LeaveFree, &r.WhenFull, &r.State, &r.Since, &r.Size, &r.Free)
+		err = row.Scan(&r.ID, &r.Name, &r.NewTitles, &r.LeaveFree, &r.WhenFull, &r.State, &r.Since, &r.Size, &r.Free, &r.FinishedTo)
 		return r, err
 	})
 }
@@ -158,6 +162,11 @@ func (s *Store) AddStorage(ctx context.Context, first, add StorageRow, by string
 				return err
 			}
 		}
+		// A catalog from before migration 087 that took a storage of this name out left
+		// it named: titles would go to the new one that nobody sent there.
+		if err := namedNoMore(ctx, tx, add.Name); err != nil {
+			return err
+		}
 		made = true
 		return nil
 	})
@@ -170,12 +179,20 @@ type StorageChange struct {
 	NewTitles bool
 	LeaveFree *int
 	WhenFull  *string
+	// FinishedTo ends, with the change, the moves the field had ordered before.
+	FinishedTo *string
 }
 
 // UpdateStorage changes the storage of the name: ErrNoStorage where there is
-// none, or where WhenFull names none.
+// none, or where WhenFull or FinishedTo names none; what FinishedTo is refused with
+// besides (finishedTo).
 func (s *Store) UpdateStorage(ctx context.Context, name string, c StorageChange) error {
-	return s.changeStorages(ctx, "", func(tx pgx.Tx) error {
+	err := s.changeStorages(ctx, "", func(tx pgx.Tx) error {
+		if c.FinishedTo != nil {
+			if err := finishedTo(ctx, tx, name, *c.FinishedTo); err != nil {
+				return err
+			}
+		}
 		if c.WhenFull != nil && *c.WhenFull != "wait" {
 			var there bool
 			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM `+storagesTable+` WHERE name = $1 AND name <> $2)`,
@@ -203,6 +220,10 @@ func (s *Store) UpdateStorage(ctx context.Context, name string, c StorageChange)
 		_, err = tx.Exec(ctx, `UPDATE `+storagesTable+` SET newtitles = true WHERE name = $1`, name)
 		return err
 	})
+	if lockNotAvailable(err) {
+		return fmt.Errorf("%w: %w", ErrBusy, err)
+	}
+	return err
 }
 
 // RemoveStorage takes out the storage of the name, which is not the first, and
@@ -243,9 +264,11 @@ func (s *Store) RemoveStorage(ctx context.Context, name string) error {
 			}
 		}
 		if newTitles {
-			_, err = tx.Exec(ctx, `UPDATE `+storagesTable+` SET newtitles = true WHERE name = $1`, MediaVolume)
+			if _, err := tx.Exec(ctx, `UPDATE `+storagesTable+` SET newtitles = true WHERE name = $1`, MediaVolume); err != nil {
+				return err
+			}
 		}
-		return err
+		return namedNoMore(ctx, tx, name)
 	})
 }
 

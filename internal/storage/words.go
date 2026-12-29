@@ -20,6 +20,7 @@ const (
 	RefusedAway          = "STORAGE_AWAY"
 	RefusedOther         = "STORAGE_OTHER"
 	RefusedFull          = "STORAGE_FULL"
+	RefusedPassesOn      = "STORAGE_PASSES_ON"
 	RefusedUnavailable   = "UNAVAILABLE"
 	RefusedBadInput      = "BAD_INPUT"
 	// How a file is named to the other services: a name that is none, and a
@@ -99,6 +100,13 @@ func RefuseOnTheWay(n int) *Refused {
 // hold it were it empty.
 func RefuseFull(name string) *Refused {
 	return &Refused{http.StatusConflict, RefusedFull, fmt.Sprintf("The storage “%s” has no room for this title.", name)}
+}
+
+// RefusePassesOn refuses what the storage of the name is asked for while its finished
+// titles go to the storage to: to take titles that would go on from there, and that
+// storage to pass its own on.
+func RefusePassesOn(name, to string) *Refused {
+	return &Refused{http.StatusConflict, RefusedPassesOn, fmt.Sprintf("The storage “%s” passes its finished titles on to “%s”.", name, to)}
 }
 
 // RefuseAway refuses what would change something on the storage of the name,
