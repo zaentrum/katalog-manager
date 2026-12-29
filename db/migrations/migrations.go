@@ -26,7 +26,8 @@
 // after 060, store.EnsureTitleFields, which applies 076 after 071,
 // store.EnsureRemovedExtras, store.EnsureHeldPackages,
 // store.EnsureExportTickets, store.EnsureCommandKeys,
-// store.EnsureHoldOwners and store.EnsureEpisodeLists).
+// store.EnsureHoldOwners, store.EnsureEpisodeLists and
+// store.EnsureStorageMoves).
 // It applies 035, which drops what is left of a retired integration, at every
 // start when any of that is there (store.DropRetiredJobTables), and 049, the
 // catalog search, in the background after startup, one statement at a time:

@@ -210,7 +210,14 @@ func (s *Store) RemoveStorage(ctx context.Context, name string) error {
 			return err
 		}
 		var n int
-		if err := tx.QueryRow(ctx, `SELECT count(*) FROM com_nalet_katalog_items WHERE storage_id = $1`, id).Scan(&n); err != nil {
+		holds := `SELECT id FROM com_nalet_katalog_items WHERE storage_id = $1`
+		// A title on its way there, and one whose old folder lies there still.
+		if ok, err := storageMovesReady(ctx, tx); err != nil {
+			return err
+		} else if ok {
+			holds += ` UNION SELECT item_id FROM ` + movesTable + ` WHERE state <> 'moved' AND "to" = $1 OR state = 'moved' AND "from" = $1`
+		}
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM (`+holds+`) h`, id).Scan(&n); err != nil {
 			return err
 		} else if n > 0 {
 			return &StorageHolds{n}
@@ -410,9 +417,13 @@ type StoragePlace struct {
 // way still needs it.
 func (s *Store) Promise(ctx context.Context, p StoragePlace, renew string, keep bool,
 	fits func(promised int64) bool) (id string, there bool, err error) {
-	own := p.AskedFor == "" || strings.HasPrefix(p.AskedFor, extraPlace) // a title's, or its extra's, under way
+	// A title's, its extra's or its move's, under way.
+	own := p.AskedFor == "" || p.AskedFor == movePlace || strings.HasPrefix(p.AskedFor, extraPlace)
 	err = s.changeStorages(ctx, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `DELETE FROM `+placesTable+` p WHERE NOT `+placeHolds); err != nil {
+			return err
+		}
+		if there, err := stillOn(ctx, tx, p); err != nil || !there {
 			return err
 		}
 		err := tx.QueryRow(ctx, `SELECT id FROM `+placesTable+` WHERE storage_id = $1
@@ -445,6 +456,22 @@ func (s *Store) Promise(ctx context.Context, p StoragePlace, renew string, keep 
 			p.Storage, p.ItemID, p.AskedFor, p.Bytes, p.AskedBy).Scan(&id)
 	})
 	return id, there, err
+}
+
+// stillOn reports whether the title of the place p lies on its storage still: it
+// may have been moved to another since p was asked for. It waits for a switch
+// under way, and none is made before tx ends. A move's own place is on the
+// storage it goes to.
+func stillOn(ctx context.Context, tx pgx.Tx, p StoragePlace) (there bool, err error) {
+	if p.ItemID == "" || p.AskedFor == movePlace {
+		return true, nil
+	}
+	err = tx.QueryRow(ctx, `SELECT COALESCE(i.storage_id = $2, EXISTS (SELECT 1 FROM `+storagesTable+` s WHERE s.id = $2 AND s.name = $3))
+		FROM com_nalet_katalog_items i WHERE i.id = $1 FOR KEY SHARE`, p.ItemID, p.Storage, MediaVolume).Scan(&there)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return true, nil
+	}
+	return there, err
 }
 
 // WaitsBehind reports whether another title's step waits for room on the

@@ -19,6 +19,7 @@ const (
 	RefusedHoldsTitles   = "STORAGE_HOLDS_TITLES"
 	RefusedAway          = "STORAGE_AWAY"
 	RefusedOther         = "STORAGE_OTHER"
+	RefusedFull          = "STORAGE_FULL"
 	RefusedUnavailable   = "UNAVAILABLE"
 	RefusedBadInput      = "BAD_INPUT"
 	// How a file is named to the other services: a name that is none, and a
@@ -83,6 +84,12 @@ func RefuseHolds(n int) *Refused {
 		text = "1 title lies on this storage."
 	}
 	return &Refused{http.StatusConflict, RefusedHoldsTitles, text}
+}
+
+// RefuseFull refuses to move a title to the storage of the name, which could not
+// hold it were it empty.
+func RefuseFull(name string) *Refused {
+	return &Refused{http.StatusConflict, RefusedFull, fmt.Sprintf("The storage “%s” has no room for this title.", name)}
 }
 
 // RefuseAway refuses what would change something on the storage of the name,

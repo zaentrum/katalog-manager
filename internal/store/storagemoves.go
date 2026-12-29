@@ -1,0 +1,555 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/zaentrum/katalog-manager/db/migrations"
+	"github.com/zaentrum/katalog-manager/internal/storage"
+)
+
+// The titles that move to another storage (change L.C27 of the specification),
+// as the catalog keeps them: a row for each move, from its order until the old
+// folder is gone. What is done with the files is internal/moves'.
+
+const (
+	movesTable = "com_nalet_katalog_storagemoves"
+	// movesLock is taken by whoever orders or ends moves, so that two orders of
+	// one series don't wait for each other's rows.
+	movesLock = `SELECT pg_advisory_xact_lock(hashtext('katalog-moves/' || current_schema()))`
+)
+
+// The states of a move.
+const (
+	MoveWaiting  = "waiting"
+	MoveCopying  = "copying"
+	MoveChecking = "checking"
+	MoveMoved    = "moved" // the title lies on its new storage, its old folder is there still
+	MoveStays    = "stays"
+)
+
+// What a waiting move waits for, and why a title stays.
+const (
+	MoveForWork       = "work"
+	MoveForOriginal   = "original"
+	MoveForRoom       = storage.WaitsNoRoom
+	MoveForStorage    = storage.WaitsAway
+	MoveForNotMounted = "not-mounted" // the storage it goes to, for a service
+	MoveForHours      = "hours"
+	MoveForTurn       = "turn"
+
+	StaysDamaged  = "damaged"
+	StaysFileGone = "file-gone"
+	StaysNotPlain = "not-plain" // a link, or whatever is no file and no folder
+)
+
+// StorageMove is a move. From and To are the storages' ids, FromName and ToName
+// their names, "" for one that is no storage any more. Title is nil for a title
+// that was removed.
+type StorageMove struct {
+	ID, ItemID              string
+	From, To                string
+	FromName, ToName        string
+	Title                   *string
+	State, Reason, AskedBy  string
+	Bytes, Copied, ReadBack int64
+	Since, CreatedAt        time.Time
+	SwitchedAt              *time.Time
+	Folders                 []string
+}
+
+// EnsureStorageMoves applies db/migrations/085_storage_moves.sql when its table
+// is missing. Without it no title moves.
+func (s *Store) EnsureStorageMoves(ctx context.Context) error {
+	return s.applyLocked(ctx, storageMovesReady, migrations.StorageMoves)
+}
+
+func storageMovesReady(ctx context.Context, q querier) (ok bool, err error) {
+	err = q.QueryRow(ctx, `SELECT to_regclass('`+movesTable+`') IS NOT NULL`).Scan(&ok)
+	return ok, err
+}
+
+// StorageMovesReady reports whether migration 085 is in place.
+func (s *Store) StorageMovesReady(ctx context.Context) (bool, error) {
+	if s.moves.Load() {
+		return true, nil
+	}
+	ok, err := storageMovesReady(ctx, s.pool)
+	if ok {
+		s.moves.Store(true)
+	}
+	return ok, err
+}
+
+const moveRead = `SELECT m.id, m.item_id, m."from", m."to", COALESCE(f.name, ''), COALESCE(t.name, ''), i.title, m.state,
+		COALESCE(m.reason, ''), COALESCE(m.askedby, ''), m.bytes, m.copied, m.readback, m.since, m.createdat, m.switchedat, m.folders
+	FROM ` + movesTable + ` m LEFT JOIN ` + storagesTable + ` f ON f.id = m."from" LEFT JOIN ` + storagesTable + ` t ON t.id = m."to"
+	LEFT JOIN com_nalet_katalog_items i ON i.id = m.item_id `
+
+func readMoves(rows pgx.Rows, err error) ([]StorageMove, error) {
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (m StorageMove, err error) {
+		err = row.Scan(&m.ID, &m.ItemID, &m.From, &m.To, &m.FromName, &m.ToName, &m.Title, &m.State, &m.Reason, &m.AskedBy,
+			&m.Bytes, &m.Copied, &m.ReadBack, &m.Since, &m.CreatedAt, &m.SwitchedAt, &m.Folders)
+		return m, err
+	})
+}
+
+// MoveOrder is a title that is to go to another storage: From where it lies,
+// Bytes what is on record of its size.
+type MoveOrder struct {
+	ItemID, From string
+	Bytes        int64
+	Folders      []string
+}
+
+// OrderMoves orders the titles to the storage to, in their order, and answers
+// their moves. A title on its way there keeps the move it has, and one that
+// stays is tried again; an order to another storage ends. ErrBusy where others
+// held the moves for too long.
+func (s *Store) OrderMoves(ctx context.Context, to string, orders []MoveOrder, by string) ([]StorageMove, error) {
+	var ids []string
+	err := s.changeMoves(ctx, func(tx pgx.Tx) error {
+		ids = ids[:0]
+		for n, o := range orders {
+			var id string
+			err := tx.QueryRow(ctx, `UPDATE `+movesTable+` SET
+					state = CASE WHEN state = 'stays' THEN 'waiting' ELSE state END,
+					reason = CASE WHEN state = 'stays' THEN $3 ELSE reason END,
+					since = CASE WHEN state = 'stays' THEN now() ELSE since END
+				WHERE item_id = $1 AND "to" = $2 AND state <> 'moved' RETURNING id`, o.ItemID, to, MoveForTurn).Scan(&id)
+			if errors.Is(err, pgx.ErrNoRows) {
+				if _, err := tx.Exec(ctx, `DELETE FROM `+movesTable+` WHERE item_id = $1 AND state <> 'moved'`, o.ItemID); err != nil {
+					return err
+				}
+				err = tx.QueryRow(ctx, `INSERT INTO `+movesTable+` (id, item_id, "from", "to", state, reason, askedby, bytes, folders, createdat)
+					VALUES (gen_random_uuid()::varchar, $1, $2, $3, 'waiting', $4, NULLIF($5, ''), $6, $7,
+						now() + make_interval(secs => $8::float8 / 1000000)) RETURNING id`,
+					o.ItemID, o.From, to, MoveForTurn, by, o.Bytes, o.Folders, n).Scan(&id)
+			}
+			if err != nil {
+				return err
+			}
+			ids = append(ids, id)
+		}
+		return nil
+	})
+	if err != nil || len(ids) == 0 {
+		return nil, err
+	}
+	return readMoves(s.pool.Query(ctx, moveRead+`WHERE m.id = ANY($1) ORDER BY array_position($1, m.id::text)`, ids))
+}
+
+// changeMoves runs do in a transaction that alone orders or ends moves.
+func (s *Store) changeMoves(ctx context.Context, do func(tx pgx.Tx) error) error {
+	if ok, err := s.StorageMovesReady(ctx); err != nil {
+		return err
+	} else if !ok {
+		return ErrNoStorages
+	}
+	err := Again(func() error {
+		return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `SET LOCAL lock_timeout = '5s'`); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, movesLock); err != nil {
+				return err
+			}
+			return do(tx)
+		})
+	})
+	if lockNotAvailable(err) {
+		return fmt.Errorf("%w: %w", ErrBusy, err)
+	}
+	return err
+}
+
+// EndMoves ends the moves of the items that were not switched yet, and answers
+// how many there were. Their copies go with the mover's next pass.
+func (s *Store) EndMoves(ctx context.Context, items []string) (n int, err error) {
+	err = s.changeMoves(ctx, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `DELETE FROM `+movesTable+` WHERE item_id = ANY($1) AND state <> 'moved'`, items)
+		n = int(tag.RowsAffected())
+		return err
+	})
+	return n, err
+}
+
+// MoveFilter is which moves a page holds: those of the titles Items, nil for
+// every one, those from or to the storage Storage, by its id, and those in the
+// state State.
+type MoveFilter struct {
+	Items          []string
+	Storage, State string
+	First          int32
+	After          string
+}
+
+// StorageMoves is a page of the moves of f, the one ordered first first, how
+// many there are, and the cursor of the next page, nil on the last. Before
+// migration 085 there are none.
+func (s *Store) StorageMoves(ctx context.Context, f MoveFilter) (out []StorageMove, total int32, next *string, err error) {
+	after, err := readCursor(f.After, "ordered")
+	if err != nil {
+		return nil, 0, nil, err
+	}
+	if ok, err := s.StorageMovesReady(ctx); err != nil || !ok {
+		return nil, 0, nil, err
+	}
+	where := `WHERE ($1::text[] IS NULL OR m.item_id = ANY($1)) AND ($2 = '' OR $2 IN (m."from", m."to")) AND ($3 = '' OR m.state = $3)`
+	args := []any{f.Items, f.Storage, f.State}
+	if err := s.pool.QueryRow(ctx, `SELECT count(*)::int FROM `+movesTable+` m `+where, args...).Scan(&total); err != nil {
+		return nil, 0, nil, err
+	}
+	size := pageSize(f.First)
+	if after != nil {
+		at, err := time.Parse(time.RFC3339Nano, after.Text)
+		if err != nil {
+			return nil, 0, nil, ErrBadCursor
+		}
+		where += ` AND (m.createdat, m.id) > ($5, $6)`
+		args = append(args, size+1, at, after.ID)
+	} else {
+		args = append(args, size+1)
+	}
+	out, err = readMoves(s.pool.Query(ctx, moveRead+where+` ORDER BY m.createdat, m.id LIMIT $4`, args...))
+	if err == nil && len(out) > int(size) {
+		out = out[:size]
+		last := out[size-1]
+		c := pageCursor{Order: "ordered", Text: last.CreatedAt.UTC().Format(time.RFC3339Nano), ID: last.ID}.String()
+		next = &c
+	}
+	return out, total, next, err
+}
+
+// MovesIn are all the moves in one of the states, the one ordered first first.
+func (s *Store) MovesIn(ctx context.Context, states ...string) ([]StorageMove, error) {
+	return readMoves(s.pool.Query(ctx, moveRead+`WHERE m.state = ANY($1) ORDER BY m.createdat, m.id`, states))
+}
+
+// MoveIs notes the state of the move id, with its reason: since when it is so
+// changes where one of the two does. there is false for a move that was ended,
+// or switched.
+func (s *Store) MoveIs(ctx context.Context, id, state, reason string) (there bool, err error) {
+	tag, err := s.pool.Exec(ctx, `UPDATE `+movesTable+` SET
+			since = CASE WHEN state = $2::text AND reason IS NOT DISTINCT FROM NULLIF($3::text, '') THEN since ELSE now() END,
+			state = $2::text, reason = NULLIF($3::text, '')
+		WHERE id = $1 AND state <> 'moved'`, id, state, reason)
+	return tag.RowsAffected() == 1, err
+}
+
+// MovesWait has the moves that wait, or ran, wait for reason: all but except,
+// and those that wait for one of but, which says more.
+func (s *Store) MovesWait(ctx context.Context, reason string, except []string, but ...string) error {
+	_, err := s.pool.Exec(ctx, `UPDATE `+movesTable+` SET since = now(), state = 'waiting', reason = $1::text
+		WHERE state IN ('waiting', 'copying', 'checking') AND NOT (id = ANY($2::text[]))
+		  AND NOT (state = 'waiting' AND (reason = $1::text OR reason = ANY($3::text[])))`, reason, notNil(except), notNil(but))
+	return err
+}
+
+func notNil(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
+}
+
+// MoveRuns notes how far the move m is, where it lies, and its folders; there is
+// false once it was ended.
+func (s *Store) MoveRuns(ctx context.Context, m StorageMove) (there bool, err error) {
+	tag, err := s.pool.Exec(ctx, `UPDATE `+movesTable+` SET "from" = $2, bytes = $3, copied = $4, readback = $5, folders = $6
+		WHERE id = $1 AND state <> 'moved'`, m.ID, m.From, m.Bytes, m.Copied, m.ReadBack, m.Folders)
+	return tag.RowsAffected() == 1, err
+}
+
+// MoveThere reports whether the move id is still to be carried out.
+func (s *Store) MoveThere(ctx context.Context, id string) (there bool, err error) {
+	err = s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM `+movesTable+` WHERE id = $1 AND state <> 'moved')`, id).Scan(&there)
+	return there, err
+}
+
+// DropMove takes out the move id: it is over.
+func (s *Store) DropMove(ctx context.Context, id string) error {
+	_, err := s.pool.Exec(ctx, `DELETE FROM `+movesTable+` WHERE id = $1`, id)
+	return err
+}
+
+// MoveSwitched notes in tx that the title of the move id lies on its new
+// storage, and that no folder is owed there any more; false where the move was
+// ended meanwhile.
+func MoveSwitched(ctx context.Context, tx pgx.Tx, m StorageMove) (bool, error) {
+	tag, err := tx.Exec(ctx, `UPDATE `+movesTable+` SET state = 'moved', reason = NULL, since = now(), switchedat = now(),
+			bytes = $2, copied = $2, readback = $2, folders = $3
+		WHERE id = $1 AND state <> 'moved'`, m.ID, m.Bytes, m.Folders)
+	if err != nil || tag.RowsAffected() != 1 {
+		return false, err
+	}
+	_, err = tx.Exec(ctx, `DELETE FROM `+movesTable+` WHERE item_id = $1 AND "from" = $2 AND state = 'moved' AND id <> $3`,
+		m.ItemID, m.To, m.ID)
+	return true, err
+}
+
+// movePlace is what the room of a title's move is asked for as.
+const movePlace = "move"
+
+// MoveRoom asks for the room of the move of the title item on the storage to, as
+// Promise does.
+func (s *Store) MoveRoom(ctx context.Context, item, to string, bytes int64, fits func(promised int64) bool) (bool, error) {
+	_, there, err := s.Promise(ctx, StoragePlace{Storage: to, ItemID: item, AskedFor: movePlace, AskedBy: "katalog-manager",
+		Bytes: bytes}, "", true, fits)
+	return there, err
+}
+
+// MoveRoomLeft has the room promised to the move of the title item be what is
+// still to be written, 0 for none.
+func (s *Store) MoveRoomLeft(ctx context.Context, item string, bytes int64) error {
+	if bytes <= 0 {
+		return MoveRoomOver(ctx, s.pool, item)
+	}
+	_, err := s.pool.Exec(ctx, `UPDATE `+placesTable+` SET bytes = $2, renewedat = now() WHERE item_id = $1 AND askedfor = $3`,
+		item, bytes, movePlace)
+	return err
+}
+
+// MoveRoomOver ends what is promised to the move of the title item.
+func MoveRoomOver(ctx context.Context, q Querier, item string) error {
+	_, err := q.Exec(ctx, `DELETE FROM `+placesTable+` WHERE item_id = $1 AND askedfor = $2`, item, movePlace)
+	return err
+}
+
+// PlacePromised reports whether a place is promised to one of the items, a
+// move's own aside.
+func PlacePromised(ctx context.Context, q Querier, items []string) (some bool, err error) {
+	err = q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM `+placesTable+` p WHERE p.item_id = ANY($1)
+		AND COALESCE(p.askedfor, '') <> $2 AND `+placeHolds+`)`, items, movePlace).Scan(&some)
+	return some, err
+}
+
+// StepsWait reports whether the step of a title of the storage id waits for what
+// waits says (WaitsFor): room, or a worker that has the storage mounted. first
+// says that it is the first storage, whose titles name none.
+func (s *Store) StepsWait(ctx context.Context, id string, first bool, waits string) (some bool, err error) {
+	err = s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM com_nalet_katalog_itemprocessingsteps o
+		JOIN com_nalet_katalog_items i ON i.id = o.item_id
+		WHERE o.status = 'pending' AND o.details = $3 AND (i.storage_id = $1 OR $2 AND i.storage_id IS NULL))`,
+		id, first, WaitsFor+waits).Scan(&some)
+	return some, err
+}
+
+// StepsNotMounted reports whether some step's worker has no volume of the name.
+func (s *Store) StepsNotMounted(ctx context.Context, name string) (some bool, err error) {
+	err = s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM com_nalet_katalog_itemprocessingsteps
+		WHERE status = 'pending' AND details = $1)`, WaitsNotMounted+name).Scan(&some)
+	return some, err
+}
+
+// ExtrasBytes is what the extras of each of the items ids have on record: their
+// originals and their packages.
+func (s *Store) ExtrasBytes(ctx context.Context, ids []string) (map[string]int64, error) {
+	rows, err := s.pool.Query(ctx, `SELECT item_id, sum(COALESCE(sourcesize, 0) + COALESCE(packagesizebytes, 0))::bigint
+		FROM `+extrasTable+` WHERE item_id = ANY($1) AND removedat IS NULL GROUP BY 1`, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int64{}
+	for rows.Next() {
+		var id string
+		var n int64
+		if err := rows.Scan(&id, &n); err != nil {
+			return nil, err
+		}
+		out[id] = n
+	}
+	return out, rows.Err()
+}
+
+// TitlePaths are the full paths of what the items ids play and keep: their files,
+// the folders of their versions, their originals.
+func (s *Store) TitlePaths(ctx context.Context, ids []string) ([]string, error) {
+	rows, err := s.pool.Query(ctx, `SELECT path FROM com_nalet_katalog_playbackassets
+			WHERE item_id = ANY($1) AND COALESCE(kind, 'primary') <> 'trailer' AND path IS NOT NULL
+		UNION SELECT dir FROM com_nalet_katalog_itemversions WHERE item_id = ANY($1) AND state IN ('complete', 'taken') AND dir IS NOT NULL
+		UNION SELECT arrivalpath FROM `+SourcesTable+` WHERE item_id = ANY($1) AND state IN ('present', 'superseded') AND arrivalpath IS NOT NULL`, ids)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+// TitlePrint tells the files of the items ids apart from those of a moment ago, as
+// q reads the catalog: it is another once a version, an original, an extra, a
+// subtitle or a file of theirs changed.
+func TitlePrint(ctx context.Context, q Querier, ids []string) (print string, err error) {
+	var parts []string
+	for _, table := range []string{"com_nalet_katalog_playbackassets", "com_nalet_katalog_itemversions", SourcesTable, extrasTable,
+		"com_nalet_katalog_subtitleassets"} {
+		parts = append(parts, `COALESCE((SELECT md5(string_agg(to_jsonb(t)::text, ' ' ORDER BY t.id)) FROM `+table+` t WHERE t.item_id = ANY($1)), '')`)
+	}
+	err = q.QueryRow(ctx, `SELECT `+strings.Join(parts, ` || ' ' || `), ids).Scan(&print)
+	return print, err
+}
+
+// HoldTitle holds the rows of the items ids by which something may begin to work on
+// them, until tx ends, and waits for nobody: a step asked for, sent out or reported,
+// a claim, a room asked for wait for the end of tx, and see then what it wrote.
+func HoldTitle(ctx context.Context, tx pgx.Tx, ids []string) error {
+	for _, of := range []string{"com_nalet_katalog_items WHERE id", "com_nalet_katalog_itemprocessingsteps WHERE item_id",
+		"com_nalet_katalog_itemversions WHERE item_id", SourcesTable + " WHERE item_id", extrasTable + " WHERE item_id",
+		"com_nalet_katalog_playbackassets WHERE item_id", "com_nalet_katalog_pictureareas WHERE item_id",
+		"com_nalet_katalog_chapterreads WHERE item_id", "com_nalet_katalog_reencodequeue WHERE item_id",
+		SourceCaptionsTable + " WHERE source_id"} {
+		in := `ANY($1)`
+		if strings.HasSuffix(of, "source_id") {
+			in = `ANY(ARRAY(SELECT s.id FROM ` + SourcesTable + ` s WHERE s.item_id = ANY($1))::text[])`
+		}
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM `+of+` = `+in+` FOR UPDATE NOWAIT`, ids); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// HeldUp reports whether err says that others held what was asked for (HoldTitle, a
+// lock not waited for any longer), or that the database gave the write up: it wrote
+// nothing.
+func HeldUp(err error) bool { return lockNotAvailable(err) || GaveUp(err) }
+
+// ---- exports ----
+
+// exportRuns starts what a running export is kept as among the tickets: no ticket's
+// hash, so that it starts no download.
+const exportRuns = "running:"
+
+// ExportRuns notes that the export id reads the title item for two more minutes.
+func (s *Store) ExportRuns(ctx context.Context, id, item string) error {
+	_, err := s.pool.Exec(ctx, `INSERT INTO `+exportTicketsTable+` (hash, item_id, source, actor, expiresat)
+		VALUES ($1, $2, 'running', '', now() + interval '2 minutes') ON CONFLICT (hash) DO UPDATE SET expiresat = EXCLUDED.expiresat`,
+		exportRuns+id, item)
+	return err
+}
+
+// ExportOver notes that the export id ended.
+func (s *Store) ExportOver(ctx context.Context, id string) error {
+	_, err := s.pool.Exec(ctx, `DELETE FROM `+exportTicketsTable+` WHERE hash = $1`, exportRuns+id)
+	return err
+}
+
+// Exported reports whether an export reads one of the items ids.
+func (s *Store) Exported(ctx context.Context, ids []string) (some bool, err error) {
+	err = s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM `+exportTicketsTable+`
+		WHERE item_id = ANY($1) AND starts_with(hash, '`+exportRuns+`') AND expiresat > now())`, ids).Scan(&some)
+	return some, err
+}
+
+// ---- what the switch writes ----
+
+// notMoved are the columns of RecordPaths the switch does not write: the trash is
+// the old storage's, and a line of filelinks says which file on which disk it is.
+var notMoved = map[string]string{"com_nalet_katalog_itemsources": "trashpath", "com_nalet_katalog_filelinks": "path"}
+
+// MovedFolder is a title's folder and its new place. But is what lies in it and
+// does not go with it, "" for nothing: the episodes of a series.
+type MovedFolder struct{ From, To, But string }
+
+// MovePaths gives, in tx, every path of the catalog in one of the folders its new
+// beginning, in whichever title's row it stands. When a file changed, and since
+// when it is missing, stays: the trigger file_given empties both with a new path,
+// so they are written back after it.
+func MovePaths(ctx context.Context, tx pgx.Tx, folders []MovedFolder) error {
+	for table, columns := range RecordPaths {
+		var there []string
+		if err := tx.QueryRow(ctx, `SELECT COALESCE(array_agg(attname::text), '{}') FROM pg_attribute
+			WHERE attrelid = to_regclass($1) AND attname = ANY($2::text[]) AND NOT attisdropped`, table,
+			append(slices.Clone(columns), "missingsince", "filemodifiedat")).Scan(&there); err != nil {
+			return err
+		}
+		for _, f := range folders {
+			for _, column := range columns {
+				if !slices.Contains(there, column) {
+					continue
+				}
+				in := `(` + column + ` = $1::text OR starts_with(` + column + `, $1::text || '/')) AND ($2::text = '' OR ` + column +
+					` <> $2::text AND NOT starts_with(` + column + `, $2::text || '/'))`
+				switch {
+				case table == "com_nalet_katalog_filelinks":
+					if _, err := tx.Exec(ctx, `DELETE FROM `+table+` WHERE `+in, f.From, f.But); err != nil {
+						return err
+					}
+					continue
+				case notMoved[table] == column:
+					continue
+				}
+				if err := movePath(ctx, tx, table, column, in, f, slices.Contains(there, "missingsince")); err != nil {
+					return fmt.Errorf("%s.%s: %w", strings.TrimPrefix(table, "com_nalet_katalog_"), column, err)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// FilesIn reports whether the catalog has a file of a title on record in the folder
+// dir, but for what lies in the folder but there: one that was written down while its
+// title was switched. What was read out of a file, or listed on a storage, is none.
+func (s *Store) FilesIn(ctx context.Context, dir, but string) (some bool, err error) {
+	if but != "" {
+		but = dir + "/" + but
+	}
+	var asks []string
+	for _, of := range []string{"playbackassets path", "itemversions dir", "itemsources arrivalpath", "itemsources recorddir",
+		"subtitleassets path", "subtitleassets styledpath", "fontassets path", "itemextras recordpath", "itemextras packagepath"} {
+		table, column, _ := strings.Cut(of, " ")
+		asks = append(asks, `EXISTS (SELECT 1 FROM com_nalet_katalog_`+table+` WHERE starts_with(`+column+`, $1::text || '/')
+			AND ($2::text = '' OR NOT starts_with(`+column+`, $2::text || '/')))`)
+	}
+	err = s.pool.QueryRow(ctx, `SELECT `+strings.Join(asks, " OR "), dir, but).Scan(&some)
+	return some, err
+}
+
+func movePath(ctx context.Context, tx pgx.Tx, table, column, in string, f MovedFolder, dated bool) error {
+	type file struct {
+		id               string
+		changed, missing *time.Time
+	}
+	var files []file
+	if dated {
+		rows, err := tx.Query(ctx, `SELECT id, filemodifiedat, missingsince FROM `+table+` WHERE `+in+`
+			AND (filemodifiedat IS NOT NULL OR missingsince IS NOT NULL)`, f.From, f.But)
+		if err != nil {
+			return err
+		}
+		if files, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (x file, err error) {
+			return x, row.Scan(&x.id, &x.changed, &x.missing)
+		}); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(ctx, `UPDATE `+table+` SET `+column+` = $3::text || substr(`+column+`, length($1) + 1) WHERE `+in,
+		f.From, f.But, f.To); err != nil {
+		return err
+	}
+	for _, x := range files {
+		if _, err := tx.Exec(ctx, `UPDATE `+table+` SET filemodifiedat = $2, missingsince = $3 WHERE id = $1`, x.id, x.changed, x.missing); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// MoveItems keeps the items ids on the storage id from now on, in tx; "" is the
+// first one. What is on disk of them is written again there: the projector may
+// have written into the old folder meanwhile.
+func MoveItems(ctx context.Context, tx pgx.Tx, id string, ids []string) error {
+	_, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_items SET storage_id = NULLIF($1, ''), libraryprojectedat = NULL
+		WHERE id = ANY($2)`, id, ids)
+	return err
+}
