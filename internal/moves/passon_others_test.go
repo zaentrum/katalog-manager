@@ -244,7 +244,8 @@ func TestL_C31_AnAdminEndsOneOfTheField(t *testing.T) {
 	}
 }
 
-// A title that is finished since is asked again within notYetMost, however long it wasn't.
+// A title that is finished since is asked again within 6 hours, however long it wasn't,
+// also where its storage rests then.
 func TestL_C31_HowLongAfterItsOriginalLeftTheTrash(t *testing.T) {
 	w := newWorld(t)
 	w.movie(film)
@@ -258,7 +259,7 @@ func TestL_C31_HowLongAfterItsOriginalLeftTheTrash(t *testing.T) {
 		was := w.s.notYet[film].until
 		if w.pass(); w.lies(film) == w.two.Fast {
 			t.Logf("NUMBER its original left the trash after %s, it went %s later", empty, at-empty)
-			if empty == 0 || at > empty+notYetMost+restLeast+step {
+			if empty == 0 || at > empty+6*time.Hour+restLeast+step {
 				t.Errorf("it went after %s", at)
 			}
 			return
@@ -267,6 +268,9 @@ func TestL_C31_HowLongAfterItsOriginalLeftTheTrash(t *testing.T) {
 		if empty == 0 && at > 30*time.Hour && w.s.notYet[film].until != was {
 			must(t, os.RemoveAll(trash))
 			empty = at
+		} else if empty != 0 && at == empty+30*time.Minute { // another rest begins
+			w.exec(`UPDATE com_nalet_katalog_itemprocessingsteps SET status = 'done' WHERE item_id = $1`, film)
+			w.settled()
 		}
 		w.later(step)
 	}
