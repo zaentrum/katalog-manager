@@ -206,7 +206,7 @@ func TestEveryEndOfAStepIsAFact(t *testing.T) {
 		// a report's code is the word on its own end, not on a later one
 		{"a run after a copy, ended by a server that writes no code", func(f *factsFilm) {
 			f.step("transcode", "in_progress", 1, 0)
-			f.put("transcode", `{"status": "not_applicable"}`)
+			f.put("transcode", `{"status": "done", "reasonCode": "copied"}`)
 			storetest.Exec(f.t, f.st, `UPDATE com_nalet_katalog_itemprocessingsteps SET status = 'in_progress'
 				WHERE step = 'transcode'`)
 		}, func(f *factsFilm) {
