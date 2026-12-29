@@ -54,7 +54,7 @@ func (s *Service) RetryStep(ctx context.Context, itemID, step string) (graph.Ret
 	}
 	timeout := s.pol.Timeout(step)
 	rows, err := s.claim(ctx, `WITH cur AS (
-			SELECT s.id, s.status FROM `+tbl+` s
+			SELECT s.id, s.status, s.nextretryat FROM `+tbl+` s
 			WHERE s.item_id = $1 AND s.step = $2
 			FOR UPDATE)
 		UPDATE `+tbl+` s SET `+claimSet("$4")+`
@@ -64,7 +64,7 @@ func (s *Service) RetryStep(ctx context.Context, itemID, step string) (graph.Ret
 			OR (cur.status = 'pending'
 			    AND COALESCE(s.dispatchedat, (`+heard+`)::timestamptz) < now() - make_interval(secs => $3::float8)))
 		RETURNING s.id, s.item_id, s.step, cur.status,
-			COALESCE((SELECT i.type FROM com_nalet_katalog_items i WHERE i.id = s.item_id), '')`,
+			COALESCE((SELECT i.type FROM com_nalet_katalog_items i WHERE i.id = s.item_id), ''), cur.nextretryat`,
 		itemID, step, timeout.Seconds(), runOf(ctx))
 	if err != nil {
 		return res, err
@@ -76,7 +76,14 @@ func (s *Service) RetryStep(ctx context.Context, itemID, step string) (graph.Ret
 	if len(notSent) > 0 {
 		failed := processing.StatusFailed
 		res.Status = &failed
-		res.Message = fmt.Sprintf("the retry could not be sent (%v); %s is failed as it was", first, step)
+		became := "is failed as it was"
+		if notSent[0].was != processing.StatusFailed {
+			became = "is failed now"
+			if s.automatic() {
+				became += ", and is retried by itself later"
+			}
+		}
+		res.Message = fmt.Sprintf("the retry could not be sent (%v); %s %s", first, step, became)
 		return res, nil
 	}
 	topic, _, _ := Trigger(step)
@@ -191,7 +198,7 @@ func (s *Service) RetryFailed(ctx context.Context, step string) (graph.RetryFail
 	var first error
 	for {
 		rows, err := s.claim(ctx, `WITH failed AS (
-				SELECT s.id, s.status FROM `+tbl+` s
+				SELECT s.id, s.status, s.nextretryat FROM `+tbl+` s
 				WHERE s.status = 'failed' AND ($1::text = '' OR s.step = $1::text) AND s.step = ANY($3::text[])
 				  AND EXISTS (SELECT 1 FROM com_nalet_katalog_items i WHERE i.id = s.item_id)`+s.withOriginal(ctx)+notDiscImage+`
 				ORDER BY s.id
@@ -200,7 +207,7 @@ func (s *Service) RetryFailed(ctx context.Context, step string) (graph.RetryFail
 			UPDATE `+tbl+` s SET `+claimSet("$4")+`
 			FROM failed WHERE s.id = failed.id
 			RETURNING s.id, s.item_id, s.step, failed.status,
-				COALESCE((SELECT i.type FROM com_nalet_katalog_items i WHERE i.id = s.item_id), '')`,
+				COALESCE((SELECT i.type FROM com_nalet_katalog_items i WHERE i.id = s.item_id), ''), failed.nextretryat`,
 			step, batch, triggered, runOf(ctx))
 		if err != nil {
 			return res, err

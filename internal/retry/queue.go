@@ -654,11 +654,12 @@ func (s *Service) sendQueued(ctx context.Context, set library.Settings, p *Queue
 			continue
 		}
 		rowOf[r.item] = r.id
-		reset = append(reset, claimed{id: tr, itemID: r.item, step: "transcode", itemType: types[r.item]})
+		tr.itemType = types[r.item]
+		reset = append(reset, tr)
 	}
 	// A title whose event could not be sent is put back failed, with no retry
-	// of its own: it stays queued, and the queue sends it again on a later
-	// pass.
+	// of its own where its transcode had ended (putBack): it stays queued, and
+	// the queue sends it again on a later pass.
 	_, _, notSent, first := s.dispatch(ctx, reset, false, asReencode)
 	back := map[string]bool{}
 	for _, c := range notSent {

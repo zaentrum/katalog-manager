@@ -133,7 +133,8 @@ func (s *Service) reencodeItem(ctx context.Context, id string) (graph.ReencodeRe
 			whys = append(whys, why)
 			continue
 		}
-		reset = append(reset, claimed{id: row, itemID: t, step: "transcode", itemType: titleType})
+		row.itemType = titleType
+		reset = append(reset, row)
 	}
 	sent, _, notSent, first := s.dispatch(ctx, reset, s.automatic(), asReencode)
 	if failed != nil {
@@ -249,25 +250,27 @@ type chainStep struct {
 	sent   bool       // its trigger was sent again, and no worker has reported since
 	within bool       // running or waiting within its timeout
 	since  *time.Time // its worker's last word, or when its trigger was sent
+	retry  *time.Time // when it is to be retried by itself, nil when it is not
 }
 
 // reset claims a title's transcode and package for a re-encode, in one
 // transaction: the steps it lacks are added (waiting, no run yet), its steps
 // are locked, and unless the title is busy both are reset (set: reencodeSet).
-// It returns the transcode's row, or why the title was left alone, in which
-// case nothing changed (the steps added go with the transaction). Both are
-// then the run's of the automation that asks (run, nil for anybody else).
-func (s *Service) reset(ctx context.Context, itemID, set string, run *string) (transcode, why string, err error) {
+// It returns the transcode, as claimed, or why the title was left alone, in
+// which case nothing changed (the steps added go with the transaction). Both
+// are then the run's of the automation that asks (run, nil for anybody else).
+func (s *Service) reset(ctx context.Context, itemID, set string, run *string) (transcode claimed, why string, err error) {
 	return s.resetUnless(ctx, itemID, set, run, s.busy)
 }
 
 // resetUnless is reset with left saying, of the steps the title had, why they
 // are left alone ("" when they are not).
 func (s *Service) resetUnless(ctx context.Context, itemID, set string, run *string,
-	left func(map[string]chainStep) string) (transcode, why string, err error) {
+	left func(map[string]chainStep) string) (transcode claimed, why string, err error) {
+	none := claimed{}
 	tx, err := s.st.Pool().Begin(ctx)
 	if err != nil {
-		return "", "", err
+		return none, "", err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 
@@ -277,51 +280,51 @@ func (s *Service) resetUnless(ctx context.Context, itemID, set string, run *stri
 		ON CONFLICT (item_id, step) DO NOTHING
 		RETURNING step`, itemID, chain)
 	if err != nil {
-		return "", "", err
+		return none, "", err
 	}
 	for rows.Next() {
 		var step string
 		if err := rows.Scan(&step); err != nil {
 			rows.Close()
-			return "", "", err
+			return none, "", err
 		}
 		added[step] = true
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return "", "", err
+		return none, "", err
 	}
 
 	cur, err := s.chainOf(ctx, tx, itemID)
 	if err != nil {
-		return "", "", err
+		return none, "", err
 	}
 	for step := range added {
 		delete(cur, step)
 	}
 	if why := left(cur); why != "" {
-		return "", why, nil
+		return none, why, nil
 	}
 
 	rows, err = tx.Query(ctx, `UPDATE `+tbl+` s SET `+set+`, runid = $3::text, runsetat = statement_timestamp()
 		WHERE s.item_id = $1 AND s.step = ANY($2)
 		RETURNING s.id, s.step`, itemID, chain, run)
 	if err != nil {
-		return "", "", err
+		return none, "", err
 	}
 	for rows.Next() {
 		var row, step string
 		if err := rows.Scan(&row, &step); err != nil {
 			rows.Close()
-			return "", "", err
+			return none, "", err
 		}
 		if step == "transcode" {
-			transcode = row
+			transcode = claimed{id: row, itemID: itemID, step: step, was: cur[step].status, retry: cur[step].retry}
 		}
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return "", "", err
+		return none, "", err
 	}
 	return transcode, "", tx.Commit(ctx)
 }
@@ -350,7 +353,8 @@ func (s *Service) stepsOf(ctx context.Context, tx pgx.Tx, itemID string, steps [
 				WHEN 'in_progress' THEN `+heard+` >= localtimestamp - make_interval(secs => t.secs)
 				WHEN 'pending' THEN COALESCE(s.dispatchedat, (`+heard+`)::timestamptz) >= now() - make_interval(secs => t.secs)
 				ELSE false END,
-			COALESCE(s.dispatchedat, COALESCE(s.modifiedat, s.startedat, s.createdat)::timestamptz)
+			COALESCE(s.dispatchedat, COALESCE(s.modifiedat, s.startedat, s.createdat)::timestamptz),
+			s.nextretryat
 		FROM `+tbl+` s JOIN unnest($2::text[], $3::float8[]) AS t(step, secs) ON t.step = s.step
 		WHERE s.item_id = $1
 		ORDER BY s.step`+locked, itemID, steps, secs)
@@ -362,7 +366,7 @@ func (s *Service) stepsOf(ctx context.Context, tx pgx.Tx, itemID string, steps [
 	for rows.Next() {
 		var step string
 		var c chainStep
-		if err := rows.Scan(&step, &c.status, &c.sent, &c.within, &c.since); err != nil {
+		if err := rows.Scan(&step, &c.status, &c.sent, &c.within, &c.since, &c.retry); err != nil {
 			return nil, err
 		}
 		cur[step] = c

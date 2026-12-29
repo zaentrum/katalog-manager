@@ -88,8 +88,10 @@ var discImageOfI = processing.DiscImageOf("i.id")
 
 // takeInDue claims the take-in of the titles due (takeInRows): its step
 // takein waits for the packager, the trigger noted as sent. It answers the
-// step's row, the title and its type, and whether its transcode was refused.
+// step's row, the title and its type, whether its transcode was refused, and
+// the step's status before the claim ("" where the claim made it).
 var takeInDue = `WITH due AS (` + takeInRows + `),
+	had AS (SELECT item_id, status FROM ` + tbl + ` WHERE step = 'takein' AND item_id IN (SELECT id FROM due)),
 	claimed AS (
 		INSERT INTO ` + tbl + ` (id, createdat, modifiedat, item_id, step, status, attempts, details, failures, dispatchedat)
 		SELECT gen_random_uuid()::varchar, now(), now(), due.id, 'takein', 'pending', 0, due.why, 0, now() FROM due
@@ -97,7 +99,8 @@ var takeInDue = `WITH due AS (` + takeInRows + `),
 			details = EXCLUDED.details, failures = 0, nextretryat = NULL, dispatchedat = now(), modifiedat = now()
 		WHERE ` + tbl + `.status = 'done'
 		RETURNING id, item_id)
-	SELECT claimed.id, claimed.item_id, due.type, due.refused FROM claimed JOIN due ON due.id = claimed.item_id`
+	SELECT claimed.id, claimed.item_id, due.type, due.refused, COALESCE(had.status, '')
+	FROM claimed JOIN due ON due.id = claimed.item_id LEFT JOIN had ON had.item_id = claimed.item_id`
 
 // takeInReady says why no title is taken in, "" when they are: the layout is
 // legacy, the catalog lacks migration 044, or no step can be sent
@@ -177,7 +180,7 @@ func (s *Service) claimTakeIns(ctx context.Context, ids []string, admin bool) ([
 	for rows.Next() {
 		c := claimed{step: processing.StepTakeIn}
 		var wasRefused bool
-		if err := rows.Scan(&c.id, &c.itemID, &c.itemType, &wasRefused); err != nil {
+		if err := rows.Scan(&c.id, &c.itemID, &c.itemType, &wasRefused, &c.was); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -329,7 +332,11 @@ func (s *Service) takeInItem(ctx context.Context, id string) (TakeInResult, erro
 	}
 	_, _, notSent, first := s.dispatch(context.WithoutCancel(ctx), rows, false, asTakeIn)
 	if len(notSent) > 0 {
-		res.Message = fmt.Sprintf("the take-in could not be sent (%v); its step takein is failed: retry it", first)
+		then := "retry it"
+		if !notSent[0].ended() && s.automatic() {
+			then = "it is retried by itself later"
+		}
+		res.Message = fmt.Sprintf("the take-in could not be sent (%v); its step takein is failed: %s", first, then)
 		return res, nil
 	}
 	res.Sent, res.Message = true, "taken in: its step takein waits for the packager, which renames its original into a "+

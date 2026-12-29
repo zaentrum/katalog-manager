@@ -26,9 +26,10 @@ const replacedSet = `status = 'pending', startedat = NULL, finishedat = NULL, er
 // (sendPassedOver). Either claims it in one statement, noting it as sent, so
 // it is sent once.
 
-// claimedColumns are what a claim of a step s returns (claimed).
+// claimedColumns are what a claim of a step s returns (claimed) that changes
+// neither its status nor its retry: what it returns is what was before it.
 const claimedColumns = `s.id, s.item_id, s.step, s.status,
-	COALESCE((SELECT i.type FROM com_nalet_katalog_items i WHERE i.id = s.item_id), '')`
+	COALESCE((SELECT i.type FROM com_nalet_katalog_items i WHERE i.id = s.item_id), ''), s.nextretryat`
 
 // SendWaitingTranscode sends the transcoder the title's transcode where it
 // waits unsent, as a replace leaves it for the analyzer to send, and says
@@ -209,11 +210,15 @@ func (s *Service) AnalyzeReplaced(ctx context.Context, id string, encode bool) (
 }
 
 // claimAnalysis has every analysis step of the title wait for the analyzer
-// afresh, its trigger noted as sent, and returns them. The replace has added
+// afresh, its trigger noted as sent, and returns them as they were before. The replace has added
 // those every title runs and noted them as sent already.
 func (s *Service) claimAnalysis(ctx context.Context, itemID, typ string) ([]claimed, error) {
-	return s.claim(ctx, `UPDATE `+tbl+` s SET status = 'pending', startedat = NULL, finishedat = NULL, error = NULL,
+	return s.claim(ctx, `WITH cur AS (
+			SELECT s.id, s.status, s.nextretryat FROM `+tbl+` s
+			WHERE s.item_id = $1 AND s.step = ANY($2::text[])
+			FOR UPDATE)
+		UPDATE `+tbl+` s SET status = 'pending', startedat = NULL, finishedat = NULL, error = NULL,
 			modifiedat = now(), failures = 0, nextretryat = NULL, dispatchedat = now(), runid = NULL
-		WHERE s.item_id = $1 AND s.step = ANY($2::text[])
-		RETURNING s.id, s.item_id, s.step, s.status, $3::text`, itemID, processing.AnalyzerSteps, typ)
+		FROM cur WHERE s.id = cur.id
+		RETURNING s.id, s.item_id, s.step, cur.status, $3::text, cur.nextretryat`, itemID, processing.AnalyzerSteps, typ)
 }

@@ -1413,6 +1413,12 @@ done.
   sends it again a backoff later. Every `KATALOG_RETRY_INTERVAL` (30s) the
   sweep reaps and sends what is due; without an event bus or migration 033
   nothing is retried, and the overview says why.
+- **A retry asked for and not sent** (`retryStep`, `retryFailed`, an
+  automation's) does not end a step. One that had ended stays ended, and no
+  fact is written of it again. One that had not keeps the retry it had, or,
+  silent or waiting, gets one a backoff later, also where an admin or an
+  automation asked. With automatic retries off it ends failed, and its fact
+  says so.
 - **A series' reset.** The analyzer's reset of a series sends each episode
   it reset to the analyzer (`enriched`, marked as a retry), and notes its
   steps as sent once the event is. The sweep sends what was left unsent: an

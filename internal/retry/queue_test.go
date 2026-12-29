@@ -362,8 +362,9 @@ func TestABusyTitleWaitsInTheQueue(t *testing.T) {
 // package fails with no attempt left (one with a retry scheduled is still
 // sent), or its package is skipped, saying why. One whose original was
 // retired while it waited fails before it is sent; one whose event could not
-// be sent stays queued, its transcode failed with no retry of its own, and
-// goes on a later pass.
+// be sent stays queued, its transcode failed (retried by itself too where it
+// had not ended before: here one the re-encode added), and goes on a later
+// pass.
 func TestASentTitleIsDoneOrFailed(t *testing.T) {
 	st := queueCatalog(t)
 	b := &bus{}
@@ -393,7 +394,7 @@ func TestASentTitleIsDoneOrFailed(t *testing.T) {
 			t.Errorf("the queue:\n%s\nlacks: %s", got, want)
 		}
 	}
-	if got := chainState(t, st, "m4", "transcode"); got != "failed 0 attempts=0 error=the re-encode could not be sent: broker: not the leader last=- retry=false sent=false times=true" {
+	if got := chainState(t, st, "m4", "transcode"); got != "failed 0 attempts=0 error=the re-encode could not be sent: broker: not the leader last=- retry=true sent=false times=true" {
 		t.Errorf("the transcode of the title not sent: %s", got)
 	}
 

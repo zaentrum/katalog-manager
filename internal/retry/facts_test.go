@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zaentrum/katalog-manager/internal/auth"
 	"github.com/zaentrum/katalog-manager/internal/facts/factstest"
@@ -100,6 +101,226 @@ func TestOnlyTheReapersLastFailureIsTold(t *testing.T) {
 	}
 	if got := told(t, st); got != "" {
 		t.Errorf("claims and steps put back are no ends, yet:\n%s", got)
+	}
+}
+
+// noRetries is a service that retries nothing by itself.
+func noRetries(st *store.Store, b *bus) *Service {
+	policy := testPolicy
+	policy.MaxAttempts = 1
+	return New(st, policy, b, 30*time.Second)
+}
+
+const (
+	retryInAnHour = `failures = 1, error = 'x exited 1', lasterror = 'x exited 1', nextretryat = now() + interval '1 hour'`
+	silentRun     = `modifiedat = localtimestamp - interval '3 hours'`
+	silentSend    = `modifiedat = localtimestamp - interval '3 hours', dispatchedat = now() - interval '3 hours'`
+	forGood       = `failures = 3, error = 'x exited 1', lasterror = 'x exited 1'`
+)
+
+// A step that had not ended has not ended because an admin's retry of it could
+// not be sent: it keeps the retry it had, one that was silent is retried a
+// backoff later, and the sweep sends it; nothing is told. Where nothing is
+// retried by itself it ends there, and that is told. One that had failed for
+// good stays so, told before.
+func TestAStepPutBackEndsOnlyWhereNothingRetriesIt(t *testing.T) {
+	for _, c := range []struct {
+		name, status, set string
+		wait              float64 // the retry left, in seconds, with retries on; 0 none
+		says              string
+		ends              bool // told where nothing retries by itself
+	}{
+		{"failed, to be retried in an hour", "failed", retryInAnHour, 3600, "transcode is failed as it was", true},
+		{"in progress, silent", "in_progress", silentRun, 60, "transcode is failed now, and is retried by itself later", true},
+		{"waiting, silent", "pending", silentSend, 60, "transcode is failed now, and is retried by itself later", true},
+		{"failed for good", "failed", forGood, 0, "transcode is failed as it was", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			st := catalog(t)
+			b := &bus{refuse: map[string]bool{"m1": true}}
+			s := newService(t, st, b)
+			ctx := context.Background()
+			put(t, st, "m1", "transcode", c.status, c.set)
+			factstest.On(t, st)
+
+			res, err := s.RetryStep(ctx, "m1", "transcode")
+			if err != nil || res.Retried || !strings.HasSuffix(res.Message, c.says) {
+				t.Fatalf("RetryStep: %+v, %v; want it to say %q", res, err, c.says)
+			}
+			if c.wait == 0 {
+				if got := state(t, st, "m1", "transcode"); !strings.HasPrefix(got, "failed ") || !strings.HasSuffix(got, "retry=false sent=false") {
+					t.Errorf("put back: %s", got)
+				}
+			} else if in := retryIn(t, st, "m1", "transcode"); in > c.wait || in < c.wait-30 {
+				t.Errorf("retried in %.0f s, want %.0f", in, c.wait)
+			}
+			if got := told(t, st); got != "" {
+				t.Errorf("nothing ended, yet:\n%s", got)
+			}
+
+			// the bus is back and the retry's time comes
+			b.refuse = nil
+			storetest.Exec(t, st, `UPDATE `+tbl+` SET nextretryat = nextretryat - interval '2 hours' WHERE item_id = 'm1'`)
+			want := 0
+			if c.wait > 0 {
+				want = 1
+			}
+			if _, sent, err := s.Sweep(ctx); err != nil || sent != want {
+				t.Errorf("the sweep after it: sent %d, %v; want %d", sent, err, want)
+			}
+		})
+		t.Run(c.name+", nothing retried by itself", func(t *testing.T) {
+			st := catalog(t)
+			b := &bus{refuse: map[string]bool{"m1": true}}
+			s := noRetries(st, b)
+			put(t, st, "m1", "transcode", c.status, c.set)
+			factstest.On(t, st)
+
+			res, err := s.RetryStep(context.Background(), "m1", "transcode")
+			if err != nil || res.Retried || strings.Contains(res.Message, "by itself") {
+				t.Fatalf("RetryStep: %+v, %v", res, err)
+			}
+			if got := state(t, st, "m1", "transcode"); !strings.HasPrefix(got, "failed ") || !strings.HasSuffix(got, "retry=false sent=false") {
+				t.Errorf("put back: %s", got)
+			}
+			want := ""
+			if c.ends {
+				want = "m1 transcode failed other 1 -"
+			}
+			if got := told(t, st); got != want {
+				t.Errorf("told:\n%s\nwant:\n%s", got, want)
+			}
+		})
+	}
+}
+
+// Every other send that fails keeps to the same: a step that had ended stays as
+// it was told, one that had not ends only where nothing retries it.
+func TestEverySendThatFailsKeepsToWhatHadEnded(t *testing.T) {
+	ctx := context.Background()
+	refused := func() *bus { return &bus{refuse: map[string]bool{"m1": true, "m2": true}} }
+	expect := func(t *testing.T, st *store.Store, want string) {
+		t.Helper()
+		if got := told(t, st); got != want {
+			t.Errorf("told:\n%s\nwant:\n%s", got, want)
+		}
+	}
+	keeps := func(t *testing.T, st *store.Store, item, step string) {
+		t.Helper()
+		if in := retryIn(t, st, item, step); in > 3600 || in < 3570 {
+			t.Errorf("%s of %s is retried in %.0f s, want the hour it had", step, item, in)
+		}
+	}
+
+	t.Run("a retry of all failed", func(t *testing.T) {
+		st := catalog(t)
+		s := newService(t, st, refused())
+		put(t, st, "m1", "transcode", "failed", retryInAnHour)
+		put(t, st, "m2", "subtitle", "failed", forGood)
+		factstest.On(t, st)
+		if res, err := s.RetryFailed(ctx, ""); err != nil || res.NotSent != 2 {
+			t.Fatalf("RetryFailed: %+v, %v", res, err)
+		}
+		keeps(t, st, "m1", "transcode")
+		expect(t, st, "")
+	})
+	t.Run("a retry of all failed, nothing retried by itself", func(t *testing.T) {
+		st := catalog(t)
+		s := noRetries(st, refused())
+		put(t, st, "m1", "transcode", "failed", retryInAnHour)
+		put(t, st, "m2", "subtitle", "failed", forGood)
+		factstest.On(t, st)
+		if res, err := s.RetryFailed(ctx, ""); err != nil || res.NotSent != 2 {
+			t.Fatalf("RetryFailed: %+v, %v", res, err)
+		}
+		expect(t, st, "m1 transcode failed other 1 -")
+	})
+	// encode asks for m1 and m2 to be encoded again, neither of which is sent
+	for name, encode := range map[string]func(t *testing.T, s *Service){
+		"a re-encode": func(t *testing.T, s *Service) {
+			for _, item := range []string{"m1", "m2"} {
+				if res, err := s.ReencodeItem(ctx, item); err != nil || res.NotSent != 1 {
+					t.Fatalf("ReencodeItem: %+v, %v", res, err)
+				}
+			}
+		},
+		"a queued re-encode": func(t *testing.T, s *Service) {
+			if _, err := s.EnqueueReencode(ctx, graph.ReencodeRequest{Items: []string{"m1", "m2"}}); err != nil {
+				t.Fatal(err)
+			}
+			if p, err := s.DrainQueue(ctx); err != nil || p.NotSent != 2 {
+				t.Fatalf("DrainQueue: %+v, %v", p, err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			st := catalog(t)
+			s := newService(t, st, refused())
+			file(t, st, "m1", "m2")
+			put(t, st, "m1", "transcode", "failed", retryInAnHour)
+			put(t, st, "m2", "transcode", "done", "")
+			factstest.On(t, st)
+			encode(t, s)
+			keeps(t, st, "m1", "transcode")
+			expect(t, st, "")
+		})
+		t.Run(name+", nothing retried by itself", func(t *testing.T) {
+			st := catalog(t)
+			s := noRetries(st, refused())
+			file(t, st, "m1", "m2")
+			put(t, st, "m1", "transcode", "pending", silentSend)
+			put(t, st, "m2", "transcode", "done", "")
+			factstest.On(t, st)
+			encode(t, s)
+			expect(t, st, "m1 transcode failed other 1 -")
+		})
+	}
+	t.Run("the transcode that waited for the analyzer, nothing retried by itself", func(t *testing.T) {
+		st := catalog(t)
+		s := noRetries(st, refused())
+		put(t, st, "m1", "transcode", "pending", "")
+		factstest.On(t, st)
+		if sent, err := s.SendWaitingTranscode(ctx, "m1"); !sent || err == nil {
+			t.Fatalf("SendWaitingTranscode: %v, %v; want the refusal", sent, err)
+		}
+		expect(t, st, "m1 transcode failed other 1 -")
+	})
+	t.Run("the analysis of a new file, nothing retried by itself", func(t *testing.T) {
+		st := catalog(t)
+		s := noRetries(st, refused())
+		put(t, st, "m1", "chapter", "done", "")
+		put(t, st, "m1", "tidb", "pending", "")
+		factstest.On(t, st)
+		if _, _, err := s.AnalyzeReplaced(ctx, "m1", false); err != nil {
+			t.Fatal(err)
+		}
+		expect(t, st, "m1 tidb failed lookup-failed 1 -")
+	})
+	for _, c := range []struct {
+		name, says, want string
+		service          func(st *store.Store, b *bus) *Service
+	}{
+		{"a take-in", "its step takein is failed: it is retried by itself later", "",
+			func(st *store.Store, b *bus) *Service { return New(st, testPolicy, b, 30*time.Second) }},
+		{"a take-in, nothing retried by itself", "its step takein is failed: retry it", "m1 takein failed other 0 -", noRetries},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			st := catalog(t)
+			withOriginal(t, st, "m1", "m2")
+			s := c.service(st, refused())
+			// m2 was taken in once, of a file before this one
+			put(t, st, "m2", "takein", "done", "")
+			factstest.On(t, st)
+			res, err := s.TakeInItem(ctx, "m1")
+			if err != nil || res.Sent || !strings.HasSuffix(res.Message, c.says) {
+				t.Fatalf("TakeInItem of m1: %+v, %v; want it to say %q", res, err, c.says)
+			}
+			res, err = s.TakeInItem(ctx, "m2")
+			if err != nil || res.Sent || !strings.HasSuffix(res.Message, "its step takein is failed: retry it") {
+				t.Fatalf("TakeInItem of m2: %+v, %v", res, err)
+			}
+			expect(t, st, c.want)
+		})
 	}
 }
 

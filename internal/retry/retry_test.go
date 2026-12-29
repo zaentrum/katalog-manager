@@ -490,14 +490,15 @@ func TestAnAdminRetriesAStep(t *testing.T) {
 	if _, err := s.RetryStep(context.Background(), "m1", "encode"); err == nil || !strings.Contains(err.Error(), `unknown step "encode"`) {
 		t.Errorf("an unknown step: %v", err)
 	}
-	// An event that could not be sent leaves the step failed, for the admin.
+	// An event that could not be sent leaves the step failed as it was, its
+	// retry still to come.
 	b.refuse = map[string]bool{"m2": true}
 	put(t, st, "m2", "chapter", "failed", `failures = 1, nextretryat = now() + interval '1 minute'`)
 	res, err := s.RetryStep(context.Background(), "m2", "chapter")
 	if err != nil || res.Retried || res.Status == nil || *res.Status != "failed" || !strings.Contains(res.Message, "could not be sent") {
 		t.Errorf("a retry that could not be sent: %+v, %v", res, err)
 	}
-	if got := state(t, st, "m2", "chapter"); got != "failed 0 error=the retry could not be sent: broker: not the leader last=- retry=false sent=false" {
+	if got := state(t, st, "m2", "chapter"); got != "failed 0 error=the retry could not be sent: broker: not the leader last=- retry=true sent=false" {
 		t.Errorf("after a retry that could not be sent: %s", got)
 	}
 }

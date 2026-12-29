@@ -381,7 +381,18 @@ func (s *Service) ReapScans(ctx context.Context) (int, error) {
 // claimed is a step claimed for a retry.
 type claimed struct {
 	id, itemID, step, itemType string
-	was                        string // its status before the claim
+	// was is its status before the claim, "" for a step the claim made.
+	was string
+	// retry is when it was to be retried by itself before the claim, nil when
+	// it was not.
+	retry *time.Time
+}
+
+// ended reports whether the step had ended before the claim: it needed no run,
+// or it had failed and was not to be retried by itself. A step that was to be
+// retried, one that waited or ran, and one the claim made had not.
+func (c claimed) ended() bool {
+	return finished(c.was) || (c.was == processing.StatusFailed && c.retry == nil)
 }
 
 // runOf is the run of the automation that asks in ctx, nil for anybody else:
@@ -417,7 +428,7 @@ func claimSet(run string) string {
 // image (notDiscImage), and one of a title whose storage is away.
 func (s *Service) claimDue(ctx context.Context) ([]claimed, error) {
 	return s.claim(ctx, `WITH due AS (
-			SELECT s.id, s.status FROM `+tbl+` s
+			SELECT s.id, s.status, s.nextretryat FROM `+tbl+` s
 			WHERE s.status = 'failed' AND s.nextretryat <= now() AND s.step = ANY($2::text[])
 			  AND EXISTS (SELECT 1 FROM com_nalet_katalog_items i WHERE i.id = s.item_id)
 			  AND `+s.paths.TitleThere(ctx, "s.item_id")+s.withOriginal(ctx)+notDiscImage+`
@@ -427,7 +438,7 @@ func (s *Service) claimDue(ctx context.Context) ([]claimed, error) {
 		UPDATE `+tbl+` s SET `+claimSet("")+`
 		FROM due WHERE s.id = due.id
 		RETURNING s.id, s.item_id, s.step, due.status,
-			COALESCE((SELECT i.type FROM com_nalet_katalog_items i WHERE i.id = s.item_id), '')`, batch, triggered)
+			COALESCE((SELECT i.type FROM com_nalet_katalog_items i WHERE i.id = s.item_id), ''), due.nextretryat`, batch, triggered)
 }
 
 func (s *Service) claim(ctx context.Context, sql string, args ...any) ([]claimed, error) {
@@ -439,7 +450,7 @@ func (s *Service) claim(ctx context.Context, sql string, args ...any) ([]claimed
 	var out []claimed
 	for rows.Next() {
 		var c claimed
-		if err := rows.Scan(&c.id, &c.itemID, &c.step, &c.was, &c.itemType); err != nil {
+		if err := rows.Scan(&c.id, &c.itemID, &c.step, &c.was, &c.itemType, &c.retry); err != nil {
 			return nil, err
 		}
 		out = append(out, c)
@@ -461,9 +472,9 @@ var (
 
 // dispatch sends the trigger event of each claimed step, one per item and
 // topic, marked as how says, and puts back the steps whose event could not be
-// sent: failed, and retried a backoff later when automatic (the sweep sends
-// it), left for the admin otherwise. It returns the steps sent, the items
-// their events went to, the steps not sent and the first error.
+// sent (putBack): failed, and retried a backoff later when automatic (the
+// sweep sends it). It returns the steps sent, the items their events went to,
+// the steps not sent and the first error.
 func (s *Service) dispatch(ctx context.Context, rows []claimed, automatic bool, how send) (sent, items int, notSent []claimed, first error) {
 	sent, items, notSent, first = s.publish(ctx, rows, how)
 	if err := s.putBack(context.WithoutCancel(ctx), s.st.Pool(), notSent, true, automatic, how, first); err != nil {
@@ -515,30 +526,43 @@ func (s *Service) publish(ctx context.Context, rows []claimed, how send) (sent, 
 	return sent, items, notSent, first
 }
 
-// putBack puts the steps of rows, whose event could not be sent, back:
-// failed, saying so, and retried a backoff later when automatic. marked says
-// whether they were noted as sent before the event went: only those still so
-// are put back, as a worker's report clears the note.
+// putBack puts the steps of rows, whose event could not be sent, back: failed,
+// saying so, and retried a backoff later when automatic. marked says whether
+// they were noted as sent before the event went: only those still so are put
+// back, as a worker's report clears the note.
+//
+// A step that had ended before its claim (claimed.ended) has its end told
+// already, and putting it back is none (factquiet). One that had not ended has
+// not ended now either: it keeps the retry it had where that is still to come,
+// and is retried a backoff later else. Only where nothing is retried by itself
+// does it end here, and that end is told.
 func (s *Service) putBack(ctx context.Context, q processing.Execer, rows []claimed, marked, automatic bool, how send, why error) error {
 	if len(rows) == 0 {
 		return nil
 	}
 	ids := make([]string, len(rows))
+	kept := make([]*time.Time, len(rows))
+	again := make([]bool, len(rows))
+	ended := make([]bool, len(rows))
+	retries := s.automatic()
 	for i, c := range rows {
-		ids[i] = c.id
+		ids[i], ended[i] = c.id, c.ended()
+		open := !ended[i] && retries
+		again[i] = automatic || open
+		if open {
+			kept[i] = c.retry
+		}
 	}
-	again := 0.0
-	if automatic {
-		again = s.pol.Backoff.Seconds()
-	}
-	// The step stands again as it did before it was claimed, and its end was
-	// told then: a step put back is no end of it (factquiet).
-	_, err := q.Exec(ctx, `UPDATE `+tbl+` SET
+	_, err := q.Exec(ctx, `UPDATE `+tbl+` s SET
 			status = 'failed', finishedat = now(), modifiedat = now(), error = $2,
-			nextretryat = CASE WHEN $3::float8 > 0 THEN now() + make_interval(secs => $3::float8) END,
-			dispatchedat = NULL, factquiet = statement_timestamp()
-		WHERE id = ANY($1) AND (dispatchedat IS NOT NULL) = $4`,
-		ids, *processing.CleanError(how.what + " could not be sent: " + why.Error()), again, marked)
+			nextretryat = CASE WHEN c.kept > now() THEN c.kept
+				WHEN c.again THEN now() + make_interval(secs => $3::float8) END,
+			dispatchedat = NULL,
+			factquiet = CASE WHEN c.ended THEN statement_timestamp() ELSE s.factquiet END
+		FROM unnest($1::text[], $5::timestamptz[], $6::bool[], $7::bool[]) AS c(id, kept, again, ended)
+		WHERE s.id = c.id AND (s.dispatchedat IS NOT NULL) = $4`,
+		ids, *processing.CleanError(how.what + " could not be sent: " + why.Error()), s.pol.Backoff.Seconds(), marked,
+		kept, again, ended)
 	return err
 }
 
