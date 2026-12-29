@@ -532,7 +532,7 @@ func TestL_C27_TheStorageOfWhatGoesIsAway(t *testing.T) {
 	for _, way := range storagetest.Ways {
 		for _, step := range []string{"leaving", "taken away", "one old file", "ended"} {
 			t.Run(way.Name+", "+step, func(t *testing.T) {
-				w := newWorld(t)
+				w := newWorldThat(t, way.Name)
 				w.movie(film)
 				w.order(film, "fast")
 				var back func()
@@ -550,13 +550,10 @@ func TestL_C27_TheStorageOfWhatGoesIsAway(t *testing.T) {
 					w.whole("back")
 					return
 				}
-				w.pass()
+				w.settles()
 				w.later(Kept + time.Hour)
 				w.on(step, 1, func() { back = way.Take(t, w.two, w.two.Media) })
-				w.pass()
-				if back == nil {
-					t.Fatal("not met")
-				}
+				w.comes(func() bool { return back != nil })
 				w.moves(film, store.MoveMoved)
 				w.whole("away")
 				back()
@@ -749,7 +746,7 @@ func TestL_C27_OddFoldersOfAnOldFolder(t *testing.T) {
 func TestL_C27_AStorageWhoseTopIsALink(t *testing.T) {
 	real, link := t.TempDir()+"/disk", t.TempDir()+"/fast"
 	must(t, errors.Join(os.MkdirAll(real, 0o755), os.Symlink(real, link)))
-	w := newWorldOn(t, link)
+	w := newWorldOn(t, link, patient)
 	w.movie(film)
 	w.show(ep1)
 	librarytest.Write(t, w.two.Media+"/movies/readme.txt", []byte("x"))

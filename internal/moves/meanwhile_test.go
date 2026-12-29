@@ -53,7 +53,7 @@ func TestL_C27_AStorageGoesAwayAtEachStep(t *testing.T) {
 		for _, way := range storagetest.Ways {
 			for _, fast := range []bool{true, false} {
 				t.Run(fmt.Sprintf("%s, %s, fast %t", step, way.Name, fast), func(t *testing.T) {
-					w := newWorld(t)
+					w := newWorldThat(t, way.Name)
 					w.movie(film)
 					w.order(film, "fast")
 					root := w.two.Media
@@ -68,7 +68,7 @@ func TestL_C27_AStorageGoesAwayAtEachStep(t *testing.T) {
 					var before string
 					if met := w.on(step, nth, func() {
 						back = way.Take(t, w.two, root)
-						if _, err := os.Stat(root); err == nil && way.Name != "not answering" {
+						if _, err := os.Stat(root); err == nil && way.Name != notAnswering {
 							before = storagetest.Files(t, root)
 						}
 					}); *met {
@@ -102,7 +102,7 @@ func TestL_C27_AStorageGoesAwayAtEachStep(t *testing.T) {
 func TestL_C27_AnAccessThatHangs(t *testing.T) {
 	for _, fast := range []bool{true, false} {
 		each(t, 9, func(t *testing.T, nth int) bool {
-			w := newWorld(t)
+			w := newWorldThat(t, notAnswering)
 			w.movie(film)
 			w.order(film, "fast")
 			root := w.two.Media
@@ -577,20 +577,17 @@ func TestL_C27_WhenTheOldFolderGoes(t *testing.T) {
 // left of that stays until the storage is back.
 func TestL_C27_TheNewStorageGoesAwayWhileTheOldFolderGoes(t *testing.T) {
 	for _, way := range storagetest.Ways {
-		w := newWorld(t)
+		w := newWorldThat(t, way.Name)
 		w.movie(film)
 		w.order(film, "fast")
-		w.pass()
+		w.settles()
 		w.later(Kept + time.Hour)
 		var back func()
 		met := w.on("one old file", 2, func() {
 			back = way.Take(t, w.two, w.two.Fast)
 			w.two.Ask(t)
 		})
-		w.pass()
-		if !*met {
-			t.Fatalf("%s: not met", way.Name)
-		}
+		w.comes(func() bool { return *met })
 		w.gone(way.Name, w.two.Media, folder(film, ""))
 		if had, left := len(w.has[folder(film, "")]), len(w.files(w.two.Media+"/.work/trash")); left != had-2 {
 			t.Errorf("%s: %d of %d files are left", way.Name, left, had)
@@ -836,7 +833,7 @@ func TestL_C27_ACopyThatIsBad(t *testing.T) {
 // though this machine has the right one in its memory still: size and date are the same.
 func TestL_C27_ACopyThatIsBadOnItsServer(t *testing.T) {
 	served, mounted := storetest.NetworkShare(t)
-	w := newWorldOn(t, mounted+"/fast")
+	w := newWorldOn(t, mounted+"/fast", patient)
 	w.movie(film)
 	w.order(film, "fast")
 	bad := 0

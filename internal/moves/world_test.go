@@ -56,14 +56,32 @@ func each(t *testing.T, step int, do func(t *testing.T, n int) bool) {
 
 func newWorld(t testing.TB) *world {
 	t.Helper()
-	return newWorldOn(t, t.TempDir()+"/fast")
+	return newWorldOn(t, t.TempDir()+"/fast", patient)
 }
 
-// limit is how long the storages of these tests may take to answer.
-const limit = time.Second
+// How long the storages of these tests may take to answer. An access that is made to hang
+// is waited for no longer than limit, which on a machine that is busy one that isn't may
+// take as well: every other test is patient.
+const (
+	limit   = time.Second
+	patient = time.Minute
+)
 
-// newWorldOn is newWorld with the storage fast at the folder fast.
-func newWorldOn(t testing.TB, fast string) *world {
+// notAnswering is the way a storage goes away in which its accesses hang.
+const notAnswering = "not answering"
+
+// newWorldThat is newWorld whose storage is to go away in the way of the name.
+func newWorldThat(t testing.TB, way string) *world {
+	t.Helper()
+	if way == notAnswering {
+		return newWorldOn(t, t.TempDir()+"/fast", limit)
+	}
+	return newWorld(t)
+}
+
+// newWorldOn is newWorld with the storage fast at the folder fast, and storages that may
+// take limit to answer.
+func newWorldOn(t testing.TB, fast string, limit time.Duration) *world {
 	t.Helper()
 	w := &world{t: t, st: storetest.Open(t), has: map[string]map[string]string{}}
 	dir := t.TempDir()
@@ -338,7 +356,7 @@ func (w *world) pass() {
 }
 
 // settles is pass, again as long as a storage counted as away in it: on a machine that
-// is busy an access may take longer than limit, and the moves wait then.
+// is busy an access may take longer than a short limit, and the moves wait then.
 func (w *world) settles() {
 	w.t.Helper()
 	for n := 0; ; n++ {
