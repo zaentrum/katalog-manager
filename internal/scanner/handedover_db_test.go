@@ -32,8 +32,13 @@ func (f *legacy) whileWritten(t *testing.T, sql string, args ...any) {
 		_, err := f.s.walk(ctx, func() {})
 		scanned <- err
 	}()
+	// The scan waits for a row the transaction wrote. Others may wait for the
+	// transaction to end too: an index another test builds CONCURRENTLY waits out
+	// every transaction that had a snapshot when it looked, and is no sign of the
+	// scan.
 	for end := time.Now().Add(20 * time.Second); storetest.Count(t, f.st,
-		`SELECT count(*) FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))`, pid) == 0; time.Sleep(5 * time.Millisecond) {
+		`SELECT count(*) FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))
+			AND wait_event IN ('transactionid', 'tuple')`, pid) == 0; time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(end) {
 			t.Fatal("the scan waits for nothing")
 		}
