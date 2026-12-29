@@ -354,6 +354,24 @@ func TestL_C27_TheOrdersOfATitleThatIsFound(t *testing.T) {
 	}
 }
 
+// Where the copy of an ended move is all there is of a title it is the title from then on:
+// it stays at its place, and the move is over.
+func TestL_C27_TheCopyOfAnEndedMoveIsFound(t *testing.T) {
+	w := newWorld(t)
+	dir := w.left()
+	must(t, os.RemoveAll(dir))
+	for range 2 {
+		w.pass()
+		w.isAt("found") // nothing is in the trash
+		w.whole("found")
+		w.onTop("found", w.two.Fast, film)
+		w.later(25 * time.Hour)
+	}
+	if n := w.count(`SELECT count(*) FROM com_nalet_katalog_storagemoves`); n != 0 {
+		t.Errorf("%d moves are left", n)
+	}
+}
+
 // A backup of the day of the move: the title is whole at both places, and lies where
 // the catalog says.
 func TestL_C27_ATitleOnTwoStorages(t *testing.T) {

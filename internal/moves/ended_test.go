@@ -164,6 +164,7 @@ func TestL_C27_WhatIsMissingAtHomeKeepsTheCopy(t *testing.T) {
 				VALUES ($1, $2, ARRAY[$3], 'superseded', $4, $5, '2026-02-01', '2026-02-01')`, of(film, "9"), film, sourceOf(film), of(film, "7"), dir+other9)
 			w.keep(folder(film, ""))
 			had := w.isAt("ended")
+			w.s.searched, w.s.searchedOn = w.s.now(), w.s.connected() // else what is not there at all is found on fast
 			c.do(w, dir)
 			said := logged(t)
 			kept := func(when string) {
