@@ -26,6 +26,7 @@ type Storages interface {
 	List(ctx context.Context) ([]storageops.Shown, error)
 	Add(ctx context.Context, volume string, leaveFree *int, by string) (*storageops.Shown, error)
 	Update(ctx context.Context, name string, c store.StorageChange, by string) (*storageops.Shown, error)
+	PassPlan(ctx context.Context, name, to string) (*storageops.PassPlan, error)
 	Remove(ctx context.Context, name, by string) error
 	TakePlace(ctx context.Context, w storageops.Wanted) (*storageops.Place, error)
 }
@@ -42,7 +43,10 @@ func storageError(err error) error {
 
 // ---- Storage ----
 
-type storageResolver struct{ m storageops.Shown }
+type storageResolver struct {
+	m   storageops.Shown
+	ops Storages
+}
 
 // of is v where the storage has its fields, null with one storage.
 func of[T any](s *storageResolver, v T) *T {
@@ -56,6 +60,43 @@ func (s *storageResolver) Name() string      { return s.m.Name }
 func (s *storageResolver) NewTitles() *bool  { return of(s, s.m.NewTitles) }
 func (s *storageResolver) LeaveFree() *int32 { return of(s, int32(s.m.LeaveFree)) }
 func (s *storageResolver) WhenFull() *string { return of(s, s.m.WhenFull) }
+
+func (s *storageResolver) FinishedTo() *string { return of(s, s.m.FinishedTo) }
+
+// ToGo and NotMoved are null while the storage's finished titles stay.
+func (s *storageResolver) ToGo() *int32 {
+	if s.m.Passing == nil {
+		return nil
+	}
+	return &s.m.Passing.ToGo
+}
+
+func (s *storageResolver) NotMoved() *int32 {
+	if s.m.Passing == nil {
+		return nil
+	}
+	return &s.m.Passing.Stay
+}
+
+type storagePassPlanResolver struct{ m storageops.PassPlan }
+
+func (p *storagePassPlanResolver) To() string         { return p.m.To }
+func (p *storagePassPlanResolver) Titles() int32      { return p.m.Titles }
+func (p *storagePassPlanResolver) SizeBytes() float64 { return float64(p.m.Bytes) }
+func (p *storagePassPlanResolver) FreeBytes() float64 { return float64(p.m.Free) }
+func (p *storagePassPlanResolver) Fits() bool         { return p.m.Fits }
+
+// PassPlan is what the storage's finished titles going to the storage to would come to.
+func (s *storageResolver) PassPlan(ctx context.Context, args struct{ To *string }) (*storagePassPlanResolver, error) {
+	if args.To == nil || !s.m.Fields {
+		return nil, nil
+	}
+	p, err := s.ops.PassPlan(ctx, s.m.Name, *args.To)
+	if err != nil || p == nil {
+		return nil, storageError(err)
+	}
+	return &storagePassPlanResolver{*p}, nil
+}
 
 // State is the state as the enum writes it: nearly-full is NEARLY_FULL.
 func (s *storageResolver) State() *string {
@@ -85,7 +126,7 @@ func (s *storageResolver) Titles() int32           { return s.m.Use.Movies + s.m
 
 // Fingerprint names what an admin set of the storage.
 func (s *storageResolver) Fingerprint() string {
-	return fmt.Sprintf("%t %d %s", s.m.NewTitles, s.m.LeaveFree, s.m.WhenFull)
+	return fmt.Sprintf("%t %d %s %s", s.m.NewTitles, s.m.LeaveFree, s.m.WhenFull, s.m.FinishedTo)
 }
 
 // UnchangedSince reports whether the storage still has the fingerprint.
@@ -175,7 +216,7 @@ func (r *Resolver) Storages(ctx context.Context) ([]*storageResolver, error) {
 	}
 	out := make([]*storageResolver, 0, len(all))
 	for _, s := range all {
-		out = append(out, &storageResolver{s})
+		out = append(out, &storageResolver{s, r.svc.Storages})
 	}
 	return out, nil
 }
@@ -211,14 +252,15 @@ func (r *Resolver) AddStorage(ctx context.Context, args struct {
 	if err != nil {
 		return nil, storageError(err)
 	}
-	return &storageResolver{*s}, nil
+	return &storageResolver{*s, r.svc.Storages}, nil
 }
 
 func (r *Resolver) UpdateStorage(ctx context.Context, args struct {
-	Name      string
-	NewTitles *bool
-	LeaveFree *int32
-	WhenFull  *string
+	Name       string
+	NewTitles  *bool
+	LeaveFree  *int32
+	WhenFull   *string
+	FinishedTo *string
 }) (*storageResolver, error) {
 	if err := r.allow(ctx, "Mutation.updateStorage"); err != nil {
 		return nil, err
@@ -230,11 +272,11 @@ func (r *Resolver) UpdateStorage(ctx context.Context, args struct {
 		return nil, Refused(400, storage.RefusedBadInput, "newTitles is true alone: give the new titles to another storage.")
 	}
 	s, err := r.svc.Storages.Update(ctx, args.Name, store.StorageChange{NewTitles: args.NewTitles != nil,
-		LeaveFree: intOf(args.LeaveFree), WhenFull: args.WhenFull}, auth.Actor(ctx, "katalog-manager"))
+		LeaveFree: intOf(args.LeaveFree), WhenFull: args.WhenFull, FinishedTo: args.FinishedTo}, auth.Actor(ctx, "katalog-manager"))
 	if err != nil {
-		return nil, storageError(err)
+		return nil, storageError(busyError(err))
 	}
-	return &storageResolver{*s}, nil
+	return &storageResolver{*s, r.svc.Storages}, nil
 }
 
 func (r *Resolver) RemoveStorage(ctx context.Context, args struct{ Name string }) (bool, error) {

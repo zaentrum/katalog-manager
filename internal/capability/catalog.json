@@ -4635,7 +4635,7 @@
       "path": "/query",
       "role": "admin",
       "body": {
-        "query": "query Storages { storages { name newTitles state sizeBytes freeBytes promisedBytes leaveFree whenFull titles } }"
+        "query": "query Storages { storages { name newTitles state sizeBytes freeBytes promisedBytes leaveFree whenFull finishedTo toGo notMoved titles } }"
       },
       "output": {
         "items": "storages",
@@ -4684,6 +4684,20 @@
           {
             "heading": "when full",
             "path": "whenFull"
+          },
+          {
+            "heading": "finished titles",
+            "path": "finishedTo"
+          },
+          {
+            "heading": "to go",
+            "path": "toGo",
+            "format": "count"
+          },
+          {
+            "heading": "not moved",
+            "path": "notMoved",
+            "format": "count"
           },
           {
             "heading": "titles",
@@ -4787,12 +4801,13 @@
       "path": "/query",
       "role": "admin",
       "body": {
-        "query": "mutation SetStorage($name: String!, $newTitles: Boolean, $leaveFree: Int, $whenFull: String, $fingerprint: String) { updateStorage(name: $name, newTitles: $newTitles, leaveFree: $leaveFree, whenFull: $whenFull) { name newTitles leaveFree whenFull unchanged: unchangedSince(fingerprint: $fingerprint) } }",
+        "query": "mutation SetStorage($name: String!, $newTitles: Boolean, $leaveFree: Int, $whenFull: String, $finishedTo: String, $fingerprint: String) { updateStorage(name: $name, newTitles: $newTitles, leaveFree: $leaveFree, whenFull: $whenFull, finishedTo: $finishedTo) { name newTitles leaveFree whenFull finishedTo unchanged: unchangedSince(fingerprint: $fingerprint) } }",
         "variables": {
           "name": "{name}",
           "newTitles": "{newTitles}",
           "leaveFree": "{leaveFree}",
           "whenFull": "{whenFull}",
+          "finishedTo": "{finishedTo}",
           "fingerprint": "{plan.storage.seen}"
         },
         "result": "updateStorage"
@@ -4823,14 +4838,21 @@
           "in": "body",
           "type": "string",
           "summary": "what new titles do while it is full: wait, or the name of the storage they go to"
+        },
+        {
+          "name": "finishedTo",
+          "in": "body",
+          "type": "string",
+          "summary": "where its finished titles go by themselves: stay, or the name of the storage"
         }
       ],
       "confirm": {
         "plan": {
           "body": {
-            "query": "query Storage($name: String!) { storage(name: $name) { name newTitles state sizeBytes freeBytes promisedBytes leaveFree whenFull titles seen: fingerprint } }",
+            "query": "query Storage($name: String!, $finishedTo: String) { storage(name: $name) { name newTitles state sizeBytes freeBytes promisedBytes leaveFree whenFull finishedTo toGo notMoved titles seen: fingerprint pass: passPlan(to: $finishedTo) { to titles sizeBytes freeBytes fits } } }",
             "variables": {
-              "name": "{name}"
+              "name": "{name}",
+              "finishedTo": "{finishedTo}"
             }
           },
           "output": {
@@ -4899,9 +4921,59 @@
                     "path": "storage.whenFull"
                   },
                   {
+                    "label": "finished titles",
+                    "path": "storage.finishedTo"
+                  },
+                  {
+                    "label": "to go",
+                    "path": "storage.toGo",
+                    "format": "count"
+                  },
+                  {
+                    "label": "not moved",
+                    "path": "storage.notMoved",
+                    "format": "count"
+                  },
+                  {
                     "label": "titles",
                     "path": "storage.titles",
                     "format": "count"
+                  }
+                ]
+              },
+              {
+                "when": {
+                  "path": "storage.pass",
+                  "set": true
+                },
+                "title": "finished titles",
+                "fields": [
+                  {
+                    "label": "to",
+                    "path": "storage.pass.to"
+                  },
+                  {
+                    "label": "titles",
+                    "path": "storage.pass.titles",
+                    "format": "count"
+                  },
+                  {
+                    "label": "size",
+                    "path": "storage.pass.sizeBytes",
+                    "format": "bytes"
+                  },
+                  {
+                    "label": "free",
+                    "path": "storage.pass.freeBytes",
+                    "format": "bytes"
+                  },
+                  {
+                    "label": "fits",
+                    "path": "storage.pass.fits",
+                    "values": {
+                      "true": "yes",
+                      "false": "no"
+                    }
                   }
                 ]
               }
@@ -4958,6 +5030,10 @@
               {
                 "label": "when full",
                 "path": "whenFull"
+              },
+              {
+                "label": "finished titles",
+                "path": "finishedTo"
               }
             ]
           }
@@ -5338,13 +5414,14 @@
           "name": "state",
           "in": "body",
           "type": "string",
-          "summary": "the moves in this state",
+          "summary": "the moves in this state; to-go: the titles still to go from a storage whose finished titles go to another",
           "values": {
             "waiting": "WAITING",
             "copying": "COPYING",
             "checking": "CHECKING",
             "moved": "MOVED",
-            "stays": "STAYS"
+            "stays": "STAYS",
+            "to-go": "TO_GO"
           }
         },
         {
@@ -5407,7 +5484,8 @@
                   "COPYING": "copying",
                   "CHECKING": "checking",
                   "MOVED": "moved",
-                  "STAYS": "stays"
+                  "STAYS": "stays",
+                  "TO_GO": "to go"
                 }
               },
               {

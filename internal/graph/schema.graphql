@@ -3162,6 +3162,15 @@ type Storage {
   # what new titles do while it is full: wait, or the name of the storage they
   # go to instead
   whenFull: String
+  # where its finished titles go by themselves, one after the other: stay, or the
+  # name of another storage, whose own finished titles stay
+  finishedTo: String
+  # how many of its titles are still to go there, those that aren't finished yet
+  # among them, and how many stay although they should go: storageMoves lists the
+  # ones with the state TO_GO, the others with STAYS and why. null while
+  # finishedTo is stay
+  toGo: Int
+  notMoved: Int
   state: StorageState
   # since when the state is so
   since: Time
@@ -3178,11 +3187,30 @@ type Storage {
   episodes: Int!
   # movies, series and episodes together
   titles: Int!
-  # what an admin set of it, as one text: it changes with newTitles, leaveFree
-  # and whenFull alone
+  # what an admin set of it, as one text: it changes with newTitles, leaveFree,
+  # whenFull and finishedTo alone
   fingerprint: String!
   # whether it still has the fingerprint; false without one
   unchangedSince(fingerprint: String): Boolean!
+  # what updateStorage with this finishedTo would have go; it changes nothing.
+  # null without to, with stay, and with one storage.
+  # Refused: NOT_FOUND, STORAGE_PASSES_ON.
+  passPlan(to: String): StoragePassPlan
+}
+
+# What the finished titles of a storage going to another would come to.
+type StoragePassPlan {
+  # the other storage's name
+  to: String!
+  # the titles that lie on the storage: each goes once it is finished
+  titles: Int!
+  # what the catalog has on record of them
+  sizeBytes: Float!
+  # what is free on the other storage
+  freeBytes: Float!
+  # whether all of them have room there, beside what is promised there and what it
+  # leaves free. Where they haven't, those that don't fit wait for room
+  fits: Boolean!
 }
 
 # What a file is of that no title in the catalog has yet.
@@ -3237,11 +3265,17 @@ extend type Mutation {
   # STORAGE_UNFIT, STORAGE_AWAY (the first storage), UNAVAILABLE.
   addStorage(volume: String!, leaveFree: Int): Storage!
   # Changes what it is given: newTitles, true alone, has the new titles go to
-  # it, and to no other; whenFull is wait or another storage's name.
-  # Refused: NOT_FOUND, STORAGE_AWAY (newTitles), UNAVAILABLE.
-  updateStorage(name: String!, newTitles: Boolean, leaveFree: Int, whenFull: String): Storage!
+  # it, and to no other; whenFull is wait or another storage's name; finishedTo is
+  # stay or another storage's name, which may be away. A finishedTo that is another
+  # than before ends the moves it had ordered and that were not switched; the same
+  # again has the titles that stay tried anew.
+  # Refused: NOT_FOUND, STORAGE_AWAY (newTitles), STORAGE_PASSES_ON (finishedTo names
+  # a storage that passes its own titles on, or another storage names this one),
+  # CATALOG_BUSY, UNAVAILABLE.
+  updateStorage(name: String!, newTitles: Boolean, leaveFree: Int, whenFull: String, finishedTo: String): Storage!
   # Takes out a storage that no title lies on or is on its way to, and its mark. No
-  # other file of the volume goes. The first storage stays.
+  # other file of the volume goes. The first storage stays. The finished titles of a
+  # storage that named it stay from then on.
   # Refused: NOT_FOUND, STORAGE_HOLDS_TITLES, STORAGE_AWAY, UNAVAILABLE.
   removeStorage(name: String!): Boolean!
   # Says where a file of bytes goes, and promises the room it and what is made
@@ -3267,8 +3301,13 @@ enum StorageMoveState {
   # it lies on its new storage, and is played from there; its old folder stays a
   # while, and the move is over once that is gone
   MOVED
-  # it stays where it is, until it is ordered again
+  # it stays where it is, until it is ordered again; where its storage's finishedTo
+  # has it go also until it gets a new version, or finishedTo is set again
   STAYS
+  # no move: its storage's finishedTo has it go, once it is finished and its turn
+  # comes. A page of moves has it only where it is asked for this state, and may
+  # list a title there whose move waits or runs
+  TO_GO
 }
 
 # What a move waits for, or why its title stays.
@@ -3303,6 +3342,7 @@ enum StorageMoveReason {
 
 # A title's move to another storage.
 type StorageMove {
+  # the title's own of one that is TO_GO
   id: ID!
   itemId: ID!
   # null for a title that was removed since
@@ -3321,7 +3361,8 @@ type StorageMove {
   # reason in words: “room”, “large: not mounted”, “another try”, “file gone”,
   # “failed”
   waitsFor: String
-  # since when state and reason are so
+  # since when state and reason are so; of one that is TO_GO since when its version
+  # is whole, or the title there where it has none
   since: Time!
   # how much its folder holds, how much of it is copied, and how much of the copy
   # was read again, in bytes; before the copy begins the size is what the catalog
@@ -3332,7 +3373,7 @@ type StorageMove {
   # how much of the copying and the reading again is done, “40 %”; null while
   # nothing is
   done: String
-  # who ordered it
+  # who ordered it; null for one its storage's finishedTo has go
   askedBy: String
   # once it moved, the old folder stays until then. It goes then, in the hours
   # titles move in; sooner where a step waits for room on its storage, later while
@@ -3373,8 +3414,8 @@ extend type Query {
   # What moveTitle would do; it changes nothing. Refused as moveTitle is.
   movePlan(itemId: ID!, storage: String!): StorageMovePlan!
   # The moves, the one ordered first first: those of a title, of a series with
-  # its episodes'; those from or to a storage; those in a state. At most first (1
-  # to 200, else 50).
+  # its episodes'; those from or to a storage; those in a state. With TO_GO the titles
+  # still to go, the one finished longest first. At most first (1 to 200, else 50).
   # Refused: NOT_FOUND (storage), BAD_CURSOR.
   storageMoves(itemId: ID, storage: String, state: StorageMoveState, first: Int, after: String): StorageMovePage!
 }
@@ -3385,7 +3426,8 @@ extend type Mutation {
   # the moves. Episodes that one file covers go together. A title that is on its
   # way there has the move it had, and one that lies there has none.
   # Refused: NOT_FOUND, STORAGE_AWAY, STORAGE_FULL (it could not lie there were
-  # the storage empty), CATALOG_BUSY, UNAVAILABLE.
+  # the storage empty), STORAGE_PASSES_ON (it would go on from there), CATALOG_BUSY,
+  # UNAVAILABLE.
   moveTitle(itemId: ID!, storage: String!): [StorageMove!]!
   # Ends the moves of a title that were not switched yet, of a series its
   # episodes' with it. Their copies are deleted.
