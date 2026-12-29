@@ -108,14 +108,22 @@ func storagesIn(ctx context.Context, q querier) ([]StorageRow, error) {
 	})
 }
 
-// changeStorages runs do in a transaction that alone changes the storages.
-func (s *Store) changeStorages(ctx context.Context, do func(tx pgx.Tx) error) error {
+// changeStorages runs do in a transaction that alone changes the storages. What do
+// may have to wait for is waited for before: first holds the row of the title item,
+// "" for none, and only then the lock of the storages is taken. Else everybody who
+// asks for room would wait for whoever holds that one title.
+func (s *Store) changeStorages(ctx context.Context, item string, do func(tx pgx.Tx) error) error {
 	if ok, err := s.StoragesReady(ctx); err != nil {
 		return err
 	} else if !ok {
 		return ErrNoStorages
 	}
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if item != "" {
+			if _, err := tx.Exec(ctx, `SELECT 1 FROM com_nalet_katalog_items WHERE id = $1 FOR KEY SHARE`, item); err != nil {
+				return err
+			}
+		}
 		if _, err := tx.Exec(ctx, storagesLock); err != nil {
 			return err
 		}
@@ -126,7 +134,7 @@ func (s *Store) changeStorages(ctx context.Context, do func(tx pgx.Tx) error) er
 // AddStorage keeps the storage add, and first with it where the catalog has
 // none yet. One that is there by its name changes nothing: false.
 func (s *Store) AddStorage(ctx context.Context, first, add StorageRow, by string) (made bool, err error) {
-	err = s.changeStorages(ctx, func(tx pgx.Tx) error {
+	err = s.changeStorages(ctx, "", func(tx pgx.Tx) error {
 		all, err := storagesIn(ctx, tx)
 		if err != nil {
 			return err
@@ -164,7 +172,7 @@ type StorageChange struct {
 // UpdateStorage changes the storage of the name: ErrNoStorage where there is
 // none, or where WhenFull names none.
 func (s *Store) UpdateStorage(ctx context.Context, name string, c StorageChange) error {
-	return s.changeStorages(ctx, func(tx pgx.Tx) error {
+	return s.changeStorages(ctx, "", func(tx pgx.Tx) error {
 		if c.WhenFull != nil && *c.WhenFull != "wait" {
 			var there bool
 			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM `+storagesTable+` WHERE name = $1 AND name <> $2)`,
@@ -199,7 +207,7 @@ func (s *Store) UpdateStorage(ctx context.Context, name string, c StorageChange)
 // that went to it go to the first one. With the last further storage the first
 // one's row goes too: the catalog has one storage again.
 func (s *Store) RemoveStorage(ctx context.Context, name string) error {
-	return s.changeStorages(ctx, func(tx pgx.Tx) error {
+	return s.changeStorages(ctx, "", func(tx pgx.Tx) error {
 		var id string
 		var newTitles bool
 		err := tx.QueryRow(ctx, `SELECT id, newtitles FROM `+storagesTable+` WHERE name = $1 AND name <> $2 FOR UPDATE`,
@@ -419,7 +427,7 @@ func (s *Store) Promise(ctx context.Context, p StoragePlace, renew string, keep 
 	fits func(promised int64) bool) (id string, there bool, err error) {
 	// A title's, its extra's or its move's, under way.
 	own := p.AskedFor == "" || p.AskedFor == movePlace || strings.HasPrefix(p.AskedFor, extraPlace)
-	err = s.changeStorages(ctx, func(tx pgx.Tx) error {
+	err = s.changeStorages(ctx, p.ItemID, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `DELETE FROM `+placesTable+` p WHERE NOT `+placeHolds); err != nil {
 			return err
 		}
@@ -459,15 +467,15 @@ func (s *Store) Promise(ctx context.Context, p StoragePlace, renew string, keep 
 }
 
 // stillOn reports whether the title of the place p lies on its storage still: it
-// may have been moved to another since p was asked for. It waits for a switch
-// under way, and none is made before tx ends. A move's own place is on the
-// storage it goes to.
+// may have been moved to another since p was asked for. tx holds the title's row
+// (changeStorages): a switch under way was waited for, and none is made before tx
+// ends. A move's own place is on the storage it goes to.
 func stillOn(ctx context.Context, tx pgx.Tx, p StoragePlace) (there bool, err error) {
 	if p.ItemID == "" || p.AskedFor == movePlace {
 		return true, nil
 	}
 	err = tx.QueryRow(ctx, `SELECT COALESCE(i.storage_id = $2, EXISTS (SELECT 1 FROM `+storagesTable+` s WHERE s.id = $2 AND s.name = $3))
-		FROM com_nalet_katalog_items i WHERE i.id = $1 FOR KEY SHARE`, p.ItemID, p.Storage, MediaVolume).Scan(&there)
+		FROM com_nalet_katalog_items i WHERE i.id = $1`, p.ItemID, p.Storage, MediaVolume).Scan(&there)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return true, nil
 	}
@@ -581,7 +589,7 @@ func PlaceOver(ctx context.Context, q Querier, item, extra string) error {
 // PlatformID is the id the marks of the catalog's storages name, made the first
 // time it is asked for. It says whose a storage is, and nothing else.
 func (s *Store) PlatformID(ctx context.Context) (id string, err error) {
-	err = s.changeStorages(ctx, func(tx pgx.Tx) error {
+	err = s.changeStorages(ctx, "", func(tx pgx.Tx) error {
 		err := tx.QueryRow(ctx, `SELECT valuetext FROM com_nalet_katalog_settings WHERE key = $1 ORDER BY createdat LIMIT 1`,
 			PlatformSetting).Scan(&id)
 		if !errors.Is(err, pgx.ErrNoRows) {
