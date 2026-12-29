@@ -760,7 +760,11 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store) (*service, er
 		if eventProducer != nil {
 			eventProducer.Close()
 		}
-		factProducer.Close()
+		// A broker that answers nothing does not hold up the stop: the facts
+		// that were not removed are sent again.
+		if !factProducer.CloseWithin(5 * time.Second) {
+			log.Printf("catalog facts: the producer is not closed after 5 s, and is left behind")
+		}
 	}
 	return &service{exports: exports, handler: r, start: start, stopScans: func() { scan.Stop(5 * time.Second) }, close: stop}, nil
 }

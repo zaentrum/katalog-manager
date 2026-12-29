@@ -27,7 +27,7 @@ import (
 const (
 	tbl = "com_nalet_katalog_facts"
 	// batch is how many facts of a topic one write takes.
-	batch = 500
+	batch = events.FactBatch
 	// keepFor is how long a fact waits for the bus before it is dropped.
 	keepFor = 7 * 24 * time.Hour
 	// lockKey is the sender's session lock, its catalog's (the schema's).
@@ -70,7 +70,7 @@ type Sender struct {
 func NewSender(st *store.Store, pub Publisher) *Sender {
 	return &Sender{st: st, pub: pub,
 		idle: time.Second, again: 5 * time.Second, standBy: 5 * time.Second,
-		dropEvery: time.Minute, sayEvery: 10 * time.Minute, writeWithin: 30 * time.Second,
+		dropEvery: time.Minute, sayEvery: 10 * time.Minute, writeWithin: events.FactWriteTimeout + 10*time.Second,
 		rests: map[string]time.Time{}, said: map[string]time.Time{},
 	}
 }

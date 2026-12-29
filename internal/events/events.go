@@ -230,15 +230,26 @@ func NewProducer(brokers []string, tlsCfg *tls.Config) *Producer {
 	return &Producer{w: w}
 }
 
+const (
+	// FactBatch is how many facts one Write of the facts' producer takes: the
+	// writer keeps them together, one batch to each partition.
+	FactBatch = 500
+	// FactWriteTimeout is how long the facts' producer waits for the broker's
+	// answer to a batch: shorter than the sender waits for a Write.
+	FactWriteTimeout = 20 * time.Second
+)
+
 // NewFactProducer is NewProducer for the sender of the facts, which writes
 // batches of its own and keeps what fails: a write does not wait out the
-// writer's batch timeout, and is tried a few times only, as the next pass
-// tries again.
+// writer's batch timeout, and is tried once, as the next pass tries again. So
+// no batch is still being written, or written again, after the sender has
+// given its Write up.
 func NewFactProducer(brokers []string, tlsCfg *tls.Config) *Producer {
 	p := NewProducer(brokers, tlsCfg)
 	if p != nil {
 		if w, ok := p.w.(*kafka.Writer); ok {
-			w.BatchTimeout, w.MaxAttempts = 10*time.Millisecond, 3
+			w.BatchTimeout, w.MaxAttempts = 10*time.Millisecond, 1
+			w.BatchSize, w.WriteTimeout = FactBatch, FactWriteTimeout
 		}
 	}
 	return p
@@ -450,6 +461,24 @@ func firstErr(errs []error) error {
 func (p *Producer) Close() {
 	if p != nil && p.w != nil {
 		_ = p.w.Close()
+	}
+}
+
+// CloseWithin is Close for at most d: a writer whose broker answers nothing is
+// left to close by itself, and the answer is false.
+func (p *Producer) CloseWithin(d time.Duration) bool {
+	closed := make(chan struct{})
+	go func() {
+		p.Close()
+		close(closed)
+	}()
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-closed:
+		return true
+	case <-t.C:
+		return false
 	}
 }
 
