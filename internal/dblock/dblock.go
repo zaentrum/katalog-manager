@@ -54,13 +54,15 @@ var (
 	// Migration is an adopt, revert, names, checksums or subtitles of a
 	// migration's run: two runs at once, a third waits for one of them.
 	Migration = Kind{"library migration", 2}
+	// Moves is the one that moves titles to another storage.
+	Moves = Kind{"title moves", 1}
 	// Check is one question asked past a connection that may have broken.
 	Check = Kind{"check", 1}
 )
 
 // kinds are all the kinds there are, which Most counts.
 var kinds = []Kind{Projector, Verifier, Retire, RetireList, Compliance, Changes, FilmSeries, EpisodeLists, Queue,
-	Migration, Check}
+	Migration, Moves, Check}
 
 // Most is how many connections of this package one process has open at once at
 // the most, beside its pool.
