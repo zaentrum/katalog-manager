@@ -151,22 +151,27 @@ func TestL_C27_WhatARefusalSays(t *testing.T) {
 
 	// What fits is refused too: nothing goes there before the time is over, and however it
 	// goes on, there are no more than 27 in a day.
-	s = anew()
-	refuses(100, 0)
-	refuses(90, 0)
-	takes("less than it took was refused", 1, false)
-	n, since := 2, now
-	for ; now.Sub(since) < 24*time.Hour; now = now.Add(10 * time.Second) {
-		if s.takes(fast.ID, 1) {
-			refuses(0, 0)
-			n++
+	for _, fifth := range []bool{false, true} {
+		s = anew()
+		n, since := 0, now
+		for ; now.Sub(since) < 24*time.Hour; now = now.Add(10 * time.Second) {
+			if !s.takes(fast.ID, 1000) {
+				continue
+			}
+			refuses(100, 0)
+			if n++; n == 1 && !fifth || n == 5 && fifth {
+				takes("it took a hundred before", 100, true)
+				refuses(90, 0)
+				takes("less than it took was refused", 1, false)
+				n++
+			}
 		}
+		if n > mostRefused || n < mostRefused-1 {
+			t.Errorf("%d refusals in a day", n)
+		}
+		now = now.Add(time.Hour)
+		takes("the next day", 1000, true)
 	}
-	if n > mostRefused {
-		t.Errorf("%d refusals in a day", n)
-	}
-	now = now.Add(time.Hour)
-	takes("the next day", 1000, true)
 }
 
 // ---- a title that became smaller, an order at a bad moment ----

@@ -248,6 +248,21 @@ func TestL_C27_TheCopyOfATitleWithoutAFile(t *testing.T) {
 	w.gone("there is no version in it", w.two.Fast, folder(film, ""))
 }
 
+// A copy the catalog has a file in stays, however whole the title is at home.
+func TestL_C27_TheCopyOfATitleWithAFileOnRecord(t *testing.T) {
+	w := newWorld(t)
+	dir := w.left()
+	w.exec(`INSERT INTO com_nalet_katalog_subtitleassets (id, item_id, path) VALUES ('sub1', $1, $2)`, film, w.two.OnFast(dir)+"/metadata/poster.jpg")
+	w.pass()
+	if w.isAt("a file in it is on record") == 0 {
+		t.Fatal("its copy went")
+	}
+	w.exec(`DELETE FROM com_nalet_katalog_subtitleassets WHERE id = 'sub1'`)
+	w.later(time.Hour)
+	w.pass()
+	w.gone("none is", w.two.Fast, folder(film, ""))
+}
+
 // Of the episodes one file covers each has a folder: where one of them is not whole at
 // home, the copy of none goes.
 func TestL_C27_TheCopyOfEpisodesOfOneFile(t *testing.T) {
