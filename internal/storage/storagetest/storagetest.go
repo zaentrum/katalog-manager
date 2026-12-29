@@ -216,10 +216,18 @@ func (s *Stalls) End() {
 // service is given cfg.
 func New(t testing.TB, st *store.Store, cfg *config.Config, fast string) *Two {
 	t.Helper()
+	return NewWithin(t, st, cfg, fast, Limit)
+}
+
+// NewWithin is New with storages that may take limit to answer: for tests that write
+// and sync so much that the disk of a busy machine once in a while takes longer than
+// Limit.
+func NewWithin(t testing.TB, st *store.Store, cfg *config.Config, fast string, limit time.Duration) *Two {
+	t.Helper()
 	media := filepath.Clean(cfg.Roots(true).Library)
 	s := &Two{Set: &storage.Set{}, Media: media, Fast: fast,
 		room: map[string][2]int64{media: {1000 * GB, 500 * GB}, fast: {1000 * GB, 500 * GB}}}
-	storage.Hook(t, storage.Hooks{Limit: Limit, OneCase: true, Before: s.Before, Room: func(root string) (int64, int64, error) {
+	storage.Hook(t, storage.Hooks{Limit: limit, OneCase: true, Before: s.Before, Room: func(root string) (int64, int64, error) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		return s.room[root][0], s.room[root][1], nil

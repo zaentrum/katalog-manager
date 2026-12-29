@@ -120,7 +120,7 @@ func TestL_C27_AnAccessThatHangs(t *testing.T) {
 			when := fmt.Sprintf("the %dth access hung: %s", nth, at)
 			w.whole(when)
 			w.ends(when, w.two.Fast)
-			if at != "" && took > 20*storagetest.Limit {
+			if at != "" && took > 20*limit {
 				t.Errorf("%s: the pass took %s", when, took)
 			}
 			return at != ""

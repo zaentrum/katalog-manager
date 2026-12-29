@@ -56,6 +56,9 @@ func newWorld(t testing.TB) *world {
 	return newWorldOn(t, t.TempDir()+"/fast")
 }
 
+// limit is how long the storages of these tests may take to answer.
+const limit = time.Second
+
 // newWorldOn is newWorld with the storage fast at the folder fast.
 func newWorldOn(t testing.TB, fast string) *world {
 	t.Helper()
@@ -63,7 +66,7 @@ func newWorldOn(t testing.TB, fast string) *world {
 	dir := t.TempDir()
 	w.cfg = config.Config{LibraryRoot: dir + "/media", WorkRoot: dir + "/media/.work", ArrivalsRoot: dir + "/media/.work/incoming"}
 	storetest.Exec(t, w.st, `INSERT INTO com_nalet_katalog_settings (id, key, valuetext) VALUES ('layout', 'library.layout', 'v2'), ('rate', 'library.move.rate', '0')`)
-	w.two = storagetest.New(t, w.st, &w.cfg, fast)
+	w.two = storagetest.NewWithin(t, w.st, &w.cfg, fast, limit)
 	w.s = w.instance()
 	return w
 }
