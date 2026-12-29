@@ -868,8 +868,17 @@ func (h *Handlers) putStep(w http.ResponseWriter, r *http.Request) {
 	// Chain promotion: transcode -> package (best-effort; failure swallowed).
 	// With the v2 layout the package's run builds a version, made now.
 	if step == "transcode" {
-		switch status {
-		case processing.StatusDone, processing.StatusNotApplicable, processing.StatusSkipped:
+		switch {
+		case status == processing.StatusSkipped && processing.ReportedReason(body.ReasonCode) == processing.ReasonNotVideo:
+			// What is no video has no package to make and is not taken in: its
+			// package step ends the same way, with no run.
+			if err := h.d.Steps.ReportUnrun(ctx, id, "package", processing.Report{Status: processing.StatusSkipped,
+				ReasonCode: processing.ReasonNotVideo}); err != nil {
+				log.Printf("putStep: the package of item=%s, which is no video: %v", id, err)
+				writeError(w, http.StatusInternalServerError, "step upsert failed: "+err.Error())
+				return
+			}
+		case status == processing.StatusDone, status == processing.StatusNotApplicable, status == processing.StatusSkipped:
 			_ = h.d.Steps.PromoteTranscodeToPackage(ctx, id, status)
 			h.mintVersion(ctx, id)
 		}

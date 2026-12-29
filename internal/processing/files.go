@@ -97,14 +97,7 @@ func (s *Steps) FailDiscImage(ctx context.Context, itemID string) error {
 		case ok && cur[0] == StatusFailed && cur[1] == reason:
 			continue
 		}
-		if !ok { // made with no run: nothing ran it
-			if _, err := s.pool.Exec(ctx, `INSERT INTO `+tbl+` (id, createdat, modifiedat, item_id, step, status, attempts)
-				SELECT gen_random_uuid()::varchar, now(), now(), i.id, $2::text, 'pending', 0 FROM `+ofItem+`
-				ON CONFLICT (item_id, step) DO NOTHING`, itemID, step); err != nil {
-				return err
-			}
-		}
-		if err := s.Upsert(ctx, itemID, step, StatusFailed, &reason, nil); err != nil {
+		if err := s.ReportUnrun(ctx, itemID, step, Report{Status: StatusFailed, Error: &reason}); err != nil {
 			return err
 		}
 		failed = append(failed, step)

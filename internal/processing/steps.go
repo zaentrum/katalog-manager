@@ -178,6 +178,17 @@ func (s *Steps) Report(ctx context.Context, itemID, step string, r Report) error
 	return s.exec(ctx, legacyUpsertSQL, itemID, step, status, em, r.Details)
 }
 
+// ReportUnrun is Report of a step nothing ran for this: one the title lacks
+// is made with no run (attempts 0), one it has keeps its runs.
+func (s *Steps) ReportUnrun(ctx context.Context, itemID, step string, r Report) error {
+	if _, err := s.pool.Exec(ctx, `INSERT INTO `+tbl+` (id, createdat, modifiedat, item_id, step, status, attempts)
+		SELECT gen_random_uuid()::varchar, now(), now(), i.id, $2::text, 'pending', 0 FROM `+ofItem+`
+		ON CONFLICT (item_id, step) DO NOTHING`, itemID, step); err != nil {
+		return err
+	}
+	return s.Report(ctx, itemID, step, r)
+}
+
 // Execer runs a statement: a pool, a connection or a transaction.
 type Execer interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
