@@ -36,6 +36,8 @@ jobs:
           - library-3of3
           - itemactions-1of2
           - itemactions-2of2
+          - moves-1of2
+          - moves-2of2
           - captions
           - rest
           - others
