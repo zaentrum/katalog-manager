@@ -197,7 +197,8 @@ func (s *Service) isThere(ctx context.Context, t lying) (d *storage.Disk, there 
 	}
 	file := t.file
 	if file == "" {
-		file = filepath.Join(s.files.On(d).SeriesDir(t.id), library.ItemFile)
+		dir := s.files.On(d).SeriesDir(t.id)
+		file = filepath.Join(dir, library.ItemFile)
 	}
 	if _, err = storage.Lstat(file); library.NotThere(err) {
 		return d, false, nil

@@ -173,6 +173,7 @@ var graphOther = map[string]string{
 	"ScanFile.path":             "the path within its folder",
 	"ScanFile.folder":           "a library's folder as media:/…, for everybody",
 	"ScanFile.file":             "a file's own name",
+	"StorageMove.file":          "the path in the title's folder, or a file's own name",
 	"StoragePlace.folderName":   "a name already, for everybody",
 	"Query.defaultFolder":       "as media:/…, for everybody",
 	"Person.birthPlace":         "where a person was born",
