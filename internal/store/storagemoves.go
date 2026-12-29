@@ -49,10 +49,12 @@ const (
 	MoveForNotMounted = "not-mounted" // the storage it goes to, for a service
 	MoveForHours      = "hours"
 	MoveForTurn       = "turn"
+	MoveForRetry      = "retry" // another try, after something that was not foreseen
 
-	StaysDamaged  = "damaged"
+	StaysDamaged  = "damaged" // a file's hash is not the one on record
 	StaysFileGone = "file-gone"
 	StaysNotPlain = "not-plain" // a link, or whatever is no file and no folder
+	StaysFailed   = "failed"    // no try came to its end
 )
 
 // StorageMove is a move. From and To are the storages' ids, FromName and ToName
@@ -119,18 +121,19 @@ type MoveOrder struct {
 
 // OrderMoves orders the titles to the storage to, in their order, and answers
 // their moves. A title on its way there keeps the move it has, and one that
-// stays is tried again; an order to another storage ends. ErrBusy where others
-// held the moves for too long.
+// stays, or waits for another try, is tried anew; an order to another storage
+// ends. ErrBusy where others held the moves for too long.
 func (s *Store) OrderMoves(ctx context.Context, to string, orders []MoveOrder, by string) ([]StorageMove, error) {
 	var ids []string
 	err := s.changeMoves(ctx, func(tx pgx.Tx) error {
 		ids = ids[:0]
 		for n, o := range orders {
 			var id string
+			const anew = `(state = 'stays' OR state = 'waiting' AND COALESCE(reason, '') = '` + MoveForRetry + `')`
 			err := tx.QueryRow(ctx, `UPDATE `+movesTable+` SET
-					state = CASE WHEN state = 'stays' THEN 'waiting' ELSE state END,
-					reason = CASE WHEN state = 'stays' THEN $3 ELSE reason END,
-					since = CASE WHEN state = 'stays' THEN now() ELSE since END
+					state = CASE WHEN `+anew+` THEN 'waiting' ELSE state END,
+					reason = CASE WHEN `+anew+` THEN $3 ELSE reason END,
+					since = CASE WHEN `+anew+` THEN now() ELSE since END
 				WHERE item_id = $1 AND "to" = $2 AND `+notSwitched+` RETURNING id`, o.ItemID, to, MoveForTurn).Scan(&id)
 			if errors.Is(err, pgx.ErrNoRows) {
 				if _, err := movesOver(ctx, tx, `item_id = $1`, o.ItemID); err != nil {
@@ -197,10 +200,14 @@ func (s *Store) EndMove(ctx context.Context, id string) error {
 }
 
 // movesOver ends, in tx, the moves of which where is true and that were not switched
-// yet, and answers how many there were: whoever ends one ends it here. The row of
-// one whose copy may lie at the title's new place stays, as one that is over, until
-// that place was asked (DropMove); any other goes.
+// yet, and answers how many there were: whoever ends one ends it here, and with it
+// what is promised to it. The row of one whose copy may lie at the title's new place
+// stays, as one that is over, until that place was asked (DropMove); any other goes.
 func movesOver(ctx context.Context, tx pgx.Tx, where string, arg any) (n int, err error) {
+	if _, err := tx.Exec(ctx, `DELETE FROM `+placesTable+` WHERE askedfor = '`+movePlace+`' AND item_id IN
+		(SELECT item_id FROM `+movesTable+` WHERE `+where+` AND `+notSwitched+`)`, arg); err != nil {
+		return 0, err
+	}
 	for _, sql := range []string{
 		`UPDATE ` + movesTable + ` SET state = '` + MoveOver + `', reason = NULL, since = now() WHERE ` + where + ` AND ` + notSwitched + ` AND placed`,
 		`DELETE FROM ` + movesTable + ` WHERE ` + where + ` AND ` + notSwitched,
@@ -346,8 +353,17 @@ const movePlace = "move"
 // MoveRoom asks for the room of the move of the title item on the storage to, as
 // Promise does.
 func (s *Store) MoveRoom(ctx context.Context, item, to string, bytes int64, fits func(promised int64) bool) (bool, error) {
+	return s.moveRoom(ctx, item, to, bytes, true, fits)
+}
+
+// MoveFits is MoveRoom that promises nothing.
+func (s *Store) MoveFits(ctx context.Context, item, to string, bytes int64, fits func(promised int64) bool) (bool, error) {
+	return s.moveRoom(ctx, item, to, bytes, false, fits)
+}
+
+func (s *Store) moveRoom(ctx context.Context, item, to string, bytes int64, keep bool, fits func(promised int64) bool) (bool, error) {
 	_, there, err := s.Promise(ctx, StoragePlace{Storage: to, ItemID: item, AskedFor: movePlace, AskedBy: "katalog-manager",
-		Bytes: bytes}, "", true, fits)
+		Bytes: bytes}, "", keep, fits)
 	return there, err
 }
 

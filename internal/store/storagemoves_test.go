@@ -85,6 +85,14 @@ func TestL_C27_OneOrderATitle(t *testing.T) {
 	if again := order("b"); again.ID != first.ID || again.State != store.MoveWaiting || again.Reason != store.MoveForTurn {
 		t.Errorf("a title that stayed: %+v", again)
 	}
+	for reason, want := range map[string]string{store.MoveForRetry: store.MoveForTurn, store.MoveForRoom: store.MoveForRoom} {
+		if there, err := st.MoveIs(ctx, first.ID, store.MoveWaiting, reason); err != nil || !there {
+			t.Fatal(there, err)
+		}
+		if again := order("b"); again.ID != first.ID || again.State != store.MoveWaiting || again.Reason != want {
+			t.Errorf("one that waited for %s: %+v", reason, again)
+		}
+	}
 	if err := pgx.BeginFunc(ctx, st.Pool(), func(tx pgx.Tx) error {
 		if ok, err := store.MoveSwitched(ctx, tx, first); err != nil || !ok {
 			t.Errorf("%v, %v", ok, err)
@@ -146,21 +154,45 @@ func TestL_C27_TheRoomAndTheStorageOfAMove(t *testing.T) {
 	promised("b", "b", true)
 	storetest.Exec(t, st, `UPDATE com_nalet_katalog_items SET storage_id = NULL WHERE id = 'm1'`)
 	storetest.Exec(t, st, `DELETE FROM com_nalet_katalog_storageplaces`)
+	for _, there := range []bool{true, false} {
+		if ok, err := st.MoveFits(ctx, "m1", "b", 5, func(int64) bool { return there }); err != nil || ok != there {
+			t.Errorf("asked alone: %v, not %v: %v", ok, there, err)
+		}
+	}
+	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_storageplaces (id, storage_id, item_id, bytes, askedfor, askedby, renewedat)
+		VALUES ('p1', 'a', 'm1', 5, 'arrival', 'ada', now() - interval '7 hours')`)
+	if some, err := store.PlacePromised(ctx, st.Pool(), []string{"m1"}); err != nil || some {
+		t.Errorf("a place that lapsed is promised: %v, %v", some, err)
+	}
+	storetest.Exec(t, st, `DELETE FROM com_nalet_katalog_storageplaces WHERE id = 'p1'`)
+	if n := storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_storageplaces`); n != 0 {
+		t.Error("who asks alone is promised room")
+	}
 
-	moves, err := st.OrderMoves(ctx, "b", []store.MoveOrder{{ItemID: "m1", From: "a", Folders: []string{"movies/m1"}}}, "ada")
+	storetest.AddItem(t, st, "m2", "movie", "Tears of Steel", "")
+	moves, err := st.OrderMoves(ctx, "b", []store.MoveOrder{{ItemID: "m1", From: "a", Folders: []string{"movies/m1"}},
+		{ItemID: "m2", From: "a", Folders: []string{"movies/m2"}}}, "ada")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var holds *store.StorageHolds
-	if err := st.RemoveStorage(ctx, "fast"); !errors.As(err, &holds) {
-		t.Errorf("a storage a title goes to: %v", err)
+	refused := func(what string, titles, onTheWay int) {
+		t.Helper()
+		var holds *store.StorageHolds
+		if err := st.RemoveStorage(ctx, "fast"); !errors.As(err, &holds) || *holds != (store.StorageHolds{Titles: titles, OnTheWay: onTheWay}) {
+			t.Errorf("a storage %s: %v", what, err)
+		}
 	}
+	refused("two titles go to", 0, 2)
 	storetest.Exec(t, st, `UPDATE com_nalet_katalog_storagemoves SET state = 'moved', "from" = 'b', "to" = 'a' WHERE id = $1`, moves[0].ID)
-	if err := st.RemoveStorage(ctx, "fast"); !errors.As(err, &holds) {
-		t.Errorf("a storage a folder is owed on: %v", err)
-	}
+	refused("a folder is owed on, and a title goes to", 1, 1)
 	if err := st.DropMove(ctx, moves[0].ID); err != nil {
 		t.Fatal(err)
+	}
+	storetest.Exec(t, st, `UPDATE com_nalet_katalog_items SET storage_id = 'b' WHERE id = 'm1'`)
+	refused("a title lies on, and another goes to", 1, 1)
+	storetest.Exec(t, st, `UPDATE com_nalet_katalog_items SET storage_id = NULL`)
+	if n, err := st.EndMoves(ctx, []string{"m2"}); err != nil || n != 1 {
+		t.Fatal(n, err)
 	}
 	if err := st.RemoveStorage(ctx, "fast"); err != nil {
 		t.Errorf("a storage nothing lies on: %v", err)
@@ -205,6 +237,9 @@ func TestL_C27_AMoveThatIsOver(t *testing.T) {
 		for _, placed := range []bool{false, true} {
 			storetest.Exec(t, st, `DELETE FROM com_nalet_katalog_storagemoves`)
 			id := order("b")
+			if ok, err := st.MoveRoom(ctx, "m1", "b", 5, func(int64) bool { return true }); err != nil || !ok {
+				t.Fatal(ok, err)
+			}
 			if placed {
 				for _, is := range []string{store.MoveChecking, store.MoveWaiting} {
 					if ok, err := st.MoveIs(ctx, id, is, ""); err != nil || !ok {
@@ -214,6 +249,9 @@ func TestL_C27_AMoveThatIsOver(t *testing.T) {
 			}
 			if err := end(id); err != nil {
 				t.Fatalf("%s: %v", name, err)
+			}
+			if n := storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_storageplaces`); n != 0 {
+				t.Errorf("%s: room is promised to it still", name)
 			}
 			want := ""
 			if name == "ordered elsewhere" {
@@ -250,6 +288,117 @@ func TestL_C27_AMoveThatIsOver(t *testing.T) {
 	}
 }
 
+// The files of a title are others once a row of any of them came, changed or went, and
+// not for a row of another title's.
+func TestL_C27_TheFilesOfATitleAreOthers(t *testing.T) {
+	ctx, st := context.Background(), storetest.Open(t)
+	storetest.AddItem(t, st, "m1", "movie", "Sintel", "")
+	storetest.AddItem(t, st, "m2", "movie", "Tears of Steel", "")
+	print := func() string {
+		t.Helper()
+		is, err := store.TitlePrint(ctx, st.Pool(), []string{"m1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return is
+	}
+	for table, c := range map[string]struct{ columns, values, change string }{
+		"playbackassets": {"path", "'/a.mkv'", "path = '/b.mkv'"},
+		"itemversions":   {"sourceids, state", "'{}', 'building'", "state = 'complete'"},
+		"itemsources":    {"filename, sizebytes, state", "'a.mkv', 1, 'present'", "arrivalpath = '/b.mkv'"},
+		"itemextras":     {"kind, title, registeredby, state", "'trailer', 'x', 'api', 'pending'", "state = 'ready'"},
+		"subtitleassets": {"path", "'/a.srt'", "lang = 'de'"},
+	} {
+		none := print()
+		add := `INSERT INTO com_nalet_katalog_` + table + ` (id, item_id, ` + c.columns + `) VALUES ($1, $2, ` + c.values + `)`
+		storetest.Exec(t, st, add, "x2", "m2")
+		if print() != none {
+			t.Errorf("%s: another title's counts", table)
+		}
+		storetest.Exec(t, st, add, "x1", "m1")
+		one := print()
+		storetest.Exec(t, st, `UPDATE com_nalet_katalog_`+table+` SET `+c.change+` WHERE id = 'x1'`)
+		other := print()
+		if one == none || other == one || other == none {
+			t.Errorf("%s: a row that comes and changes is not seen: %q, %q, %q", table, none, one, other)
+		}
+		storetest.Exec(t, st, `DELETE FROM com_nalet_katalog_`+table+` WHERE id = 'x1'`)
+		if print() != none {
+			t.Errorf("%s: it is another without the row", table)
+		}
+	}
+}
+
+// Since when a move is so changes with its state and its reason alone; an export that
+// ended without a word holds a folder for two minutes; and a title that comes back to
+// where its old folder lies owes that no more.
+func TestL_C27_WhatTheRowsOfAMoveSay(t *testing.T) {
+	ctx, st := context.Background(), storetest.Open(t)
+	storetest.AddItem(t, st, "m1", "movie", "Sintel", "")
+	order := func(from, to string) store.StorageMove {
+		t.Helper()
+		out, err := st.OrderMoves(ctx, to, []store.MoveOrder{{ItemID: "m1", From: from, Folders: []string{"movies/m1"}}}, "ada")
+		if err != nil || len(out) != 1 {
+			t.Fatalf("%v, %v", out, err)
+		}
+		return out[0]
+	}
+	first := order("a", "b")
+	since := func(do func() error) string {
+		t.Helper()
+		if err := do(); err != nil {
+			t.Fatal(err)
+		}
+		var is string
+		if err := st.Pool().QueryRow(ctx, `SELECT since::text FROM com_nalet_katalog_storagemoves WHERE id = $1`, first.ID).Scan(&is); err != nil {
+			t.Fatal(err)
+		}
+		return is
+	}
+	is := func(state, reason string) func() error {
+		return func() error { _, err := st.MoveIs(ctx, first.ID, state, reason); return err }
+	}
+	room := since(is(store.MoveWaiting, store.MoveForRoom))
+	if since(is(store.MoveWaiting, store.MoveForRoom)) != room ||
+		since(func() error { return st.MovesWait(ctx, store.MoveForRoom, nil) }) != room ||
+		since(func() error { return st.MovesWait(ctx, store.MoveForTurn, nil, store.MoveForRoom) }) != room ||
+		since(func() error { order("a", "b"); return nil }) != room {
+		t.Error("it waits for the same, and since is new")
+	}
+	if work := since(is(store.MoveWaiting, store.MoveForWork)); work == room || since(is(store.MoveCopying, "")) == work {
+		t.Error("it is another state or reason, and since is the same")
+	}
+
+	if err := st.ExportRuns(ctx, "x", "m1"); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []bool{true, false} {
+		if some, err := st.Exported(ctx, []string{"m1"}); err != nil || some != want {
+			t.Errorf("an export reads it: %v, not %v: %v", some, want, err)
+		}
+		storetest.Exec(t, st, `UPDATE com_nalet_katalog_exporttickets SET expiresat = now() - interval '1 second'`)
+	}
+
+	switched := func(m store.StorageMove) {
+		t.Helper()
+		if err := pgx.BeginFunc(ctx, st.Pool(), func(tx pgx.Tx) error {
+			if ok, err := store.MoveSwitched(ctx, tx, m); err != nil || !ok {
+				t.Errorf("%v, %v", ok, err)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	switched(first)
+	back := order("b", "a")
+	switched(back)
+	owed, err := st.MovesIn(ctx, store.MoveMoved)
+	if err != nil || len(owed) != 1 || owed[0].ID != back.ID {
+		t.Errorf("a folder is owed where the title lies: %+v, %v", owed, err)
+	}
+}
+
 // Whoever moves a title waits for nobody that works on it, and nobody begins with
 // it while it is held.
 func TestL_C27_ATitleThatIsHeld(t *testing.T) {
@@ -257,6 +406,7 @@ func TestL_C27_ATitleThatIsHeld(t *testing.T) {
 	storetest.AddItem(t, st, "m1", "movie", "Sintel", "")
 	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_itemprocessingsteps (id, item_id, step, status) VALUES ('s1', 'm1', 'package', 'done')`)
 	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_playbackassets (id, item_id, path) VALUES ('p1', 'm1', '/x')`)
+	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_reencodequeue (id, item_id, state) VALUES ('q1', 'm1', 'done')`)
 	held, err := st.Pool().Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -279,6 +429,7 @@ func TestL_C27_ATitleThatIsHeld(t *testing.T) {
 		`INSERT INTO com_nalet_katalog_itemprocessingsteps (id, item_id, step, status) SELECT 's2', i.id, 'transcode', 'pending'
 			FROM (SELECT id FROM com_nalet_katalog_items WHERE id = 'm1' FOR KEY SHARE) i`,
 		`UPDATE com_nalet_katalog_playbackassets SET path = '/y' WHERE id = 'p1'`,
+		`UPDATE com_nalet_katalog_reencodequeue SET state = 'queued' WHERE id = 'q1'`,
 		`DELETE FROM com_nalet_katalog_items WHERE id = 'm1'`,
 	} {
 		err := pgx.BeginFunc(ctx, st.Pool(), func(tx pgx.Tx) error {

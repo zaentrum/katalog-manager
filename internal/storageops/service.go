@@ -450,6 +450,8 @@ func (s *Service) Remove(ctx context.Context, name, by string) error {
 	switch err := s.st.RemoveStorage(ctx, name); {
 	case errors.Is(err, store.ErrNoStorage):
 		return notFound(name)
+	case errors.As(err, &holds) && holds.Titles == 0:
+		return storage.RefuseOnTheWay(holds.OnTheWay)
 	case errors.As(err, &holds):
 		return storage.RefuseHolds(holds.Titles)
 	case err != nil:

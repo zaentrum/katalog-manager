@@ -54,10 +54,13 @@ var ErrNoStorage = errors.New("no such storage")
 // storage.
 var ErrNoStorages = errors.New("the catalog keeps no storages: migration db/migrations/080_storages.sql is not in place")
 
-// StorageHolds refuses to take out a storage that this many titles lie on.
-type StorageHolds struct{ Titles int }
+// StorageHolds refuses to take out a storage that this many titles lie on, or left
+// their folders on; where there is none, how many are on their way to it.
+type StorageHolds struct{ Titles, OnTheWay int }
 
-func (e *StorageHolds) Error() string { return fmt.Sprintf("%d titles lie on the storage", e.Titles) }
+func (e *StorageHolds) Error() string {
+	return fmt.Sprintf("%d titles lie on the storage, and %d are on their way to it", e.Titles, e.OnTheWay)
+}
 
 // EnsureStorages applies db/migrations/080_storages.sql when it is missing,
 // waiting for the items as EnsureCollections does. Without it the catalog has
@@ -203,7 +206,7 @@ func (s *Store) UpdateStorage(ctx context.Context, name string, c StorageChange)
 }
 
 // RemoveStorage takes out the storage of the name, which is not the first, and
-// the room promised there: StorageHolds where a title lies on it. New titles
+// the room promised there: StorageHolds where a title lies on it or goes to it. New titles
 // that went to it go to the first one. With the last further storage the first
 // one's row goes too: the catalog has one storage again.
 func (s *Store) RemoveStorage(ctx context.Context, name string) error {
@@ -217,18 +220,18 @@ func (s *Store) RemoveStorage(ctx context.Context, name string) error {
 		} else if err != nil {
 			return err
 		}
-		var n int
-		holds := `SELECT id FROM com_nalet_katalog_items WHERE storage_id = $1`
-		// A title on its way there, and one whose old folder lies there still.
+		var is StorageHolds
+		holds, comes := `SELECT id FROM com_nalet_katalog_items WHERE storage_id = $1`, `SELECT 0`
 		if ok, err := storageMovesReady(ctx, tx); err != nil {
 			return err
-		} else if ok {
-			holds += ` UNION SELECT item_id FROM ` + movesTable + ` WHERE state <> 'moved' AND "to" = $1 OR state = 'moved' AND "from" = $1`
+		} else if ok { // a title whose old folder lies there still, and one on its way there
+			holds += ` UNION SELECT item_id FROM ` + movesTable + ` WHERE state = 'moved' AND "from" = $1`
+			comes = `SELECT count(DISTINCT item_id) FROM ` + movesTable + ` WHERE state <> 'moved' AND "to" = $1`
 		}
-		if err := tx.QueryRow(ctx, `SELECT count(*) FROM (`+holds+`) h`, id).Scan(&n); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT (SELECT count(*) FROM (`+holds+`) h), (`+comes+`)`, id).Scan(&is.Titles, &is.OnTheWay); err != nil {
 			return err
-		} else if n > 0 {
-			return &StorageHolds{n}
+		} else if is.Titles > 0 || is.OnTheWay > 0 {
+			return &is
 		}
 		for _, sql := range []string{
 			`DELETE FROM ` + storagesTable + ` WHERE name = $1`,

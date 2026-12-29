@@ -86,6 +86,15 @@ func RefuseHolds(n int) *Refused {
 	return &Refused{http.StatusConflict, RefusedHoldsTitles, text}
 }
 
+// RefuseOnTheWay is RefuseHolds of a storage no title lies on, and n go to.
+func RefuseOnTheWay(n int) *Refused {
+	text := fmt.Sprintf("%d titles are on their way to this storage.", n)
+	if n == 1 {
+		text = "1 title is on its way to this storage."
+	}
+	return &Refused{http.StatusConflict, RefusedHoldsTitles, text}
+}
+
 // RefuseFull refuses to move a title to the storage of the name, which could not
 // hold it were it empty.
 func RefuseFull(name string) *Refused {
