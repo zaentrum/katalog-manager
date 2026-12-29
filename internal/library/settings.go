@@ -89,6 +89,12 @@ const (
 	// spaces. None by default: an addon not named is refused (FORBIDDEN),
 	// whatever its role.
 	SettingReplaceClients = "library.replace.clients"
+	// SettingMoveRate is the most that is read or written in a second while a
+	// title moves to another storage, in MiB (40); 0 is no limit.
+	SettingMoveRate = "library.move.rate"
+	// SettingMoveWindow is when titles move, "HH:MM-HH:MM" in the service's
+	// local time ("23:00-07:00" crosses midnight); empty, any time.
+	SettingMoveWindow = "library.move.window"
 )
 
 // The values of the settings.
@@ -106,6 +112,8 @@ const (
 	RetireListOn     = "on"
 	defaultRetireNum = 30
 	defaultReencode  = 4
+	defaultMoveRate  = 40
+	mostMoveRate     = 1 << 20 // a TiB a second
 )
 
 // ParseSupersededAccept reads a value of library.superseded.accept: the
@@ -173,9 +181,20 @@ func ScanSidecars(ctx context.Context, q store.Querier) (bool, error) {
 
 // CheckSetting says why value can't be the value of the setting key, nil when
 // it can: a setting a reader would read as other than it is meant is refused
-// when it is set (library.superseded.accept, scan.settle, scan.nightly,
-// scan.sidecars).
+// when it is set (library.superseded.accept, library.move.rate,
+// library.move.window, scan.settle, scan.nightly, scan.sidecars).
 func CheckSetting(key, value string) error {
+	switch v := strings.TrimSpace(value); {
+	case v == "":
+	case strings.TrimSpace(key) == SettingMoveRate:
+		if _, err := parseMoveRate(v); err != nil {
+			return fmt.Errorf("%s can't be %q: it is a number of MiB a second, 0 for no limit", SettingMoveRate, value)
+		}
+	case strings.TrimSpace(key) == SettingMoveWindow:
+		if _, err := ParseWindow(v); err != nil {
+			return fmt.Errorf("%s can't be %q: it is empty for any time, or two times of day, as 23:00-07:00", SettingMoveWindow, value)
+		}
+	}
 	if strings.TrimSpace(key) == SettingScanSidecars {
 		if _, said := ScanSidecarsOn(value); !said {
 			return fmt.Errorf("%s can't be %q: it is on or off", SettingScanSidecars, value)
@@ -198,6 +217,14 @@ func CheckSetting(key, value string) error {
 		return fmt.Errorf("%s can't be %q: it holds %s", SettingSupersededAccept, value, why)
 	}
 	return nil
+}
+
+func parseMoveRate(v string) (int, error) {
+	n, err := strconv.Atoi(v)
+	if err == nil && (n < 0 || n > mostMoveRate) {
+		err = strconv.ErrRange
+	}
+	return n, err
 }
 
 // DefaultSupersededAccept is what the retire job gives up of a superseded
@@ -237,6 +264,10 @@ type Settings struct {
 	// SupersededAccept is what the retire job may give up of a superseded
 	// original against its master on its own (library.superseded.accept).
 	SupersededAccept []string
+	// MoveRate is how many MiB a second a move reads and writes at most, 0
+	// for no limit, and MoveWindow when titles move.
+	MoveRate   int
+	MoveWindow string
 	// Problems says of each setting that could not be read what it held and
 	// what is used instead.
 	Problems []string
@@ -249,7 +280,7 @@ func Defaults() Settings {
 		SupersededGrace: 24 * time.Hour, TrashGrace: 24 * time.Hour,
 		ReencodeRate: defaultReencode, ReencodeInflight: defaultReencode, RetireList: RetireListDryRun,
 		RetireListMaxAge: 24 * time.Hour, SupersededDelay: 7 * 24 * time.Hour,
-		SupersededAccept: slices.Clone(DefaultSupersededAccept)}
+		SupersededAccept: slices.Clone(DefaultSupersededAccept), MoveRate: defaultMoveRate}
 }
 
 // V2 reports whether the environment runs the v2 layout.
@@ -345,6 +376,18 @@ func (s *Settings) set(key, value string) {
 			s.RetireList = lower
 		} else {
 			bad("off, dry-run or on; a list only says what it would retire")
+		}
+	case SettingMoveRate:
+		if n, err := parseMoveRate(v); err == nil {
+			s.MoveRate = n
+		} else {
+			bad(fmt.Sprintf("a number of MiB a second, 0 or more; it is %d", defaultMoveRate))
+		}
+	case SettingMoveWindow:
+		// kept as written: no title moves in a window that can't be read
+		s.MoveWindow = v
+		if _, err := ParseWindow(v); err != nil {
+			bad("a window, HH:MM-HH:MM as 23:00-07:00; no title moves until it is one")
 		}
 	case SettingReencodeWindow:
 		// kept as written: the sweep sends nothing of the queue in a window

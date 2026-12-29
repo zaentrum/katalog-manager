@@ -295,6 +295,17 @@ func orWhy(rec chapters.RecordRead) string {
 	return "a read of it settled the title already, or it waits for an admin"
 }
 
+// notMoved refuses what a worker built for the title pl once that lies on another
+// storage: a run whose step was given up doesn't keep a title from moving, and its
+// folder is on the old one.
+func (h *Handlers) notMoved(ctx context.Context, q library.Querier, pl library.Place) error {
+	moved, err := h.paths().Moved(ctx, q, pl)
+	if err == nil && moved {
+		return stale("the title moved to another storage meanwhile")
+	}
+	return err
+}
+
 // takeVersion validates and records the version of the payload in (see
 // packagingCompleteV2), and answers what it did.
 func (h *Handlers) takeVersion(ctx context.Context, itemID string, in v2Payload) (map[string]any, error) {
@@ -330,7 +341,7 @@ func (h *Handlers) takeVersion(ctx context.Context, itemID string, in v2Payload)
 		return nil, err
 	}
 	if in.TakenIn {
-		return h.takeIn(ctx, itemID, itemDir, want, v, in)
+		return h.takeIn(ctx, pl, itemDir, want, v, in)
 	}
 	pkg, _, err := chainOf(want, in.Complete, in.PackageID)
 	if err != nil {
@@ -381,6 +392,9 @@ func (h *Handlers) takeVersion(ctx context.Context, itemID string, in v2Payload)
 	}
 	defer tx.Rollback(context.WithoutCancel(ctx))
 	if err := library.LockItem(ctx, tx, itemID); err != nil {
+		return nil, err
+	}
+	if err := h.notMoved(ctx, tx, pl); err != nil {
 		return nil, err
 	}
 	cur, err := library.VersionByID(ctx, tx, in.VersionID)
@@ -617,7 +631,8 @@ func (h *Handlers) recordTheSource(ctx context.Context, tx pgx.Tx, itemID, itemD
 // probe. The title plays from its original as one without a package does:
 // nothing is announced. A version taken in already is the same answer; one
 // complete is stale.
-func (h *Handlers) takeIn(ctx context.Context, itemID, itemDir, want string, v *library.Version, in v2Payload) (map[string]any, error) {
+func (h *Handlers) takeIn(ctx context.Context, pl library.Place, itemDir, want string, v *library.Version, in v2Payload) (map[string]any, error) {
+	itemID := pl.ID
 	answer := map[string]any{"itemId": itemID, "versionId": in.VersionID, "takenIn": true, "current": false,
 		"superseded": nil, "packagedAssetWritten": false, "subtitlesWritten": 0, "audioTracks": 0}
 	switch v.State {
@@ -650,6 +665,9 @@ func (h *Handlers) takeIn(ctx context.Context, itemID, itemDir, want string, v *
 	}
 	defer tx.Rollback(context.WithoutCancel(ctx))
 	if err := library.LockItem(ctx, tx, itemID); err != nil {
+		return nil, err
+	}
+	if err := h.notMoved(ctx, tx, pl); err != nil {
 		return nil, err
 	}
 	cur, err := library.VersionByID(ctx, tx, in.VersionID)
@@ -1217,6 +1235,9 @@ func (h *Handlers) takeExtra(ctx context.Context, x *model.Extra, in v2Payload) 
 	}
 	if n, ok := asLong(pkg["sizeBytes"]); ok && n >= 0 {
 		ep.SizeBytes = &n
+	}
+	if err := h.notMoved(ctx, pool, pl); err != nil {
+		return nil, nil, err
 	}
 	done, err := h.d.Store.RecordExtraPackage(ctx, x.ID, ep, in.PackageID)
 	if err == nil {

@@ -20,6 +20,7 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/config"
 	"github.com/zaentrum/katalog-manager/internal/dblock"
 	"github.com/zaentrum/katalog-manager/internal/storage"
+	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
 // The projector writes the library's projections from the database: an
@@ -292,8 +293,10 @@ func (p *Projector) ProjectItem(ctx context.Context, id string) (bool, error) {
 	if err != nil || pr == nil {
 		return false, err
 	}
-	_, err = p.pool.Exec(ctx, `UPDATE com_nalet_katalog_items SET libraryprojectedat = COALESCE($2::timestamp, '-infinity')
-		WHERE id = $1`, id, pr.modified)
+	// Not where the title went to another storage meanwhile: what was written lies
+	// in the folder it left.
+	_, err = p.pool.Exec(ctx, `UPDATE com_nalet_katalog_items i SET libraryprojectedat = COALESCE($2::timestamp, '-infinity')
+		WHERE i.id = $1 AND COALESCE(`+store.StorageIDSQL("i")+`, '') = $3`, id, pr.modified, pr.storage)
 	if err != nil {
 		return false, err
 	}
@@ -306,6 +309,7 @@ func (p *Projector) ProjectItem(ctx context.Context, id string) (bool, error) {
 // folder did not hold.
 type projected struct {
 	dir      string
+	storage  string // the id of the folder's storage
 	modified *time.Time
 	images   []string
 }
@@ -338,7 +342,7 @@ func (p *Projector) projectItem(ctx context.Context, q Querier, id string) (*pro
 	if err := writeFile(filepath.Join(r.dir, "metadata.json"), b); err != nil {
 		return nil, err
 	}
-	return &projected{dir: r.dir, modified: r.modified, images: images}, nil
+	return &projected{dir: r.dir, storage: r.storage, modified: r.modified, images: images}, nil
 }
 
 // projecting is a test's seam: called right before an item's projection is
@@ -350,6 +354,7 @@ var projecting = func(dir string) {}
 // the modifiedat it reflects.
 type rendered struct {
 	dir      string
+	storage  string // the id of the folder's storage
 	doc      Doc
 	files    []ImageFile
 	modified *time.Time
@@ -436,7 +441,7 @@ func (p *Projector) render(ctx context.Context, q Querier, id, asOf, by string) 
 	if err != nil {
 		return nil, err
 	}
-	return &rendered{dir: dir, doc: doc, files: files, modified: modified}, nil
+	return &rendered{dir: dir, storage: pl.Storage, doc: doc, files: files, modified: modified}, nil
 }
 
 // itemSnapshot reads an item as the catalog's export holds one
@@ -994,8 +999,8 @@ func (p *Projector) refresh(ctx context.Context, id string) RefreshResult {
 	}
 	if same {
 		if !marked {
-			if _, err := p.pool.Exec(ctx, `UPDATE com_nalet_katalog_items SET libraryprojectedat = COALESCE($2::timestamp, '-infinity')
-				WHERE id = $1`, id, modified); err != nil {
+			if _, err := p.pool.Exec(ctx, `UPDATE com_nalet_katalog_items i SET libraryprojectedat = COALESCE($2::timestamp, '-infinity')
+				WHERE i.id = $1 AND COALESCE(`+store.StorageIDSQL("i")+`, '') = $3`, id, modified, pl.Storage); err != nil {
 				return fail(err.Error())
 			}
 		}

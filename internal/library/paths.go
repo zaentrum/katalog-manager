@@ -29,6 +29,7 @@ import (
 //	PersonDir        = <LIB>/people/<id[0:2]>/<id>
 //	InboxDir         = <WORK>/inbox/<itemId>, <WORK>/inbox/extra-<extraId>
 //	StagingDir       = <WORK>/staging/<versionId>, <WORK>/staging/extra-<extraId>
+//	MovingTop        = <WORK>/moving, in it <itemId> for each title that comes
 //
 // An episode's series is its parent when that is the series, else its
 // parent's parent: an episode under a season sits in its series' folder.
@@ -209,6 +210,29 @@ func (p Paths) InboxTop() string { return filepath.Join(p.Work, WorkInbox) }
 
 // StagingTop is the folder of all the packager's folders under construction.
 func (p Paths) StagingTop() string { return filepath.Join(p.Work, WorkStaging) }
+
+// MovingTop is the folder of the copies of the titles that come to the storage
+// from another, by their ids (internal/moves). It is made with the first of them.
+func (p Paths) MovingTop() string { return filepath.Join(p.Work, WorkMoving) }
+
+// MovedDir is where a folder of the title itemID that lay at the place its copy
+// goes to waits to be deleted: the trash's folder of the day t.
+func (p Paths) MovedDir(t time.Time, itemID string) string {
+	return filepath.Join(p.TrashDay(t), movedPrefix+itemID+"-"+NewID()[:8])
+}
+
+// movedPrefix starts the name of a folder in the trash that a move put there.
+const movedPrefix = "moved-"
+
+// movedAside is the title whose folder the folder of the name in the trash was,
+// put there by a move; false for any other.
+func movedAside(name string) (itemID string, ok bool) {
+	rest, ok := strings.CutPrefix(name, movedPrefix)
+	if !ok || len(rest) < 36 || !ValidID(rest[:36]) {
+		return "", false
+	}
+	return rest[:36], true
+}
 
 // TrashTop is the folder of the retired originals' days (TrashDay).
 func (p Paths) TrashTop() string { return filepath.Join(p.Work, WorkTrash) }

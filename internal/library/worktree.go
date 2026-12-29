@@ -40,6 +40,9 @@ const (
 	WorkQuarantine = "quarantine"
 	WorkMigration  = "migration"
 	WorkLegacy     = "legacy"
+	// WorkMoving holds the copies of the titles that come from another storage:
+	// a catalog with one has none.
+	WorkMoving = "moving"
 )
 
 // DirMode and FileMode are what the library's writers create, under the

@@ -608,6 +608,35 @@ func (r *Retirer) purge(ctx context.Context, p Paths, set Settings, now time.Tim
 	return purged, errors.Join(errs...)
 }
 
+// standsElsewhere is nil and "" where the title id needs no other folder than
+// its own: its record is there, or the title was removed. A folder that lay at
+// the place a move brought it to may go then (Paths.MovedDir); else why it stays.
+func (r *Retirer) standsElsewhere(ctx context.Context, id string) (why string, err error) {
+	pl, err := PlaceOf(ctx, r.pool, id)
+	switch {
+	case errors.Is(err, ErrNoItem):
+		var removed bool
+		if err := r.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM com_nalet_katalog_deleteditems WHERE id = $1)`, id).Scan(&removed); err != nil {
+			return "", err
+		}
+		if !removed {
+			return "the catalog does not know its title", nil
+		}
+		return "", nil
+	case notPlaced(err):
+		return "its title has no folder", nil
+	case err != nil:
+		return "", err
+	}
+	record := filepath.Join(PathsOf(r.cfg).ItemDir(pl), ItemFile)
+	if _, err := storage.Lstat(record); NotThere(err) {
+		return record + ", the record of its title, is not there", nil
+	} else if err != nil {
+		return "", err
+	}
+	return "", nil
+}
+
 // purgeTrash deletes, of the day folder dir of the trash, the files of the
 // originals and the extras whose deletion the catalog has noted before before, and
 // that were last moved into before it: a retirement gone on with later than it was
@@ -640,6 +669,16 @@ func (r *Retirer) purgeTrash(ctx context.Context, p Paths, dir string, before ti
 			continue
 		}
 		keeps := func(why string) { r.say("trash:"+folder, "the trash keeps "+folder+": "+why) }
+		if id, moved := movedAside(e.Name()); moved && e.IsDir() {
+			if why, err := r.standsElsewhere(ctx, id); err != nil {
+				errs = append(errs, err)
+			} else if why != "" {
+				keeps(why)
+			} else if err := storage.RemoveAll(folder); err != nil {
+				errs = append(errs, fmt.Errorf("%s cannot be deleted: %w", folder, err))
+			}
+			continue
+		}
 		d, deleted := noted[e.Name()]
 		if !e.IsDir() || !deleted {
 			if e.IsDir() { // what a move that did not come about left empty

@@ -67,6 +67,17 @@ func (p Paths) AwayOf(ctx context.Context, q Querier, itemID string) (*storage.R
 	return refused, nil
 }
 
+// Moved reports whether the title pl lies on another storage by now (L.C27): what
+// worked out its folder asks once it holds the title's lock. With one storage it
+// asks nothing.
+func (p Paths) Moved(ctx context.Context, q Querier, pl Place) (bool, error) {
+	if !p.Set().Several() {
+		return false, nil
+	}
+	now, err := store.StorageOf(ctx, q, pl.ID)
+	return err == nil && now != pl.Storage, err
+}
+
 // KeptThere is the condition that the storage of the item i (a name of the items
 // in the query around it) is there, each asked for its mark now: what works
 // through titles leaves out those of a storage that is away, and they stay owed.
