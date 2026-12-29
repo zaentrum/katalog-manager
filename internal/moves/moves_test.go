@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/zaentrum/katalog-manager/internal/storage/storagetest"
+	"github.com/zaentrum/katalog-manager/internal/storageops"
 	"github.com/zaentrum/katalog-manager/internal/store"
 	"github.com/zaentrum/katalog-manager/internal/store/storetest"
 )
@@ -81,6 +82,24 @@ func TestL_C27_OneStorageAsksNothing(t *testing.T) {
 	}
 	if out, n, _, err := w.s.List(ctx, "", "", store.MoveFilter{}); err != nil || n != 0 || len(out) != 0 {
 		t.Errorf("listed: %v, %v", out, err)
+	}
+	// Nor for a title that is finished: none is to go anywhere.
+	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_itemversions (id, item_id, state, dir, completedat) VALUES ('v', $1, 'complete', '/v', now() - interval '9 days')`, film)
+	asked.Take()
+	for range 3 {
+		w.pass()
+	}
+	if out, n, _, err := w.s.List(ctx, "", "", store.MoveFilter{State: store.ToGo}); err != nil || n != 0 || len(out) != 0 {
+		t.Errorf("listed to go: %v, %v", out, err)
+	}
+	if sent := asked.Take(); len(sent) != 0 {
+		t.Errorf("a pass asks for the titles to go: %v", sent)
+	}
+	if one, err := storageops.New(counted, w.cfg).List(ctx); err != nil || len(one) != 1 || one[0].Fields || one[0].Passing != nil {
+		t.Errorf("the one storage: %+v, %v", one, err)
+	}
+	if sent := asked.Take(); len(sent) != 3 { // is migration 080 in place, the titles, what is promised
+		t.Errorf("the storage is answered with %d statements: %v", len(sent), sent)
 	}
 	if n := storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_storagemoves`); n != 0 {
 		t.Errorf("%d rows", n)

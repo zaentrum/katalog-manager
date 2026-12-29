@@ -71,7 +71,7 @@ func (s *Service) Load(ctx context.Context) error {
 	all := make([]storage.Storage, 0, len(rows))
 	for _, r := range rows {
 		all = append(all, storage.Storage{ID: r.ID, Name: r.Name, Root: s.rootOf(r.Name), NewTitles: r.NewTitles,
-			LeaveFree: r.LeaveFree, WhenFull: r.WhenFull})
+			LeaveFree: r.LeaveFree, WhenFull: r.WhenFull, FinishedTo: r.FinishedTo})
 	}
 	first := s.cfg.Roots(true)
 	s.set.Put(platform, all, s.cfg.Share, first.Work, first.Arrivals, first.Extras)
@@ -98,6 +98,9 @@ type Shown struct {
 	Fields bool
 	State  storage.State
 	Use    store.StorageUse
+	// Passing is how many of its titles are still to go to the storage its finished
+	// ones go to, and how many stay; nil while they all stay.
+	Passing *store.Passing
 }
 
 // List is every storage: with one, that one, asked for its room now.
@@ -123,7 +126,31 @@ func (s *Service) List(ctx context.Context) ([]Shown, error) {
 	for _, d := range all {
 		out = append(out, s.shown(d, uses))
 	}
-	return out, nil
+	return out, s.passing(ctx, out)
+}
+
+// passing notes of each of the storages that passes its titles on how many are to go.
+func (s *Service) passing(ctx context.Context, all []Shown) error {
+	var keys []string
+	for _, d := range all {
+		if d.PassesOn() {
+			keys = append(keys, d.Key())
+		}
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	of, err := s.st.PassingOn(ctx, keys)
+	if err != nil {
+		return err
+	}
+	for i, d := range all {
+		if d.PassesOn() {
+			n := of[d.Key()]
+			all[i].Passing = &n
+		}
+	}
+	return nil
 }
 
 func (s *Service) shown(d *storage.Disk, uses map[string]store.StorageUse) Shown {
@@ -409,20 +436,92 @@ func (s *Service) Update(ctx context.Context, name string, c store.StorageChange
 	if c.WhenFull != nil && *c.WhenFull != storage.Wait && (*c.WhenFull == name || s.set.Named(*c.WhenFull) == nil) {
 		return nil, notFound(*c.WhenFull)
 	}
+	was := d.FinishedTo
+	if err := s.mayPassOn(d, c.FinishedTo); err != nil {
+		return nil, err
+	}
 	if err := d.Ask(ctx); err != nil && c.NewTitles {
 		return nil, refusedAway(err, name)
 	}
 	switch err := s.st.UpdateStorage(ctx, name, c); {
-	case errors.Is(err, store.ErrNoStorage):
+	case errors.Is(err, store.ErrNoStorage): // it, or one of those it names, was taken out a moment ago
 		return nil, notFound(name)
 	case err != nil:
 		return nil, unavailable(err)
 	}
-	log.Printf("storages: %s changed by %s", name, by)
+	if c.FinishedTo == nil || c.NewTitles || c.LeaveFree != nil || c.WhenFull != nil {
+		log.Printf("storages: %s changed by %s", name, by)
+	}
 	if err := s.Load(ctx); err != nil {
 		return nil, err
 	}
-	return s.one(ctx, name)
+	is, err := s.one(ctx, name)
+	if err == nil && c.FinishedTo != nil {
+		var n int32
+		if is.Passing != nil {
+			n = is.Passing.ToGo
+		}
+		log.Printf("storages: the finished titles of %s: from %q to %q by %s, %d titles to go", name, was, *c.FinishedTo, by, n)
+	}
+	return is, err
+}
+
+// mayPassOn refuses to have the finished titles of the storage d go to the one named
+// to, nil for no change: one there is not, itself, one that passes its own on, and any
+// while another storage's go to d.
+func (s *Service) mayPassOn(d *storage.Disk, to *string) error {
+	if to == nil || *to == storage.Stay {
+		return nil
+	}
+	other := s.set.Named(*to)
+	if other == nil || other == d {
+		return notFound(*to)
+	}
+	if other.PassesOn() {
+		return storage.RefusePassesOn(other.Name, other.FinishedTo)
+	}
+	for _, o := range s.set.All() {
+		if o.FinishedTo == d.Name {
+			return storage.RefusePassesOn(o.Name, d.Name)
+		}
+	}
+	return nil
+}
+
+// PassPlan is what a storage's finished titles going to the storage To would come to:
+// how many titles lie on it, how much is on record of them, what is free on To, and
+// whether they fit there beside what is promised and what it leaves free. All that
+// aren't finished yet are among them: they go too, later.
+type PassPlan struct {
+	To          string
+	Titles      int32
+	Bytes, Free int64
+	Fits        bool
+}
+
+// PassPlan is what Update with FinishedTo to would come to, and refuses what that does;
+// nil for storage.Stay, by which nothing goes.
+func (s *Service) PassPlan(ctx context.Context, name, to string) (*PassPlan, error) {
+	d := s.set.Named(name)
+	if d == nil {
+		return nil, notFound(name)
+	}
+	if err := s.mayPassOn(d, &to); err != nil || to == storage.Stay {
+		return nil, err
+	}
+	n, bytes, err := s.st.TitlesBytes(ctx, d.Key())
+	if err != nil {
+		return nil, err
+	}
+	uses, err := s.st.StorageUses(ctx, s.set.All()[0].ID)
+	if err != nil {
+		return nil, err
+	}
+	other := s.set.Named(to)
+	if other == nil { // it was taken out a moment ago
+		return nil, notFound(to)
+	}
+	return &PassPlan{To: to, Titles: n, Bytes: bytes, Free: other.State().Free, Fits: s.room(other, bytes)(uses[other.ID].Promised)}, nil
 }
 
 // Remove takes the storage of the name out, where no title lies on it, and its

@@ -27,6 +27,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/zaentrum/katalog-manager/internal/auth"
 	"github.com/zaentrum/katalog-manager/internal/config"
 	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/storage"
@@ -80,6 +81,13 @@ type Service struct {
 	searched    time.Time
 	searchedOn  []string
 	searchAgain bool
+	// Of the titles a storage passes on (passOn): passing are the storages that may have
+	// one, resting those that had none, notYet the titles that can't go, each by its id;
+	// began is when the pass did.
+	passing []string
+	resting map[string]*rest
+	notYet  map[string]later
+	began   time.Time
 }
 
 // New is the moves of the titles of cfg.
@@ -87,7 +95,8 @@ func New(st *store.Store, cfg config.Config) *Service {
 	return &Service{st: st, cfg: cfg, set: cfg.Storages, files: library.PathsOf(cfg), every: 20 * time.Second, look: time.Second,
 		asks: 10 * time.Second, retry: time.Minute, commits: 30 * time.Second, rest: time.Hour, slice: time.Minute, tries: tries, now: time.Now,
 		at: func(string) {}, said: map[string]string{}, tried: map[string]time.Time{}, failed: map[string]failure{},
-		small: map[string]string{}, stayed: map[string]time.Time{}, refused: map[string]*refusal{}}
+		small: map[string]string{}, stayed: map[string]time.Time{}, refused: map[string]*refusal{},
+		resting: map[string]*rest{}, notYet: map[string]later{}}
 }
 
 // say logs msg of what key names once, until it is another; "" is nothing more to
@@ -163,37 +172,66 @@ func (s *Service) titles(ctx context.Context, id string) ([]title, error) {
 			}
 		}
 	}
+	return all, s.sized(ctx, all)
+}
+
+// alone is the title id without what goes with it.
+func (s *Service) alone(ctx context.Context, id string) (title, error) {
+	pl, err := library.PlaceOf(ctx, s.st.Pool(), id)
+	if err != nil {
+		return title{}, err
+	}
+	one := []title{{pl: pl}}
+	err = s.sized(ctx, one)
+	return one[0], err
+}
+
+// sized notes of each of the titles all the episodes its file covers, and how much is on
+// record of it.
+func (s *Service) sized(ctx context.Context, all []title) error {
 	ids := make([]string, 0, len(all))
 	for i, t := range all {
 		ids = append(ids, t.pl.ID)
 		if t.pl.Type == "episode" {
-			covers, err := library.CoversOf(ctx, q, t.pl.ID)
+			covers, err := library.CoversOf(ctx, s.st.Pool(), t.pl.ID)
 			if err != nil {
-				return nil, err
+				return err
 			}
 			if len(covers) > 0 {
 				all[i].covered = covers[1:]
 			}
 		}
 	}
+	bytes, err := s.bytesOf(ctx, ids)
+	for i, t := range all {
+		all[i].bytes = bytes[t.pl.ID]
+	}
+	return err
+}
+
+// bytesOf is how much is on record of each of the titles ids.
+func (s *Service) bytesOf(ctx context.Context, ids []string) (map[string]int64, error) {
 	sizes, err := s.st.SizesOf(ctx, ids)
 	if err != nil {
 		return nil, err
 	}
-	extras, err := s.st.ExtrasBytes(ctx, ids)
+	out, err := s.st.ExtrasBytes(ctx, ids)
 	if err != nil {
 		return nil, err
 	}
-	for i, t := range all {
-		of := sizes[t.pl.ID]
-		all[i].bytes = extras[t.pl.ID]
+	for id, of := range sizes {
 		for _, n := range []*int64{of.OriginalBytes, of.PackageBytes} {
 			if n != nil {
-				all[i].bytes += *n
+				out[id] += *n
 			}
 		}
 	}
-	return all, nil
+	return out, nil
+}
+
+// orderOf is the order of the title t, which lies on the storage from.
+func (s *Service) orderOf(t title, from string) store.MoveOrder {
+	return store.MoveOrder{ItemID: t.pl.ID, From: from, Bytes: t.bytes, Folders: s.foldersOf(t.pl, t.covered)}
 }
 
 // order is what moving the title id to the storage of the name takes: the titles
@@ -215,6 +253,9 @@ func (s *Service) order(ctx context.Context, id, name string) (d *storage.Disk, 
 	}
 	if d = s.set.Named(name); d == nil {
 		return nil, plan, nil, nil, unknown("storage", name)
+	}
+	if d.PassesOn() {
+		return nil, plan, nil, nil, storage.RefusePassesOn(d.Name, d.FinishedTo)
 	}
 	if ok, err := s.st.StorageMovesReady(ctx); err != nil {
 		return nil, plan, nil, nil, err
@@ -298,9 +339,13 @@ func (s *Service) Order(ctx context.Context, id, name, by string) ([]store.Stora
 		if t.pl.Storage != "" {
 			from = &storage.Disk{Storage: storage.Storage{ID: t.pl.Storage}}
 		}
-		orders = append(orders, store.MoveOrder{ItemID: t.pl.ID, From: from.ID, Bytes: t.bytes, Folders: s.foldersOf(t.pl, t.covered)})
+		orders = append(orders, s.orderOf(t, from.ID))
 	}
-	out, err := s.st.OrderMoves(ctx, d.ID, orders, by)
+	origin := store.ByAdmin
+	if p, _ := auth.PrincipalFrom(ctx); p != nil && p.Automation != nil {
+		origin = store.ByFlow
+	}
+	out, err := s.st.OrderMovesAs(ctx, origin, d.ID, orders, by)
 	if errors.Is(err, store.ErrNoStorage) { // it was taken out a moment ago
 		err = unknown("storage", name)
 	}
@@ -386,7 +431,43 @@ func (s *Service) List(ctx context.Context, item, name string, f store.MoveFilte
 		}
 		f.Items = ids
 	}
+	if f.State == store.ToGo {
+		return s.toGoOf(ctx, f)
+	}
 	return s.st.StorageMoves(ctx, f)
+}
+
+// toGoOf is a page of the titles still to go from the storages that pass theirs on, of
+// f.Storage those from or to it, with what is on record of their size.
+func (s *Service) toGoOf(ctx context.Context, f store.MoveFilter) ([]store.StorageMove, int32, *string, error) {
+	var keys []string
+	for _, d := range s.set.All() {
+		if to := s.goesTo(d); to != nil && (f.Storage == "" || f.Storage == d.ID || f.Storage == to.ID) {
+			keys = append(keys, d.Key())
+		}
+	}
+	if len(keys) == 0 {
+		return nil, 0, nil, nil
+	}
+	all, total, next, err := s.st.TitlesToGo(ctx, keys, f)
+	if err != nil {
+		return nil, 0, nil, err
+	}
+	ids := make([]string, 0, len(all))
+	for _, m := range all {
+		ids = append(ids, m.ItemID)
+	}
+	bytes, err := s.bytesOf(ctx, ids)
+	if err != nil {
+		return nil, 0, nil, err
+	}
+	for i, m := range all {
+		if from := s.set.ByID(m.From); from != nil {
+			all[i].From, all[i].FromName, all[i].ToName = from.ID, from.Name, from.FinishedTo
+		}
+		all[i].Bytes = bytes[m.ItemID]
+	}
+	return all, total, next, nil
 }
 
 // Until is until when the folder the title of m left stays, nil for one that did not

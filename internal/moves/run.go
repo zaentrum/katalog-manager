@@ -84,7 +84,8 @@ func (s *Service) Run(ctx context.Context) {
 // Pass carries out what can be carried out now: titles that lie on another storage than
 // the catalog says are looked for (search), a minute at a time, old folders whose time is
 // over go, copies nothing wants go, and the titles that wait are moved, one after the
-// other. With one storage it asks nothing.
+// other; where none of them can go, the next finished title of a storage that passes its
+// own on (passOn). With one storage it asks nothing.
 func (s *Service) Pass(ctx context.Context) error {
 	if !s.set.Several() {
 		return nil
@@ -101,7 +102,9 @@ func (s *Service) Pass(ctx context.Context) error {
 		return err
 	}
 	if len(some) == 0 && !search && !s.copies(ctx) {
-		return nil
+		if due, err := s.passDue(ctx); err != nil || !due {
+			return err
+		}
 	}
 	// The lock is held on a connection of its own: the work asks the pool.
 	conn, err := dblock.Open(ctx, s.st.Pool(), dblock.Moves, 0)
@@ -117,6 +120,7 @@ func (s *Service) Pass(ctx context.Context) error {
 		return err
 	}
 	ctx = dblock.Under(ctx, conn)
+	s.began = time.Now()
 	tried := map[string]bool{}
 	for {
 		if search {
@@ -145,27 +149,45 @@ func (s *Service) tidy(ctx context.Context) error {
 	return errors.Join(s.takeBack(ctx), s.leave(ctx), s.sweep(ctx))
 }
 
-// next moves the first title that may move, and says of each before it what it
-// waits for, and of each behind it that others are before it. One that was looked
-// at is left alone for a while (Service.retry); tried are those of this pass.
+// next moves the first title that may move: of those that are ordered, and where none of
+// them may, one that is found and ordered now (passOn). tried are those of this pass.
 func (s *Service) next(ctx context.Context, tried map[string]bool) (ran bool, err error) {
-	open, err := s.st.MovesIn(ctx, store.MoveWaiting, store.MoveCopying, store.MoveChecking)
-	if err != nil || len(open) == 0 {
-		return false, err
+	for {
+		open, err := s.st.MovesIn(ctx, store.MoveWaiting, store.MoveCopying, store.MoveChecking)
+		if err != nil {
+			return false, err
+		}
+		due, err := s.passDue(ctx)
+		if err != nil || len(open) == 0 && !due {
+			return false, err
+		}
+		set, err := library.ReadSettings(ctx, s.st.Pool())
+		if err != nil {
+			return false, err
+		}
+		if !s.inHours(set) {
+			s.restAll()
+			return false, s.st.MovesWait(ctx, store.MoveForHours, nil, store.MoveForRetry)
+		}
+		if ran, err := s.first(ctx, open, set, tried); err != nil || ran || !due {
+			return ran, err
+		}
+		if ordered, err := s.passOn(ctx, set); err != nil || !ordered {
+			return false, err
+		}
 	}
+}
+
+// first moves the first title of open that may move, and says of each before it what it
+// waits for, and of each behind it that others are before it. One that was looked
+// at is left alone for a while (Service.retry).
+func (s *Service) first(ctx context.Context, open []store.StorageMove, set library.Settings, tried map[string]bool) (ran bool, err error) {
 	isOpen := func(id string) bool {
 		return slices.ContainsFunc(open, func(m store.StorageMove) bool { return m.ID == id })
 	}
 	maps.DeleteFunc(s.tried, func(_ string, was time.Time) bool { return time.Since(was) >= s.retry })
 	maps.DeleteFunc(s.failed, func(id string, _ failure) bool { return !isOpen(id) })
 	maps.DeleteFunc(s.small, func(id string, _ string) bool { return !isOpen(id) })
-	set, err := library.ReadSettings(ctx, s.st.Pool())
-	if err != nil {
-		return false, err
-	}
-	if !s.inHours(set) {
-		return false, s.st.MovesWait(ctx, store.MoveForHours, nil, store.MoveForRetry)
-	}
 	var seen []string
 	for _, m := range open {
 		if err := errors.Join(ctx.Err(), dblock.Lost(ctx)); err != nil {
@@ -216,10 +238,18 @@ func (s *Service) ended(ctx context.Context, r *run, err error) error {
 	var waits *held
 	var stay *stays
 	var no *over
+	if r.m.By == store.ByField && errors.As(err, &waits) && (waits.reason == store.MoveForWork || waits.reason == store.MoveForOriginal) {
+		// Nobody waits for it: it is found again once it is finished, and holds no
+		// place among the few that wait until then.
+		err = &over{"it is not finished any more"}
+	}
 	switch err := s.judged(r.m, err); {
 	case err == nil:
 		return nil
 	case errors.As(err, &no):
+		if r.m.By == store.ByField {
+			s.notNow(id)
+		}
 		log.Printf("moves: the move of title %s to %s is over: %s", id, r.m.ToName, no.why)
 		if err := s.st.EndMove(ctx, r.m.ID); err != nil {
 			return err
@@ -311,6 +341,8 @@ func (s *Service) begin(ctx context.Context, m store.StorageMove, set library.Se
 	switch {
 	case errors.Is(err, library.ErrNoItem):
 		return nil, &over{"the title was removed"}
+	case errors.As(err, &unplaced) && m.By == store.ByField: // it is listed with why it doesn't go
+		return nil, &stays{reason: store.StaysFileGone, why: unplaced.Reason}
 	case errors.As(err, &unplaced):
 		return nil, &over{unplaced.Reason}
 	case err != nil:
@@ -327,6 +359,9 @@ func (s *Service) begin(ctx context.Context, m store.StorageMove, set library.Se
 	}
 	if r.from == r.to {
 		return nil, &over{"the title lies there"}
+	}
+	if m.By == store.ByField && s.goesTo(r.from) != r.to {
+		return nil, &over{"the finished titles of " + r.from.Name + " don't go there"}
 	}
 	if err := errors.Join(r.from.Ask(ctx), r.to.Ask(ctx)); err != nil {
 		if ctx.Err() != nil {
