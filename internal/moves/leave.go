@@ -20,7 +20,8 @@ import (
 )
 
 // leave deletes the folders the titles left whose time is over. A folder that
-// can't be told to be needless stays, and so does its row, which says so.
+// can't be told to be needless stays, and so does its row; it is looked at again an
+// hour later (Service.rest), or once the service was started again.
 func (s *Service) leave(ctx context.Context) error {
 	owed, err := s.st.MovesIn(ctx, store.MoveMoved)
 	if err != nil || len(owed) == 0 {
@@ -39,9 +40,14 @@ func (s *Service) leave(ctx context.Context) error {
 			}
 		}
 	}
+	now := s.now()
+	maps.DeleteFunc(s.stayed, func(_ string, until time.Time) bool { return !now.Before(until) })
 	for _, m := range owed {
 		if err := errors.Join(ctx.Err(), dblock.Lost(ctx)); err != nil {
 			return err
+		}
+		if _, stays := s.stayed[m.ID]; stays {
+			continue
 		}
 		if err := s.leaveOne(ctx, m, set, tight[m.From]); err != nil {
 			if stop := errors.Join(ctx.Err(), dblock.Lost(ctx)); stop != nil {
@@ -49,6 +55,9 @@ func (s *Service) leave(ctx context.Context) error {
 			}
 			if library.StorageAway(err) == nil { // that one is owed until it is back
 				s.say("old "+m.ID, fmt.Sprintf("the old folder of title %s on %s stays: %v", m.ItemID, m.FromName, err))
+				if !unanswered(err) { // both folders were listed for it: not again at once
+					s.stayed[m.ID] = s.now().Add(s.rest)
+				}
 			}
 			continue
 		}

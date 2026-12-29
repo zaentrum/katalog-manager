@@ -107,13 +107,18 @@ func (s *Service) next(ctx context.Context, tried map[string]bool) (ran bool, er
 	if err != nil || len(open) == 0 {
 		return false, err
 	}
+	isOpen := func(id string) bool {
+		return slices.ContainsFunc(open, func(m store.StorageMove) bool { return m.ID == id })
+	}
 	maps.DeleteFunc(s.tried, func(_ string, was time.Time) bool { return time.Since(was) >= s.retry })
+	maps.DeleteFunc(s.failed, func(id string, _ failure) bool { return !isOpen(id) })
+	maps.DeleteFunc(s.small, func(id string, _ string) bool { return !isOpen(id) })
 	set, err := library.ReadSettings(ctx, s.st.Pool())
 	if err != nil {
 		return false, err
 	}
 	if !s.inHours(set) {
-		return false, s.st.MovesWait(ctx, store.MoveForHours, nil)
+		return false, s.st.MovesWait(ctx, store.MoveForHours, nil, store.MoveForRetry)
 	}
 	var seen []string
 	for _, m := range open {
@@ -121,6 +126,9 @@ func (s *Service) next(ctx context.Context, tried map[string]bool) (ran bool, er
 			return false, err
 		}
 		seen = append(seen, m.ID)
+		if s.rests(m) {
+			continue
+		}
 		if was, ok := s.tried[m.ID]; ok && time.Since(was) < s.retry || tried[m.ID] && s.retry == 0 {
 			continue
 		}
@@ -161,18 +169,16 @@ func (s *Service) ended(ctx context.Context, r *run, err error) error {
 	var waits *held
 	var stay *stays
 	var no *over
-	switch {
+	switch err := s.judged(r.m, err); {
 	case err == nil:
-		s.say(r.m.ID, "")
 		return nil
 	case errors.As(err, &no):
 		log.Printf("moves: the move of title %s to %s is over: %s", id, r.m.ToName, no.why)
-		s.say(r.m.ID, "")
 		if err := s.st.EndMove(ctx, r.m.ID); err != nil {
 			return err
 		}
 	case errors.As(err, &stay):
-		log.Printf("moves: title %s stays on %s and does not go to %s: %s", id, r.m.FromName, r.m.ToName, stay.reason)
+		log.Printf("moves: title %s stays on %s and does not go to %s: %s: %s", id, r.m.FromName, r.m.ToName, stay.reason, stay.why)
 		if _, err := s.st.MoveIs(ctx, r.m.ID, store.MoveStays, stay.reason); err != nil {
 			return err
 		}
@@ -180,15 +186,18 @@ func (s *Service) ended(ctx context.Context, r *run, err error) error {
 		if _, err := s.st.MoveIs(ctx, r.m.ID, store.MoveWaiting, waits.reason); err != nil || waits.keep {
 			return err
 		}
-	case library.StorageAway(err) != nil:
+	default: // a storage is away
 		_, err := s.st.MoveIs(ctx, r.m.ID, store.MoveWaiting, store.MoveForStorage)
 		return err
-	default: // something it did not foresee: tried again with the next pass
-		s.say(r.m.ID, fmt.Sprintf("the move of title %s to %s is tried again: %v", id, r.m.ToName, err))
-		_, err := s.st.MoveIs(ctx, r.m.ID, store.MoveWaiting, store.MoveForTurn)
-		return err
 	}
-	// Nothing goes on with its copy.
+	// Nothing goes on with its copy. How much there is to do is known from now on, and
+	// a move that waits for room is asked with it (begin).
+	if r.from != nil || r.m.Copied > 0 {
+		r.m.Copied, r.m.ReadBack = 0, 0
+		if _, err := s.st.MoveRuns(ctx, r.m); err != nil {
+			return err
+		}
+	}
 	if err := store.MoveRoomOver(ctx, s.st.Pool(), id); err != nil {
 		return err
 	}
@@ -215,7 +224,7 @@ type run struct {
 	set          library.Settings
 
 	reading, writing, checking portion
-	reads, writes, checks      meter
+	reads, checks              meter
 
 	// have is what of each folder is copied and read back, as it was in the old
 	// one, and dirs the folders that were made for it.
@@ -302,7 +311,44 @@ func (s *Service) begin(ctx context.Context, m store.StorageMove, set library.Se
 	} else if some {
 		return nil, &held{reason: store.MoveForRoom}
 	}
+	if err := r.hasRoom(ctx); err != nil {
+		return nil, err
+	}
 	return r, nil
+}
+
+// hasRoom asks for the room of a move that waited for it, with the size that is known
+// of its title since, before anything of it is listed. One whose files changed in the
+// catalog since is looked at again.
+func (r *run) hasRoom(ctx context.Context) error {
+	known, id := r.s.small, r.m.ID
+	if r.m.State != store.MoveWaiting || r.m.Reason != store.MoveForRoom {
+		delete(known, id)
+		return nil
+	}
+	print, err := r.print(ctx, r.s.st.Pool())
+	if err != nil {
+		return err
+	}
+	if was, there := known[id]; there && was != print {
+		delete(known, id)
+		return nil
+	}
+	known[id] = print
+	fits, err := r.s.st.MoveFits(ctx, r.pl.ID, r.to.ID, r.m.Bytes, r.fits(r.m.Bytes))
+	if err == nil && !fits {
+		err = &held{reason: store.MoveForRoom}
+	}
+	return err
+}
+
+// fits is whether needs bytes have room on the new storage, as it was asked last,
+// beside what is promised there.
+func (r *run) fits(needs int64) func(promised int64) bool {
+	is := r.to.State()
+	return func(promised int64) bool {
+		return is.Free-promised-needs >= storage.LeftFree(r.to.LeaveFree, is.Size)
+	}
 }
 
 // finished is nil while the title is finished and lies where it lay.
@@ -393,7 +439,7 @@ func (r *run) goesOn(ctx context.Context) error {
 			}
 			return err
 		}
-		if err := r.s.st.MovesWait(ctx, store.MoveForHours, nil); err != nil {
+		if err := r.s.st.MovesWait(ctx, store.MoveForHours, nil, store.MoveForRetry); err != nil {
 			return err
 		}
 		r.s.at("paused")
@@ -511,10 +557,7 @@ func (r *run) ready(ctx context.Context, now []tree) error {
 	if err := r.to.Ask(ctx); err != nil {
 		return err
 	}
-	is, needs := r.to.State(), total-r.done
-	fits, err := r.s.st.MoveRoom(ctx, r.pl.ID, r.to.ID, needs, func(promised int64) bool {
-		return is.Free-promised-needs >= storage.LeftFree(r.to.LeaveFree, is.Size)
-	})
+	fits, err := r.s.st.MoveRoom(ctx, r.pl.ID, r.to.ID, total-r.done, r.fits(total-r.done))
 	if err == nil && !fits {
 		err = &held{reason: store.MoveForRoom}
 	}
@@ -550,7 +593,7 @@ func (r *run) recorded(ctx context.Context, now []tree) error {
 			listed, err := library.ReadChecksums(filepath.Join(dir, library.SumsFile))
 			if library.NotThere(err) {
 				return errAgain
-			} else if library.StorageAway(err) != nil {
+			} else if library.StorageAway(err) != nil || unread(err) != nil {
 				return err
 			} else if err != nil {
 				return &stays{store.StaysDamaged, err.Error()}
@@ -576,6 +619,12 @@ func (r *run) recorded(ctx context.Context, now []tree) error {
 				}
 				if away := storage.WasAway(ctx, began, *v.Dir); away != nil {
 					return away
+				}
+				if no := unread(err); no != nil {
+					return no
+				}
+				if isGone(err) {
+					return &stays{store.StaysFileGone, err.Error()}
 				}
 				return &stays{store.StaysDamaged, err.Error()}
 			}

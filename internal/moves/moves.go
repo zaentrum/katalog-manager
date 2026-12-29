@@ -48,10 +48,12 @@ type Service struct {
 
 	// every is how often the orders are looked at, and look how often a copy
 	// under way asks whether it may go on; asks is how often it asks whether its
-	// title is finished still. retry is how long a move that waits, or failed, is
-	// left alone, and commits how long a COMMIT nobody knows the end of is waited for.
-	every, look, asks, retry, commits time.Duration
-	now                               func() time.Time
+	// title is finished still. retry is how long a move that waits is left alone, and
+	// commits how long a COMMIT nobody knows the end of is waited for; rest is how
+	// long an old folder that has to stay is.
+	every, look, asks, retry, commits, rest time.Duration
+	tries                                   []time.Duration // how long one that failed is, each time
+	now                                     func() time.Time
 	// at is called at each step of a move with its name, in tests, to have it
 	// end there.
 	at func(step string)
@@ -59,14 +61,21 @@ type Service struct {
 	mu    sync.Mutex
 	said  map[string]string // what was logged last, by what it is of
 	swept time.Time
-	tried map[string]time.Time // when a move was looked at last
+	// What is known of a move by its id: when it was looked at last, how often it
+	// failed, what the catalog had of the files of one that waits for room, and until
+	// when its old folder, which has to stay, is not looked at.
+	tried  map[string]time.Time
+	failed map[string]failure
+	small  map[string]string
+	stayed map[string]time.Time
 }
 
 // New is the moves of the titles of cfg.
 func New(st *store.Store, cfg config.Config) *Service {
 	return &Service{st: st, cfg: cfg, set: cfg.Storages, files: library.PathsOf(cfg), every: 20 * time.Second, look: time.Second,
-		asks: 10 * time.Second, retry: time.Minute, commits: 30 * time.Second, now: time.Now, at: func(string) {}, said: map[string]string{},
-		tried: map[string]time.Time{}}
+		asks: 10 * time.Second, retry: time.Minute, commits: 30 * time.Second, rest: time.Hour, tries: tries, now: time.Now,
+		at: func(string) {}, said: map[string]string{}, tried: map[string]time.Time{}, failed: map[string]failure{},
+		small: map[string]string{}, stayed: map[string]time.Time{}}
 }
 
 // say logs msg of what key names once, until it is another; "" is nothing more to
@@ -85,7 +94,7 @@ func (s *Service) say(key, msg string) {
 }
 
 // Plan is what moving a title would do: from where to where, how much, and of how
-// many episodes.
+// many episodes. From is "" where what would move lies on more than one storage.
 type Plan struct {
 	ItemID, Title, From, To string
 	Bytes                   int64
@@ -200,15 +209,19 @@ func (s *Service) order(ctx context.Context, id, name string) (d *storage.Disk, 
 	} else if !ok {
 		return nil, plan, nil, nil, storage.Refuse(storage.RefusedUnavailable)
 	}
-	if from := s.set.ByID(all[0].pl.Storage); from != nil {
-		plan.From = from.Name
-	} else if plan.From, err = store.StorageName(ctx, s.st.Pool(), all[0].pl.Storage); err != nil {
-		return nil, plan, nil, nil, err
-	}
 	for _, t := range all {
 		if s.set.ByID(t.pl.Storage) == d {
 			stay = append(stay, t)
 			continue
+		}
+		from, err := s.nameOf(ctx, t.pl.Storage)
+		if err != nil {
+			return nil, plan, nil, nil, err
+		}
+		if len(go_) == 0 {
+			plan.From = from
+		} else if plan.From != from {
+			plan.From = ""
 		}
 		go_ = append(go_, t)
 		plan.Bytes += t.bytes
@@ -217,6 +230,7 @@ func (s *Service) order(ctx context.Context, id, name string) (d *storage.Disk, 
 		}
 	}
 	if len(go_) == 0 {
+		plan.From = name
 		return d, plan, nil, stay, nil
 	}
 	if err := d.Ask(ctx); err != nil {
@@ -229,6 +243,14 @@ func (s *Service) order(ctx context.Context, id, name string) (d *storage.Disk, 
 		return nil, plan, nil, nil, storage.RefuseFull(d.Name)
 	}
 	return d, plan, go_, stay, nil
+}
+
+// nameOf is the name of the storage id, "" for one that is none any more.
+func (s *Service) nameOf(ctx context.Context, id string) (string, error) {
+	if d := s.set.ByID(id); d != nil {
+		return d.Name, nil
+	}
+	return store.StorageName(ctx, s.st.Pool(), id)
 }
 
 // Plan is what Order would do, and refuses what that refuses.
@@ -346,8 +368,9 @@ func (s *Service) List(ctx context.Context, item, name string, f store.MoveFilte
 	return s.st.StorageMoves(ctx, f)
 }
 
-// Until is until when the folder the title of m left stays at the most, nil for
-// one that did not move yet.
+// Until is until when the folder the title of m left stays, nil for one that did not
+// move yet. It goes then, in the hours titles move in; sooner where a step waits for
+// room on its storage, and later while that is away.
 func Until(m store.StorageMove) *time.Time {
 	if m.State != store.MoveMoved || m.SwitchedAt == nil {
 		return nil
@@ -358,4 +381,5 @@ func Until(m store.StorageMove) *time.Time {
 
 // waitReasons are what a move that stands behind another may wait for besides,
 // which says more than that.
-var waitReasons = []string{store.MoveForWork, store.MoveForOriginal, store.MoveForRoom, store.MoveForStorage, store.MoveForNotMounted}
+var waitReasons = []string{store.MoveForWork, store.MoveForOriginal, store.MoveForRoom, store.MoveForStorage, store.MoveForNotMounted,
+	store.MoveForRetry}

@@ -34,6 +34,9 @@ type world struct {
 	s    *Service
 	mu   sync.Mutex
 	late time.Duration // how much later than it is the service thinks it is
+	// stopped is the time it is for the service but for late (clock), the zero time for
+	// the one it is.
+	stopped time.Time
 	// has is what each title's folder holds, by its folder below a storage's top:
 	// the files that must be somewhere, whole.
 	has map[string]map[string]string
@@ -74,13 +77,27 @@ func newWorldOn(t testing.TB, fast string) *world {
 // instance is the service as a katalog-manager that was just started has it.
 func (w *world) instance() *Service {
 	s := New(w.st, w.cfg)
-	s.every, s.look, s.asks, s.retry = 5*time.Millisecond, 0, 0, 0
+	s.every, s.look, s.asks, s.retry, s.rest, s.tries = 5*time.Millisecond, 0, 0, 0, 0, make([]time.Duration, len(tries))
 	s.now = func() time.Time {
 		w.mu.Lock()
 		defer w.mu.Unlock()
+		if !w.stopped.IsZero() {
+			return w.stopped.Add(w.late)
+		}
 		return time.Now().Add(w.late)
 	}
 	return s
+}
+
+// clock stops the service's clock at hour o'clock, in the zone the hours are read in,
+// of a day of its own, so that a test does not hang on when it is run: only later moves
+// it on. What the titles left was left then.
+func (w *world) clock(hour int) {
+	w.t.Helper()
+	w.mu.Lock()
+	w.stopped, w.late = time.Date(2026, 6, 10, hour, 0, 0, 0, time.Local), 0
+	w.mu.Unlock()
+	w.exec(`UPDATE com_nalet_katalog_storagemoves SET switchedat = $1 WHERE switchedat IS NOT NULL`, w.stopped)
 }
 
 func (w *world) later(d time.Duration) {
@@ -330,10 +347,34 @@ func (w *world) settles() {
 		began := time.Now()
 		w.s.sweepsNow()
 		w.pass()
-		if storage.WasAway(context.Background(), began, w.two.Media, w.two.Fast) == nil || n == 20 {
+		if !w.away(began) || n == 20 {
 			return
 		}
 	}
+}
+
+// away reports whether a storage is away, or was since began.
+func (w *world) away(began time.Time) bool {
+	return storage.WasAway(context.Background(), began, w.two.Media, w.two.Fast) != nil
+}
+
+// comes runs passes until the step that is waited for was met: on a machine that is busy
+// a storage may count as away before the work comes to it, and the pass ends then.
+func (w *world) comes(met func() bool) {
+	w.t.Helper()
+	for range 20 {
+		began := time.Now()
+		w.pass()
+		if met() {
+			return
+		}
+		if !w.away(began) {
+			break
+		}
+		storagetest.Answers(w.two.Set, w.two.Media)
+		storagetest.Answers(w.two.Set, w.two.Fast)
+	}
+	w.t.Fatalf("the step was not met: %q", w.move(film))
 }
 
 // move is the row of the title id's move that is not carried out, or else of its old

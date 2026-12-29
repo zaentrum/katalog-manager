@@ -138,7 +138,7 @@ func TestL_C27_ACommitThatFails(t *testing.T) {
 	w.atCommit(`IF nextval('commits') = 1 THEN RAISE EXCEPTION 'not this time'; END IF;`)
 	w.order(film, "fast")
 	w.pass()
-	w.moves(film, "waiting turn")
+	w.moves(film, "waiting retry")
 	w.whole("the COMMIT failed")
 	if w.lies(film) != w.two.Media {
 		t.Fatal("it moved")

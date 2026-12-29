@@ -159,7 +159,8 @@ func (p *portion) took(n int64, d time.Duration) {
 	p.size = min(max(p.size, leastPortion), mostPortion)
 }
 
-// meter holds what is read, or written, to the rate.
+// meter holds what is read to the rate, and so what is written: a copy writes what it
+// just read.
 type meter struct{ free time.Time }
 
 // takes notes n bytes at rate bytes a second, 0 for no limit.
@@ -240,7 +241,7 @@ func (r *run) copyFile(ctx context.Context, i int, rel string, was file) error {
 			break
 		}
 		if try >= readBacks {
-			return fmt.Errorf("a copy on the storage %s can't be read back as it was written, %d times", r.to.Name, try)
+			return &fs.PathError{Op: "read back", Path: to, Err: fmt.Errorf("it is not as it was written, %d times", try)}
 		}
 	}
 	if err := storage.Rename(part(to), to); err != nil {
@@ -301,10 +302,6 @@ func (r *run) write(ctx context.Context, from, to string, was file, past bool) (
 		return nil
 	}
 	err = r.each(ctx, in, &r.reading, &r.reads, sum, func(b []byte) error {
-		if err := r.writes.wait(ctx); err != nil {
-			return err
-		}
-		r.writes.takes(int64(len(b)), r.rate())
 		for len(b) > 0 {
 			n := min(int64(len(b)), r.writing.size)
 			began := time.Now()

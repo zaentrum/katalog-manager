@@ -107,6 +107,14 @@ func TestL_C27_AnOrder(t *testing.T) {
 	w.two.Room(w.two.Fast, 100, 100)
 	w.two.Ask(t)
 	refused(film, "fast", "STORAGE_FULL")
+	// It is as large as the storage but for what that leaves free.
+	w.two.Room(w.two.Fast, 1000*storagetest.GB, 500*storagetest.GB)
+	w.two.Ask(t)
+	small, err := w.s.Plan(ctx, film, "fast")
+	must(t, err)
+	w.two.Room(w.two.Fast, small.Bytes+small.Bytes/50, small.Bytes+small.Bytes/50)
+	w.two.Ask(t)
+	refused(film, "fast", "STORAGE_FULL")
 	w.two.Room(w.two.Fast, 1000*storagetest.GB, 0) // full now, but it could lie there
 	w.two.Ask(t)
 	if _, err := w.s.Plan(ctx, film, "fast"); err != nil {
@@ -116,6 +124,12 @@ func TestL_C27_AnOrder(t *testing.T) {
 	back := storagetest.Ways[1].Take(t, w.two, w.two.Fast)
 	refused(film, "fast", "STORAGE_AWAY")
 	back()
+	storagetest.Answers(w.two.Set, w.two.Fast)
+	w.exec(`INSERT INTO com_nalet_katalog_itemextras (id, item_id, kind, title, registeredby, state, sourcesize, packagesizebytes, removedat)
+		VALUES ('x1', $1, 'trailer', 'x', 'api', 'ready', 1000, 500, NULL), ('x2', $1, 'trailer', 'x', 'api', 'ready', 7000, 7000, now())`, film)
+	if p, err := w.s.Plan(ctx, film, "fast"); err != nil || p.Bytes != small.Bytes+1500 {
+		t.Errorf("with an extra it is %+v, and %d bytes without: %v", p, small.Bytes, err)
+	}
 
 	first, again := w.order(film, "fast"), w.order(film, "fast")
 	if len(first) != 1 || len(again) != 1 || first[0].ID != again[0].ID {
@@ -155,6 +169,54 @@ func TestL_C27_AnOrder(t *testing.T) {
 	if err := w.s.End(ctx, series); code(err) != "NOT_FOUND" {
 		t.Errorf("ended twice: %v", err)
 	}
+}
+
+// From is where what would move lies: not where the series lies, whose episodes may lie
+// elsewhere, and nothing where they lie on several storages.
+func TestL_C27_WhereThePlanIsFrom(t *testing.T) {
+	w := newWorld(t)
+	w.show(ep1, ep2)
+	w.exec(`INSERT INTO com_nalet_katalog_storages (id, name, newtitles, leavefree, whenfull) VALUES ('large', 'large', false, 5, 'wait')`)
+	is := func(id, to, from string, episodes int32) {
+		t.Helper()
+		p, err := w.s.Plan(context.Background(), id, to)
+		must(t, err)
+		if p.From != from || p.To != to || p.Episodes != episodes {
+			t.Errorf("%s to %s: from %q, %d episodes; not from %q, %d", id, to, p.From, p.Episodes, from, episodes)
+		}
+	}
+	is(series, "fast", "media", 2)
+	is(series, "media", "media", 0)
+	w.exec(`UPDATE com_nalet_katalog_items SET storage_id = $1 WHERE id = $2`, storagetest.FastID, ep2)
+	is(series, "media", "fast", 1)
+	is(series, "fast", "media", 1)
+	is(ep2, "media", "fast", 1)
+	w.exec(`UPDATE com_nalet_katalog_items SET storage_id = 'large' WHERE id = $1`, ep2)
+	is(series, "fast", "", 2)
+	is(series, "media", "large", 1)
+}
+
+// Those behind the title that moves wait for their turn, and not for their hours still.
+func TestL_C27_ThoseBehindWaitForTheirTurn(t *testing.T) {
+	w := newWorld(t)
+	w.movie(film)
+	w.movie(other)
+	w.clock(12)
+	w.set("library.move.window", "14:00-15:00")
+	w.order(film, "fast")
+	w.order(other, "fast")
+	w.pass()
+	w.moves(film, "waiting hours")
+	w.moves(other, "waiting hours")
+	w.set("library.move.window", "")
+	met := w.on("copying", 1, func() { w.moves(other, "waiting turn") })
+	w.pass()
+	if !*met {
+		t.Fatal("not met")
+	}
+	w.goesOn()
+	w.clock(12)
+	w.ends("both", w.two.Fast)
 }
 
 // A series goes with its episodes, one after the other; an episode alone leaves it.
@@ -219,6 +281,46 @@ func TestL_C27_EpisodesOfOneFile(t *testing.T) {
 	}
 	delete(w.has, strings.TrimPrefix(dir, w.two.Media+"/"))
 	w.ends("a day later", w.two.Fast)
+}
+
+// An episode that the file covers no more right before the switch does not go with it.
+func TestL_C27_AnEpisodeLeavesTheFileRightBeforeTheSwitch(t *testing.T) {
+	w := newWorld(t)
+	w.show(ep1)
+	storetest.AddItem(t, w.st, ep2, "episode", "Episode 2", series)
+	w.exec(`UPDATE com_nalet_katalog_items SET seasonnumber = 1, episodenumber = 2, coveredby = $2, recordedat = now() WHERE id = $1`, ep2, ep1)
+	rel := folder(ep2, series)
+	w.write(filepath.Join(w.two.Media, rel, "item.json"), "{}")
+	w.keep(rel)
+	w.order(ep1, "fast")
+	met := w.on("copied", 1, func() { w.exec(`UPDATE com_nalet_katalog_items SET coveredby = NULL WHERE id = $1`, ep2) })
+	w.pass()
+	if !*met {
+		t.Fatal("not met")
+	}
+	w.moves(ep1, "waiting turn")
+	w.whole("right before the switch")
+	w.pass()
+	w.moves(ep1, store.MoveMoved)
+	w.whole("the one that is ordered")
+	if w.lies(ep1) != w.two.Fast || w.lies(ep2) != w.two.Media {
+		t.Error("the episode went with a file that does not cover it")
+	}
+	w.gone("it is not ordered", w.two.Fast, rel)
+}
+
+// A version is checked in full by a move that read each of its files in one go, and not
+// by one that took up what a run before it had copied: that was not read from its place.
+func TestL_C27_AVersionThatWasNotReadInFull(t *testing.T) {
+	w := newWorld(t)
+	w.movie(film)
+	w.order(film, "fast")
+	w.diesAt("copied", 1)
+	w.pass()
+	w.moves(film, store.MoveMoved)
+	if n := w.count(`SELECT count(*) FROM com_nalet_katalog_itemversions WHERE verifiedlevel = 'full' OR verifiedat IS NOT NULL`); n != 0 {
+		t.Error("the version counts as checked in full")
+	}
 }
 
 // The service is stopped at each step of a move, and started again: the title is

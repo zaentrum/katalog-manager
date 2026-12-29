@@ -140,7 +140,7 @@ func (r *run) switchTo(ctx context.Context, now []tree, print string) error {
 		// the copy and the old folder: the next run finds what the catalog says.
 		written, no := r.s.st.MoveWritten(ctx, r.m.ID, r.s.commits)
 		if no != nil {
-			return fmt.Errorf("whether its switch was written is not known: %v; %v", err, no) // and not tried again (change)
+			return &unsure{err, no} // and not tried again (change)
 		} else if !written {
 			if dblock.Lost(ctx) == nil {
 				r.putBack(undo)
@@ -149,7 +149,7 @@ func (r *run) switchTo(ctx context.Context, now []tree, print string) error {
 		}
 	}
 	r.s.at("switched")
-	log.Printf("moves: title %s lies on %s now; its folder on %s stays for %s at the most", r.m.ItemID, r.to.Name, r.from.Name, Kept)
+	log.Printf("moves: title %s lies on %s now; its folder on %s stays for %s", r.m.ItemID, r.to.Name, r.from.Name, Kept)
 	return nil
 }
 

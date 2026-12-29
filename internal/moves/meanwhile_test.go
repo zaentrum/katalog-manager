@@ -74,11 +74,8 @@ func TestL_C27_AStorageGoesAwayAtEachStep(t *testing.T) {
 					}); *met {
 						t.Fatal("met too early")
 					}
-					w.pass()
-					if back == nil {
-						t.Fatal("the step was not met")
-					}
-					if is := w.move(film); !slices.Contains([]string{"waiting storage-away", "waiting turn", "moved"}, is) {
+					w.comes(func() bool { return back != nil })
+					if is := w.move(film); !slices.Contains([]string{"waiting storage-away", "waiting retry", "moved"}, is) {
 						t.Errorf("the move is %q", is)
 					}
 					w.pass() // nothing is done while it is away
@@ -112,13 +109,14 @@ func TestL_C27_AnAccessThatHangs(t *testing.T) {
 			if fast {
 				root = w.two.Fast
 			}
-			hang := w.two.HangFrom(root, nth)
+			hang, began := w.two.HangFrom(root, nth), time.Now()
 			w.pass()
 			_, at, _ := hang.Over()
 			when := fmt.Sprintf("the %dth access hung: %s", nth, at)
 			w.whole(when)
 			w.ends(when, w.two.Fast)
-			return at != ""
+			// None hung where there were fewer, or a busy machine ended the pass before.
+			return at != "" || w.away(began)
 		})
 	}
 }
@@ -297,6 +295,10 @@ func TestL_C27_WhatATitleWaitsFor(t *testing.T) {
 		{"a step that finds the storage not mounted", `INSERT INTO com_nalet_katalog_itemprocessingsteps (id, item_id, step, status, details)
 			VALUES ('n1', '` + other + `', 'package', 'pending', '` + store.WaitsNotMounted + `fast')`,
 			`DELETE FROM com_nalet_katalog_itemprocessingsteps WHERE id = 'n1'`, "waiting not-mounted"},
+		{"a step that waits for room where it goes", `WITH there AS (UPDATE com_nalet_katalog_items SET storage_id = '` + storagetest.FastID + `'
+				WHERE id = '` + other + `') INSERT INTO com_nalet_katalog_itemprocessingsteps (id, item_id, step, status, details)
+				VALUES ('r1', '` + other + `', 'package', 'pending', '` + store.WaitsFor + store.MoveForRoom + `')`,
+			`DELETE FROM com_nalet_katalog_itemprocessingsteps WHERE id = 'r1'`, "waiting no-room"},
 	} {
 		w.exec(c.set)
 		w.pass()
@@ -520,14 +522,16 @@ func TestL_C27_AFilmThatIsReadWhileItsOldFolderGoes(t *testing.T) {
 	}
 }
 
-// The old folder goes after four hours where a step waits for room there, and after
-// a day elsewhere; not before the title has every file of it.
+// The old folder goes after four hours where a step waits for room there, at any hour,
+// and after a day elsewhere, in the hours titles move in; not before the title has every
+// file of it.
 func TestL_C27_WhenTheOldFolderGoes(t *testing.T) {
 	w := newWorld(t)
 	dir := w.movie(film)
 	w.movie(other)
 	w.order(film, "fast")
 	w.pass()
+	w.clock(12)
 	waits := func() {
 		w.exec(`UPDATE com_nalet_katalog_itemprocessingsteps SET status = 'pending', details = $2 WHERE item_id = $1`, other, store.WaitsFor+store.MoveForRoom)
 	}
@@ -542,7 +546,7 @@ func TestL_C27_WhenTheOldFolderGoes(t *testing.T) {
 	w.later(KeptLeast - time.Minute)
 	there("not four hours yet, and a step waits for room", true)
 	w.exec(`UPDATE com_nalet_katalog_itemprocessingsteps SET status = 'done', details = NULL WHERE item_id = $1`, other)
-	w.set("library.move.window", "00:00-00:01") // not now, but for a minute a day
+	w.set("library.move.window", "13:00-14:00") // not now, at four
 	w.later(2 * time.Minute)
 	there("four hours, and nobody waits", true)
 	at := w.two.OnFast(library.VersionDir(dir, versionOf(film)) + "/original.mkv")
@@ -555,6 +559,18 @@ func TestL_C27_WhenTheOldFolderGoes(t *testing.T) {
 	w.write(at, "the film "+film+strings.Repeat(".", 200))
 	there("four hours, and a step waits for room", false)
 	w.whole("gone sooner")
+
+	w = newWorld(t)
+	dir = w.movie(film)
+	w.order(film, "fast")
+	w.pass()
+	w.clock(12)
+	w.set("library.move.window", "13:00-14:00")
+	w.later(Kept + 30*time.Minute)
+	there("a day, and outside the hours", true)
+	w.later(time.Hour)
+	there("a day, and in the hours", false)
+	w.whole("gone after a day")
 }
 
 // The storage the title lies on goes away while its old folder is deleted: what is
@@ -614,13 +630,16 @@ func TestL_C27_AFileOnRecordKeepsTheOldFolder(t *testing.T) {
 	w.order(film, "fast")
 	w.pass()
 	path := library.VersionDir(dir, versionOf(film)) + "/original.mkv"
-	w.exec(`INSERT INTO com_nalet_katalog_playbackassets (id, item_id, path) VALUES ('late', $1, $2)`, film, path)
 	w.later(Kept + time.Hour)
-	w.pass()
-	if _, err := os.Stat(path); err != nil {
-		t.Fatal("a file that is on record went: ", err)
+	for _, c := range []struct{ table, column string }{{"playbackassets", "path"}, {"subtitleassets", "path"}, {"subtitleassets", "styledpath"}} {
+		w.exec(`INSERT INTO com_nalet_katalog_`+c.table+` (id, item_id, path) VALUES ('late', $1, $2)`, film, w.two.OnFast(path))
+		w.exec(`UPDATE com_nalet_katalog_`+c.table+` SET `+c.column+` = $1 WHERE id = 'late'`, path)
+		w.pass()
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("a file that is on record went, in %s.%s: %v", c.table, c.column, err)
+		}
+		w.exec(`DELETE FROM com_nalet_katalog_` + c.table + ` WHERE id = 'late'`)
 	}
-	w.exec(`DELETE FROM com_nalet_katalog_playbackassets WHERE id = 'late'`)
 	w.ends("none is on record there", w.two.Fast)
 }
 
@@ -651,8 +670,8 @@ func TestL_C27_TheHours(t *testing.T) {
 	w := newWorld(t)
 	w.movie(film)
 	w.order(film, "fast")
-	now := time.Now()
-	closed := now.Add(2*time.Hour).Format("15:04") + "-" + now.Add(3*time.Hour).Format("15:04")
+	w.clock(12)
+	const closed = "14:00-15:00"
 	w.set("library.move.window", closed)
 	w.pass()
 	w.moves(film, "waiting hours")
@@ -681,6 +700,7 @@ func TestL_C27_TheHours(t *testing.T) {
 		t.Errorf("paused %d times, %d files were copied", paused, files)
 	}
 	w.goesOn()
+	w.clock(12)
 	w.ends("after its hours", w.two.Fast)
 }
 
@@ -717,6 +737,15 @@ func TestL_C27_ATitleThatStays(t *testing.T) {
 		}},
 		{"an original that is gone", "stays file-gone", func(w *world, dir string) {
 			must(w.t, os.Remove(library.VersionDir(dir, versionOf(film))+"/original.mkv"))
+		}},
+		{"a segment that is gone", "stays file-gone", func(w *world, dir string) {
+			must(w.t, os.Remove(library.VersionDir(dir, versionOf(film))+"/hls/v0/seg0.m4s"))
+		}},
+		{"a package.json that is not the one its version was completed with", "stays damaged", func(w *world, dir string) {
+			at := library.VersionDir(dir, versionOf(film)) + "/" + library.PackageFile
+			b, err := os.ReadFile(at)
+			must(w.t, err)
+			must(w.t, os.WriteFile(at, append(b, '\n'), 0o644))
 		}},
 		{"a file outside its folder", "stays file-gone", func(w *world, dir string) {
 			w.exec(`UPDATE com_nalet_katalog_playbackassets SET path = '/elsewhere/film.mkv' WHERE kind = 'primary'`)
@@ -782,11 +811,18 @@ func TestL_C27_ACopyThatIsBad(t *testing.T) {
 		}
 		w.pass()
 		if always {
-			w.moves(film, "waiting turn")
+			w.moves(film, "waiting retry")
 			w.whole("a bad copy")
 			if w.lies(film) != w.two.Media {
 				t.Error("a bad copy was switched")
 			}
+			for range 4 {
+				w.moves(film, "waiting retry")
+				w.pass()
+			}
+			w.moves(film, "stays failed")
+			w.clean("no copy was good")
+			w.order(film, "fast")
 		} else {
 			w.moves(film, store.MoveMoved)
 			w.whole("a bad copy")

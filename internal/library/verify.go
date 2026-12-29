@@ -40,13 +40,24 @@ var osArtefacts = regexp.MustCompile(`^(\.DS_Store|\._.*|Thumbs\.db|desktop\.ini
 // NAS software drop into shared folders.
 func IsArtefact(name string) bool { return osArtefacts.MatchString(name) }
 
-// Broken says which file of a chain does not hold, and how.
-type Broken struct{ File, Reason string }
+// Broken says which file of a chain does not hold, and how. Cause is the error that
+// says so, nil where the file was read and is not what the chain says: one that can't
+// be read may be whole.
+type Broken struct {
+	File, Reason string
+	Cause        error
+}
 
 func (e *Broken) Error() string { return e.File + ": " + e.Reason }
 
 func broken(file, format string, args ...any) error {
-	return &Broken{File: file, Reason: fmt.Sprintf(format, args...)}
+	b := &Broken{File: file, Reason: fmt.Sprintf(format, args...)}
+	for _, a := range args {
+		if err, is := a.(error); is {
+			b.Cause = err
+		}
+	}
+	return b
 }
 
 // Chain is a version's or an extra's package as its chain records it.
@@ -237,7 +248,8 @@ func verifyChain(ctx context.Context, dir, record string, dirs []string, full bo
 	sort.Strings(missing)
 	sort.Strings(unlisted)
 	if len(missing) > 0 {
-		return nil, broken(at(missing[0]), "checksums.sha256 lists it, and it is not there (%d listed files missing)", len(missing))
+		return nil, &Broken{File: at(missing[0]), Cause: fs.ErrNotExist,
+			Reason: fmt.Sprintf("checksums.sha256 lists it, and it is not there (%d listed files missing)", len(missing))}
 	}
 	if len(unlisted) > 0 {
 		return nil, broken(at(unlisted[0]), "it is not listed in checksums.sha256 (%d files unlisted)", len(unlisted))
