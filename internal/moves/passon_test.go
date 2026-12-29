@@ -409,6 +409,8 @@ func TestL_C31_AStorageIsAway(t *testing.T) {
 						t.Errorf("%d moves, %d wait for the storage", n, w.rows("reason = 'storage-away'"))
 					}
 					back()
+					w.two.Patient(t) // a slow disk is not one that is away
+					w.reads()
 					w.ends("back", w.two.Fast)
 				})
 			}
@@ -865,6 +867,13 @@ func TestL_C31_80000Titles(t *testing.T) {
 	timed("1,000 left alone for a while, the next ones", 500*time.Millisecond, func() {
 		if next, err := w.st.NextToGo(ctx, "", alone, 1); err != nil || !slices.Equal(next, []string{"88ac0000-0000-4000-8000-000000005000"}) {
 			t.Errorf("%v, %v", next, err)
+		}
+	})
+	alone, err = w.st.NextToGo(ctx, "", nil, 60000)
+	must(t, err)
+	timed("60,000 left alone for a while, the next ones", 500*time.Millisecond, func() {
+		if next, err := w.st.NextToGo(ctx, "", alone, atOnce); err != nil || len(next) != atOnce || slices.Contains(alone, next[0]) {
+			t.Errorf("%d, %v", len(next), err)
 		}
 	})
 	timed("the plan", 10*time.Second, func() {

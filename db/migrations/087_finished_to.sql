@@ -6,7 +6,8 @@
 --               counts as stay;
 --   com_nalet_katalog_storagemoves.orderedby
 --               whose order a move is: an admin's, a flow's, or the field's above.
---               They go in this order.
+--               They go in this order. A title whose move of the field somebody
+--               ended stays, for the reason ended.
 --
 -- It moves nothing: every storage has stay, and every move there is counts as an
 -- admin's. A katalog-manager from before the migration doesn't know the two

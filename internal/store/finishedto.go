@@ -53,6 +53,8 @@ func namedNoMore(ctx context.Context, tx pgx.Tx, name string) error {
 // and a storage.Refused where to passes its own on, or another passes its own on to this
 // one. What the field had ordered before ends with the change, whatever runs of it
 // before its switch; of the same value given again only what stayed, which is tried anew.
+// Where to is a storage, so does every move that waits to go to this one, whoever ordered
+// it: its title would go on from here. One that runs is finished.
 func finishedTo(ctx context.Context, tx pgx.Tx, name, to string) error {
 	if ok, err := finishedToReady(ctx, tx); err != nil {
 		return err
@@ -90,11 +92,18 @@ func finishedTo(ctx context.Context, tx pgx.Tx, name, to string) error {
 			}
 		}
 	}
-	ends := `"from" = $1 AND (orderedby = '` + ByField + `' OR state = '` + MoveStays + `' AND "to" = $2)`
+	ends := `orderedby = '` + ByField + `'`
+	if that.ID != "" {
+		ends = `(` + ends + ` OR state = '` + MoveStays + `')`
+	}
 	if this.FinishedTo == to {
 		ends += ` AND state = '` + MoveStays + `'`
 	}
-	if _, err := movesOver(ctx, tx, ends, this.ID, that.ID); err != nil {
+	ends = `"from" = $1 AND ` + ends
+	if that.ID != "" {
+		ends = `(` + ends + ` OR "to" = $1 AND state = '` + MoveWaiting + `')`
+	}
+	if _, err := movesOver(ctx, tx, ends, this.ID); err != nil {
 		return err
 	}
 	_, err = tx.Exec(ctx, `UPDATE `+storagesTable+` SET finishedto = $2 WHERE id = $1`, this.ID, to)

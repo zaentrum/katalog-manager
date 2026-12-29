@@ -55,6 +55,7 @@ const (
 	StaysFileGone = "file-gone"
 	StaysNotAFile = "not-a-file" // a link, or whatever is no file and no folder
 	StaysFailed   = "failed"     // no try came to its end
+	StaysEnded    = "ended"      // somebody ended the move its storage's finishedto had ordered
 )
 
 // StorageMove is a move. From and To are the storages' ids, FromName and ToName
@@ -226,11 +227,32 @@ func (s *Store) changeMoves(ctx context.Context, do func(tx pgx.Tx) error) error
 }
 
 // EndMoves ends the moves of the items that were not switched yet, and answers
-// how many there were. Their copies go with the mover's next pass.
+// how many there were. Their copies go with the mover's next pass. The title of one the
+// field had ordered stays from then on, as StaysEnded: else it would be found again.
 func (s *Store) EndMoves(ctx context.Context, items []string) (n int, err error) {
-	err = s.changeMoves(ctx, func(tx pgx.Tx) (err error) {
-		n, err = movesOver(ctx, tx, `item_id = ANY($1)`, items)
-		return err
+	const which = `item_id = ANY($1) AND reason IS DISTINCT FROM '` + StaysEnded + `'`
+	err = s.changeMoves(ctx, func(tx pgx.Tx) error {
+		// Held, so that none is switched before it is ended.
+		rows, err := tx.Query(ctx, `SELECT item_id, "from", "to" FROM `+movesTable+` WHERE `+which+` AND orderedby = '`+ByField+`' AND `+notSwitched+` FOR UPDATE`, items)
+		if err != nil {
+			return err
+		}
+		own, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (m [3]string, err error) {
+			return m, row.Scan(&m[0], &m[1], &m[2])
+		})
+		if err != nil {
+			return err
+		}
+		if n, err = movesOver(ctx, tx, which, items); err != nil {
+			return err
+		}
+		for _, m := range own {
+			if _, err := tx.Exec(ctx, `INSERT INTO `+movesTable+` (id, item_id, "from", "to", state, reason, orderedby)
+				VALUES (gen_random_uuid()::varchar, $1, $2, $3, '`+MoveStays+`', '`+StaysEnded+`', '`+ByField+`')`, m[0], m[1], m[2]); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	return n, err
 }

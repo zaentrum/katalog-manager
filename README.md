@@ -4236,20 +4236,27 @@ storage may be away. Once it is taken out, whoever named it has `stay`.
   are equal. A series' own folder goes right before the first of its episodes that does, and
   by itself where none is to go; the episodes one file covers go together. One query finds
   titles that may go, and `library.Finished` is asked of each before it is ordered. A title
-  that isn't finished is asked again after 1 hour, then 2, 4 and so on to 24, and so is one
-  that doesn't fit while 10 wait for room; a restart forgets that.
+  that isn't finished is asked again after 1 hour, then 2, 4 and each 6. One that doesn't
+  fit while 10 wait for room is asked again the same way, up to 24 hours; after 50 of them in
+  a row the storage rests for 5 minutes. A restart forgets that. One that can't be asked, as
+  a third storage is away, holds up no other.
 - **Not before the titles were looked for**: after a start nothing is ordered until the
   search above is through on both storages.
 - **With nothing to go** the titles are left alone. After 5 minutes, and each 5 minutes from
   then on, the counters PostgreSQL keeps of what was written to seven tables are read
   (`store.GoingPrint`), and the titles are asked for again only where one is another; once an
-  hour in any case, as some titles are finished by the time alone.
+  hour in any case, as some titles are finished by the time alone, and when one that wasn't
+  finished is to be asked again.
 - **A title that stays** is not ordered again by itself, until it gets a new version, an
-  admin orders it, or `finishedTo` is set again, also to what it is. A title that has had no
-  whole version for a day is listed as one that stays (`FILE_GONE`).
+  admin orders it, or `finishedTo` is set again, also to what it is: then also one that
+  stayed on an order to another storage. A title that has had no whole version for a day is
+  listed as one that stays (`FILE_GONE`). `endMove` of a move `finishedTo` had ordered has the
+  title stay in the same way (`ENDED`).
 - **A change** of `finishedTo` ends the moves it had ordered and that were not switched, the
-  one under way with them; those an admin or a flow ordered go on. What has moved stays
-  where it is. The log has one line: who, from what, to what, how many titles are to go.
+  one under way with them; those an admin or a flow ordered go on. Where it names a storage,
+  every move that waits to go to the storage it is set on ends too, whoever ordered it; one
+  that runs is finished. What has moved stays where it is. The log has one line: who, from
+  what, to what, how many titles are to go.
 - **How many**: `Storage.toGo` are the titles that are still to go, those that aren't
   finished yet among them, `Storage.notMoved` those that stay; together they are all titles
   of the storage. `storageMoves(state: TO_GO)` lists the first, `STAYS` the second with why.

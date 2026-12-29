@@ -33,20 +33,25 @@ const (
 	restLeast = 5 * time.Minute
 	restMost  = time.Hour
 	// A title that is not finished, or doesn't fit, is asked again after notYetLeast,
-	// each time twice as long, notYetMost at most.
+	// each time twice as long, notYetMost at most, and noRoomMost where it doesn't fit.
 	notYetLeast = time.Hour
-	notYetMost  = 24 * time.Hour
+	notYetMost  = 6 * time.Hour
+	noRoomMost  = 24 * time.Hour
 	// passFor is after how long a pass orders no more: what is done at the beginning of
 	// one has its turn.
 	passFor = 10 * time.Minute
 )
 
+// errTooLarge is of a title that doesn't fit, and may not wait for room.
+var errTooLarge = errors.New("there is no room for it")
+
 // rest is that nothing was to go from a storage to the one of the id to when it was asked
-// at asked, with the catalog as print tells it.
+// at asked, with the catalog as print tells it. At wake the first of those left alone has
+// its turn again, the zero time for none.
 type rest struct {
-	to           string
-	asked, until time.Time
-	print        string
+	to                 string
+	asked, until, wake time.Time
+	print              string
 }
 
 // later is until when a title is left alone, and how long that is.
@@ -80,7 +85,7 @@ func (s *Service) passDue(ctx context.Context) (bool, error) {
 			if now.Before(r.until) {
 				continue
 			}
-			if now.Sub(r.asked) < restMost {
+			if now.Sub(r.asked) < restMost && (r.wake.IsZero() || now.Before(r.wake)) {
 				print, err := s.st.GoingPrint(ctx)
 				if err != nil {
 					return false, err
@@ -164,7 +169,7 @@ func (s *Service) passFrom(ctx context.Context, set library.Settings, from, to *
 		for id, l := range s.notYet {
 			if now := s.now(); now.Before(l.until) {
 				but = append(but, id)
-			} else if now.Sub(l.until) > notYetMost {
+			} else if now.Sub(l.until) > noRoomMost {
 				delete(s.notYet, id)
 			}
 		}
@@ -174,21 +179,33 @@ func (s *Service) passFrom(ctx context.Context, set library.Settings, from, to *
 		}
 		if len(all) == 0 {
 			now := s.now()
-			s.resting[from.ID] = &rest{to: to.ID, asked: now, until: now.Add(restLeast), print: print}
+			r := &rest{to: to.ID, asked: now, until: now.Add(restLeast), print: print}
+			for _, l := range s.notYet {
+				if l.until.After(now) && (r.wake.IsZero() || l.until.Before(r.wake)) {
+					r.wake = l.until
+				}
+			}
+			s.resting[from.ID] = r
 			return false, nil
 		}
+		large := 0
 		for _, id := range all {
 			asked++
 			orders, err := s.toGo(ctx, set, id, from, to, mayWait)
 			if stop := errors.Join(ctx.Err(), dblock.Lost(ctx)); stop != nil {
 				return false, stop
-			} else if library.StorageAway(err) != nil {
+			} else if away := library.StorageAway(err); away != nil && (away.Storage == from.Name || away.Storage == to.Name) {
 				return false, nil
-			} else if unanswered(err) {
+			} else if away == nil && unanswered(err) {
 				return false, err
 			}
+			if errors.Is(err, errTooLarge) {
+				large++
+				s.notNow(id, noRoomMost)
+				continue
+			}
 			if err != nil || len(orders) == 0 { // of a file that can't be read nothing is known
-				s.notNow(id)
+				s.notNow(id, notYetMost)
 				continue
 			}
 			s.at("ordering")
@@ -200,10 +217,14 @@ func (s *Service) passFrom(ctx context.Context, set library.Settings, from, to *
 				return false, err
 			}
 			if len(out) == 0 { // somebody else ordered it a moment ago
-				s.notNow(id)
+				s.notNow(id, notYetMost)
 				continue
 			}
 			return true, nil
+		}
+		if large == atOnce { // those behind them have their turn after a rest
+			s.resting[from.ID] = &rest{to: to.ID, until: s.now().Add(restLeast)}
+			return false, nil
 		}
 	}
 	return false, nil
@@ -211,8 +232,9 @@ func (s *Service) passFrom(ctx context.Context, set library.Settings, from, to *
 
 // toGo is the order of the title id, which lies on the storage from, to the storage to,
 // with that of its series' own folder where that is to go too; none while the title is not
-// finished, or doesn't fit and may not wait for room. One that has no whole version, or
-// no folder in the library, is ordered: it stays, and is listed with why.
+// finished, and errTooLarge where it doesn't fit and may not wait for room, which is asked
+// first. One that has no whole version, or no folder in the library, is ordered: it stays,
+// and is listed with why.
 func (s *Service) toGo(ctx context.Context, set library.Settings, id string, from, to *storage.Disk, mayWait bool) ([]store.MoveOrder, error) {
 	q := s.st.Pool()
 	t, err := s.alone(ctx, id)
@@ -227,6 +249,16 @@ func (s *Service) toGo(ctx context.Context, set library.Settings, id string, fro
 	if s.set.ByID(t.pl.Storage) != from {
 		return nil, nil
 	}
+	if !mayWait {
+		if !s.takes(to.ID, t.bytes) {
+			return nil, errTooLarge
+		}
+		if fits, err := s.st.MoveFits(ctx, id, to.ID, t.bytes, (&run{to: to}).fits(t.bytes)); err != nil {
+			return nil, err
+		} else if !fits {
+			return nil, errTooLarge
+		}
+	}
 	finished := func(t title) (bool, error) {
 		waits, err := library.Finished(ctx, q, set, t.pl, append([]string{t.pl.ID}, t.covered...), s.now())
 		if err != nil || waits != "" {
@@ -237,15 +269,6 @@ func (s *Service) toGo(ctx context.Context, set library.Settings, id string, fro
 	}
 	if is, err := finished(t); err != nil || !is {
 		return nil, err
-	}
-	fits := s.takes(to.ID, t.bytes)
-	if fits {
-		if fits, err = s.st.MoveFits(ctx, id, to.ID, t.bytes, (&run{to: to}).fits(t.bytes)); err != nil {
-			return nil, err
-		}
-	}
-	if !fits && !mayWait {
-		return nil, nil
 	}
 	orders := []store.MoveOrder{s.orderOf(t, from.ID)}
 	if t.pl.SeriesID == "" {
@@ -265,8 +288,8 @@ func (s *Service) toGo(ctx context.Context, set library.Settings, id string, fro
 	return orders, nil
 }
 
-// notNow has the title id be left alone for a while.
-func (s *Service) notNow(id string) {
-	wait := min(max(2*s.notYet[id].wait, notYetLeast), notYetMost)
+// notNow has the title id be left alone for a while, most at the longest.
+func (s *Service) notNow(id string, most time.Duration) {
+	wait := min(max(2*s.notYet[id].wait, notYetLeast), most)
 	s.notYet[id] = later{s.now().Add(wait), wait}
 }

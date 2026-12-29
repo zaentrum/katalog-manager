@@ -3267,8 +3267,9 @@ extend type Mutation {
   # Changes what it is given: newTitles, true alone, has the new titles go to
   # it, and to no other; whenFull is wait or another storage's name; finishedTo is
   # stay or another storage's name, which may be away. A finishedTo that is another
-  # than before ends the moves it had ordered and that were not switched; the same
-  # again has the titles that stay tried anew.
+  # than before ends the moves it had ordered and that were not switched, and one that
+  # names a storage those that wait to go to this one, whoever ordered them; it has the
+  # titles that stay tried anew, also where it is the same again.
   # Refused: NOT_FOUND, STORAGE_AWAY (newTitles), STORAGE_PASSES_ON (finishedTo names
   # a storage that passes its own titles on, or another storage names this one),
   # CATALOG_BUSY, UNAVAILABLE.
@@ -3338,6 +3339,8 @@ enum StorageMoveReason {
   NOT_A_FILE
   # it failed five times, one after another
   FAILED
+  # endMove ended the move its storage's finishedTo had ordered
+  ENDED
 }
 
 # A title's move to another storage.

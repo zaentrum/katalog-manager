@@ -242,13 +242,16 @@ func (s *Service) ended(ctx context.Context, r *run, err error) error {
 		// Nobody waits for it: it is found again once it is finished, and holds no
 		// place among the few that wait until then.
 		err = &over{"it is not finished any more"}
+	} else if away := library.StorageAway(err); r.m.By == store.ByField && away != nil && away.Storage != r.m.FromName && away.Storage != r.m.ToName {
+		// It is of a third storage: those behind it don't wait for that.
+		err = &over{"whether it is finished can't be told: " + away.Why}
 	}
 	switch err := s.judged(r.m, err); {
 	case err == nil:
 		return nil
 	case errors.As(err, &no):
 		if r.m.By == store.ByField {
-			s.notNow(id)
+			s.notNow(id, notYetMost)
 		}
 		log.Printf("moves: the move of title %s to %s is over: %s", id, r.m.ToName, no.why)
 		if err := s.st.EndMove(ctx, r.m.ID); err != nil {
@@ -359,6 +362,9 @@ func (s *Service) begin(ctx context.Context, m store.StorageMove, set library.Se
 	}
 	if r.from == r.to {
 		return nil, &over{"the title lies there"}
+	}
+	if r.to.PassesOn() { // since it was ordered
+		return nil, &over{storage.RefusePassesOn(r.to.Name, r.to.FinishedTo).Message}
 	}
 	if m.By == store.ByField && s.goesTo(r.from) != r.to {
 		return nil, &over{"the finished titles of " + r.from.Name + " don't go there"}

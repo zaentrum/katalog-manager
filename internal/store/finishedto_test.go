@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/zaentrum/katalog-manager/db/migrations"
 	"github.com/zaentrum/katalog-manager/internal/storage"
@@ -168,17 +169,18 @@ func TestL_C31_AStorageTakenOutIsNamedByNobody(t *testing.T) {
 	}
 }
 
-// A change of the field ends what it had ordered and nobody else's, and the same value
-// again only what stayed.
+// A change of the field ends what it had ordered, and the same value again only what
+// stayed. Where it names a storage, what stayed on anybody's order is tried anew, and
+// nothing waits any more to go to the storage it is set on.
 func TestL_C31_WhatAChangeOfTheFieldEnds(t *testing.T) {
 	ctx := context.Background()
 	for _, c := range []struct {
 		to   string
 		left []string
 	}{
-		{"stay", []string{"admin", "adminstays", "flow", "moved", "other"}},
-		{"large", []string{"admin", "adminstays", "flow", "moved", "other"}},
-		{"fast", []string{"admin", "copying", "flow", "moved", "other", "waiting"}},
+		{"stay", []string{"admin", "adminstays", "elsewhere", "flow", "here", "hereruns", "moved", "other"}},
+		{"large", []string{"admin", "flow", "hereruns", "moved", "other"}},
+		{"fast", []string{"admin", "copying", "flow", "hereruns", "moved", "other", "waiting"}},
 	} {
 		st := storetest.Open(t)
 		threeStorages(t, st)
@@ -187,7 +189,8 @@ func TestL_C31_WhatAChangeOfTheFieldEnds(t *testing.T) {
 		}
 		for id, of := range map[string][4]string{"waiting": {"a", "b", "waiting", "field"}, "copying": {"a", "b", "copying", "field"},
 			"stays": {"a", "b", "stays", "field"}, "moved": {"a", "b", "moved", "field"}, "admin": {"a", "b", "waiting", "admin"},
-			"adminstays": {"a", "b", "stays", "admin"}, "flow": {"a", "b", "checking", "flow"}, "other": {"c", "b", "waiting", "field"}} {
+			"adminstays": {"a", "b", "stays", "admin"}, "flow": {"a", "b", "checking", "flow"}, "other": {"c", "b", "waiting", "field"},
+			"elsewhere": {"a", "c", "stays", "admin"}, "here": {"b", "a", "waiting", "admin"}, "hereruns": {"c", "a", "copying", "flow"}} {
 			storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_storagemoves (id, item_id, "from", "to", state, orderedby) VALUES ($1, $1, $2, $3, $4, $5)`,
 				id, of[0], of[1], of[2], of[3])
 		}
@@ -205,6 +208,93 @@ func TestL_C31_WhatAChangeOfTheFieldEnds(t *testing.T) {
 		slices.Sort(left)
 		if !slices.Equal(left, c.left) {
 			t.Errorf("to %s: %v are left, want %v", c.to, left, c.left)
+		}
+	}
+}
+
+// The change waits for whoever orders or ends moves at that moment: an order that saw the
+// field as it was is there once the change looks for what it ends.
+func TestL_C31_AChangeOfTheFieldWaitsForTheOrders(t *testing.T) {
+	ctx, st := context.Background(), storetest.Open(t)
+	threeStorages(t, st)
+	tx, err := st.Pool().Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var pid int
+	if err := tx.QueryRow(ctx, `SELECT pg_backend_pid() FROM pg_advisory_xact_lock(hashtext('katalog-moves/' || current_schema()))`).Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	changed := make(chan error, 1)
+	go func() { changed <- st.UpdateStorage(ctx, "media", finishedTo("fast")) }()
+	for end := time.Now().Add(4 * time.Second); storetest.Count(t, st, `SELECT count(*) FROM pg_stat_activity
+		WHERE $1 = ANY(pg_blocking_pids(pid)) AND wait_event = 'advisory'`, pid) == 0; time.Sleep(5 * time.Millisecond) {
+		if len(changed) > 0 || time.Now().After(end) {
+			t.Fatal("it doesn't wait")
+		}
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO com_nalet_katalog_storagemoves (id, item_id, "from", "to") VALUES ('m', 'm1', 'b', 'a')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(tx.Commit(ctx), <-changed); err != nil {
+		t.Fatal(err)
+	}
+	if n := storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_storagemoves`); n != 0 {
+		t.Error("an order made meanwhile is left")
+	}
+}
+
+// Of a title with more than one whole version the last one says when it was finished.
+func TestL_C31_TheLastVersionCounts(t *testing.T) {
+	ctx, st := context.Background(), storetest.Open(t)
+	for _, id := range []string{"m1", "m2"} {
+		storetest.AddItem(t, st, id, "movie", "Sintel", "")
+	}
+	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_itemversions (id, item_id, state, dir, completedat) VALUES
+		('v1', 'm1', 'taken', '/v1', '2026-01-01Z'), ('v2', 'm2', 'complete', '/v2', '2026-01-05Z'), ('v3', 'm1', 'complete', '/v3', '2026-01-09Z')`)
+	if got, err := st.NextToGo(ctx, "", nil, 5); err != nil || !slices.Equal(got, []string{"m2", "m1"}) {
+		t.Errorf("%v, %v", got, err)
+	}
+}
+
+// What a storage's titles have on record has their extras in it, but for a removed one.
+func TestL_C31_TheExtrasCountForThePlan(t *testing.T) {
+	ctx, st := context.Background(), storetest.Open(t)
+	storetest.AddItem(t, st, "m1", "movie", "Sintel", "")
+	storetest.AddItem(t, st, "m2", "movie", "Sprite Fright", "")
+	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_itemextras (id, item_id, kind, title, registeredby, sourcesize, packagesizebytes, removedat) VALUES
+		('x1', 'm1', 'short', 'One', 'api', 7, 5, NULL), ('x2', 'm1', 'short', 'Two', 'api', 100, NULL, NULL), ('x3', 'm1', 'short', 'Three', 'api', 1000, 1000, now())`)
+	if n, bytes, err := st.TitlesBytes(ctx, ""); err != nil || n != 2 || bytes != 112 {
+		t.Errorf("%d titles, %d bytes, %v", n, bytes, err)
+	}
+}
+
+// An end of a move the field had ordered keeps the title where it is; one of anybody
+// else's leaves nothing.
+func TestL_C31_WhatAnEndLeaves(t *testing.T) {
+	ctx, st := context.Background(), storetest.Open(t)
+	threeStorages(t, st)
+	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_storagemoves (id, item_id, "from", "to", state, reason, orderedby, placed) VALUES
+		('1', 'waits', 'a', 'b', 'waiting', 'turn', 'field', false), ('2', 'placed', 'a', 'b', 'checking', NULL, 'field', true),
+		('3', 'stays', 'a', 'b', 'stays', 'damaged', 'field', false), ('4', 'admin', 'a', 'b', 'waiting', 'turn', 'admin', false),
+		('5', 'moved', 'a', 'b', 'moved', NULL, 'field', false)`)
+	items := []string{"waits", "placed", "stays", "admin", "moved"}
+	for i, want := range []int{4, 0} {
+		if n, err := st.EndMoves(ctx, items); err != nil || n != want {
+			t.Errorf("the %d. end: %d, %v", i+1, n, err)
+		}
+		all, err := st.MovesIn(ctx, store.MoveWaiting, store.MoveChecking, store.MoveStays, store.MoveOver, store.MoveMoved)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, m := range all {
+			got = append(got, fmt.Sprint(m.ItemID, " ", m.State, " ", m.Reason, " ", m.From, m.To, " ", m.By))
+		}
+		slices.Sort(got)
+		if want := []string{"moved moved  ab field", "placed over  ab field", "placed stays ended ab field", "stays stays ended ab field", "waits stays ended ab field"}; !slices.Equal(got, want) {
+			t.Errorf("the %d. end leaves %q", i+1, got)
 		}
 	}
 }
