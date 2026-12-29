@@ -12,9 +12,11 @@ import (
 // ends one. It needs migrations 033, 039, 040 and 043.
 //
 // The statements that report and set back steps name its columns, so the
-// service does not start without it.
+// service does not start without it. It waits for its tables a few seconds at
+// a time, as their writers wait behind it (applyLockedInTurns): a transaction
+// that stays open, a dump's, holds no report up for long.
 func (s *Store) EnsureStepFacts(ctx context.Context) error {
-	return s.applyLocked(ctx, stepFactsReady, migrations.StepFacts)
+	return s.applyLockedInTurns(ctx, stepFactsReady, migrations.StepFacts)
 }
 
 func stepFactsReady(ctx context.Context, q querier) (bool, error) {
