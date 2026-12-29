@@ -789,7 +789,7 @@ func storageFiles(w *world, dir string) string {
 func TestL_C27_ACopyThatIsBad(t *testing.T) {
 	for _, always := range []bool{false, true} {
 		w := newWorld(t)
-		w.movie(film)
+		dir := w.movie(film)
 		w.order(film, "fast")
 		n := 0
 		w.s.at = func(step string) {
@@ -823,6 +823,9 @@ func TestL_C27_ACopyThatIsBad(t *testing.T) {
 				w.pass()
 			}
 			w.moves(film, "stays failed")
+			if _, err := os.Stat(dir + "/" + w.file()); w.file() == "" || err != nil {
+				t.Errorf("it says that its copy of %q is bad: %v", w.file(), err)
+			}
 			w.clean("no copy was good")
 			w.order(film, "fast")
 		} else {

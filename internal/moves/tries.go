@@ -55,7 +55,7 @@ func (s *Service) judged(m store.StorageMove, err error) error {
 	}
 	if f.times > len(s.tries) {
 		s.forget(m.ID)
-		return &stays{reason: store.StaysFailed, why: fmt.Sprintf("it was tried %d times: %v", f.times, err)}
+		return &stays{store.StaysFailed, fmt.Sprintf("it was tried %d times: %v", f.times, err), pathOf(err)}
 	}
 	var wait time.Duration
 	if len(s.tries) > 0 {
@@ -117,6 +117,18 @@ func unread(err error) error {
 		return err
 	}
 	return nil
+}
+
+// pathOf is the path of the file, or the folder, err is of, "" for none.
+func pathOf(err error) string {
+	var file *fs.PathError
+	var link *os.LinkError
+	if errors.As(err, &file) {
+		return file.Path
+	} else if errors.As(err, &link) {
+		return link.Old
+	}
+	return ""
 }
 
 // isGone reports whether err is that a file the record names is not there.

@@ -94,4 +94,16 @@ func TestTheStoragesMoveCommands_L_C27(t *testing.T) {
 	if r := c.run(t, "storages move", given{"id": film, "storage": "none"}); r.refused != "unknown storage: none" {
 		t.Errorf("to a storage there is not: %+v", r)
 	}
+
+	storetest.Exec(t, st, `UPDATE com_nalet_katalog_storagemoves SET state = 'stays', reason = 'failed', file = 'versions/1/original.mkv' WHERE item_id = $1`, series)
+	storetest.Exec(t, st, `UPDATE com_nalet_katalog_storagemoves SET reason = 'retry' WHERE item_id = $1`, episode)
+	has(t, "a move that failed", c.does(t, "storages moves", given{"state": "stays"}).out, "waits for failed", "file versions/1/original.mkv")
+	has(t, "one that is tried again", c.does(t, "storages moves", given{"state": "waiting"}).out, "waits for another try", "file —")
+
+	// An episode on a storage of its own: what would move lies on two, and the plan names none.
+	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_storages (id, name, newtitles, leavefree, whenfull) VALUES ('large', 'large', false, 5, 'wait')`)
+	storetest.Exec(t, st, `UPDATE com_nalet_katalog_items SET storage_id = 'large' WHERE id = $1`, episode)
+	several := c.does(t, "storages move", given{"id": series, "storage": "archive"})
+	has(t, "the plan of a series on two storages", several.plan, "title: Pioneer One", "to: archive")
+	hasNot(t, "the plan of a series on two storages", several.plan, "from:")
 }

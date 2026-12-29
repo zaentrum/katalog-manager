@@ -3,6 +3,9 @@ package moves
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
@@ -254,8 +257,8 @@ func TestL_C27_TheHoursOfTheSearch(t *testing.T) {
 	w := newWorld(t)
 	w.movie(film)
 	w.moved()
-	now := time.Now().Add(w.late)
-	closed := now.Add(2*time.Hour).Format("15:04") + "-" + now.Add(3*time.Hour).Format("15:04")
+	w.clock(12)
+	const closed = "14:00-15:00"
 	w.set("library.move.window", closed)
 	w.restored(folder(film, ""))
 	w.pass()
@@ -398,15 +401,30 @@ func TestL_C27_AskingForALongSeriesIsCheap(t *testing.T) {
 }
 
 // A file in the folder of an episode another's file covers is told with that
-// episode's id before it, and one that lies nowhere in the title by its name.
+// episode's id before it, one of the copy as the file it is of, and one that lies
+// nowhere in the title by its name, but for what failed: that may be no file of it.
 func TestL_C27_TheFileOfATitleThatStays(t *testing.T) {
-	r := &run{ids: []string{ep1, ep2}, src: []string{"/srv/media/" + folder(ep1, series), "/srv/media/" + folder(ep2, series)}}
-	for path, want := range map[string]string{
-		"": "", r.src[0] + "/item.json": "item.json", r.src[1] + "/metadata/a.jpg": ep2 + "/metadata/a.jpg",
-		r.src[0]: ep1, "/srv/media/elsewhere/film.mkv": "film.mkv",
+	r := &run{ids: []string{ep1, ep2}, src: []string{"/srv/media/" + folder(ep1, series), "/srv/media/" + folder(ep2, series)},
+		at:  []string{"/srv/fast/.work/moving/" + ep1, "/srv/fast/.work/moving/" + ep2},
+		dst: []string{"/srv/fast/" + folder(ep1, series), "/srv/fast/" + folder(ep2, series)}}
+	for path, want := range map[string][2]string{
+		"": {"", ""}, r.src[0] + "/item.json": {"item.json", "item.json"},
+		r.src[1] + "/metadata/a.jpg":  {ep2 + "/metadata/a.jpg", ep2 + "/metadata/a.jpg"},
+		r.at[0] + "/versions/v/a.mkv": {"versions/v/a.mkv", "versions/v/a.mkv"},
+		part(r.at[1] + "/item.json"):  {ep2 + "/item.json", ep2 + "/item.json"},
+		r.dst[0] + "/item.json":       {"item.json", "item.json"},
+		r.src[0]:                      {ep1, ""}, "/srv/media/elsewhere/film.mkv": {"film.mkv", ""}, "/srv/fast/.work/moving": {"moving", ""},
 	} {
-		if is := r.inFolder(path); is != want {
-			t.Errorf("%s: %q, not %q", path, is, want)
+		if is, failed := r.inFolder(path), r.within(path); is != want[0] || failed != want[1] {
+			t.Errorf("%s: %q and %q, not %q", path, is, failed, want)
+		}
+	}
+	for path, err := range map[string]error{
+		"/a": fmt.Errorf("x: %w", &fs.PathError{Op: "read", Path: "/a", Err: fs.ErrPermission}),
+		"/b": &os.LinkError{Op: "rename", Old: "/b", New: "/c", Err: fs.ErrPermission}, "": errors.New("another"),
+	} {
+		if is := pathOf(err); is != path {
+			t.Errorf("%v: %q", err, is)
 		}
 	}
 }
@@ -503,6 +521,8 @@ func TestL_C27_WhereAnOrderStands(t *testing.T) {
 		{store.StorageMove{State: store.MoveWaiting, Reason: store.MoveForNotMounted, ToName: "large"}, "", "large: not mounted"},
 		{store.StorageMove{State: store.MoveStays, Reason: store.StaysFileGone}, "", "file gone"},
 		{store.StorageMove{State: store.MoveStays, Reason: store.StaysNotAFile}, "", "not a file"},
+		{store.StorageMove{State: store.MoveWaiting, Reason: store.MoveForRetry}, "", "another try"},
+		{store.StorageMove{State: store.MoveStays, Reason: store.StaysFailed}, "", "failed"},
 		{store.StorageMove{State: store.MoveMoved, Bytes: 5}, "100 %", ""},
 	} {
 		if done, waits := Done(c.m), WaitsFor(c.m); done != c.done || waits != c.waits {

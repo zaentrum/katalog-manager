@@ -434,7 +434,7 @@ func Done(m store.StorageMove) string {
 }
 
 // WaitsFor is what the move m waits for, or why its title stays, in words: “room”,
-// “large: not mounted”, “file gone”, “not a file”.
+// “large: not mounted”, “another try”, “file gone”, “not a file”, “failed”.
 func WaitsFor(m store.StorageMove) string {
 	switch m.Reason {
 	case store.MoveForRoom:
@@ -443,6 +443,8 @@ func WaitsFor(m store.StorageMove) string {
 		return "storage"
 	case store.MoveForNotMounted:
 		return m.ToName + ": not mounted"
+	case store.MoveForRetry:
+		return "another try"
 	}
 	return strings.ReplaceAll(m.Reason, "-", " ")
 }

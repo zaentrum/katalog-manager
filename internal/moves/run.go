@@ -42,15 +42,29 @@ func (r *run) inFolder(path string) string {
 	if path == "" {
 		return ""
 	}
-	for i, dir := range r.src {
-		if rel, err := filepath.Rel(dir, path); err == nil && rel != "." && filepath.IsLocal(rel) {
-			if i > 0 {
-				rel = filepath.Join(r.ids[i], rel)
-			}
-			return rel
-		}
+	if rel := r.within(path); rel != "" {
+		return rel
 	}
 	return filepath.Base(path)
+}
+
+// within is path in the title's folder, also of a file of its copy, under way or not:
+// "" where it lies in neither.
+func (r *run) within(path string) string {
+	if name := filepath.Base(path); isPart(name) {
+		path = filepath.Join(filepath.Dir(path), strings.TrimSuffix(name[1:], partSuffix))
+	}
+	for _, dirs := range [][]string{r.src, r.at, r.dst} {
+		for i, dir := range dirs {
+			if rel, err := filepath.Rel(dir, path); err == nil && rel != "." && filepath.IsLocal(rel) {
+				if i > 0 {
+					rel = filepath.Join(r.ids[i], rel)
+				}
+				return rel
+			}
+		}
+	}
+	return ""
 }
 
 // Run carries out what is ordered, in one instance at a time, until ctx ends.
@@ -211,7 +225,11 @@ func (s *Service) ended(ctx context.Context, r *run, err error) error {
 		}
 	case errors.As(err, &stay):
 		log.Printf("moves: title %s stays on %s and does not go to %s: %s: %s", id, r.m.FromName, r.m.ToName, stay.reason, stay.why)
-		if _, err := s.st.TitleStays(ctx, r.m.ID, stay.reason, r.inFolder(stay.file)); err != nil {
+		file := r.inFolder(stay.file)
+		if stay.reason == store.StaysFailed { // it may be of no file of the title
+			file = r.within(stay.file)
+		}
+		if _, err := s.st.TitleStays(ctx, r.m.ID, stay.reason, file); err != nil {
 			return err
 		}
 	case errors.As(err, &waits):

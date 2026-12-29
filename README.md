@@ -221,8 +221,10 @@ stops a scan, which no operation does.
 on the storage, and fails where one stays. It reads one value every 5 seconds,
 `StorageMovePage.state`; `StorageMove.waitsFor` (`large: not mounted`) and
 `StorageMove.done` (`40 %`) are there for these commands too, and
-`StorageMove.file` names the file a title stays for. A move that was ended, or
-whose title was removed, ends the wait as failed.
+`StorageMove.file` names the file a title stays for. A move that is tried again
+(“another try”) is waited for; one that failed for good (“failed”), or was ended,
+or whose title was removed, ends the wait as failed. Its plan has no line `from`
+where the titles that would move lie on more than one storage.
 
 The commands that change a library or move titles send the `fingerprint` of the
 library their plan showed, so a library changed since is not touched
@@ -4143,7 +4145,8 @@ instances.
 - **What fails**, as a file that can't be read or a copy that can't be read back as it
   was written, waits for another try (`RETRY`), after 1, 5, 15 and 60 minutes. After
   the fifth failure one after another the title stays (`FAILED`) until it is ordered
-  again. The log has the cause each time it is another. An instance counts for itself,
+  again, and `StorageMove.file` names the file, where the cause is one. The log has the
+  cause each time it is another. An instance counts for itself,
   and anew after a restart, after a wait for anything else and after an order; a
   catalog that does not answer counts as no failure.
 - **Portions**: no more than 8 MiB are written before they are on the disk, and less

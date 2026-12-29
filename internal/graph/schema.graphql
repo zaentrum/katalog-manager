@@ -3315,9 +3315,11 @@ type StorageMove {
   reason: StorageMoveReason
   # which file a title STAYS for, by its path in the title's folder:
   # versions/<id>/original.mkv; by its name alone where it lies outside it. null
-  # where it is no single one, and of every other move
+  # where it is no single one, or it FAILED for another cause, and of every other
+  # move
   file: String
-  # reason in words: “room”, “large: not mounted”, “file gone”
+  # reason in words: “room”, “large: not mounted”, “another try”, “file gone”,
+  # “failed”
   waitsFor: String
   # since when state and reason are so
   since: Time!

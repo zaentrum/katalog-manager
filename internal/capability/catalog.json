@@ -5132,7 +5132,11 @@
               },
               {
                 "label": "from",
-                "path": "from"
+                "path": "from",
+                "when": {
+                  "path": "from",
+                  "set": true
+                }
               },
               {
                 "label": "to",

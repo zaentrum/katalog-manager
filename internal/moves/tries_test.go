@@ -46,6 +46,17 @@ func logged(t *testing.T) *bytes.Buffer {
 	return &said
 }
 
+// file is the file the one move there is names, "" for none.
+func (w *world) file() string {
+	w.t.Helper()
+	all, err := w.st.MovesIn(context.Background(), store.MoveWaiting, store.MoveStays)
+	must(w.t, err)
+	if len(all) != 1 {
+		w.t.Fatalf("%d moves wait or stay", len(all))
+	}
+	return all[0].File
+}
+
 // begins counts how often the copy of a title is begun.
 func (w *world) begins() *int {
 	n := new(int)
@@ -71,6 +82,9 @@ func TestL_C27_AFileThatCantBeRead(t *testing.T) {
 	w.pass()
 	for n, wait := range []time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minute, time.Hour} {
 		w.moves(film, "waiting retry")
+		if is := w.file(); is != "" {
+			t.Errorf("it is tried again, and names %q", is)
+		}
 		w.later(wait - time.Second)
 		w.pass()
 		if *begun != n+1 {
@@ -83,6 +97,9 @@ func TestL_C27_AFileThatCantBeRead(t *testing.T) {
 		}
 	}
 	w.moves(film, "stays failed")
+	if is := w.file(); is != "versions/"+versionOf(film)+"/original.mkv" {
+		t.Errorf("it says that %q failed", is)
+	}
 	w.clean("failed")
 	if n := w.count(`SELECT count(*) FROM com_nalet_katalog_storageplaces`); n != 0 {
 		t.Error("room is promised to a title that stays")
@@ -116,6 +133,31 @@ func TestL_C27_AFileThatCantBeRead(t *testing.T) {
 	w.moves(film, store.MoveMoved)
 	w.clock(12)
 	w.ends("it can be read", w.two.Fast)
+}
+
+// What fails and is of no file of the title, as a storage on which no copy can be begun,
+// names none.
+func TestL_C27_AFailureThatIsOfNoFile(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes everywhere")
+	}
+	w := newWorld(t)
+	w.movie(film)
+	work := w.two.Fast + "/.work"
+	must(t, os.Chmod(work, 0o555))
+	defer func() { _ = os.Chmod(work, 0o755) }()
+	w.order(film, "fast")
+	for range len(tries) + 1 {
+		w.pass()
+	}
+	w.moves(film, "stays failed")
+	if is := w.file(); is != "" {
+		t.Errorf("it names %q", is)
+	}
+	w.whole("failed")
+	must(t, os.Chmod(work, 0o755))
+	w.order(film, "fast")
+	w.ends("a copy can be begun", w.two.Fast)
 }
 
 // The failures are counted one after another: a wait for anything else, an order and a
