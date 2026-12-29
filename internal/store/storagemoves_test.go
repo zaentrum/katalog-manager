@@ -287,6 +287,8 @@ func TestL_C27_TheRoomAndTheStorageOfAMove(t *testing.T) {
 		}
 	}
 	refused("two titles go to", 0, 2)
+	storetest.Exec(t, st, `UPDATE com_nalet_katalog_storagemoves SET state = 'copying', reason = NULL WHERE id = $1`, moves[0].ID)
+	refused("one title is copied to, and one goes to", 0, 2)
 	storetest.Exec(t, st, `UPDATE com_nalet_katalog_storagemoves SET state = 'moved', "from" = 'b', "to" = 'a' WHERE id = $1`, moves[0].ID)
 	refused("a folder is owed on, and a title goes to", 1, 1)
 	if err := st.DropMove(ctx, moves[0].ID); err != nil {

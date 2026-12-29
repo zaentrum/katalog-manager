@@ -218,7 +218,8 @@ func TestL_C27_TheCopyOfATitleTheCatalogDoesNotKnow(t *testing.T) {
 	}
 	w.exec(`INSERT INTO com_nalet_katalog_deleteditems (id, type, title, deletedby) VALUES ($1, 'movie', 'Sintel', 'ada')`, film)
 	w.exec(`UPDATE com_nalet_katalog_storagemoves SET folders = folders || $1::text`, folder(ep2, series))
-	storetest.AddItem(t, w.st, ep2, "episode", "Episode 2", "")
+	storetest.AddItem(t, w.st, series, "series", "Caminandes", "")
+	storetest.AddItem(t, w.st, ep2, "episode", "Episode 2", series)
 	w.later(time.Hour)
 	w.pass()
 	if w.isAt("an episode of its file is in the catalog") == 0 {
