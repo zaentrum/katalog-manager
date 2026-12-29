@@ -266,6 +266,33 @@ func TestThePackagesFactNamesItsVersion(t *testing.T) {
 	}
 }
 
+// The report of an analysis that breaks as a whole names why in reasonCode as
+// a step's report does: it is the scan step's, over what the text would say,
+// and a code this version does not know is other.
+func TestTheFailureOfAnAnalysisNamesItsReason(t *testing.T) {
+	for code, want := range map[string]string{
+		"":                `scan failed file-missing 1`,
+		"file-unreadable": `scan failed file-unreadable 1`,
+		"brand-new":       `scan failed other 1`,
+	} {
+		f := newFactsFilm(t)
+		f.step("scan", "done", 1, 2)
+		f.step("chapter", "in_progress", 1, 0)
+		w := do(f.h, http.MethodPost, "/api/analyze/items/"+filmItem+"/fail",
+			`{"reason": "file missing: gone", "reasonCode": "`+code+`"}`, f.token)
+		if w.Code != http.StatusOK {
+			t.Fatalf("%q: %d %s", code, w.Code, w.Body.String())
+		}
+		var got []string
+		for _, fact := range factstest.Send(t, f.st) {
+			got = append(got, describe(fact))
+		}
+		if !slices.Equal(got, []string{want}) {
+			t.Errorf("reasonCode %q: the facts %q, want %q", code, got, want)
+		}
+	}
+}
+
 // The service makes each example facts/v1 gives of catalog.step.ended, but for
 // the ids and the time, which are its own, and the profile, which the pipeline
 // does not have yet (S.C6).

@@ -117,8 +117,8 @@ The surface is split deliberately:
     record and `db/export/library-export.sql` hold marks, not these records.
   - `POST /api/analyze/items/{id}/fail` — the analyzer gives up on a title:
     the title's `scan` step fails and its analysis steps that wait or run are
-    skipped. The body, `{"reason", "unstoredSteps"}`, may name the analysis
-    steps that ran and whose segments are not stored: each fails, to be
+    skipped. The body, `{"reason", "reasonCode", "unstoredSteps"}`, may name the
+    analysis steps that ran and whose segments are not stored: each fails, to be
     retried, in the same transaction and before the rest are skipped, but for
     one set waiting again meanwhile, which stays waiting. The answer then lists
     the failed ones in `unstoredSteps`; a name that is no analysis step is
@@ -3454,7 +3454,9 @@ waiting when a backup was taken are sent again after it is restored.
 A worker says why a step ended with `reasonCode` in its report
 (`PUT /api/analyze/items/{id}/steps/{step}`, and
 `PUT /api/analyze/extras/{id}/steps/{step}`); where it names none, the reason
-is read from the status and the error. A transcode reported `skipped` with
+is read from the status and the error. `POST /api/analyze/items/{id}/fail`
+takes `reasonCode` too, for the `scan` step it fails: an analysis that breaks
+as a whole is that step's one fact. A transcode reported `skipped` with
 `not-video` ends the package step the same way, and the title is not taken
 in.
 

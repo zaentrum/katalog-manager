@@ -203,8 +203,7 @@ func (s *Steps) UpsertIn(ctx context.Context, q Execer, itemID, step, status str
 	return s.ReportIn(ctx, q, itemID, step, Report{Status: status, Error: errMsg, Details: details})
 }
 
-// ReportIn is UpsertIn with what Report says beside a status: NoEnd. A reason
-// code is a worker's report's, which Report writes.
+// ReportIn is UpsertIn with what Report says beside a status.
 func (s *Steps) ReportIn(ctx context.Context, q Execer, itemID, step string, r Report) error {
 	if !validSteps[step] {
 		return ErrBadStep
@@ -214,14 +213,21 @@ func (s *Steps) ReportIn(ctx context.Context, q Execer, itemID, step string, r R
 	}
 	em := cleanError(r.Error)
 	sql, args := upsertSQL, []any{itemID, step, r.Status, em, r.Details, s.policy.delays()}
-	switch {
+	switch code := ReportedReason(r.ReasonCode); {
 	case s.legacy.Load():
 		sql, args = legacyUpsertSQL, args[:5]
 	case r.NoEnd:
 		sql = upsertNoEndSQL
+	case code != "":
+		sql, args = upsertReasonSQL, append(args, code)
 	}
 	return written(q.Exec(ctx, sql, args...))
 }
+
+// Legacy says whether the steps' table was found to lack migration 033: a
+// statement of a transaction of InTx then names none of the columns a later
+// migration adds.
+func (s *Steps) Legacy() bool { return s.legacy.Load() }
 
 // InTx runs fn in one transaction, which writes its steps with UpsertIn and
 // is committed when fn answers no error. On a table without migration 033 not

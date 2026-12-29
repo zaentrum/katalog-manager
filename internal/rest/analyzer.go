@@ -631,6 +631,9 @@ func (h *Handlers) resetSeries(w http.ResponseWriter, r *http.Request) {
 // waiting. The answer then lists those failed in unstoredSteps, by which the
 // analyzer sees that the list was taken. A name that is no analysis step
 // refuses the report. All of it is one transaction.
+//
+// Its reasonCode says in a word why the run broke, as a step's report does,
+// and is the scan step's: the run is that step's end.
 func (h *Handlers) failItem(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	// The analyzer says it once: what it starts is done, whether or not it
@@ -639,6 +642,7 @@ func (h *Handlers) failItem(w http.ResponseWriter, r *http.Request) {
 
 	var body struct {
 		Reason        *string  `json:"reason"`
+		ReasonCode    string   `json:"reasonCode"`
 		UnstoredSteps []string `json:"unstoredSteps"`
 	}
 	_ = decodeJSON(r, &body) // body optional
@@ -680,7 +684,8 @@ func (h *Handlers) failItem(w http.ResponseWriter, r *http.Request) {
 	var at string // the part that failed
 	err := h.d.Steps.InTx(ctx, func(tx pgx.Tx) error {
 		skipped, at = 0, "scan"
-		if err := h.d.Steps.UpsertIn(ctx, tx, id, "scan", processing.StatusFailed, &reason, nil); err != nil {
+		if err := h.d.Steps.ReportIn(ctx, tx, id, "scan", processing.Report{Status: processing.StatusFailed,
+			Error: &reason, ReasonCode: body.ReasonCode}); err != nil {
 			return err
 		}
 
@@ -709,10 +714,13 @@ func (h *Handlers) failItem(w http.ResponseWriter, r *http.Request) {
 		at = "skip steps"
 		// The passes a broken run leaves are no ends of theirs (factquiet):
 		// the run is one end, the scan step's.
+		quiet := ", factquiet = statement_timestamp()"
+		if h.d.Steps.Legacy() {
+			quiet = ""
+		}
 		tag, err := tx.Exec(ctx, `
 			UPDATE com_nalet_katalog_itemprocessingsteps
-			SET status = 'skipped', finishedat = COALESCE(finishedat, now()), modifiedat = now(),
-				factquiet = statement_timestamp()
+			SET status = 'skipped', finishedat = COALESCE(finishedat, now()), modifiedat = now()`+quiet+`
 			WHERE item_id = $1 AND status IN ('pending','in_progress') AND step = ANY($2)
 			  AND NOT (step = ANY($3::text[]))`,
 			id, processing.AnalyzerSteps, named)
