@@ -4,7 +4,9 @@ import (
 	"context"
 	"net/http"
 	"slices"
+	"strconv"
 	"testing"
+	"time"
 
 	"github.com/zaentrum/katalog-manager/internal/store"
 	"github.com/zaentrum/katalog-manager/internal/store/storetest"
@@ -210,5 +212,48 @@ func TestARemovedCreditsMarkAndACorrectedIntroStayUntilGivenUp(t *testing.T) {
 				t.Errorf("%s %s: %d, want %d", method, path, w.Code, want)
 			}
 		}
+	}
+}
+
+// A title deleted while a request about its marks waits for it is answered as
+// unknown, and nothing is recorded of it.
+func TestATitleDeletedMeanwhileGetsNoRecord(t *testing.T) {
+	st := storetest.Open(t)
+	h, iss := server(t, st, v2Config(t.TempDir()))
+	admin := iss.Admin(t)
+	ctx := context.Background()
+	for i, req := range []struct{ method, path, body string }{
+		{http.MethodPut, "/byhand/intro", ""},
+		{http.MethodDelete, "/byhand/intro", ""},
+		{http.MethodPut, "", `{"segments": [{"kind": "intro", "startMs": 1, "endMs": 2, "source": "manual"}]}`},
+	} {
+		id := "m" + strconv.Itoa(i)
+		storetest.AddItem(t, st, id, "movie", "Sintel", "")
+		tx, err := st.Pool().Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if _, err := tx.Exec(ctx, `DELETE FROM com_nalet_katalog_items WHERE id = $1`, id); err != nil {
+			t.Fatal(err)
+		}
+		answered := make(chan int, 1)
+		go func() { answered <- do(h, req.method, "/api/segments/items/"+id+req.path, req.body, admin).Code }()
+		// until the request waits for the deletion
+		for end := time.Now().Add(20 * time.Second); storetest.Count(t, st, `SELECT count(*) FROM pg_stat_activity
+			WHERE $1::int = ANY(pg_blocking_pids(pid))`, int(tx.Conn().PgConn().PID())) == 0; time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatal("the request did not wait for the title")
+			}
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if code := <-answered; code != http.StatusNotFound {
+			t.Errorf("%s %s: %d, want 404", req.method, req.path, code)
+		}
+	}
+	if n := storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_removedmarks`); n != 0 {
+		t.Errorf("%d records of titles that are gone", n)
 	}
 }

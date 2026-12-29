@@ -4,7 +4,7 @@
 -- that: no writer of marks adds one of the kind to the title while the row is
 -- there. It is kept apart from com_nalet_katalog_mediasegments, which readers
 -- take as the title's marks.
---   item_id   the title;
+--   item_id   the title, with which the row goes;
 --   kind      intro, recap, credits or preview.
 --
 -- It rewrites no row. A katalog-manager from before the migration does not know
@@ -15,7 +15,8 @@
 -- Lowercase identifiers, like every com_nalet_katalog_* table.
 
 CREATE TABLE IF NOT EXISTS com_nalet_katalog_removedmarks (
-  item_id VARCHAR(36) NOT NULL,
+  item_id VARCHAR(36) NOT NULL
+    CONSTRAINT fk_removedmarks_item REFERENCES com_nalet_katalog_items (id) ON DELETE CASCADE,
   kind VARCHAR(10) NOT NULL
     CONSTRAINT ck_removedmarks_kind CHECK (kind IN ('intro', 'recap', 'credits', 'preview')),
   createdat TIMESTAMPTZ NOT NULL DEFAULT now(),
