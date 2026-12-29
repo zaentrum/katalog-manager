@@ -1,0 +1,196 @@
+// Package factstest holds the facts a test's catalog wrote to the schemas of
+// the facts (facts/v1 of zaentrum/schemas, copied under schemas), through the
+// sender and a bus that stands in.
+package factstest
+
+import (
+	"bytes"
+	"context"
+	"embed"
+	"encoding/json"
+	"sync"
+	"testing"
+
+	"github.com/santhosh-tekuri/jsonschema/v6"
+
+	"github.com/zaentrum/katalog-manager/internal/events"
+	"github.com/zaentrum/katalog-manager/internal/facts"
+	"github.com/zaentrum/katalog-manager/internal/store"
+	"github.com/zaentrum/katalog-manager/internal/store/storetest"
+)
+
+//go:embed schemas/*.json
+var schemas embed.FS
+
+const base = "https://zaentrum.github.io/schemas/facts/v1/"
+
+var stepEnded = sync.OnceValues(func() (*jsonschema.Schema, error) {
+	c := jsonschema.NewCompiler()
+	c.DefaultDraft(jsonschema.Draft2020)
+	c.AssertFormat()
+	for _, name := range []string{"envelope.schema.json", "catalog.step.ended.schema.json"} {
+		b, err := schemas.ReadFile("schemas/" + name)
+		if err != nil {
+			return nil, err
+		}
+		doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(b))
+		if err != nil {
+			return nil, err
+		}
+		if err := c.AddResource(base+name, doc); err != nil {
+			return nil, err
+		}
+	}
+	return c.Compile(base + "catalog.step.ended.schema.json")
+})
+
+// Check fails t unless message is a fact of its schema.
+func Check(t testing.TB, message []byte) {
+	t.Helper()
+	schema, err := stepEnded()
+	if err != nil {
+		t.Fatalf("the schema of catalog.step.ended: %v", err)
+	}
+	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(message))
+	if err != nil {
+		t.Fatalf("a fact that is no JSON: %v: %s", err, message)
+	}
+	if err := schema.Validate(doc); err != nil {
+		t.Errorf("a fact that does not fit its schema: %s\n%v", message, err)
+	}
+}
+
+// Sent is a message the bus took.
+type Sent struct {
+	Topic, Key string
+	Value      []byte
+}
+
+// Bus stands in for the event bus: it takes what is written, but for what Fail
+// answers an error for.
+type Bus struct {
+	mu   sync.Mutex
+	sent []Sent
+	// Off is a service without a bus.
+	Off bool
+	// Fail says what a write of the record to topic answers; nil takes it.
+	Fail func(topic, key string) error
+}
+
+// Enabled reports whether there is a bus.
+func (b *Bus) Enabled() bool { return !b.Off }
+
+// Write takes the records, each as the producer marshals it.
+func (b *Bus) Write(_ context.Context, topic string, records []events.Record) []error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	errs := make([]error, len(records))
+	for i, r := range records {
+		if b.Fail != nil {
+			if errs[i] = b.Fail(topic, r.Key); errs[i] != nil {
+				continue
+			}
+		}
+		value, err := json.Marshal(r.Value)
+		if err != nil {
+			errs[i] = err
+			continue
+		}
+		b.sent = append(b.sent, Sent{Topic: topic, Key: r.Key, Value: value})
+	}
+	return errs
+}
+
+// Take answers what was written since it was last asked.
+func (b *Bus) Take() []Sent {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	sent := b.sent
+	b.sent = nil
+	return sent
+}
+
+// Fact is a fact's message.
+type Fact struct {
+	EventID           string            `json:"eventId"`
+	ItemID            string            `json:"itemId"`
+	ExtraID           string            `json:"extraId"`
+	ParentID          string            `json:"parentId"`
+	Type              string            `json:"type"`
+	ExternalIDs       map[string]string `json:"externalIds"`
+	SeriesExternalIDs map[string]string `json:"seriesExternalIds"`
+	SeasonNumber      *int              `json:"seasonNumber"`
+	EpisodeNumber     *int              `json:"episodeNumber"`
+	OccurredAt        string            `json:"occurredAt"`
+	Source            string            `json:"source"`
+	Step              string            `json:"step"`
+	Outcome           string            `json:"outcome"`
+	Reason            string            `json:"reason"`
+	Attempt           int               `json:"attempt"`
+	RunID             string            `json:"runId"`
+	VersionID         string            `json:"versionId"`
+}
+
+// On has st write facts, as a service with an event bus does.
+func On(t testing.TB, st *store.Store) {
+	t.Helper()
+	if err := st.SetFactBus(context.Background(), true); err != nil {
+		t.Fatalf("note that there is a bus: %v", err)
+	}
+}
+
+// Send sends the facts that wait in st and answers them, each held to its
+// schema, in the order they went.
+func Send(t testing.TB, st *store.Store) []Fact {
+	t.Helper()
+	bus := &Bus{}
+	sender := facts.NewSender(st, bus)
+	for {
+		more, err := sender.Pass(context.Background())
+		if err != nil {
+			t.Fatalf("send the facts: %v", err)
+		}
+		if !more {
+			break
+		}
+	}
+	var out []Fact
+	for _, m := range bus.Take() {
+		Check(t, m.Value)
+		var f Fact
+		if err := json.Unmarshal(m.Value, &f); err != nil {
+			t.Fatalf("a fact: %v", err)
+		}
+		if m.Topic != events.TopicStepEnded || m.Key != f.ItemID+f.ExtraID {
+			t.Errorf("a fact went to %s by %q, want %s by its title or extra: %s", m.Topic, m.Key, events.TopicStepEnded, m.Value)
+		}
+		out = append(out, f)
+	}
+	return out
+}
+
+// Waiting is how many facts wait in st.
+func Waiting(t testing.TB, st *store.Store) int {
+	t.Helper()
+	return storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_facts`)
+}
+
+// RollBack has every transaction that writes a step or an extra of st fail at
+// its commit, after the facts are written, until the function it answers is
+// called.
+func RollBack(t testing.TB, st *store.Store) (undo func()) {
+	t.Helper()
+	storetest.Exec(t, st, `CREATE OR REPLACE FUNCTION zz_roll_back() RETURNS trigger LANGUAGE plpgsql AS
+		$$ BEGIN RAISE EXCEPTION 'rolled back by the test'; END $$`)
+	tables := []string{"com_nalet_katalog_itemprocessingsteps", "com_nalet_katalog_itemextras"}
+	for _, table := range tables {
+		storetest.Exec(t, st, `CREATE CONSTRAINT TRIGGER zz_roll_back AFTER INSERT OR UPDATE ON `+table+`
+			DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION zz_roll_back()`)
+	}
+	return func() {
+		t.Helper()
+		for _, table := range tables {
+			storetest.Exec(t, st, `DROP TRIGGER zz_roll_back ON `+table)
+		}
+	}
+}

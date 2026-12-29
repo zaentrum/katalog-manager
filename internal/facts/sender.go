@@ -122,7 +122,7 @@ func (s *Sender) send(ctx context.Context) error {
 			s.drop(ctx)
 			dropped = time.Now()
 		}
-		full, err := s.pass(ctx)
+		full, err := s.Pass(ctx)
 		if err != nil {
 			return err
 		}
@@ -155,9 +155,10 @@ func wait(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-// pass sends one batch of every topic that is not resting, and answers whether
-// one of them may have more that can go now.
-func (s *Sender) pass(ctx context.Context) (full bool, err error) {
+// Pass sends one batch of every topic that is not resting, and answers whether
+// one of them may have more that can go now. Run makes its passes under the
+// sender's lock.
+func (s *Sender) Pass(ctx context.Context) (full bool, err error) {
 	for _, t := range topics {
 		if time.Now().Before(s.rests[t.name]) {
 			continue

@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://zaentrum.github.io/schemas/facts/v1/catalog.step.ended.schema.json",
+  "title": "catalog.step.ended",
+  "description": "A step of a title or an extra ended: done, skipped, or failed with no attempt left. It names a title by itemId, or an extra by extraId and parentId. It holds no path, no error text and no person, and starts nothing.",
+  "type": "object",
+  "allOf": [
+    { "$ref": "envelope.schema.json" },
+    { "$ref": "envelope.schema.json#/$defs/identity" },
+    {
+      "if": { "properties": { "outcome": { "const": "done" } }, "required": ["outcome"] },
+      "then": { "properties": { "reason": { "enum": ["complete", "copied"] } } }
+    },
+    {
+      "if": { "properties": { "outcome": { "const": "skipped" } }, "required": ["outcome"] },
+      "then": {
+        "properties": {
+          "reason": {
+            "enum": ["no-match", "no-key", "nothing-found", "no-siblings", "not-video", "switched-off", "other"]
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "outcome": { "const": "failed" } }, "required": ["outcome"] },
+      "then": {
+        "properties": {
+          "reason": {
+            "enum": ["file-missing", "file-unreadable", "disc-image", "refused", "encode-failed", "not-whole", "timed-out", "lookup-failed", "other"]
+          }
+        }
+      }
+    }
+  ],
+  "oneOf": [
+    { "required": ["itemId"], "not": { "anyOf": [{ "required": ["extraId"] }, { "required": ["parentId"] }] } },
+    { "required": ["extraId", "parentId"], "not": { "required": ["itemId"] } }
+  ],
+  "required": ["step", "outcome", "reason", "attempt"],
+  "properties": {
+    "extraId": { "type": "string", "minLength": 1 },
+    "parentId": { "description": "The title the extra belongs to.", "type": "string", "minLength": 1 },
+    "step": {
+      "description": "The step that ended, by its name in the catalog. In the item events step is the step that comes next.",
+      "enum": ["scan", "tmdb", "tidb", "chapter", "chromaprint", "blackframe", "silence", "subtitle", "transcode", "package", "takein", "retire"]
+    },
+    "outcome": { "enum": ["done", "skipped", "failed"] },
+    "reason": {
+      "enum": ["complete", "copied", "no-match", "no-key", "nothing-found", "no-siblings", "not-video", "switched-off", "file-missing", "file-unreadable", "disc-image", "refused", "encode-failed", "not-whole", "timed-out", "lookup-failed", "other"]
+    },
+    "attempt": { "description": "How many runs the step had; 0 where it ended without one.", "type": "integer", "minimum": 0 },
+    "runId": { "description": "The automation's run that asked for the step.", "type": "string", "minLength": 1 },
+    "profile": { "description": "The profile's version, of a transcode and a package.", "type": "integer", "minimum": 1 },
+    "versionId": { "description": "The version a package made.", "type": "string", "minLength": 1 }
+  }
+}
