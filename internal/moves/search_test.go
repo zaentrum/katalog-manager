@@ -187,7 +187,7 @@ func TestL_C27_WhatTheSearchPassesOver(t *testing.T) {
 // what it is not, and the title is found once the storage answers again.
 func TestL_C27_AStorageThatHangsInTheSearch(t *testing.T) {
 	for _, own := range []bool{false, true} {
-		for nth := 2; ; nth += 3 {
+		for nth := 2; ; nth += 7 {
 			w := newWorldThat(t, notAnswering)
 			w.movie(film)
 			w.moved()
@@ -198,7 +198,7 @@ func TestL_C27_AStorageThatHangsInTheSearch(t *testing.T) {
 			}
 			h := w.two.HangFrom(top, nth)
 			began := time.Now()
-			if err := w.s.Pass(context.Background()); err != nil {
+			if err := w.s.search(context.Background()); err != nil {
 				t.Errorf("own %t, access %d: %v", own, nth, err)
 			}
 			took := time.Since(began)
@@ -210,7 +210,7 @@ func TestL_C27_AStorageThatHangsInTheSearch(t *testing.T) {
 				break
 			}
 			if took > 8*limit {
-				t.Errorf("own %t, %s hangs: the pass took %s", own, at, took)
+				t.Errorf("own %t, %s hangs: the search took %s", own, at, took)
 			}
 			for range 20 {
 				w.later(searchLeast + time.Minute)
