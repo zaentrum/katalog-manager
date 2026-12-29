@@ -109,8 +109,9 @@ func TestTheSweepSendsTheTranscodeOfAnAnalysisThatIsOverForGood(t *testing.T) {
 // analysis wait, and is no error.
 func TestAReplaceWhereStepsKeepNoRetry(t *testing.T) {
 	f, _ := analysed(t)
+	// with them go the triggers of 088, which read them
 	storetest.Exec(t, f.st, `ALTER TABLE com_nalet_katalog_itemprocessingsteps DROP COLUMN failures, DROP COLUMN lasterror,
-		DROP COLUMN nextretryat, DROP COLUMN dispatchedat`)
+		DROP COLUMN nextretryat CASCADE, DROP COLUMN dispatchedat`)
 
 	res, err := f.svc.ReplaceSource(asOperator, graph.ReplaceSourceRequest{ItemID: bunny, Path: f.cur})
 	if err != nil || !res.Replaced {
