@@ -104,7 +104,7 @@ func (b *Broker) serve(c net.Conn) {
 		c.Close()
 	}()
 	host, port, _ := net.SplitHostPort(b.ln.Addr().String())
-	p, _ := strconv.Atoi(port)
+	p, _ := strconv.ParseInt(port, 10, 32)
 	for {
 		version, id, _, req, err := protocol.ReadRequest(c)
 		if err != nil {
