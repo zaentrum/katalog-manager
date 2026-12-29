@@ -245,6 +245,12 @@ or whose title was removed, ends the wait as failed. Of the last two the wait sh
 `ended` or `removed` (`StorageMovePage.over`), as there is no move left to list. Its
 plan has no line `from` where the titles that would move lie on more than one storage.
 
+`storages set --finished-to <storage>` has the [finished titles](#finished-titles) of a
+storage go to another by themselves, `--finished-to stay` ends it. Its plan is
+`Storage.passPlan`: how many titles lie there, how much is on record of them, what is free
+on the other storage, and whether they fit. `storages` has the columns `to go` and
+`not moved`, and `storages moves --state to-go` lists the titles that are still to go.
+
 The commands that change a library or move titles send the `fingerprint` of the
 library their plan showed, so a library changed since is not touched
 (`LIBRARY_CHANGED`; see [Libraries](#libraries)); `move` sends the
@@ -927,6 +933,12 @@ the base schema in the order of their numbers, and each is idempotent:
 - `086_removed_marks.sql` makes the empty table `com_nalet_katalog_removedmarks`, the kinds of
   marks an admin said a title has none of, a row a title and kind. Applied at startup; without it
   none is recorded (`PUT` and `DELETE …/byhand/{kind}` answer 503).
+- `087_finished_to.sql` adds `finishedto` to `com_nalet_katalog_storages`, where a storage's
+  [finished titles](#finished-titles) go, `stay` for each there is, and `orderedby` to
+  `com_nalet_katalog_storagemoves`, whose order a move is, `admin` for each there is. Applied
+  at startup; without it no title moves. A catalog from before it knows neither column: it
+  carries out the few moves that wait as if an admin had ordered them, and orders none by
+  itself.
 
 ## Track languages
 
@@ -4208,6 +4220,42 @@ instances.
   - A move of it to the storage it was found on is over, and so is one that stays as its file
     was gone; one to another storage goes on from where the title is.
   - A title that changed meanwhile, or that others held, is looked for again after an hour.
+
+### Finished titles
+
+A storage's `finishedTo` names the storage its finished titles go to by themselves, `stay`
+for none: `updateStorage`. A storage that passes its titles on is named by no other, names
+none that does so itself, and gets no title moved to it (`STORAGE_PASSES_ON`). The other
+storage may be away. Once it is taken out, whoever named it has `stay`.
+
+- **One after the other.** Where no title that is ordered can go, the mover finds the next
+  one, orders it and moves it, in the hours and at the rate of the others. An admin's order
+  goes first, then a flow's, then these; `askedBy` is empty for them. At most 20 of them
+  wait, 10 of those for room as the catalog knows their size; smaller ones go past them.
+- **Which one**: the title whose whole version was finished longest ago, by its id where two
+  are equal. A series' own folder goes right before the first of its episodes that does, and
+  by itself where none is to go; the episodes one file covers go together. One query finds
+  titles that may go, and `library.Finished` is asked of each before it is ordered. A title
+  that isn't finished is asked again after 1 hour, then 2, 4 and so on to 24, and so is one
+  that doesn't fit while 10 wait for room; a restart forgets that.
+- **Not before the titles were looked for**: after a start nothing is ordered until the
+  search above is through on both storages.
+- **With nothing to go** the titles are left alone. After 5 minutes, and each 5 minutes from
+  then on, the counters PostgreSQL keeps of what was written to seven tables are read
+  (`store.GoingPrint`), and the titles are asked for again only where one is another; once an
+  hour in any case, as some titles are finished by the time alone.
+- **A title that stays** is not ordered again by itself, until it gets a new version, an
+  admin orders it, or `finishedTo` is set again, also to what it is. A title that has had no
+  whole version for a day is listed as one that stays (`FILE_GONE`).
+- **A change** of `finishedTo` ends the moves it had ordered and that were not switched, the
+  one under way with them; those an admin or a flow ordered go on. What has moved stays
+  where it is. The log has one line: who, from what, to what, how many titles are to go.
+- **How many**: `Storage.toGo` are the titles that are still to go, those that aren't
+  finished yet among them, `Storage.notMoved` those that stay; together they are all titles
+  of the storage. `storageMoves(state: TO_GO)` lists the first, `STAYS` the second with why.
+- **Before the change** `Storage.passPlan(to:)` says how many titles lie there, how much is
+  on record of them, what is free on the other storage, and whether they fit. Where they
+  don't it may be done all the same.
 
 ## Files by name
 
