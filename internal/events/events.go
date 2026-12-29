@@ -76,6 +76,10 @@ var (
 	TopicExtraQueued     = "stube.catalog.extra.queued"
 	TopicExtraTranscoded = "stube.catalog.extra.transcoded"
 	TopicExtraPackaged   = "stube.catalog.extra.packaged"
+
+	// TopicStepEnded says how a step of a title or an extra ended (facts/v1).
+	// A fact starts nothing.
+	TopicStepEnded = "stube.catalog.step.ended"
 )
 
 // Configure derives the topic names from a tenant prefix. Blank falls back to
@@ -98,6 +102,7 @@ func Configure(prefix string) {
 	TopicExtraQueued = p + "catalog.extra.queued"
 	TopicExtraTranscoded = p + "catalog.extra.transcoded"
 	TopicExtraPackaged = p + "catalog.extra.packaged"
+	TopicStepEnded = p + "catalog.step.ended"
 }
 
 // ItemEvent is the minimal envelope carried on the catalog topics: identity +
@@ -223,6 +228,60 @@ func NewProducer(brokers []string, tlsCfg *tls.Config) *Producer {
 	}
 	log.Printf("catalog events: producer active (brokers=%s, %s) topics=stube.catalog.item.*", strings.Join(brokers, ","), scheme)
 	return &Producer{w: w}
+}
+
+// NewFactProducer is NewProducer for the sender of the facts, which writes
+// batches of its own and keeps what fails: a write does not wait out the
+// writer's batch timeout, and is tried a few times only, as the next pass
+// tries again.
+func NewFactProducer(brokers []string, tlsCfg *tls.Config) *Producer {
+	p := NewProducer(brokers, tlsCfg)
+	if p != nil {
+		if w, ok := p.w.(*kafka.Writer); ok {
+			w.BatchTimeout, w.MaxAttempts = 10*time.Millisecond, 3
+		}
+	}
+	return p
+}
+
+// Record is a message of Write: the key it goes by and what it says.
+type Record struct {
+	Key   string
+	Value any
+}
+
+// Write writes records to topic in one batch, once, and returns one error per
+// record, nil for each one written. Without brokers every record fails with
+// ErrNoBus.
+func (p *Producer) Write(ctx context.Context, topic string, records []Record) []error {
+	errs := make([]error, len(records))
+	fail := func(err error) []error {
+		for i := range errs {
+			errs[i] = err
+		}
+		return errs
+	}
+	if !p.Enabled() {
+		return fail(ErrNoBus)
+	}
+	batch := make([]kafka.Message, len(records))
+	for i, r := range records {
+		b, err := json.Marshal(r.Value)
+		if err != nil {
+			return fail(fmt.Errorf("marshal the %s message of %s: %w", topic, r.Key, err))
+		}
+		batch[i] = kafka.Message{Topic: topic, Key: []byte(r.Key), Value: b}
+	}
+	err := p.w.WriteMessages(ctx, batch...)
+	var werr kafka.WriteErrors
+	switch {
+	case err == nil:
+	case errors.As(err, &werr) && len(werr) == len(records):
+		copy(errs, werr)
+	default:
+		return fail(err)
+	}
+	return errs
 }
 
 // emitAttempts / emitBackoff bound the produce-retry loop. The bundled demo

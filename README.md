@@ -3428,6 +3428,36 @@ Each is left out when the catalog knows none, so the event of a title not
 matched yet is the envelope it always was; identities that cannot be read
 are left out too, said in the log, and the event goes.
 
+## Step facts
+
+`<KAFKA_TOPIC_PREFIX>catalog.step.ended` says how each step of a title or an
+extra ended (`facts/v1` of the schemas), keyed by the title or the extra. A
+step ends `done`, `skipped`, or `failed` with no attempt left; a failed run
+that is retried, and a step that does not apply, are no end. A fact names the
+step, the outcome and a reason code, never a path, a file name, an error text
+or a person, and it starts nothing.
+
+```json
+{"eventId": "92c4…", "itemId": "3c9d1f6e-…", "type": "movie", "externalIds": {"tmdb": "100004"},
+ "occurredAt": "2027-01-05T11:30:00Z", "source": "katalog-manager",
+ "step": "package", "outcome": "done", "reason": "complete", "attempt": 1, "versionId": "b7f2c9a4-…"}
+```
+
+The database writes each fact in the transaction that ends the step
+(`db/migrations/088_step_facts.sql`, without which the service does not
+start), and one instance sends them, those of a title in their order. A fact
+is sent at least once, each time with the same `eventId`. While the bus or
+the topic is away its facts wait, at most 7 days; the log says how many were
+dropped after that. Without `KAFKA_BROKERS` none is written. Facts that were
+waiting when a backup was taken are sent again after it is restored.
+
+A worker says why a step ended with `reasonCode` in its report
+(`PUT /api/analyze/items/{id}/steps/{step}`, and
+`PUT /api/analyze/extras/{id}/steps/{step}`); where it names none, the reason
+is read from the status and the error. A transcode reported `skipped` with
+`not-video` ends the package step the same way, and the title is not taken
+in.
+
 ## Extras
 
 An extra is bonus material of a movie or a series: a trailer or a teaser

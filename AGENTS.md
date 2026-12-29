@@ -37,7 +37,7 @@ lock is gone; a transaction, open rows and a lock whose work all goes through
 its one connection are asked through, never past.
 
 One process opens at most its pool (`pool_max_conns` in the database URL,
-else the larger of 4 and the number of CPUs), 13 connections of
+else the larger of 4 and the number of CPUs), 14 connections of
 `internal/dblock` (one per job that holds a lock, two for migration runs, one
 for a question past a broken connection) and 3 more for the lock of the scans
 and the builds of the search and title indexes.

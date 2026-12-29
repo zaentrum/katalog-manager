@@ -58,11 +58,13 @@ var (
 	Moves = Kind{"title moves", 1}
 	// Check is one question asked past a connection that may have broken.
 	Check = Kind{"check", 1}
+	// Facts is the sender of the facts that wait for the bus.
+	Facts = Kind{"facts", 1}
 )
 
 // kinds are all the kinds there are, which Most counts.
 var kinds = []Kind{Projector, Verifier, Retire, RetireList, Compliance, Changes, FilmSeries, EpisodeLists, Queue,
-	Migration, Moves, Check}
+	Migration, Moves, Check, Facts}
 
 // Most is how many connections of this package one process has open at once at
 // the most, beside its pool.

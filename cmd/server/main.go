@@ -32,6 +32,7 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/events"
 	"github.com/zaentrum/katalog-manager/internal/export"
 	"github.com/zaentrum/katalog-manager/internal/extras"
+	"github.com/zaentrum/katalog-manager/internal/facts"
 	"github.com/zaentrum/katalog-manager/internal/graph"
 	"github.com/zaentrum/katalog-manager/internal/itemactions"
 	"github.com/zaentrum/katalog-manager/internal/library"
@@ -522,7 +523,8 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store) (*service, er
 
 	// Catalog pipeline event producer (nil-safe no-op when no brokers). The
 	// scanner emits discovered through it; the enricher emits enriched.
-	var eventProducer *events.Producer
+	// factProducer is the one the sender of the facts writes through.
+	var eventProducer, factProducer *events.Producer
 	if cfg.CatalogEventsEnabled {
 		brokers := events.SplitBrokers(cfg.KafkaBrokers)
 		tlsCfg, err := events.MaybeTLS(cfg.KafkaCertDir)
@@ -531,6 +533,7 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store) (*service, er
 			tlsCfg = nil
 		}
 		eventProducer = events.NewProducer(brokers, tlsCfg)
+		factProducer = events.NewFactProducer(brokers, tlsCfg)
 	}
 
 	// Integration services. Each no-ops cleanly when its feature is unconfigured.
@@ -660,6 +663,12 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store) (*service, er
 			Captions: closedCaptions, Export: exports, Storages: storages}))
 
 	start := func(ctx context.Context) {
+		// The facts of how steps end are written while there is a bus, and
+		// sent by one instance at a time.
+		if err := st.SetFactBus(ctx, factProducer.Enabled()); err != nil {
+			log.Printf("catalog: whether there is an event bus for the facts could not be noted: %v", err)
+		}
+		go facts.NewSender(st, factProducer).Run(ctx)
 		// A scan runs in the process that started it, so one a previous process
 		// left running never ends: it is failed now, saying so, before this
 		// process starts a scan of its own. A scan another host runs is left to
@@ -751,6 +760,7 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store) (*service, er
 		if eventProducer != nil {
 			eventProducer.Close()
 		}
+		factProducer.Close()
 	}
 	return &service{exports: exports, handler: r, start: start, stopScans: func() { scan.Stop(5 * time.Second) }, close: stop}, nil
 }
