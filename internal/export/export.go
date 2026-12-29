@@ -6,12 +6,14 @@ package export
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"log"
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -120,6 +122,39 @@ func (s *Service) Take() (release func(), err error) {
 	default:
 		return nil, busy
 	}
+}
+
+// Reading notes that an export reads the files of the title itemID until over is
+// called: a folder the title left when it moved to another storage stays as long
+// (L.C27). It is said before the title's files are asked for, and again each
+// minute; with one storage nothing moves, and nothing is said.
+func (s *Service) Reading(ctx context.Context, itemID string) (over func(), err error) {
+	if !s.cfg.Storages.Several() {
+		return func() {}, nil
+	}
+	ctx, id := context.WithoutCancel(ctx), rand.Text()
+	if err := s.store.ExportRuns(ctx, id, itemID); err != nil {
+		return nil, err
+	}
+	ended := make(chan struct{})
+	go func() {
+		each := time.NewTicker(time.Minute)
+		defer each.Stop()
+		for {
+			select {
+			case <-ended:
+				if err := s.store.ExportOver(ctx, id); err != nil {
+					log.Printf("export: %v", err)
+				}
+				return
+			case <-each.C:
+				if err := s.store.ExportRuns(ctx, id, itemID); err != nil {
+					log.Printf("export: %v", err)
+				}
+			}
+		}
+	}()
+	return sync.OnceFunc(func() { close(ended) }), nil
 }
 
 // Stopping ends when the service stops: whoever runs a join breaks it off then.

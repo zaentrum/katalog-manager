@@ -890,6 +890,9 @@ the base schema in the order of their numbers, and each is idempotent:
   whether the series has ended, and `com_nalet_katalog_listedepisodes`, its episodes. A series
   removed takes its list with it. Applied at startup, waiting for the titles a few seconds at a
   time; without it no series' episode list is kept.
+- `085_storage_moves.sql` makes the empty table `com_nalet_katalog_storagemoves`, the [titles that
+  move](#moving-a-title) to another storage: a row a move, from its order until the title's old
+  folder is gone. Applied at startup; without it no title moves.
 
 ## Track languages
 
@@ -4060,6 +4063,43 @@ function says where a title's folder, the arrivals and the work folder lie
   one gets any, and a step that asks for the first time waits behind those that
   wait.
 
+### Moving a title
+
+An admin moves a movie, an episode or a series, with its episodes, to another
+storage while it may be playing: `moveTitle`, `movePlan`, `storageMoves` and
+`endMove`. `internal/moves` carries the moves out, one title at a time over all
+instances.
+
+- **What holds at any moment**: the title's folder is whole at one place, and the
+  catalog names that place. Nothing of the old folder is touched before the
+  catalog names the new one, and a file of it goes only once the same file was
+  seen there. The service may be stopped anywhere: the next one goes on.
+- **The copy** lies in the new storage's `.work/moving/<id>/`. Each file's hash is
+  worked out as it is read, compared with the one on record, and compared again
+  with what is read back from the disk, past this machine's memory of it. A file
+  has its final name only once it was read back.
+- **Other work comes first.** The move asks `library.Finished` whether anything is
+  done with the title, or is to be, each ten seconds and once more under the title's
+  lock. Where something is, the copy goes and the move waits (`WORK`, `ORIGINAL`);
+  it begins anew by itself.
+- **The switch** takes the title's lock, asks each folder of the title once more
+  when it changed last, writes the paths (`store.RecordPaths`), renames the copy
+  into its place, and ends the transaction. Work that begins meanwhile waits for it.
+- **The old folder** goes after 24 hours, and after four where a step waits for room
+  on its storage: only with both storages there, while no export reads it, and once
+  every file of it is at the new place with its size, or was removed since, and the
+  catalog has none in it on record. A folder that can't be told to be needless stays,
+  and the log says why.
+- **What waits, and why**: `WORK`, `ORIGINAL`, `NO_ROOM`, `STORAGE_AWAY`,
+  `NOT_MOUNTED`, `HOURS` and `TURN`. A title that is `DAMAGED`, whose file is gone or
+  lies outside its folder (`FILE_GONE`), or whose folder holds a link or another
+  thing that is no file (`NOT_PLAIN`), stays where it is until it is ordered again.
+- **Portions**: no more than 8 MiB are written before they are on the disk, and less
+  on a storage that needs longer than a second for them, so that nobody waits long
+  behind the move, and a slow storage never counts as away for it.
+- **Nobody is told**: no message on the bus. The log has a line when a move begins,
+  is switched, is over, and when its title stays.
+
 ## Files by name
 
 The catalog's records keep the full path of every file in this service's container.
@@ -4474,6 +4514,10 @@ The library's settings are read on every use, as `extras.scan` is:
 - `library.reencode.rate`, `library.reencode.inflight`,
   `library.reencode.window`: how the sweep sends the re-encode queue (see
   [The re-encode queue](#the-re-encode-queue)), in either layout.
+- `library.move.rate` (`40`) and `library.move.window` (empty: any time): how quickly, in MiB a
+  second, and in which hours titles [move](#moving-a-title) to another storage. `0` is no limit;
+  the hours are two times of day in the server's local time, `23:00-07:00`. One that can't be
+  read has no title move.
 
 A title's original lives in the library from its first version on, in that
 version's folder: `versions/<versionId>/original.<ext>`, named by its

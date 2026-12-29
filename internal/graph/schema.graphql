@@ -3256,6 +3256,114 @@ extend type Mutation {
   takePlace(kind: PlaceKind, itemId: ID, use: PlaceUse!, bytes: Float!, promise: Boolean, renew: ID): StoragePlace!
 }
 
+# The state of a title's move to another storage.
+enum StorageMoveState {
+  WAITING
+  # its folder is copied to its new storage
+  COPYING
+  # the copy is read again
+  CHECKING
+  # it lies on its new storage, and is played from there; its old folder stays a
+  # while, and the move is over once that is gone
+  MOVED
+  # it stays where it is, until it is ordered again
+  STAYS
+}
+
+# What a move waits for, or why its title stays.
+enum StorageMoveReason {
+  # WAITING: something is done with the title
+  WORK
+  # its original is to go first
+  ORIGINAL
+  # its new storage has no room for it, or a step waits for room there
+  NO_ROOM
+  # one of the two storages is away
+  STORAGE_AWAY
+  # a service has not mounted the storage it goes to
+  NOT_MOUNTED
+  # the hours titles move in (library.move.window)
+  HOURS
+  # another title moves
+  TURN
+  # STAYS: a file's hash is another than the one on record, or its copy is bad
+  DAMAGED
+  # a file of it is gone, or lies outside its folder
+  FILE_GONE
+  # its folder holds a link, or another thing that is no file
+  NOT_PLAIN
+}
+
+# A title's move to another storage.
+type StorageMove {
+  id: ID!
+  itemId: ID!
+  # null for a title that was removed since
+  title: String
+  # the storages' names; null for one that is none any more
+  from: String
+  to: String
+  state: StorageMoveState!
+  # null while it copies or checks, and once it moved
+  reason: StorageMoveReason
+  # since when state and reason are so
+  since: Time!
+  # how much its folder holds, how much of it is copied, and how much of the copy
+  # was read again, in bytes; before the copy begins the size is what the catalog
+  # has on record
+  sizeBytes: Float!
+  copiedBytes: Float!
+  readBackBytes: Float!
+  # who ordered it
+  askedBy: String
+  # until when the old folder stays at the most, once it moved; it goes sooner
+  # where a step waits for room on its storage, and later while that is away
+  until: Time
+}
+
+type StorageMovePage {
+  rows: [StorageMove!]!
+  total: Int!
+  nextCursor: String
+}
+
+# What moveTitle would do.
+type StorageMovePlan {
+  itemId: ID!
+  title: String!
+  # the names of the storage the title lies on and of the one it would go to
+  from: String!
+  to: String!
+  # what the catalog has on record of the titles that would move
+  sizeBytes: Float!
+  # how many episodes would move
+  episodes: Int!
+}
+
+extend type Query {
+  # What moveTitle would do; it changes nothing. Refused as moveTitle is.
+  movePlan(itemId: ID!, storage: String!): StorageMovePlan!
+  # The moves, the one ordered first first: those of a title, of a series with
+  # its episodes'; those from or to a storage; those in a state. At most first (1
+  # to 200, else 50).
+  # Refused: NOT_FOUND (storage), BAD_CURSOR.
+  storageMoves(itemId: ID, storage: String, state: StorageMoveState, first: Int, after: String): StorageMovePage!
+}
+
+extend type Mutation {
+  # Has a movie, an episode or a series go to the storage of the name while it
+  # may be playing, a series with its episodes, one after the other, and answers
+  # the moves. Episodes that one file covers go together. A title that is on its
+  # way there has the move it had, and one that lies there has none.
+  # Refused: NOT_FOUND, STORAGE_AWAY, STORAGE_FULL (it could not lie there were
+  # the storage empty), CATALOG_BUSY, UNAVAILABLE.
+  moveTitle(itemId: ID!, storage: String!): [StorageMove!]!
+  # Ends the moves of a title that were not switched yet, of a series its
+  # episodes' with it. Their copies are deleted.
+  # Refused: NOT_FOUND (none), CATALOG_BUSY, UNAVAILABLE.
+  endMove(itemId: ID!): Boolean!
+}
+
 extend type Query {
   # every library, by name; none on a catalog older than migration 061
   libraries: [Library!]!

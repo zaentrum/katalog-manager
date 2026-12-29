@@ -66,6 +66,12 @@ func (h *Handlers) export(w http.ResponseWriter, r *http.Request, source export.
 		refuse(w, err)
 		return
 	}
+	over, err := svc.Reading(ctx, title.ItemID)
+	if err != nil {
+		refuse(w, err)
+		return
+	}
+	defer over()
 	entry := export.Entry{Actor: actor, ItemID: title.ItemID, Name: title.Name, Source: source}
 	if source == export.FromOriginal {
 		sendOriginal(w, r, svc, title, entry)

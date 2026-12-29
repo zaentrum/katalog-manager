@@ -32,6 +32,7 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/graph"
 	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/model"
+	"github.com/zaentrum/katalog-manager/internal/moves"
 	"github.com/zaentrum/katalog-manager/internal/processing"
 	"github.com/zaentrum/katalog-manager/internal/rest"
 	"github.com/zaentrum/katalog-manager/internal/retry"
@@ -424,6 +425,7 @@ func newInstanceWired(t *testing.T, w wiring) *instance {
 	services.Export, deps.Export = exports, exports
 	storages := storageops.New(st, cfg)
 	services.Storages, deps.Storages = storages, storages
+	services.Moves = moves.New(st, cfg)
 	schema := graph.MustSchema(graph.NewResolver(st, cfg, services))
 	r := chi.NewRouter()
 	authn := auth.NewMiddleware(jwt, sv).Handler
@@ -655,6 +657,10 @@ var operations = []struct{ doc, calls string }{
 	{`mutation { updateStorage(name: "archive", newTitles: true) { name } }`, ""},
 	{`mutation { removeStorage(name: "archive") }`, ""},
 	{`mutation { takePlace(kind: MOVIE, use: NEW, bytes: 100) { storage folder waits } }`, ""},
+	{`{ movePlan(itemId: "m1", storage: "media") { title from to sizeBytes episodes } }`, ""},
+	{`{ storageMoves(itemId: "m1", state: WAITING) { total nextCursor rows { id title from to state reason since } } }`, ""},
+	{`mutation { moveTitle(itemId: "m1", storage: "media") { id state } }`, ""},
+	{`mutation { endMove(itemId: "m1") }`, ""},
 }
 
 // answered is the code an operation that is done for its caller comes to here,
@@ -663,6 +669,9 @@ var answered = map[string]string{
 	"addStorage":    storage.RefusedLayoutLegacy,
 	"updateStorage": storage.RefusedNotFound,
 	"removeStorage": storage.RefusedNotFound,
+	"movePlan":      storage.RefusedNotFound,
+	"moveTitle":     storage.RefusedNotFound,
+	"endMove":       storage.RefusedNotFound,
 }
 
 // handsOver reports whether an operation is an addon's too, which hands files

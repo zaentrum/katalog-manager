@@ -1,0 +1,74 @@
+package graph
+
+import (
+	"testing"
+
+	"github.com/zaentrum/katalog-manager/internal/moves"
+	"github.com/zaentrum/katalog-manager/internal/storage/storagetest"
+	"github.com/zaentrum/katalog-manager/internal/storageops"
+	"github.com/zaentrum/katalog-manager/internal/store/storetest"
+)
+
+func newMovesAPI(t *testing.T, second bool) *storagesAPI {
+	t.Helper()
+	f := newStoragesAPI(t, second)
+	cfg := testConfig
+	cfg.Share, cfg.LibraryRoot, cfg.WorkRoot, cfg.ArrivalsRoot, cfg.ExtrasRoot = f.media, "", "", "", ""
+	if second {
+		cfg.Storages = f.two.Set
+	}
+	f.schema = MustSchema(NewResolver(f.st, cfg, Services{Storages: storageops.New(f.st, cfg), Moves: moves.New(f.st, cfg), Scanner: &fakeScanner{}}))
+	return f
+}
+
+const (
+	movedFilm   = "3f0c0000-0000-4000-8000-000000000001"
+	movedSeries = "5e1e0000-0000-4000-8000-000000000001"
+	movedFirst  = "5e1e0000-0000-4000-8000-0000000000e1"
+)
+
+func TestL_C27_TheMovesAreAnswered(t *testing.T) {
+	f := newMovesAPI(t, true)
+	storetest.AddItem(t, f.st, movedFilm, "movie", "Sintel", "")
+	storetest.AddItem(t, f.st, movedSeries, "series", "Pioneer One", "")
+	storetest.AddItem(t, f.st, movedFirst, "episode", "Earthfall", movedSeries)
+	f.want(t, `{ movePlan(itemId: "`+movedSeries+`", storage: "fast") { itemId title from to sizeBytes episodes } }`,
+		`{"movePlan":{"itemId":"`+movedSeries+`","title":"Pioneer One","from":"media","to":"fast","sizeBytes":0,"episodes":1}}`)
+	f.want(t, `mutation { moveTitle(itemId: "`+movedSeries+`", storage: "fast") { itemId title from to state reason copiedBytes until askedBy } }`,
+		`{"moveTitle":[{"itemId":"`+movedSeries+`","title":"Pioneer One","from":"media","to":"fast","state":"WAITING","reason":"TURN","copiedBytes":0,`+
+			`"until":null,"askedBy":"admin-1"},{"itemId":"`+movedFirst+`","title":"Earthfall","from":"media","to":"fast","state":"WAITING","reason":"TURN",`+
+			`"copiedBytes":0,"until":null,"askedBy":"admin-1"}]}`)
+	storetest.Exec(t, f.st, `UPDATE com_nalet_katalog_storagemoves SET state = 'moved', reason = NULL, since = '2026-03-01T12:00:00Z',
+		switchedat = '2026-03-01T12:00:00Z' WHERE item_id = $1`, movedFirst)
+	f.want(t, `{ storageMoves(state: MOVED) { total nextCursor rows { itemId state reason since until } } }`,
+		`{"storageMoves":{"total":1,"nextCursor":null,"rows":[{"itemId":"`+movedFirst+`","state":"MOVED","reason":null,`+
+			`"since":"2026-03-01T12:00:00Z","until":"2026-03-02T12:00:00Z"}]}}`)
+	for word, enum := range map[string]string{"no-room": "NO_ROOM", "storage-away": "STORAGE_AWAY", "not-mounted": "NOT_MOUNTED", "work": "WORK",
+		"original": "ORIGINAL", "hours": "HOURS", "damaged": "DAMAGED", "file-gone": "FILE_GONE", "not-plain": "NOT_PLAIN"} {
+		storetest.Exec(t, f.st, `UPDATE com_nalet_katalog_storagemoves SET reason = $1 WHERE state = 'waiting'`, word)
+		f.want(t, `{ storageMoves(itemId: "`+movedSeries+`", state: WAITING) { rows { reason } } }`, `{"storageMoves":{"rows":[{"reason":"`+enum+`"}]}}`)
+	}
+	f.want(t, `mutation { endMove(itemId: "`+movedSeries+`") }`, `{"endMove":true}`)
+	f.want(t, `mutation { endMove(itemId: "`+movedSeries+`") }`, "NOT_FOUND No move of this title waits or runs.")
+	f.want(t, `mutation { moveTitle(itemId: "`+movedFilm+`", storage: "none") { id } }`, "NOT_FOUND unknown storage: none")
+	f.want(t, `mutation { moveTitle(itemId: "`+movedFilm+`", storage: "media") { id } }`, `{"moveTitle":[]}`)
+	f.want(t, `{ storageMoves(after: "x") { total } }`, "BAD_CURSOR "+badCursor(t, f))
+	defer storagetest.Ways[0].Take(t, f.two, f.two.Fast)()
+	f.want(t, `mutation { moveTitle(itemId: "`+movedFilm+`", storage: "fast") { id } }`, "STORAGE_AWAY The storage “fast” is away. Nothing was changed.")
+}
+
+// badCursor is the sentence of a cursor that is none.
+func badCursor(t *testing.T, f *storagesAPI) string {
+	t.Helper()
+	got := f.as(as(admin), `{ scans(after: "x") { total } }`, nil)
+	return got[len("BAD_CURSOR "):]
+}
+
+func TestL_C27_WithOneStorageNothingMoves(t *testing.T) {
+	f := newMovesAPI(t, false)
+	storetest.AddItem(t, f.st, movedFilm, "movie", "Sintel", "")
+	f.want(t, `mutation { moveTitle(itemId: "`+movedFilm+`", storage: "media") { id } }`, `{"moveTitle":[]}`)
+	f.want(t, `mutation { moveTitle(itemId: "`+movedFilm+`", storage: "fast") { id } }`, "NOT_FOUND unknown storage: fast")
+	f.want(t, `{ storageMoves { total rows { id } } }`, `{"storageMoves":{"total":0,"rows":[]}}`)
+	f.want(t, `mutation { endMove(itemId: "`+movedFilm+`") }`, "NOT_FOUND No move of this title waits or runs.")
+}

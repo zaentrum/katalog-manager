@@ -51,6 +51,8 @@ type Services struct {
 	Export *export.Service
 	// Storages are the operations on the storages titles are kept on.
 	Storages Storages
+	// Moves takes titles from one of them to another.
+	Moves Moves
 }
 
 // RatingsBackfiller rates titles from TMDB's certifications (implemented by

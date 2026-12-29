@@ -252,6 +252,7 @@ var notRecordPaths = map[string]string{
 	"com_nalet_katalog_scanfiles.folder":              "a library's folder by its volume, archive:/films",
 	"com_nalet_katalog_scanfiles.path":                "the path in that folder",
 	"com_nalet_katalog_settings.valuetext":            "a setting",
+	"com_nalet_katalog_storagemoves.folders":          "a title's folders below the top of any storage, movies/3f/3f0c…",
 	"com_nalet_katalog_volumes.place":                 "where a volume is, which this is about",
 }
 
@@ -317,7 +318,8 @@ func TestL_C38_ATitlesPathsLieInTheKnownColumns(t *testing.T) {
 	}
 	met := 0
 	for _, c := range all {
-		n := storetest.Count(t, s.st, `SELECT count(*) FROM `+c[0]+` WHERE `+c[1]+` = $1::text OR starts_with(`+c[1]+`, $1::text || '/')`, s.dir)
+		column := pgx.Identifier{c[1]}.Sanitize() // a move's are from and to
+		n := storetest.Count(t, s.st, `SELECT count(*) FROM `+c[0]+` WHERE `+column+` = $1::text OR starts_with(`+column+`, $1::text || '/')`, s.dir)
 		if n == 0 {
 			continue
 		}

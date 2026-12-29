@@ -36,6 +36,7 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/itemactions"
 	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/mediatool"
+	"github.com/zaentrum/katalog-manager/internal/moves"
 	"github.com/zaentrum/katalog-manager/internal/picture"
 	"github.com/zaentrum/katalog-manager/internal/processing"
 	"github.com/zaentrum/katalog-manager/internal/rest"
@@ -359,6 +360,10 @@ func run() error {
 	if err := st.EnsureEpisodeLists(bgCtx); err != nil {
 		log.Printf("catalog: migration db/migrations/084_episode_lists.sql is missing and could not be applied: %v; no series' episode list is kept until it is", err)
 	}
+	// The titles that move to another storage (migration 085).
+	if err := st.EnsureStorageMoves(bgCtx); err != nil {
+		log.Printf("catalog: migration db/migrations/085_storage_moves.sql is missing and could not be applied: %v; no title moves to another storage until it is", err)
+	}
 	if err := storageops.New(st, cfg).Load(bgCtx); err != nil {
 		log.Printf("catalog: %v; the titles of a further storage count as away until they are", err)
 	}
@@ -475,6 +480,7 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store) (*service, er
 		cfg.Storages = &storage.Set{}
 	}
 	storages := storageops.New(st, cfg)
+	mover := moves.New(st, cfg)
 	// No writer makes a folder in the mount point of a library that is away.
 	library.Guard(cfg)
 	// The image carries ffmpeg; the service starts without it too (L.C16).
@@ -586,6 +592,7 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store) (*service, er
 		Retirement: retireList,
 		Export:     exports,
 		Storages:   storages,
+		Moves:      mover,
 	})
 	schema := graph.MustSchema(resolver)
 
@@ -651,6 +658,9 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store) (*service, er
 		// Each storage is asked for its mark and its free space every 15 s;
 		// with one storage, none is.
 		go storages.Watch(ctx)
+		// The titles ordered to another storage go there, one after the other, in
+		// one instance at a time; with one storage nothing is asked.
+		go mover.Run(ctx)
 		// The v2 layout's work folder is made where it is missing, before
 		// anything is scanned. Where a volume of a catalog in use is away,
 		// nothing is made on it, and it is made once the volume is back.

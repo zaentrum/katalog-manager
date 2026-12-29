@@ -74,6 +74,8 @@ var fieldAccess = map[string]auth.Access{
 	"Query.collection":            auth.Admin,
 	"Query.storages":              auth.Admin,
 	"Query.storage":               auth.Admin,
+	"Query.movePlan":              auth.Admin,
+	"Query.storageMoves":          auth.Admin,
 
 	"Mutation.triggerScan":              auth.Worker, // the scan Job's
 	"Mutation.scanLibrary":              auth.Admin,
@@ -133,6 +135,8 @@ var fieldAccess = map[string]auth.Access{
 	"Mutation.addStorage":               auth.Admin,
 	"Mutation.updateStorage":            auth.Admin,
 	"Mutation.removeStorage":            auth.Admin,
+	"Mutation.moveTitle":                auth.Admin,
+	"Mutation.endMove":                  auth.Admin,
 	"Mutation.takePlace":                auth.Ingest, // whom replaceSource is for: who hands a file over asks where it goes
 	"Mutation.createCollection":         auth.Admin,
 	"Mutation.updateCollection":         auth.Admin,
