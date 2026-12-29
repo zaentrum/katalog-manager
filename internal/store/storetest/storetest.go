@@ -171,6 +171,9 @@ func openBeforeLibraries(t testing.TB, tz string) *store.Store {
 	t.Helper()
 	st := open(t, tz)
 	ctx := context.Background()
+	if err := st.EnsureRemovedMarks(ctx); err != nil {
+		t.Fatalf("apply the removed marks migration: %v", err)
+	}
 	if err := st.EnsureDeletionLog(ctx); err != nil {
 		t.Fatalf("apply the deletion log migration: %v", err)
 	}
@@ -464,6 +467,7 @@ var facets = []struct{ table, insert string }{
 	{"com_nalet_katalog_playbackassets", `(id, item_id, path) VALUES (gen_random_uuid()::varchar, $1::varchar, '/media/' || $1::varchar)`},
 	{"com_nalet_katalog_subtitleassets", `(id, item_id, path) VALUES (gen_random_uuid()::varchar, $1::varchar, '/media/' || $1::varchar || '.srt')`},
 	{"com_nalet_katalog_mediasegments", `(id, item_id, kind, startms, endms, source) VALUES (gen_random_uuid()::varchar, $1, 'intro', 0, 1, 'manual')`},
+	{"com_nalet_katalog_removedmarks", `(item_id, kind) VALUES ($1, 'preview')`},
 	{"com_nalet_katalog_itemchapters", `(id, item_id, startms, endms) VALUES (gen_random_uuid()::varchar, $1, 0, 1)`},
 	{"com_nalet_katalog_itemtrailerlinks", `(id, item_id, source, url) VALUES (gen_random_uuid()::varchar, $1, 'tmdb', 'u')`},
 	{"com_nalet_katalog_itemdiagnostics", `(id, item_id) VALUES (gen_random_uuid()::varchar, $1)`},

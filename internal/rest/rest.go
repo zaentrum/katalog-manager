@@ -74,7 +74,9 @@ func (h *Handlers) Config() config.Config { return h.d.Cfg }
 //     POST /api/extras, which takes a file in as a title's extra, and the
 //     attach seam, /api/library/items/{itemId}/subtitles, a subtitle attached
 //     to a title;
-//   - admins: POST /api/items/{id}/package, the packaging action an admin's
+//   - admins: PUT and DELETE /api/segments/items/{itemId}/byhand/{kind}, a
+//     title without a mark of a kind, and the kind given back to the
+//     analyzer; POST /api/items/{id}/package, the packaging action an admin's
 //     client forwards (chino-api's admin route), POST
 //     /api/items/{id}/takein, a title's take-in without a package, and GET
 //     /api/manage/compliance.csv (and /compliance.csv, beside /query), the
@@ -199,6 +201,11 @@ func (h *Handlers) Register(r chi.Router) {
 		r.Post("/api/captions/claim", h.postCaptionsClaim)
 		r.Put("/api/captions/sources/{sourceId}", h.putCaptions)
 	})
+
+	// What an admin sets by hand of a title's marks of one kind (segments.go):
+	// that there is none, or that the kind is the analyzer's again.
+	r.With(pol.Require(auth.Admin)).Put("/api/segments/items/{itemId}/byhand/{kind}", h.putRemovedMark)
+	r.With(pol.Require(auth.Admin)).Delete("/api/segments/items/{itemId}/byhand/{kind}", h.deleteByHand)
 
 	// An admin's packaging action, as chino-api's admin route forwards it with
 	// the admin's bearer token: what GraphQL's packageItem does.

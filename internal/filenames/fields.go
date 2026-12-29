@@ -34,10 +34,12 @@ var routes = map[string]fields{
 	"PUT /api/analyze/extras/{id}/steps/{step}": {},
 	"POST /api/extras/{id}/packaging-complete":  {},
 
-	"POST /api/items/{id}/packaging-complete": {},
-	"PUT /api/artwork/{itemId}/{kind}":        {},
-	"PUT /api/segments/items/{itemId}":        {},
-	"DELETE /api/segments/items/{itemId}":     {},
+	"POST /api/items/{id}/packaging-complete":           {},
+	"PUT /api/artwork/{itemId}/{kind}":                  {},
+	"PUT /api/segments/items/{itemId}":                  {},
+	"DELETE /api/segments/items/{itemId}":               {},
+	"PUT /api/segments/items/{itemId}/byhand/{kind}":    {},
+	"DELETE /api/segments/items/{itemId}/byhand/{kind}": {},
 
 	"PUT /api/chapters/items/{itemId}":    chaptersRead,
 	"GET /api/chapters/items/{itemId}":    chaptersRead,

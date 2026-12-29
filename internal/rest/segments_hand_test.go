@@ -128,3 +128,87 @@ func TestACorrectedIntroSurvivesANewAnalysisARetryAndAReset(t *testing.T) {
 	call(http.MethodPut, marksOf, analysis, worker)
 	marks("the analysis after the reset", "intro 20 manual", "credits 700 blackframe")
 }
+
+// A credits mark an admin removed stays removed, and a corrected intro stays,
+// through a new analysis, the retry of a single pass and a series' reset with
+// the analysis that follows it. Given up, the next analysis writes the kind.
+func TestARemovedCreditsMarkAndACorrectedIntroStayUntilGivenUp(t *testing.T) {
+	st := storetest.Open(t)
+	h, iss := server(t, st, v2Config(t.TempDir()))
+	worker, admin := iss.Service(t, "zaentrum-manager"), iss.Admin(t)
+	storetest.AddItem(t, st, "s1", "series", "A Series", "")
+	storetest.AddItem(t, st, "e1", "episode", "An Episode", "s1")
+	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_playbackassets (id, item_id, path, isprimary)
+		VALUES ('a1', 'e1', '/media/episode.mkv', true)`)
+	call := func(method, path, body, token string) {
+		t.Helper()
+		if w := do(h, method, path, body, token); w.Code != http.StatusOK {
+			t.Fatalf("%s %s: %d %s", method, path, w.Code, w.Body.String())
+		}
+	}
+	const marksOf, analysis = "/api/segments/items/e1", `{"segments": [
+		{"kind": "intro", "startMs": 10, "endMs": 40, "source": "chromaprint"},
+		{"kind": "credits", "startMs": 700, "endMs": 900, "source": "blackframe"}]}`
+	marks := func(what string, want ...string) {
+		t.Helper()
+		if got := handAndFound(t, st, "e1"); !slices.Equal(got, append([]string{}, want...)) {
+			t.Errorf("%s: %v, want %v", what, got, want)
+		}
+	}
+
+	call(http.MethodPut, marksOf, analysis, worker)
+	call(http.MethodPut, marksOf, `{"segments": [
+		{"kind": "intro", "startMs": 20, "endMs": 50, "source": "manual"},
+		{"kind": "credits", "startMs": 700, "endMs": 900, "source": "blackframe"}]}`, admin)
+	call(http.MethodPut, marksOf+"/byhand/credits", "", admin)
+	call(http.MethodPut, marksOf+"/byhand/credits", "", admin)
+	marks("credits removed", "intro 20 manual")
+
+	call(http.MethodPut, marksOf, analysis, worker)
+	marks("a new analysis", "intro 20 manual")
+	call(http.MethodPut, marksOf, `{"segments": [{"kind": "credits", "startMs": 710, "endMs": 900, "source": "subtitle"}]}`, worker)
+	marks("a retry of one pass", "intro 20 manual")
+	call(http.MethodPut, marksOf, `{"segments": [{"kind": "credits", "startMs": 710, "endMs": 900, "source": "manual"}]}`, worker)
+	marks("the workers' set with a hand-set mark of the removed kind", "intro 20 manual")
+	call(http.MethodPost, "/api/analyze/series/s1/reset", "", worker)
+	call(http.MethodPut, marksOf, analysis, worker)
+	marks("the analysis after a reset", "intro 20 manual")
+
+	// A set is no way to say or unsay that there is none: deleting the marks
+	// and an admin's set without one keep the record.
+	call(http.MethodDelete, marksOf, "", worker)
+	call(http.MethodPut, marksOf, analysis, admin)
+	marks("an admin's set with the analyzer's marks", "intro 10 chromaprint")
+
+	call(http.MethodDelete, marksOf+"/byhand/credits", "", admin)
+	call(http.MethodPut, marksOf, analysis, worker)
+	marks("the analysis after the record was cleared", "intro 10 chromaprint", "credits 700 blackframe")
+
+	call(http.MethodPut, marksOf, `{"segments": [{"kind": "intro", "startMs": 20, "endMs": 50, "source": "manual"},
+		{"kind": "credits", "startMs": 700, "endMs": 900, "source": "blackframe"}]}`, admin)
+	call(http.MethodDelete, marksOf+"/byhand/intro", "", admin)
+	marks("the hand-set intro given up", "credits 700 blackframe")
+	call(http.MethodDelete, marksOf+"/byhand/credits", "", admin)
+	marks("nothing set by hand to give up", "credits 700 blackframe")
+	call(http.MethodPut, marksOf, analysis, worker)
+	marks("the analysis after the intro was given up", "intro 10 chromaprint", "credits 700 blackframe")
+
+	// A mark an admin sets by hand takes the record's place.
+	call(http.MethodPut, marksOf+"/byhand/intro", "", admin)
+	call(http.MethodPut, marksOf, `{"segments": [{"kind": "intro", "startMs": 25, "endMs": 45, "source": "manual"}]}`, admin)
+	marks("a hand-set mark of a removed kind", "intro 25 manual")
+	if n := storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_removedmarks`); n != 0 {
+		t.Errorf("%d records left beside the hand-set mark", n)
+	}
+
+	for path, want := range map[string]int{
+		marksOf + "/byhand/outro":             http.StatusBadRequest,
+		"/api/segments/items/no/byhand/intro": http.StatusNotFound,
+	} {
+		for _, method := range []string{http.MethodPut, http.MethodDelete} {
+			if w := do(h, method, path, "", admin); w.Code != want {
+				t.Errorf("%s %s: %d, want %d", method, path, w.Code, want)
+			}
+		}
+	}
+}

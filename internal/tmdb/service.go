@@ -1168,14 +1168,7 @@ func (s *Service) applyChaptersDb(ctx context.Context, itemID, title string, yea
 			labelArg = &label
 		}
 		if kind != "" {
-			// a mark set by hand is its kind's mark: none is added beside it
-			s.pool.Exec(ctx,
-				`INSERT INTO com_nalet_katalog_mediasegments
-				 (id, createdat, modifiedat, item_id, kind, startms, endms, source, confidence, label)
-				 SELECT gen_random_uuid()::varchar, now(), now(), $1::varchar, $2::varchar, $3, $4, 'chaptersdb', $5, $6
-				 WHERE NOT EXISTS (SELECT 1 FROM com_nalet_katalog_mediasegments
-				   WHERE item_id = $1::varchar AND kind = $2::varchar AND source = 'manual')`,
-				itemID, kind, startMs, endMs, 0.95, labelArg)
+			_ = s.addChapterMark(ctx, itemID, kind, startMs, endMs, labelArg)
 		} else {
 			s.pool.Exec(ctx,
 				`INSERT INTO com_nalet_katalog_itemchapters
@@ -1184,6 +1177,34 @@ func (s *Service) applyChaptersDb(ctx context.Context, itemID, title string, yea
 				itemID, startMs, endMs, labelArg, i+1)
 		}
 	}
+}
+
+// addChapterMark adds the chapters database's mark of a kind, unless a person
+// set the kind by hand: a mark of it, which is its kind's mark, or that there
+// is none.
+func (s *Service) addChapterMark(ctx context.Context, itemID, kind string, startMs, endMs int64, label *string) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if err := store.LockMarks(ctx, tx, itemID); err != nil {
+		return err
+	}
+	removed, _, err := store.RemovedMarkKinds(ctx, tx, itemID)
+	if err != nil || removed[kind] {
+		return err
+	}
+	if _, err := tx.Exec(ctx,
+		`INSERT INTO com_nalet_katalog_mediasegments
+		 (id, createdat, modifiedat, item_id, kind, startms, endms, source, confidence, label)
+		 SELECT gen_random_uuid()::varchar, now(), now(), $1::varchar, $2::varchar, $3, $4, 'chaptersdb', $5, $6
+		 WHERE NOT EXISTS (SELECT 1 FROM com_nalet_katalog_mediasegments
+		   WHERE item_id = $1::varchar AND kind = $2::varchar AND source = 'manual')`,
+		itemID, kind, startMs, endMs, 0.95, label); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // ===================== status + parsing helpers =====================

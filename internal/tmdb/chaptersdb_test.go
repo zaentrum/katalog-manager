@@ -50,8 +50,9 @@ func TestTheChaptersDatabasesChaptersAreOfNoOriginal(t *testing.T) {
 	}
 }
 
-// A mark set by hand is its kind's mark: of the chapters database's chapters
-// the one of that kind is no mark beside it, the others are.
+// A mark set by hand is its kind's mark, and a kind removed by hand has none:
+// of the chapters database's chapters the one of such a kind is no mark, the
+// others are.
 func TestTheChaptersDatabaseAddsNoMarkOfAKindSetByHand(t *testing.T) {
 	st := storetest.Open(t)
 	f := newFakeTMDB(t)
@@ -60,7 +61,7 @@ func TestTheChaptersDatabaseAddsNoMarkOfAKindSetByHand(t *testing.T) {
 		case "/api/shows/search":
 			fmt.Fprint(w, `[{"id": 7, "title": "First Film", "type": "movie", "year": 2020}]`)
 		case "/api/chapters/by-show/7":
-			fmt.Fprint(w, `[{"entries": [{"time": "00:00:00.000", "name": "Intro"}, {"time": "00:01:00.000", "name": "Middle"}, {"time": "00:10:00.000", "name": "End Credits"}]}]`)
+			fmt.Fprint(w, `[{"entries": [{"time": "00:00:00.000", "name": "Intro"}, {"time": "00:01:00.000", "name": "Middle"}, {"time": "00:05:00.000", "name": "Previously On"}, {"time": "00:10:00.000", "name": "End Credits"}]}]`)
 		default:
 			http.NotFound(w, r)
 		}
@@ -72,13 +73,14 @@ func TestTheChaptersDatabaseAddsNoMarkOfAKindSetByHand(t *testing.T) {
 	f.movie(10, "First Film")
 	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_mediasegments (id, item_id, kind, startms, endms, source)
 		VALUES ('m1', $1, 'intro', 5000, 40000, 'manual')`, film1)
+	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_removedmarks (item_id, kind) VALUES ($1, 'credits')`, film1)
 
 	enrich(t, s, film1)
 
 	for _, m := range []struct {
 		kind, source string
 		want         int
-	}{{"intro", "manual", 1}, {"intro", "chaptersdb", 0}, {"credits", "chaptersdb", 1}} {
+	}{{"intro", "manual", 1}, {"intro", "chaptersdb", 0}, {"credits", "chaptersdb", 0}, {"recap", "chaptersdb", 1}} {
 		if n := storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_mediasegments
 			WHERE item_id = $1 AND kind = $2 AND source = $3`, film1, m.kind, m.source); n != m.want {
 			t.Errorf("%d %s marks of source %s, want %d", n, m.kind, m.source, m.want)

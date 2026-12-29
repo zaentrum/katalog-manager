@@ -97,6 +97,24 @@ The surface is split deliberately:
     package's subtitles, each with whether it is forced, keeps those files
     (the packager's rendition of one gets no row of its own), and records
     the source's tracks the manifest lists.
+  - `PUT /api/segments/items/{id}/byhand/{kind}` and `DELETE` of the same, for
+    admins alone: what is set by hand of one kind of a title's marks, `kind`
+    being `intro`, `recap`, `credits` or `preview`. `PUT` says the title has
+    none of it ("no intro here"): its marks of the kind go, and a record says
+    so, kept apart from the marks
+    (`com_nalet_katalog_removedmarks`), so no reader of them sees it as a mark.
+    `DELETE` gives the kind back to the analyzer: it clears the record and
+    removes the marks of source `manual` of the kind; the analyzer's mark is
+    there again with its next analysis, not before. Both answer
+    `{"itemId", "kind", "removed"}`, the marks that went. While a kind has a
+    mark set by hand or such a record, neither a `PUT` of segments by the
+    workers' service account nor the chapters database adds a mark of it.
+    While the record is there, a `PUT` of segments writes no mark of the kind,
+    whoever sends it, save one of source `manual` sent by an admin, which
+    takes the record's place; a set without the kind, and `DELETE` of the
+    marks, leave the record. It stays through a new analysis, a retry, a
+    series' reset and a replaced file, and goes with the title. The library's
+    record and `db/export/library-export.sql` hold marks, not these records.
   - `POST /api/analyze/items/{id}/fail` — the analyzer gives up on a title:
     the title's `scan` step fails and its analysis steps that wait or run are
     skipped. The body, `{"reason", "unstoredSteps"}`, may name the analysis
@@ -287,6 +305,7 @@ account, whose token carries the addon role. Everyone else signed in is a
 | `POST /api/ingest`, `POST /api/extras` | admin, service account, addon |
 | `GET`, `POST /api/library/items/{id}/subtitles`, `DELETE …/subtitles/{subtitleId}` (attached subtitles) | admin, service account, addon; a removal the caller's own attach, an admin any |
 | `POST /api/items/{id}/package`, `POST /api/items/{id}/takein` | admin |
+| `PUT`, `DELETE /api/segments/items/{id}/byhand/{kind}` (no mark of a kind, and the kind given back to the analyzer) | admin |
 | `GET /api/manage/scans/{id}/files.csv` (the files a scan lists) | admin |
 
 A refused GraphQL field answers with an error whose `extensions.code` is
@@ -905,6 +924,9 @@ the base schema in the order of their numbers, and each is idempotent:
 - `085_storage_moves.sql` makes the empty table `com_nalet_katalog_storagemoves`, the [titles that
   move](#moving-a-title) to another storage: a row a move, from its order until the title's old
   folder is gone. Applied at startup; without it no title moves.
+- `086_removed_marks.sql` makes the empty table `com_nalet_katalog_removedmarks`, the kinds of
+  marks an admin said a title has none of, a row a title and kind. Applied at startup; without it
+  none is recorded (`PUT` and `DELETE …/byhand/{kind}` answer 503).
 
 ## Track languages
 
@@ -1076,8 +1098,8 @@ mutation {
   to the new file's track at that place (one the new file does not have is
   passed over); every mark an admin set by hand (a segment of source
   `manual`), whether or not it fits the new file (with authentication on: see
-  below); and everything kept elsewhere by the title's id, as everyone's
-  progress and ratings. The title is modified (`modifiedAt`, `modifiedBy`).
+  below); every record that the title has no mark of a kind; and everything
+  kept elsewhere by the title's id, as everyone's progress and ratings. The title is modified (`modifiedAt`, `modifiedBy`).
 - **What goes** is what described the old file: the source asset's hash,
   probe (codec, resolution, bit rate, duration), audio and track counts (its
   size is the new file's), the tracks a package reported of the old file and
@@ -1093,7 +1115,9 @@ mutation {
   holds no `manual` entry replaces the others only, and what it sends of a
   kind set by hand is dropped. An administrator's `PUT` is the whole set, so
   a set without a mark set by hand removes it, as `DELETE` does. The
-  chapters database adds no mark of a kind set by hand either. With
+  chapters database adds no mark of a kind set by hand either. Of a kind an
+  admin said there is none of, nothing is written (see
+  `…/byhand/{kind}`). With
   authentication off (`AUTH_DISABLED=true`) the workers are not told from an
   administrator: the set the analyzer puts for the new file is the whole set,
   and the marks set by hand are removed with it.

@@ -133,6 +133,9 @@ func TestAReplacedFileThatIsNotEncodedIsStillAnalysed(t *testing.T) {
 	if got := marksOf(t, f.st, bunny); !slices.Equal(got, handMarks) {
 		t.Errorf("the marks: %v, want %v", got, handMarks)
 	}
+	if n := storetest.Count(t, f.st, `SELECT count(*) FROM com_nalet_katalog_removedmarks WHERE item_id = $1`, bunny); n != 1 {
+		t.Errorf("%d records of a removed mark after the replace, want the one", n)
+	}
 	want := []string{"blackframe pending", "chapter pending", "package done", "scan pending", "silence pending",
 		"subtitle pending", "tidb pending", "transcode done"}
 	if got := stepsOfItem(t, f.st, bunny); !slices.Equal(got, want) {
