@@ -3313,6 +3313,8 @@ type StorageMove {
   state: StorageMoveState!
   # null while it copies or checks, and once it moved
   reason: StorageMoveReason
+  # reason in words: “room”, “large: not mounted”, “file gone”
+  waitsFor: String
   # since when state and reason are so
   since: Time!
   # how much its folder holds, how much of it is copied, and how much of the copy
@@ -3321,6 +3323,9 @@ type StorageMove {
   sizeBytes: Float!
   copiedBytes: Float!
   readBackBytes: Float!
+  # how much of the copying and the reading again is done, “40 %”; null while
+  # nothing is
+  done: String
   # who ordered it
   askedBy: String
   # once it moved, the old folder stays until then. It goes then, in the hours
@@ -3333,6 +3338,12 @@ type StorageMovePage {
   rows: [StorageMove!]!
   total: Int!
   nextCursor: String
+  # Of a page with itemId and storage: where the title's way to that storage
+  # stands, a series' with its episodes. The state of the move that has the
+  # furthest to go; STAYS where none goes on and one stays; MOVED once all of it
+  # lies there. null where it lies elsewhere and no move goes there, as after
+  # endMove, and of any other page.
+  state: StorageMoveState
 }
 
 # What moveTitle would do.

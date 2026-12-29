@@ -20,6 +20,7 @@ type Moves interface {
 	Order(ctx context.Context, id, storage, by string) ([]store.StorageMove, error)
 	End(ctx context.Context, id string) error
 	List(ctx context.Context, item, storage string, f store.MoveFilter) ([]store.StorageMove, int32, *string, error)
+	State(ctx context.Context, id, storage string) (string, error)
 }
 
 func moveError(err error) error { return storageError(busyError(pageError(err))) }
@@ -44,6 +45,8 @@ func (m *storageMoveResolver) From() *string          { return filled(m.m.FromNa
 func (m *storageMoveResolver) To() *string            { return filled(m.m.ToName) }
 func (m *storageMoveResolver) State() string          { return word(m.m.State) }
 func (m *storageMoveResolver) Reason() *string        { return filled(word(m.m.Reason)) }
+func (m *storageMoveResolver) WaitsFor() *string      { return filled(moves.WaitsFor(m.m)) }
+func (m *storageMoveResolver) Done() *string          { return filled(moves.Done(m.m)) }
 func (m *storageMoveResolver) Since() graphql.Time    { return graphql.Time{Time: m.m.Since.UTC()} }
 func (m *storageMoveResolver) SizeBytes() float64     { return float64(m.m.Bytes) }
 func (m *storageMoveResolver) CopiedBytes() float64   { return float64(m.m.Copied) }
@@ -61,6 +64,21 @@ type storageMovePageResolver struct {
 	rows  []*storageMoveResolver
 	total int32
 	next  *string
+	// what the page was asked with, "" for none
+	moves         Moves
+	item, storage string
+}
+
+// State is asked for only where the query wants it.
+func (p *storageMovePageResolver) State(ctx context.Context) (*string, error) {
+	if p.item == "" || p.storage == "" {
+		return nil, nil
+	}
+	is, err := p.moves.State(ctx, p.item, p.storage)
+	if err != nil {
+		return nil, moveError(err)
+	}
+	return filled(word(is)), nil
 }
 
 func (p *storageMovePageResolver) Rows() []*storageMoveResolver { return p.rows }
@@ -108,12 +126,13 @@ func (r *Resolver) StorageMoves(ctx context.Context, args struct {
 	if r.svc.Moves == nil {
 		return nil, errNotConfigured
 	}
-	rows, total, next, err := r.svc.Moves.List(ctx, strDeref(idStr(args.ItemID)), strDeref(args.Storage),
+	item, on := strDeref(idStr(args.ItemID)), strDeref(args.Storage)
+	rows, total, next, err := r.svc.Moves.List(ctx, item, on,
 		store.MoveFilter{State: strDeref(lower(args.State)), First: deref32(args.First), After: strDeref(args.After)})
 	if err != nil {
 		return nil, moveError(err)
 	}
-	return &storageMovePageResolver{moveRows(rows), total, next}, nil
+	return &storageMovePageResolver{rows: moveRows(rows), total: total, next: next, moves: r.svc.Moves, item: item, storage: on}, nil
 }
 
 func (r *Resolver) MoveTitle(ctx context.Context, args moveArgs) ([]*storageMoveResolver, error) {

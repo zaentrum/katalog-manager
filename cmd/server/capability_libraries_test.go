@@ -28,6 +28,12 @@ type libraryCommand struct {
 			Output json.RawMessage
 		}
 	}
+	Wait *struct {
+		Read          struct{ Body *declaredBody }
+		Until, Failed *declaredCondition
+		Output        json.RawMessage
+		Limit         string
+	}
 }
 
 type given = map[string]any

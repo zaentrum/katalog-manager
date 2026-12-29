@@ -67,7 +67,7 @@ type Commands struct {
 
 type openCommand struct {
 	name string
-	// call is the command's own, reads its plan's.
+	// call is the command's own, reads its plan's and its wait's.
 	call  call
 	reads []call
 }
@@ -96,7 +96,8 @@ func (c *Commands) Open() []string {
 
 // Load reads a descriptor. A command is open to automations only where it
 // says automation, its call is one GraphQL operation at the endpoint, it
-// says key where that operation is no query, and its plan is a query.
+// says key where that operation is no query, and its plan and what its wait
+// reads are queries.
 func Load(raw []byte) (*Commands, error) {
 	var d descriptor
 	dec := json.NewDecoder(bytes.NewReader(raw))
@@ -124,40 +125,57 @@ func Load(raw []byte) (*Commands, error) {
 		case !own.reads && !cmd.Key:
 			refuse("changes something and says no key")
 			continue
-		case len(cmd.Wait) > 0:
-			refuse("waits, and no wait is taken yet")
-			continue
 		}
 		o := &openCommand{name: cmd.Name, call: own}
+		var reads []json.RawMessage
 		if cmd.Confirm != nil && len(cmd.Confirm.Plan) > 0 {
-			var plan struct {
-				Method string          `json:"method"`
-				Path   string          `json:"path"`
-				As     string          `json:"as"`
-				Body   json.RawMessage `json:"body"`
+			reads = append(reads, cmd.Confirm.Plan)
+		}
+		if len(cmd.Wait) > 0 {
+			var wait struct {
+				Read json.RawMessage `json:"read"`
 			}
-			if err := json.Unmarshal(cmd.Confirm.Plan, &plan); err != nil || plan.As != "" {
+			if json.Unmarshal(cmd.Wait, &wait) != nil {
 				refuse("not a read")
 				continue
 			}
-			method, path := plan.Method, plan.Path
-			// A plan that names neither is the command's own route.
-			if method == "" {
-				method = cmd.Method
-			}
-			if path == "" {
-				path = cmd.Path
-			}
-			read, err := callOf(cmd, method, path, plan.Body)
-			if err != nil || !read.reads {
-				refuse("not a read")
-				continue
-			}
-			o.reads = append(o.reads, read)
+			reads = append(reads, wait.Read)
+		}
+		all := true
+		for _, raw := range reads {
+			read, ok := readOf(cmd, raw)
+			o.reads, all = append(o.reads, read), all && ok
+		}
+		if !all {
+			refuse("not a read")
+			continue
 		}
 		c.open[cmd.Name] = o
 	}
 	return c, nil
+}
+
+// readOf is the call of a plan, or of a wait's read, of the command: false where
+// it is none, or changes something.
+func readOf(cmd command, raw json.RawMessage) (call, bool) {
+	var read struct {
+		Method string          `json:"method"`
+		Path   string          `json:"path"`
+		As     string          `json:"as"`
+		Body   json.RawMessage `json:"body"`
+	}
+	if err := json.Unmarshal(raw, &read); err != nil || read.As != "" {
+		return call{}, false
+	}
+	// One that names neither is the command's own route.
+	if read.Method == "" {
+		read.Method = cmd.Method
+	}
+	if read.Path == "" {
+		read.Path = cmd.Path
+	}
+	is, err := callOf(cmd, read.Method, read.Path, read.Body)
+	return is, err == nil && is.reads
 }
 
 // callOf is a declared call as it is matched: one GraphQL operation posted to

@@ -56,7 +56,20 @@ func TestL_C27_TheMovesAreAnswered(t *testing.T) {
 	f.want(t, `{ movePlan(itemId: "`+movedSeries+`", storage: "fast") { from to episodes } }`, `{"movePlan":{"from":null,"to":"fast","episodes":1}}`)
 	storetest.Exec(t, f.st, `UPDATE com_nalet_katalog_items SET storage_id = NULL`)
 	storetest.Exec(t, f.st, `DELETE FROM com_nalet_katalog_storages WHERE id = 'large'`)
+	// Where an order stands, and a move in words.
+	stands := `{ storageMoves(itemId: "` + movedSeries + `", storage: "fast") { state } }`
+	f.want(t, stands, `{"storageMoves":{"state":"WAITING"}}`)
+	f.want(t, `{ storageMoves(itemId: "`+movedSeries+`") { state } }`, `{"storageMoves":{"state":null}}`)
+	f.want(t, `{ storageMoves(storage: "fast") { state } }`, `{"storageMoves":{"state":null}}`)
+	f.want(t, `{ storageMoves(itemId: "`+movedSeries+`", storage: "media") { state } }`, `{"storageMoves":{"state":"MOVED"}}`)
+	storetest.Exec(t, f.st, `UPDATE com_nalet_katalog_storagemoves SET reason = 'not-mounted', bytes = 100, copied = 50, readback = 30 WHERE state = 'waiting'`)
+	f.want(t, `{ storageMoves(state: WAITING) { rows { waitsFor done } } }`, `{"storageMoves":{"rows":[{"waitsFor":"fast: not mounted","done":"40 %"}]}}`)
+	storetest.Exec(t, f.st, `UPDATE com_nalet_katalog_storagemoves SET state = 'stays', reason = 'file-gone', copied = 0, readback = 0 WHERE state = 'waiting'`)
+	f.want(t, `{ storageMoves(state: STAYS) { rows { waitsFor done } } }`, `{"storageMoves":{"rows":[{"waitsFor":"file gone","done":null}]}}`)
+	f.want(t, stands, `{"storageMoves":{"state":"STAYS"}}`)
+
 	f.want(t, `mutation { endMove(itemId: "`+movedSeries+`") }`, `{"endMove":true}`)
+	f.want(t, stands, `{"storageMoves":{"state":null}}`)
 	f.want(t, `mutation { endMove(itemId: "`+movedSeries+`") }`, "NOT_FOUND No move of this title waits or runs.")
 	f.want(t, `mutation { moveTitle(itemId: "`+movedFilm+`", storage: "none") { id } }`, "NOT_FOUND unknown storage: none")
 	f.want(t, `mutation { moveTitle(itemId: "`+movedFilm+`", storage: "media") { id } }`, `{"moveTitle":[]}`)

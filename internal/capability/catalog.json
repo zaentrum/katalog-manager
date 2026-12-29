@@ -5074,6 +5074,337 @@
       }
     },
     {
+      "name": "storages move",
+      "automation": true,
+      "key": true,
+      "data": ["title"],
+      "letsGo": true,
+      "secrets": [],
+      "summary": "moves a movie, an episode or a series with its episodes to another storage, while it may be playing",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "mutation MoveTitle($id: ID!, $storage: String!) { moves: moveTitle(itemId: $id, storage: $storage) { itemId title from to state } }",
+        "variables": {
+          "id": "{id}",
+          "storage": "{storage}"
+        }
+      },
+      "params": [
+        {
+          "name": "id",
+          "in": "body",
+          "type": "string",
+          "summary": "the title",
+          "required": true,
+          "positional": true
+        },
+        {
+          "name": "storage",
+          "in": "body",
+          "type": "string",
+          "summary": "the name of the storage it goes to",
+          "required": true,
+          "positional": true
+        }
+      ],
+      "confirm": {
+        "plan": {
+          "body": {
+            "query": "query MovePlan($id: ID!, $storage: String!) { movePlan(itemId: $id, storage: $storage) { title sizeBytes from to episodes } }",
+            "variables": {
+              "id": "{id}",
+              "storage": "{storage}"
+            },
+            "result": "movePlan"
+          },
+          "output": {
+            "fields": [
+              {
+                "label": "title",
+                "path": "title"
+              },
+              {
+                "label": "size",
+                "path": "sizeBytes",
+                "format": "bytes"
+              },
+              {
+                "label": "from",
+                "path": "from"
+              },
+              {
+                "label": "to",
+                "path": "to"
+              },
+              {
+                "label": "episodes",
+                "path": "episodes",
+                "format": "count",
+                "when": {
+                  "path": "episodes",
+                  "set": true
+                }
+              }
+            ]
+          }
+        }
+      },
+      "output": {
+        "lines": [
+          {
+            "text": "Move added",
+            "when": {
+              "path": "moves",
+              "set": true
+            }
+          },
+          {
+            "text": "nothing to change",
+            "when": {
+              "path": "moves",
+              "set": false
+            }
+          }
+        ]
+      },
+      "wait": {
+        "read": {
+          "body": {
+            "query": "query MoveStands($id: ID!, $storage: String!) { storageMoves(itemId: $id, storage: $storage, first: 200) { state rows { itemId title from to state waitsFor sizeBytes done } } }",
+            "variables": {
+              "id": "{id}",
+              "storage": "{storage}"
+            },
+            "result": "storageMoves"
+          }
+        },
+        "until": {
+          "path": "state",
+          "is": [
+            "MOVED",
+            "STAYS"
+          ]
+        },
+        "failed": {
+          "path": "state",
+          "is": [
+            "STAYS"
+          ]
+        },
+        "output": {
+          "when": {
+            "path": "rows",
+            "set": true
+          },
+          "items": "rows",
+          "columns": [
+            {
+              "heading": "title",
+              "path": "title"
+            },
+            {
+              "heading": "id",
+              "path": "itemId"
+            },
+            {
+              "heading": "from",
+              "path": "from"
+            },
+            {
+              "heading": "to",
+              "path": "to"
+            },
+            {
+              "heading": "state",
+              "path": "state",
+              "values": {
+                "WAITING": "waiting",
+                "COPYING": "copying",
+                "CHECKING": "checking",
+                "MOVED": "moved",
+                "STAYS": "stays"
+              }
+            },
+            {
+              "heading": "waits for",
+              "path": "waitsFor"
+            },
+            {
+              "heading": "size",
+              "path": "sizeBytes",
+              "format": "bytes"
+            },
+            {
+              "heading": "done",
+              "path": "done"
+            }
+          ]
+        },
+        "limit": "60m"
+      }
+    },
+    {
+      "name": "storages end-move",
+      "summary": "ends a move that was not switched yet, of a series those of its episodes with it; the title stays where it is",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "mutation EndMove($id: ID!) { endMove(itemId: $id) }",
+        "variables": {
+          "id": "{id}"
+        }
+      },
+      "params": [
+        {
+          "name": "id",
+          "in": "body",
+          "type": "string",
+          "summary": "the title",
+          "required": true,
+          "positional": true
+        }
+      ],
+      "confirm": {},
+      "output": {
+        "lines": [
+          {
+            "text": "Move ended"
+          }
+        ]
+      }
+    },
+    {
+      "name": "storages moves",
+      "automation": true,
+      "data": ["title"],
+      "letsGo": false,
+      "secrets": [],
+      "summary": "the titles that move to another storage, the one ordered first first",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "query StorageMoves($item: ID, $storage: String, $state: StorageMoveState, $first: Int, $after: String) { storageMoves(itemId: $item, storage: $storage, state: $state, first: $first, after: $after) { total nextCursor rows { title itemId from to state waitsFor sizeBytes done } } }",
+        "variables": {
+          "item": "{item}",
+          "storage": "{storage}",
+          "state": "{state}",
+          "first": "{first}",
+          "after": "{after}"
+        },
+        "result": "storageMoves"
+      },
+      "params": [
+        {
+          "name": "item",
+          "in": "body",
+          "type": "string",
+          "summary": "the moves of this title, of a series with its episodes'"
+        },
+        {
+          "name": "storage",
+          "in": "body",
+          "type": "string",
+          "summary": "the moves from or to the storage of this name"
+        },
+        {
+          "name": "state",
+          "in": "body",
+          "type": "string",
+          "summary": "the moves in this state",
+          "values": {
+            "waiting": "WAITING",
+            "copying": "COPYING",
+            "checking": "CHECKING",
+            "moved": "MOVED",
+            "stays": "STAYS"
+          }
+        },
+        {
+          "name": "first",
+          "in": "body",
+          "type": "int"
+        },
+        {
+          "name": "after",
+          "in": "body",
+          "type": "string"
+        }
+      ],
+      "page": {
+        "size": "first",
+        "default": 50,
+        "max": 200,
+        "cursor": "after",
+        "next": "nextCursor"
+      },
+      "output": {
+        "sections": [
+          {
+            "fields": [
+              {
+                "label": "moves",
+                "path": "total",
+                "format": "count"
+              }
+            ]
+          },
+          {
+            "when": {
+              "path": "rows",
+              "set": true
+            },
+            "items": "rows",
+            "columns": [
+              {
+                "heading": "title",
+                "path": "title"
+              },
+              {
+                "heading": "id",
+                "path": "itemId"
+              },
+              {
+                "heading": "from",
+                "path": "from"
+              },
+              {
+                "heading": "to",
+                "path": "to"
+              },
+              {
+                "heading": "state",
+                "path": "state",
+                "values": {
+                  "WAITING": "waiting",
+                  "COPYING": "copying",
+                  "CHECKING": "checking",
+                  "MOVED": "moved",
+                  "STAYS": "stays"
+                }
+              },
+              {
+                "heading": "waits for",
+                "path": "waitsFor"
+              },
+              {
+                "heading": "size",
+                "path": "sizeBytes",
+                "format": "bytes"
+              },
+              {
+                "heading": "done",
+                "path": "done"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
       "name": "scan",
       "summary": "a full scan of the libraries named, or of every library; a library being scanned answers with its running scan",
       "method": "POST",

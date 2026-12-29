@@ -184,6 +184,8 @@ the admin's sign-in, each one a GraphQL operation or a route of this service:
 | `zae catalog move <title>… --library <id>` | `moveTitles`; its plan `library`, `titlesFingerprint` and `items` |
 | `zae catalog storages`, `storages add <volume>` | `storages`, `addStorage` |
 | `zae catalog storages set <name>`, `remove <name>` | `updateStorage`, `removeStorage`; their plan `storage` |
+| `zae catalog storages move <id> <storage>` (`--wait`) | `moveTitle`; its plan `movePlan`; `--wait` reads `storageMoves` |
+| `zae catalog storages end-move <id>`, `storages moves` | `endMove`, `storageMoves` |
 | `zae catalog find <words>` | `items` |
 | `zae catalog scan [<library>…]` | `scanLibraries` |
 | `zae catalog scans` | `scans` |
@@ -214,6 +216,12 @@ stop after the first page. `ScanJob.took`
 (`42 s`, `3 min`) and `ScanFile.file`, the path after its folder for an added
 one, are there for these commands, as `zae` works out neither. No command
 stops a scan, which no operation does.
+
+`storages move --wait` ends once the title, a series with all its episodes, lies
+on the storage, and fails where one stays. It reads one value every 5 seconds,
+`StorageMovePage.state`; `StorageMove.waitsFor` (`large: not mounted`) and
+`StorageMove.done` (`40 %`) are there for these commands too. A move that was
+ended has no state, so the wait goes on for its 60 minutes.
 
 The commands that change a library or move titles send the `fingerprint` of the
 library their plan showed, so a library changed since is not touched
@@ -377,8 +385,8 @@ and as nothing else:
 - `request`, the SHA-256 of the method, the path with its query and the body as
   received, a line break between them;
 - `command`: it is open to automations, and the body is that command's own
-  document, or its plan's, with the values of its inputs and nothing more,
-  posted to `/query` or `/api/manage/query`;
+  document, its plan's or what its wait reads, with the values of its inputs and
+  nothing more, posted to `/query` or `/api/manage/query`;
 - the `Idempotency-Key`, which is the pass's `run/step/call` and which a
   change has to have;
 - a pass with `test` changes nothing: what changes is told by the document.
@@ -4141,6 +4149,14 @@ instances.
   behind the move, and a slow storage never counts as away for it.
 - **Nobody is told**: no message on the bus. The log has a line when a move begins,
   is switched, is over, and when its title stays.
+- **A title is found again** after an older backup of the catalog was restored, which
+  names the storage it was on then. At the start, once a day, and when a storage is
+  there that was not, one file of each title is asked for on its storage. A title that
+  is not there, with that storage connected, is looked for at the same path on the
+  others, and gets the one where its folder is whole: every path on record, the
+  title's record, each version's chain and each original's size. Of two others it is
+  the one whose record was written last. No file is touched, and a title that is whole
+  nowhere stays as it is; the log says how many there are.
 
 ## Files by name
 

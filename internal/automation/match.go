@@ -106,7 +106,7 @@ func strictJSON(b []byte) (any, error) {
 }
 
 // match is the call of command name that req is, posted by method to uri: its
-// own or its plan's. uri is the path and query as the service received them.
+// own, its plan's or its wait's. uri is the path and query as the service received them.
 func (c *Commands) match(name, method, uri string, req request) (call, error) {
 	o, ok := c.open[name]
 	if !ok {

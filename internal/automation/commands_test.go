@@ -29,6 +29,7 @@ var openCommands = map[string]declaration{
 	"collections":    {data: "title"},
 	"collection":     {data: "title"},
 	"storages":       {data: ""},
+	"storages moves": {data: "title"},
 	"files":          {data: "file log"},
 	"extras":         {data: "title log"},
 	"leftovers":      {data: "title file log"},
@@ -40,6 +41,7 @@ var openCommands = map[string]declaration{
 	"rework matching": {data: "title file", key: true},
 	"hold":            {data: "", key: true},
 	"unhold":          {data: "title", key: true, letsGo: true},
+	"storages move":   {data: "title", key: true, letsGo: true},
 }
 
 type declaration struct {
@@ -115,8 +117,31 @@ func TestTheOpenCommandsAreTheseAndNoOther(t *testing.T) {
 		t.Errorf("%d open commands declared, %d open, %d written down", seen, len(c.Open()), len(openCommands))
 	}
 	// Only a command that changes something has a key kept.
-	if len(c.keyed) != 7 {
-		t.Errorf("%d calls keep a key, want the 7 that change something", len(c.keyed))
+	if len(c.keyed) != 8 {
+		t.Errorf("%d calls keep a key, want the 8 that change something", len(c.keyed))
+	}
+}
+
+// L.C27: an automation that waits for a move reads where it stands with the
+// command's own read, and with no other.
+func TestL_C27_AWaitReadsWhatItsCommandDeclares(t *testing.T) {
+	c := declared(t)
+	o := c.open["storages move"]
+	if o == nil || len(o.reads) != 2 {
+		t.Fatalf("storages move: %+v", o)
+	}
+	inputs := map[string]any{"id": "m1", "storage": "large"}
+	for _, read := range o.reads {
+		if _, err := c.match("storages move", "POST", endpoints[0], request{document: read.document, variables: inputs}); err != nil {
+			t.Errorf("%s: %v", read.document, err)
+		}
+	}
+	wait := o.reads[1]
+	if _, err := c.match("storages move", "POST", endpoints[0], request{document: wait.document, variables: map[string]any{"id": "m1", "storage": "large", "state": "MOVED"}}); err == nil {
+		t.Error("a variable the read does not have is taken")
+	}
+	if _, err := c.match("storages moves", "POST", endpoints[0], request{document: wait.document, variables: inputs}); err == nil {
+		t.Error("another command's read is taken")
 	}
 }
 
@@ -130,7 +155,10 @@ func TestADeclarationAloneOpensNothing(t *testing.T) {
 		"a subscription":          `{"automation": true, "key": true, ` + query + `, "body": {"query": "subscription { a }"}}`,
 		"a fragment at the root":  `{"automation": true, "key": true, ` + query + `, "body": {"query": "query { ...F } fragment F on Query { a }"}}`,
 		"an operationName":        `{"automation": true, "key": true, ` + query + `, "body": {"query": "query A { a }", "operationName": "A"}}`,
-		"a wait":                  `{"automation": true, "key": true, ` + query + `, "wait": {}, "body": {"query": "mutation { a }"}}`,
+		"a wait for nothing":      `{"automation": true, "key": true, ` + query + `, "wait": {}, "body": {"query": "mutation { a }"}}`,
+		"a wait that changes":     `{"automation": true, "key": true, ` + query + `, "wait": {"read": {"body": {"query": "mutation { b }"}}}, "body": {"query": "mutation { a }"}}`,
+		"a wait on a route":       `{"automation": true, "key": true, ` + query + `, "wait": {"read": {"method": "GET", "path": "/x"}}, "body": {"query": "mutation { a }"}}`,
+		"a plan, and a bad wait":  `{"automation": true, "key": true, ` + query + `, "confirm": {"plan": {"body": {"query": "{ b }"}}}, "wait": {}, "body": {"query": "mutation { a }"}}`,
 		"a plan that changes":     `{"automation": true, "key": true, ` + query + `, "body": {"query": "mutation { a }"}, "confirm": {"plan": {"body": {"query": "mutation { b }"}}}}`,
 		"a plan that is a file":   `{"automation": true, "key": true, ` + query + `, "body": {"query": "mutation { a }"}, "confirm": {"plan": {"as": "file", "body": {"query": "{ b }"}}}}`,
 		"a plan that is no query": `{"automation": true, "key": true, ` + query + `, "body": {"query": "mutation { a }"}, "confirm": {"plan": {"method": "GET", "path": "/x"}}}`,
