@@ -128,8 +128,11 @@ func (h *Handlers) putSegments(w http.ResponseWriter, r *http.Request) {
 	// the workers' service account sends that holds none keeps the title's,
 	// and nothing else of their kinds is written. A set that holds one is the
 	// whole set, as is every set an admin sends, who so removes the last one.
-	if err := store.LockMarks(ctx, tx, itemID); err != nil {
+	if found, err := store.LockMarks(ctx, tx, itemID); err != nil {
 		http.Error(w, "segments lookup failed", http.StatusInternalServerError)
+		return
+	} else if !found {
+		writeError(w, http.StatusNotFound, "unknown item: "+itemID)
 		return
 	}
 	del := `DELETE FROM com_nalet_katalog_mediasegments WHERE item_id = $1`
@@ -235,8 +238,11 @@ func (h *Handlers) setByHand(w http.ResponseWriter, r *http.Request, none bool) 
 		return
 	}
 	defer tx.Rollback(ctx)
-	if err := store.LockMarks(ctx, tx, itemID); err != nil {
+	if found, err := store.LockMarks(ctx, tx, itemID); err != nil {
 		http.Error(w, "segments lookup failed", http.StatusInternalServerError)
+		return
+	} else if !found {
+		writeError(w, http.StatusNotFound, "unknown item: "+itemID)
 		return
 	}
 	_, ready, err := store.RemovedMarkKinds(ctx, tx, itemID)

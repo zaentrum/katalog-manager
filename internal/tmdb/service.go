@@ -1188,7 +1188,7 @@ func (s *Service) addChapterMark(ctx context.Context, itemID, kind string, start
 		return err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if err := store.LockMarks(ctx, tx, itemID); err != nil {
+	if found, err := store.LockMarks(ctx, tx, itemID); err != nil || !found {
 		return err
 	}
 	removed, _, err := store.RemovedMarkKinds(ctx, tx, itemID)

@@ -23,10 +23,11 @@ func removedMarksReady(ctx context.Context, q querier) (ok bool, err error) {
 }
 
 // LockMarks holds, in tx, the item against others who write its marks by what
-// a person set of them, until tx ends.
-func LockMarks(ctx context.Context, tx pgx.Tx, itemID string) error {
-	_, err := tx.Exec(ctx, `SELECT 1 FROM com_nalet_katalog_items WHERE id = $1 FOR NO KEY UPDATE`, itemID)
-	return err
+// a person set of them, until tx ends; found is false where there is no such
+// item (any more), and then nothing of its marks is to be written.
+func LockMarks(ctx context.Context, tx pgx.Tx, itemID string) (found bool, err error) {
+	tag, err := tx.Exec(ctx, `SELECT 1 FROM com_nalet_katalog_items WHERE id = $1 FOR NO KEY UPDATE`, itemID)
+	return tag.RowsAffected() == 1, err
 }
 
 // RemovedMarkKinds are, in tx, the kinds of marks the item is said to have
