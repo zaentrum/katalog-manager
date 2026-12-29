@@ -3240,8 +3240,8 @@ extend type Mutation {
   # it, and to no other; whenFull is wait or another storage's name.
   # Refused: NOT_FOUND, STORAGE_AWAY (newTitles), UNAVAILABLE.
   updateStorage(name: String!, newTitles: Boolean, leaveFree: Int, whenFull: String): Storage!
-  # Takes out a storage that no title lies on, and its mark. No other file of
-  # the volume goes. The first storage stays.
+  # Takes out a storage that no title lies on or is on its way to, and its mark. No
+  # other file of the volume goes. The first storage stays.
   # Refused: NOT_FOUND, STORAGE_HOLDS_TITLES, STORAGE_AWAY, UNAVAILABLE.
   removeStorage(name: String!): Boolean!
   # Says where a file of bytes goes, and promises the room it and what is made
@@ -3259,9 +3259,10 @@ extend type Mutation {
 # The state of a title's move to another storage.
 enum StorageMoveState {
   WAITING
-  # its folder is copied to its new storage
+  # its folder is copied to its new storage, and each file read back from there
   COPYING
-  # the copy is read again
+  # all of it is there: what changed meanwhile is looked at, then the title is
+  # switched
   CHECKING
   # it lies on its new storage, and is played from there; its old folder stays a
   # while, and the move is over once that is gone
@@ -3286,12 +3287,18 @@ enum StorageMoveReason {
   HOURS
   # another title moves
   TURN
-  # STAYS: a file's hash is another than the one on record, or its copy is bad
+  # another try: something failed, as a file that can't be read or a copy that
+  # can't be read back as it was written. It is tried again after 1, 5, 15 and 60
+  # minutes
+  RETRY
+  # STAYS: a file's hash is another than the one on record
   DAMAGED
   # a file of it is gone, or lies outside its folder
   FILE_GONE
   # its folder holds a link, or another thing that is no file
   NOT_PLAIN
+  # it failed five times, one after another
+  FAILED
 }
 
 # A title's move to another storage.
@@ -3316,8 +3323,9 @@ type StorageMove {
   readBackBytes: Float!
   # who ordered it
   askedBy: String
-  # until when the old folder stays at the most, once it moved; it goes sooner
-  # where a step waits for room on its storage, and later while that is away
+  # once it moved, the old folder stays until then. It goes then, in the hours
+  # titles move in; sooner where a step waits for room on its storage, later while
+  # that is away
   until: Time
 }
 
@@ -3331,8 +3339,9 @@ type StorageMovePage {
 type StorageMovePlan {
   itemId: ID!
   title: String!
-  # the names of the storage the title lies on and of the one it would go to
-  from: String!
+  # the names of the storage the titles that would move lie on, null where they lie
+  # on more than one, and of the one they would go to
+  from: String
   to: String!
   # what the catalog has on record of the titles that would move
   sizeBytes: Float!

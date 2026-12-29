@@ -4080,7 +4080,12 @@ instances.
   worked out as it is read, compared with the one on record, and compared again
   with what is read back from the disk, past this machine's memory of it. A file
   has its final name only once it was read back. What a run before this one copied is
-  read back once more, and counts where its hash is the one on record.
+  read back once more, and counts where its hash is the one on record. That is
+  `COPYING`; once all of it is there the move is `CHECKING`: it looks at what changed
+  meanwhile, and switches.
+- **Room** is asked for before the first file, and promised to the move until it is
+  switched or ends. A move that waits for room is asked with the size that is known
+  of it, before its folder is listed again.
 - **Other work comes first.** The move asks `library.Finished` whether anything is
   done with the title, or is to be, each ten seconds and once more under the title's
   lock. Where something is, the copy goes and the move waits (`WORK`, `ORIGINAL`);
@@ -4094,18 +4099,26 @@ instances.
   title, is over at once. What its copy may have put at the title's new place goes
   into the trash of that storage; where that is away, the row stays with the state
   `over`, which nobody is shown, until it was asked.
-- **The old folder** goes after 24 hours, and after four where a step waits for room
-  on its storage: only with both storages there, while no export reads it, and once
+- **The old folder** stays for 24 hours (`until`) and goes then, in the hours titles
+  move in; after four already, at any hour, where a step waits for room on its storage,
+  and later while that is away: only with both storages there, while no export reads it, and once
   every file of it is at the new place with its size and no older, or was removed
   since, and the catalog has none in it on record. It leaves its place in one step,
   under the title's lock, for that storage's `.work/trash/<day>/moved-<id>-…`, and
   is deleted there at once, each file after it was compared once more. What else came
   into it goes with its day of the trash. A folder that can't be told to be needless
-  stays where it is, and the log says why.
+  stays where it is, the log says why, and it is looked at again after an hour.
 - **What waits, and why**: `WORK`, `ORIGINAL`, `NO_ROOM`, `STORAGE_AWAY`,
-  `NOT_MOUNTED`, `HOURS` and `TURN`. A title that is `DAMAGED`, whose file is gone or
-  lies outside its folder (`FILE_GONE`), or whose folder holds a link or another
-  thing that is no file (`NOT_PLAIN`), stays where it is until it is ordered again.
+  `NOT_MOUNTED`, `HOURS`, `TURN` and `RETRY`. A title that is `DAMAGED` (a file's hash
+  is not the one on record), whose file is gone or lies outside its folder
+  (`FILE_GONE`), or whose folder holds a link or another thing that is no file
+  (`NOT_PLAIN`), stays where it is until it is ordered again.
+- **What fails**, as a file that can't be read or a copy that can't be read back as it
+  was written, waits for another try (`RETRY`), after 1, 5, 15 and 60 minutes. After
+  the fifth failure one after another the title stays (`FAILED`) until it is ordered
+  again. The log has the cause each time it is another. An instance counts for itself,
+  and anew after a restart, after a wait for anything else and after an order; a
+  catalog that does not answer counts as no failure.
 - **Portions**: no more than 8 MiB are written before they are on the disk, and less
   on a storage that needs longer than a second for them, so that nobody waits long
   behind the move, and a slow storage never counts as away for it.
@@ -4527,9 +4540,9 @@ The library's settings are read on every use, as `extras.scan` is:
   `library.reencode.window`: how the sweep sends the re-encode queue (see
   [The re-encode queue](#the-re-encode-queue)), in either layout.
 - `library.move.rate` (`40`) and `library.move.window` (empty: any time): how quickly, in MiB a
-  second, and in which hours titles [move](#moving-a-title) to another storage. `0` is no limit;
-  the hours are two times of day in the server's local time, `23:00-07:00`. One that can't be
-  read has no title move.
+  second, and in which hours titles [move](#moving-a-title) to another storage. `0` is no limit,
+  and a rate that can't be read counts as the default, 40. The hours are two times of day in the
+  server's local time, `23:00-07:00`; with hours that can't be read no title moves.
 
 A title's original lives in the library from its first version on, in that
 version's folder: `versions/<versionId>/original.<ext>`, named by its

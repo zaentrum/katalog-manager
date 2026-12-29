@@ -8,13 +8,16 @@
 --               whose file it is. It outlives the title: a folder may still be
 --               owed for one that was removed;
 --   from, to    the ids of the two storages;
---   state       waiting, copying, checking, moved (it lies on the new storage,
---               and the old folder is still there), stays, or over: it was ended
---               before the title got its new storage, and what its copy may have
---               put there is still to go. Nobody is shown one that is over;
+--   state       waiting, copying (its folder is copied, and each file read back),
+--               checking (all of it is there, and what changed meanwhile is
+--               looked at), moved (it lies on the new storage, and the old folder
+--               is still there), stays, or over: it was ended before the title got
+--               its new storage, and what its copy may have put there is still to
+--               go. Nobody is shown one that is over;
 --   reason      what a waiting one waits for: work, original, no-room,
---               storage-away, not-mounted, hours or turn; and why one stays:
---               damaged, file-gone or not-plain;
+--               storage-away, not-mounted, hours, turn or retry (it failed, and is
+--               tried again); and why one stays: damaged, file-gone, not-plain or
+--               failed;
 --   askedby     who ordered it, null for one that began by itself;
 --   bytes       what the title's folder holds;
 --   copied, readback

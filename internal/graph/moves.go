@@ -71,7 +71,7 @@ type storageMovePlanResolver struct{ m moves.Plan }
 
 func (p *storageMovePlanResolver) ItemID() graphql.ID { return gid(p.m.ItemID) }
 func (p *storageMovePlanResolver) Title() string      { return p.m.Title }
-func (p *storageMovePlanResolver) From() string       { return p.m.From }
+func (p *storageMovePlanResolver) From() *string      { return filled(p.m.From) }
 func (p *storageMovePlanResolver) To() string         { return p.m.To }
 func (p *storageMovePlanResolver) SizeBytes() float64 { return float64(p.m.Bytes) }
 func (p *storageMovePlanResolver) Episodes() int32    { return p.m.Episodes }

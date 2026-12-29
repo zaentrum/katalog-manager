@@ -15,7 +15,7 @@ func newMovesAPI(t *testing.T, second bool) *storagesAPI {
 	cfg := testConfig
 	cfg.Share, cfg.LibraryRoot, cfg.WorkRoot, cfg.ArrivalsRoot, cfg.ExtrasRoot = f.media, "", "", "", ""
 	if second {
-		cfg.Storages = f.two.Set
+		cfg.Storages, cfg.LibraryVolumes = f.two.Set, map[string]string{"fast": f.two.Fast}
 	}
 	f.schema = MustSchema(NewResolver(f.st, cfg, Services{Storages: storageops.New(f.st, cfg), Moves: moves.New(f.st, cfg), Scanner: &fakeScanner{}}))
 	return f
@@ -38,16 +38,24 @@ func TestL_C27_TheMovesAreAnswered(t *testing.T) {
 		`{"moveTitle":[{"itemId":"`+movedSeries+`","title":"Pioneer One","from":"media","to":"fast","state":"WAITING","reason":"TURN","copiedBytes":0,`+
 			`"until":null,"askedBy":"admin-1"},{"itemId":"`+movedFirst+`","title":"Earthfall","from":"media","to":"fast","state":"WAITING","reason":"TURN",`+
 			`"copiedBytes":0,"until":null,"askedBy":"admin-1"}]}`)
+	f.want(t, `mutation { removeStorage(name: "fast") }`, "STORAGE_HOLDS_TITLES 2 titles are on their way to this storage.")
 	storetest.Exec(t, f.st, `UPDATE com_nalet_katalog_storagemoves SET state = 'moved', reason = NULL, since = '2026-03-01T12:00:00Z',
 		switchedat = '2026-03-01T12:00:00Z' WHERE item_id = $1`, movedFirst)
 	f.want(t, `{ storageMoves(state: MOVED) { total nextCursor rows { itemId state reason since until } } }`,
 		`{"storageMoves":{"total":1,"nextCursor":null,"rows":[{"itemId":"`+movedFirst+`","state":"MOVED","reason":null,`+
 			`"since":"2026-03-01T12:00:00Z","until":"2026-03-02T12:00:00Z"}]}}`)
 	for word, enum := range map[string]string{"no-room": "NO_ROOM", "storage-away": "STORAGE_AWAY", "not-mounted": "NOT_MOUNTED", "work": "WORK",
-		"original": "ORIGINAL", "hours": "HOURS", "damaged": "DAMAGED", "file-gone": "FILE_GONE", "not-plain": "NOT_PLAIN"} {
+		"original": "ORIGINAL", "hours": "HOURS", "turn": "TURN", "retry": "RETRY", "damaged": "DAMAGED", "file-gone": "FILE_GONE",
+		"not-plain": "NOT_PLAIN", "failed": "FAILED"} {
 		storetest.Exec(t, f.st, `UPDATE com_nalet_katalog_storagemoves SET reason = $1 WHERE state = 'waiting'`, word)
 		f.want(t, `{ storageMoves(itemId: "`+movedSeries+`", state: WAITING) { rows { reason } } }`, `{"storageMoves":{"rows":[{"reason":"`+enum+`"}]}}`)
 	}
+	// An episode on a storage of its own: what would move lies on two.
+	storetest.Exec(t, f.st, `INSERT INTO com_nalet_katalog_storages (id, name, newtitles, leavefree, whenfull) VALUES ('large', 'large', false, 5, 'wait')`)
+	storetest.Exec(t, f.st, `UPDATE com_nalet_katalog_items SET storage_id = 'large' WHERE id = $1`, movedFirst)
+	f.want(t, `{ movePlan(itemId: "`+movedSeries+`", storage: "fast") { from to episodes } }`, `{"movePlan":{"from":null,"to":"fast","episodes":1}}`)
+	storetest.Exec(t, f.st, `UPDATE com_nalet_katalog_items SET storage_id = NULL`)
+	storetest.Exec(t, f.st, `DELETE FROM com_nalet_katalog_storages WHERE id = 'large'`)
 	f.want(t, `mutation { endMove(itemId: "`+movedSeries+`") }`, `{"endMove":true}`)
 	f.want(t, `mutation { endMove(itemId: "`+movedSeries+`") }`, "NOT_FOUND No move of this title waits or runs.")
 	f.want(t, `mutation { moveTitle(itemId: "`+movedFilm+`", storage: "none") { id } }`, "NOT_FOUND unknown storage: none")
