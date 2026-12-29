@@ -1,0 +1,14 @@
+{
+  "eventId": "92c4f6183a51c1e2049ad35f71802c4e",
+  "itemId": "3c9d1f6e-2a7b-4c58-9e04-5b8a1d7c6f21",
+  "type": "movie",
+  "externalIds": { "tmdb": "100004" },
+  "occurredAt": "2027-01-05T11:30:00Z",
+  "source": "katalog-manager",
+  "step": "package",
+  "outcome": "done",
+  "reason": "complete",
+  "attempt": 1,
+  "profile": 13,
+  "versionId": "b7f2c9a4-1d5e-4a36-8c70-6e3f0b9d2a15"
+}

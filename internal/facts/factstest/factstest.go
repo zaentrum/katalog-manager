@@ -129,6 +129,27 @@ type Fact struct {
 	Attempt           int               `json:"attempt"`
 	RunID             string            `json:"runId"`
 	VersionID         string            `json:"versionId"`
+	// Fields are the message's own fields, by name.
+	Fields map[string]any `json:"-"`
+}
+
+//go:embed examples/*.json
+var examples embed.FS
+
+// Example is the example of facts/v1 the file name holds, copied under
+// examples: its fields by name.
+func Example(t testing.TB, name string) map[string]any {
+	t.Helper()
+	b, err := examples.ReadFile("examples/" + name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	Check(t, b)
+	var fields map[string]any
+	if err := json.Unmarshal(b, &fields); err != nil {
+		t.Fatalf("the example %s: %v", name, err)
+	}
+	return fields
 }
 
 // On has st write facts, as a service with an event bus does.
@@ -159,6 +180,9 @@ func Send(t testing.TB, st *store.Store) []Fact {
 		Check(t, m.Value)
 		var f Fact
 		if err := json.Unmarshal(m.Value, &f); err != nil {
+			t.Fatalf("a fact: %v", err)
+		}
+		if err := json.Unmarshal(m.Value, &f.Fields); err != nil {
 			t.Fatalf("a fact: %v", err)
 		}
 		if m.Topic != events.TopicStepEnded || m.Key != f.ItemID+f.ExtraID {

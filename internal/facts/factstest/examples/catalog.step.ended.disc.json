@@ -1,0 +1,11 @@
+{
+  "eventId": "3ce690b2d4fb6b8ca4de35971202ede8",
+  "itemId": "3c9d1f6e-2a7b-4c58-9e04-5b8a1d7c6f21",
+  "type": "movie",
+  "occurredAt": "2027-01-05T09:32:00Z",
+  "source": "katalog-manager",
+  "step": "package",
+  "outcome": "failed",
+  "reason": "disc-image",
+  "attempt": 0
+}

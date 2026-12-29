@@ -266,6 +266,78 @@ func TestThePackagesFactNamesItsVersion(t *testing.T) {
 	}
 }
 
+// The service makes each example facts/v1 gives of catalog.step.ended, but for
+// the ids and the time, which are its own, and the profile, which the pipeline
+// does not have yet (S.C6).
+func TestTheSchemasExamplesAreMadeByTheService(t *testing.T) {
+	// the one fact of those sent that is of step and outcome
+	of := func(t *testing.T, sent []factstest.Fact, step, outcome string) factstest.Fact {
+		t.Helper()
+		for _, f := range sent {
+			if f.Step == step && f.Outcome == outcome {
+				return f
+			}
+		}
+		t.Fatalf("no fact of %s %s among %+v", step, outcome, sent)
+		return factstest.Fact{}
+	}
+	// same holds the fact to the example: its fields, and the values of those
+	// that do not differ from one catalog to another
+	same := func(t *testing.T, example string, got factstest.Fact) {
+		t.Helper()
+		want := factstest.Example(t, example)
+		delete(want, "profile")
+		for name, value := range want {
+			have, ok := got.Fields[name]
+			switch {
+			case !ok:
+				t.Errorf("%s: the fact has no %s", example, name)
+			case slices.Contains([]string{"eventId", "itemId", "extraId", "parentId", "versionId", "occurredAt"}, name):
+			case fmt.Sprint(have) != fmt.Sprint(value):
+				t.Errorf("%s: %s is %v, want %v", example, name, have, value)
+			}
+		}
+		for name := range got.Fields {
+			if _, ok := want[name]; !ok {
+				t.Errorf("%s: the fact has a %s the example has not: %v", example, name, got.Fields[name])
+			}
+		}
+	}
+	t.Run("a disc image", func(t *testing.T) {
+		st := storetest.Open(t)
+		factstest.On(t, st)
+		storetest.AddItem(t, st, "m1", "movie", "A Film", "")
+		if err := processing.New(st.Pool()).FailDiscImage(context.Background(), "m1"); err != nil {
+			t.Fatal(err)
+		}
+		same(t, "catalog.step.ended.disc.json", of(t, factstest.Send(t, st), "package", "failed"))
+	})
+	t.Run("an extra's transcode", func(t *testing.T) {
+		f := newFactsFilm(t)
+		f.extra("transcoding", 3, 2)
+		f.put("x/transcode", `{"status": "failed", "error": "libx265 exited 1 after 3s: broken; nothing handed off"}`)
+		same(t, "catalog.step.ended.extra.json", of(t, factstest.Send(t, f.st), "transcode", "failed"))
+	})
+	t.Run("a package", func(t *testing.T) {
+		f := newV2Film(t)
+		factstest.On(t, f.st)
+		storetest.Exec(t, f.st, `INSERT INTO com_nalet_katalog_itemexternalids (id, item_id, source, externalid)
+			VALUES ('e1', $1, 'tmdb', '100004')`, filmItem)
+		put := func(status string) {
+			t.Helper()
+			if w := do(f.h, http.MethodPut, "/api/analyze/items/"+filmItem+"/steps/package", `{"status": "`+status+`"}`, f.svc); w.Code != http.StatusOK {
+				t.Fatalf("package %s: %d %s", status, w.Code, w.Body.String())
+			}
+		}
+		put("in_progress")
+		if code, answer := f.complete(t, f.payload(filmVersion, filmPackage, f.version(t, filmVersion, filmPackage))); code != http.StatusOK {
+			t.Fatalf("packaging-complete: %d %v", code, answer)
+		}
+		put("done")
+		same(t, "catalog.step.ended.json", of(t, factstest.Send(t, f.st), "package", "done"))
+	})
+}
+
 // A version completed after the step's write, in the same transaction, is the
 // fact's too.
 func TestAVersionCompletedAfterTheStepInOneTransactionIsItsFacts(t *testing.T) {
