@@ -1092,7 +1092,8 @@ mutation {
   the workers' service account keeps the marks set by hand: a set of it that
   holds no `manual` entry replaces the others only, and what it sends of a
   kind set by hand is dropped. An administrator's `PUT` is the whole set, so
-  a set without a mark set by hand removes it, as `DELETE` does. With
+  a set without a mark set by hand removes it, as `DELETE` does. The
+  chapters database adds no mark of a kind set by hand either. With
   authentication off (`AUTH_DISABLED=true`) the workers are not told from an
   administrator: the set the analyzer puts for the new file is the whole set,
   and the marks set by hand are removed with it.
