@@ -396,14 +396,25 @@ func TestL_C27_ATitleTheCatalogDoesNotKnow(t *testing.T) {
 	}
 }
 
-// A move that is ended leaves nothing, wherever it is ended.
+// A move that is ended leaves nothing, wherever it is ended, and copies no other file.
 func TestL_C27_AMoveThatIsEnded(t *testing.T) {
 	for _, step := range []string{"copying", "written", "file", "copied"} {
 		w := newWorld(t)
 		w.movie(film)
 		w.order(film, "fast")
-		w.on(step, 1, func() { must(t, w.s.End(context.Background(), film)) })
+		ended, after := false, 0
+		w.s.at = func(at string) {
+			if ended && at == "written" {
+				after++
+			} else if !ended && at == step {
+				ended = true
+				must(t, w.s.End(context.Background(), film))
+			}
+		}
 		w.pass()
+		if !ended || after != 0 {
+			t.Errorf("ended at %s: %v, and %d files were copied after it", step, ended, after)
+		}
 		w.goesOn()
 		w.s.sweepsNow()
 		w.pass()
