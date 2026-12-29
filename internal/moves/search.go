@@ -101,9 +101,8 @@ func (s *Service) search(ctx context.Context) error {
 		}
 		l := &search{began: time.Now(), on: s.connected(), odd: map[string]*unseen{}}
 		for _, id := range l.on {
-			root := s.files.On(s.set.ByID(id)).Root
-			l.dirs = append(l.dirs, shelf{on: id, path: filepath.Join(root, library.MoviesDir)},
-				shelf{on: id, path: filepath.Join(root, library.SeriesDir), series: true})
+			at := s.files.On(s.set.ByID(id))
+			l.dirs = append(l.dirs, shelf{on: id, path: at.MoviesTop()}, shelf{on: id, path: at.SeriesTop(), series: true})
 		}
 		s.looks = l
 	}
@@ -292,7 +291,8 @@ func (s *Service) isThere(ctx context.Context, t lying) (d *storage.Disk, there 
 	}
 	file := t.file
 	if file == "" {
-		file = filepath.Join(s.files.On(d).SeriesDir(t.id), library.ItemFile)
+		dir := s.files.On(d).SeriesDir(t.id)
+		file = filepath.Join(dir, library.ItemFile)
 	}
 	if _, err = storage.Lstat(file); library.NotThere(err) {
 		return d, false, nil
