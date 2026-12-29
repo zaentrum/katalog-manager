@@ -32,7 +32,13 @@ const (
 	MoveChecking = "checking"
 	MoveMoved    = "moved" // the title lies on its new storage, its old folder is there still
 	MoveStays    = "stays"
+	// MoveOver is a move that was ended before its title got its new storage, and
+	// whose copy may lie at the title's place there. Nobody is shown it.
+	MoveOver = "over"
 )
+
+// notSwitched is true of a move that is ordered and not carried out.
+const notSwitched = `state NOT IN ('` + MoveMoved + `', '` + MoveOver + `')`
 
 // What a waiting move waits for, and why a title stays.
 const (
@@ -125,9 +131,9 @@ func (s *Store) OrderMoves(ctx context.Context, to string, orders []MoveOrder, b
 					state = CASE WHEN state = 'stays' THEN 'waiting' ELSE state END,
 					reason = CASE WHEN state = 'stays' THEN $3 ELSE reason END,
 					since = CASE WHEN state = 'stays' THEN now() ELSE since END
-				WHERE item_id = $1 AND "to" = $2 AND state <> 'moved' RETURNING id`, o.ItemID, to, MoveForTurn).Scan(&id)
+				WHERE item_id = $1 AND "to" = $2 AND `+notSwitched+` RETURNING id`, o.ItemID, to, MoveForTurn).Scan(&id)
 			if errors.Is(err, pgx.ErrNoRows) {
-				if _, err := tx.Exec(ctx, `DELETE FROM `+movesTable+` WHERE item_id = $1 AND state <> 'moved'`, o.ItemID); err != nil {
+				if _, err := movesOver(ctx, tx, `item_id = $1`, o.ItemID); err != nil {
 					return err
 				}
 				err = tx.QueryRow(ctx, `INSERT INTO `+movesTable+` (id, item_id, "from", "to", state, reason, askedby, bytes, folders, createdat)
@@ -175,12 +181,37 @@ func (s *Store) changeMoves(ctx context.Context, do func(tx pgx.Tx) error) error
 // EndMoves ends the moves of the items that were not switched yet, and answers
 // how many there were. Their copies go with the mover's next pass.
 func (s *Store) EndMoves(ctx context.Context, items []string) (n int, err error) {
-	err = s.changeMoves(ctx, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `DELETE FROM `+movesTable+` WHERE item_id = ANY($1) AND state <> 'moved'`, items)
-		n = int(tag.RowsAffected())
+	err = s.changeMoves(ctx, func(tx pgx.Tx) (err error) {
+		n, err = movesOver(ctx, tx, `item_id = ANY($1)`, items)
 		return err
 	})
 	return n, err
+}
+
+// EndMove ends the move id, as EndMoves does.
+func (s *Store) EndMove(ctx context.Context, id string) error {
+	return s.changeMoves(ctx, func(tx pgx.Tx) error {
+		_, err := movesOver(ctx, tx, `id = $1`, id)
+		return err
+	})
+}
+
+// movesOver ends, in tx, the moves of which where is true and that were not switched
+// yet, and answers how many there were: whoever ends one ends it here. The row of
+// one whose copy may lie at the title's new place stays, as one that is over, until
+// that place was asked (DropMove); any other goes.
+func movesOver(ctx context.Context, tx pgx.Tx, where string, arg any) (n int, err error) {
+	for _, sql := range []string{
+		`UPDATE ` + movesTable + ` SET state = '` + MoveOver + `', reason = NULL, since = now() WHERE ` + where + ` AND ` + notSwitched + ` AND placed`,
+		`DELETE FROM ` + movesTable + ` WHERE ` + where + ` AND ` + notSwitched,
+	} {
+		tag, err := tx.Exec(ctx, sql, arg)
+		if err != nil {
+			return 0, err
+		}
+		n += int(tag.RowsAffected())
+	}
+	return n, nil
 }
 
 // MoveFilter is which moves a page holds: those of the titles Items, nil for
@@ -204,7 +235,8 @@ func (s *Store) StorageMoves(ctx context.Context, f MoveFilter) (out []StorageMo
 	if ok, err := s.StorageMovesReady(ctx); err != nil || !ok {
 		return nil, 0, nil, err
 	}
-	where := `WHERE ($1::text[] IS NULL OR m.item_id = ANY($1)) AND ($2 = '' OR $2 IN (m."from", m."to")) AND ($3 = '' OR m.state = $3)`
+	where := `WHERE ($1::text[] IS NULL OR m.item_id = ANY($1)) AND ($2 = '' OR $2 IN (m."from", m."to")) AND ($3 = '' OR m.state = $3)
+		AND m.state <> '` + MoveOver + `'`
 	args := []any{f.Items, f.Storage, f.State}
 	if err := s.pool.QueryRow(ctx, `SELECT count(*)::int FROM `+movesTable+` m `+where, args...).Scan(&total); err != nil {
 		return nil, 0, nil, err
@@ -236,13 +268,14 @@ func (s *Store) MovesIn(ctx context.Context, states ...string) ([]StorageMove, e
 }
 
 // MoveIs notes the state of the move id, with its reason: since when it is so
-// changes where one of the two does. there is false for a move that was ended,
+// changes where one of the two does. The copy of one that is checked may get its
+// place from then on, which the row keeps. there is false for a move that was ended,
 // or switched.
 func (s *Store) MoveIs(ctx context.Context, id, state, reason string) (there bool, err error) {
 	tag, err := s.pool.Exec(ctx, `UPDATE `+movesTable+` SET
 			since = CASE WHEN state = $2::text AND reason IS NOT DISTINCT FROM NULLIF($3::text, '') THEN since ELSE now() END,
-			state = $2::text, reason = NULLIF($3::text, '')
-		WHERE id = $1 AND state <> 'moved'`, id, state, reason)
+			state = $2::text, reason = NULLIF($3::text, ''), placed = placed OR $2::text = '`+MoveChecking+`'
+		WHERE id = $1 AND `+notSwitched, id, state, reason)
 	return tag.RowsAffected() == 1, err
 }
 
@@ -266,17 +299,27 @@ func notNil(s []string) []string {
 // false once it was ended.
 func (s *Store) MoveRuns(ctx context.Context, m StorageMove) (there bool, err error) {
 	tag, err := s.pool.Exec(ctx, `UPDATE `+movesTable+` SET "from" = $2, bytes = $3, copied = $4, readback = $5, folders = $6
-		WHERE id = $1 AND state <> 'moved'`, m.ID, m.From, m.Bytes, m.Copied, m.ReadBack, m.Folders)
+		WHERE id = $1 AND `+notSwitched, m.ID, m.From, m.Bytes, m.Copied, m.ReadBack, m.Folders)
 	return tag.RowsAffected() == 1, err
 }
 
-// MoveThere reports whether the move id is still to be carried out.
-func (s *Store) MoveThere(ctx context.Context, id string) (there bool, err error) {
-	err = s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM `+movesTable+` WHERE id = $1 AND state <> 'moved')`, id).Scan(&there)
-	return there, err
+// MoveWritten reports whether the switch of the move id was written, after a COMMIT
+// nobody knows the end of. It asks for the row itself: a transaction that still ends
+// holds it, and is waited for, wait at the most. An error is no answer, and so is a
+// row that is not there: then either may be so.
+func (s *Store) MoveWritten(ctx context.Context, id string, wait time.Duration) (written bool, err error) {
+	ctx, cancel := context.WithTimeout(ctx, wait+5*time.Second)
+	defer cancel()
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, fmt.Sprintf(`SET LOCAL lock_timeout = '%dms'`, wait.Milliseconds())); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `SELECT state = '`+MoveMoved+`' FROM `+movesTable+` WHERE id = $1 FOR UPDATE`, id).Scan(&written)
+	})
+	return written && err == nil, err
 }
 
-// DropMove takes out the move id: it is over.
+// DropMove takes out the move id, of which nothing is owed any more.
 func (s *Store) DropMove(ctx context.Context, id string) error {
 	_, err := s.pool.Exec(ctx, `DELETE FROM `+movesTable+` WHERE id = $1`, id)
 	return err
@@ -287,8 +330,8 @@ func (s *Store) DropMove(ctx context.Context, id string) error {
 // ended meanwhile.
 func MoveSwitched(ctx context.Context, tx pgx.Tx, m StorageMove) (bool, error) {
 	tag, err := tx.Exec(ctx, `UPDATE `+movesTable+` SET state = 'moved', reason = NULL, since = now(), switchedat = now(),
-			bytes = $2, copied = $2, readback = $2, folders = $3
-		WHERE id = $1 AND state <> 'moved'`, m.ID, m.Bytes, m.Folders)
+			bytes = $2, copied = $2, readback = $2, folders = $3, placed = false
+		WHERE id = $1 AND `+notSwitched, m.ID, m.Bytes, m.Folders)
 	if err != nil || tag.RowsAffected() != 1 {
 		return false, err
 	}
@@ -497,10 +540,10 @@ func MovePaths(ctx context.Context, tx pgx.Tx, folders []MovedFolder) error {
 	return nil
 }
 
-// FilesIn reports whether the catalog has a file of a title on record in the folder
+// FilesIn reports whether the catalog has, in q, a file of a title on record in the folder
 // dir, but for what lies in the folder but there: one that was written down while its
 // title was switched. What was read out of a file, or listed on a storage, is none.
-func (s *Store) FilesIn(ctx context.Context, dir, but string) (some bool, err error) {
+func FilesIn(ctx context.Context, q Querier, dir, but string) (some bool, err error) {
 	if but != "" {
 		but = dir + "/" + but
 	}
@@ -511,7 +554,7 @@ func (s *Store) FilesIn(ctx context.Context, dir, but string) (some bool, err er
 		asks = append(asks, `EXISTS (SELECT 1 FROM com_nalet_katalog_`+table+` WHERE starts_with(`+column+`, $1::text || '/')
 			AND ($2::text = '' OR NOT starts_with(`+column+`, $2::text || '/')))`)
 	}
-	err = s.pool.QueryRow(ctx, `SELECT `+strings.Join(asks, " OR "), dir, but).Scan(&some)
+	err = q.QueryRow(ctx, `SELECT `+strings.Join(asks, " OR "), dir, but).Scan(&some)
 	return some, err
 }
 

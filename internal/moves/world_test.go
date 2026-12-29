@@ -320,6 +320,22 @@ func (w *world) pass() {
 	must(w.t, w.s.Pass(context.Background()))
 }
 
+// settles is pass, again as long as a storage counted as away in it: on a machine that
+// is busy an access may take longer than limit, and the moves wait then.
+func (w *world) settles() {
+	w.t.Helper()
+	for n := 0; ; n++ {
+		storagetest.Answers(w.two.Set, w.two.Media)
+		storagetest.Answers(w.two.Set, w.two.Fast)
+		began := time.Now()
+		w.s.sweepsNow()
+		w.pass()
+		if storage.WasAway(context.Background(), began, w.two.Media, w.two.Fast) == nil || n == 20 {
+			return
+		}
+	}
+}
+
 // move is the row of the title id's move that is not carried out, or else of its old
 // folder: its state and its reason, "" for none.
 func (w *world) move(id string) string {
@@ -374,6 +390,41 @@ func (w *world) gone(when, top, rel string) {
 	}
 }
 
+// oneOrNothing fails the test where the folder of a title holds some of its files at
+// the storage with the top and not all of them.
+func (w *world) oneOrNothing(when, top string) {
+	w.t.Helper()
+	for rel, want := range w.has {
+		if got := w.holds(filepath.Join(top, rel)); len(got) > 0 && !maps.Equal(got, want) {
+			w.t.Fatalf("%s: some of %s is on %s: %s", when, rel, filepath.Base(top), differ(got, want))
+		}
+	}
+}
+
+// trash are the folders in the trash of the storage with the top, by their names.
+func (w *world) trash(top string) []string {
+	w.t.Helper()
+	all, err := filepath.Glob(top + "/.work/trash/*/*")
+	must(w.t, err)
+	return all
+}
+
+// losesLock ends the connection that holds the lock of whoever moves titles, and is
+// until nobody holds it.
+func (w *world) losesLock() {
+	w.t.Helper()
+	const held = `FROM pg_locks l WHERE l.locktype = 'advisory' AND l.granted
+		AND l.objid = (hashtext('katalog-moves/run/' || current_schema())::bigint & 4294967295)::oid`
+	w.exec(`SELECT pg_terminate_backend(l.pid) ` + held)
+	for range 2000 {
+		if w.count(`SELECT count(*) `+held) == 0 {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	w.t.Fatal("the lock is held still")
+}
+
 // swept has the next pass look for copies nobody wants.
 func (s *Service) sweepsNow() *Service {
 	s.swept = time.Time{}
@@ -410,8 +461,7 @@ func (w *world) dies(nth int) (step string) {
 // them is left anywhere else.
 func (w *world) ends(when, to string) {
 	w.t.Helper()
-	w.s.sweepsNow()
-	w.pass()
+	w.settles()
 	w.whole(when)
 	for rel := range w.has {
 		if top := w.lies(idOf(rel)); top != to {
@@ -419,8 +469,7 @@ func (w *world) ends(when, to string) {
 		}
 	}
 	w.later(Kept + time.Hour)
-	w.s.sweepsNow()
-	w.pass()
+	w.settles()
 	w.whole(when + ", a day later")
 	w.clean(when)
 	if n := w.count(`SELECT count(*) FROM com_nalet_katalog_storagemoves`); n != 0 {

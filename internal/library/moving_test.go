@@ -18,7 +18,7 @@ func TestL_C27_WhatAMovePutIntoTheTrash(t *testing.T) {
 	s.set(t, SettingOriginals, OriginalsKeep)
 	long := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
 	aside := func(id string) string {
-		dir := s.fast.MovedDir(long, id)
+		dir := s.fast.MovedDir(long, id, NewID())
 		librarytest.Write(t, filepath.Join(dir, "versions", ltVersion, "original.mkv"), []byte("x"))
 		return dir
 	}

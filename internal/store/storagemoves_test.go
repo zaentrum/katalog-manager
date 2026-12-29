@@ -167,6 +167,89 @@ func TestL_C27_TheRoomAndTheStorageOfAMove(t *testing.T) {
 	}
 }
 
+// Whoever ends a move whose copy may have got the title's place on the new storage
+// leaves a row that is over: nobody is shown it, it is no order any more, and it keeps
+// the storage until what lies there was seen to. Any other row goes.
+func TestL_C27_AMoveThatIsOver(t *testing.T) {
+	ctx, st := context.Background(), storetest.Open(t)
+	storetest.AddItem(t, st, "m1", "movie", "Sintel", "")
+	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_storages (id, name, newtitles, leavefree, whenfull)
+		VALUES ('a', 'media', true, 5, 'wait'), ('b', 'fast', false, 5, 'wait'), ('c', 'large', false, 5, 'wait')`)
+	order := func(to string) string {
+		t.Helper()
+		out, err := st.OrderMoves(ctx, to, []store.MoveOrder{{ItemID: "m1", From: "a", Folders: []string{"movies/m1"}}}, "ada")
+		if err != nil || len(out) != 1 {
+			t.Fatalf("%v, %v", out, err)
+		}
+		return out[0].ID
+	}
+	rows := func(want string) {
+		t.Helper()
+		var got string
+		if err := st.Pool().QueryRow(ctx, `SELECT COALESCE(string_agg("to" || ' ' || state, ', ' ORDER BY "to", state), '') FROM com_nalet_katalog_storagemoves`).
+			Scan(&got); err != nil || got != want {
+			t.Errorf("the rows: %q, not %q: %v", got, want, err)
+		}
+	}
+	for name, end := range map[string]func(id string) error{
+		"ended": func(string) error {
+			n, err := st.EndMoves(ctx, []string{"m1"})
+			if err == nil && n != 1 {
+				t.Errorf("%d moves were ended", n)
+			}
+			return err
+		},
+		"ended by the mover": func(id string) error { return st.EndMove(ctx, id) },
+		"ordered elsewhere":  func(string) error { order("c"); return nil },
+	} {
+		for _, placed := range []bool{false, true} {
+			storetest.Exec(t, st, `DELETE FROM com_nalet_katalog_storagemoves`)
+			id := order("b")
+			if placed {
+				for _, is := range []string{store.MoveChecking, store.MoveWaiting} {
+					if ok, err := st.MoveIs(ctx, id, is, ""); err != nil || !ok {
+						t.Fatal(ok, err)
+					}
+				}
+			}
+			if err := end(id); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			want := ""
+			if name == "ordered elsewhere" {
+				want = "c waiting"
+			}
+			if placed {
+				want = strings.TrimSuffix("b over, "+want, ", ")
+			}
+			rows(want)
+			if !placed {
+				continue
+			}
+			if all, n, _, err := st.StorageMoves(ctx, store.MoveFilter{Storage: "b"}); err != nil || n != 0 || len(all) != 0 {
+				t.Errorf("%s: it is shown: %+v, %v", name, all, err)
+			}
+			for _, is := range []func() (bool, error){
+				func() (bool, error) { return st.MoveIs(ctx, id, store.MoveCopying, "") },
+				func() (bool, error) { return st.MoveRuns(ctx, store.StorageMove{ID: id}) },
+			} {
+				if there, err := is(); err != nil || there {
+					t.Errorf("%s: it goes on: %v, %v", name, there, err)
+				}
+			}
+			if n, err := st.EndMoves(ctx, []string{"m1"}); err != nil || n == 1 != (name == "ordered elsewhere") {
+				t.Errorf("%s: ended once more: %d, %v", name, n, err)
+			}
+			var holds *store.StorageHolds
+			if err := st.RemoveStorage(ctx, "fast"); !errors.As(err, &holds) {
+				t.Errorf("%s: its storage was taken out: %v", name, err)
+			}
+			order("b")
+			rows("b over, b waiting")
+		}
+	}
+}
+
 // Whoever moves a title waits for nobody that works on it, and nobody begins with
 // it while it is held.
 func TestL_C27_ATitleThatIsHeld(t *testing.T) {

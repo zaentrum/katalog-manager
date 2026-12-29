@@ -283,10 +283,16 @@ func TestL_C27_StoppedWhileTheOldFolderGoes(t *testing.T) {
 		}
 		met[step] = true
 		w.whole("stopped at " + step)
+		w.oneOrNothing("stopped at "+step, w.two.Media)
 		w.ends("stopped at "+step+" and started again", w.two.Fast)
+		if left := w.trash(w.two.Media); len(left) > 0 {
+			t.Errorf("stopped at %s: the trash holds %v", step, left)
+		}
 		return true
 	})
-	if !met["one old file"] || !met["leaving"] {
-		t.Errorf("met %v", met)
+	for _, step := range []string{"leaving", "taken away", "one old file", "deleted", "left"} {
+		if !met[step] {
+			t.Errorf("it was not stopped at %q", step)
+		}
 	}
 }

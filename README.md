@@ -4073,11 +4073,14 @@ instances.
 - **What holds at any moment**: the title's folder is whole at one place, and the
   catalog names that place. Nothing of the old folder is touched before the
   catalog names the new one, and a file of it goes only once the same file was
-  seen there. The service may be stopped anywhere: the next one goes on.
+  seen there. Where a catalog looks for a title, this one or an older one that is
+  restored, lies all of it or nothing. The service may be stopped anywhere: the next
+  one goes on.
 - **The copy** lies in the new storage's `.work/moving/<id>/`. Each file's hash is
   worked out as it is read, compared with the one on record, and compared again
   with what is read back from the disk, past this machine's memory of it. A file
-  has its final name only once it was read back.
+  has its final name only once it was read back. What a run before this one copied is
+  read back once more, and counts where its hash is the one on record.
 - **Other work comes first.** The move asks `library.Finished` whether anything is
   done with the title, or is to be, each ten seconds and once more under the title's
   lock. Where something is, the copy goes and the move waits (`WORK`, `ORIGINAL`);
@@ -4085,11 +4088,20 @@ instances.
 - **The switch** takes the title's lock, asks each folder of the title once more
   when it changed last, writes the paths (`store.RecordPaths`), renames the copy
   into its place, and ends the transaction. Work that begins meanwhile waits for it.
+  Where the catalog's answer to that does not come, the row of the move is asked, and
+  nothing is renamed back or deleted while it can't tell.
+- **A move that is ended**, by an admin, by an order to another storage or with its
+  title, is over at once. What its copy may have put at the title's new place goes
+  into the trash of that storage; where that is away, the row stays with the state
+  `over`, which nobody is shown, until it was asked.
 - **The old folder** goes after 24 hours, and after four where a step waits for room
   on its storage: only with both storages there, while no export reads it, and once
-  every file of it is at the new place with its size, or was removed since, and the
-  catalog has none in it on record. A folder that can't be told to be needless stays,
-  and the log says why.
+  every file of it is at the new place with its size and no older, or was removed
+  since, and the catalog has none in it on record. It leaves its place in one step,
+  under the title's lock, for that storage's `.work/trash/<day>/moved-<id>-…`, and
+  is deleted there at once, each file after it was compared once more. What else came
+  into it goes with its day of the trash. A folder that can't be told to be needless
+  stays where it is, and the log says why.
 - **What waits, and why**: `WORK`, `ORIGINAL`, `NO_ROOM`, `STORAGE_AWAY`,
   `NOT_MOUNTED`, `HOURS` and `TURN`. A title that is `DAMAGED`, whose file is gone or
   lies outside its folder (`FILE_GONE`), or whose folder holds a link or another

@@ -95,24 +95,36 @@ func (s *Service) leaveOne(ctx context.Context, m store.StorageMove, set library
 		}
 	}
 	s.at("leaving")
+	some := false
 	for i := range m.Folders {
-		t, err := o.compare(ctx, i)
+		t, err := list(o.at(i), butOf(m.Folders, i), func() error { return o.goesOn(ctx) })
 		if err != nil {
 			return err
 		}
-		o.trees = append(o.trees, t)
-		if some, err := s.st.FilesIn(ctx, o.at(i), o.but(i)); err != nil {
+		only, err := o.compare(ctx, i, o.at(i), t)
+		if err != nil {
 			return err
-		} else if some {
-			return errors.New("the catalog has a file in it on record")
+		} else if len(only) > 0 {
+			return fmt.Errorf("%s is not at its new place on %s as it is there", filepath.Join(m.Folders[i], only[0]), o.to.Name)
+		}
+		some = some || len(t.dirs) > 0
+	}
+	// All of it was seen at its new place. It leaves its own in one step, and is
+	// deleted where no catalog, an older one that is restored neither, looks for it.
+	if some {
+		if err := o.takeAway(ctx); store.HeldUp(err) {
+			return nil // with the next pass
+		} else if err != nil {
+			return err
+		}
+		s.at("taken away")
+	}
+	for i := range m.Folders {
+		if err := o.delete(ctx, i); err != nil {
+			return err
 		}
 	}
-	// All of it was seen at its new place before the first file goes.
-	for i, t := range o.trees {
-		if err := o.delete(ctx, i, t); err != nil {
-			return err
-		}
-	}
+	s.at("deleted")
 	if err := o.prune(ctx); err != nil {
 		return err
 	}
@@ -131,7 +143,6 @@ type old struct {
 	from, to *storage.Disk // to is where the title lies now, nil for one that was removed
 	pl       library.Place
 	ids      []string
-	trees    []tree
 	removed  bool // the title was removed
 	over     bool // the title lies on from again
 	// gone says of a version, a source or an extra by its id that the catalog
@@ -145,16 +156,11 @@ type old struct {
 // find finds where the title lies now, and what of it the catalog removed since.
 func (o *old) find(ctx context.Context) error {
 	q := o.s.st.Pool()
-	for _, f := range o.m.Folders {
-		id := filepath.Base(f)
-		if !library.ValidID(id) || strings.Contains(f, "..") || filepath.IsAbs(f) {
-			return fmt.Errorf("%q is no title's folder", f)
-		}
-		o.ids = append(o.ids, id)
+	ids, err := idsOf(o.m.Folders)
+	if err != nil {
+		return err
 	}
-	if len(o.ids) == 0 {
-		return errors.New("its folder is not known")
-	}
+	o.ids = ids
 	pl, err := library.PlaceOf(ctx, q, o.m.ItemID)
 	if errors.Is(err, library.ErrNoItem) {
 		if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM com_nalet_katalog_deleteditems WHERE id = $1)`, o.m.ItemID).
@@ -216,9 +222,24 @@ func (o *old) find(ctx context.Context) error {
 	return attached.Err()
 }
 
-// goesOn is asked before each file, and nil while the folder may go: this instance
-// holds the lock, the title's new storage is there, the row is, and the title lies
-// elsewhere still.
+// idsOf are the titles whose folders, below the top of a storage, are folders.
+func idsOf(folders []string) (ids []string, err error) {
+	for _, f := range folders {
+		id := filepath.Base(f)
+		if !library.ValidID(id) || strings.Contains(f, "..") || filepath.IsAbs(f) {
+			return nil, fmt.Errorf("%q is no title's folder", f)
+		}
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		return nil, errors.New("its folder is not known")
+	}
+	return ids, nil
+}
+
+// goesOn is asked before each folder and each file, and nil while the old folder may
+// go: this instance holds the lock, the title's new storage is there, the row is, and
+// the title lies elsewhere still.
 func (o *old) goesOn(ctx context.Context) error {
 	if err := ctx.Err(); err != nil || time.Since(o.looked) < o.s.look {
 		return err
@@ -232,8 +253,14 @@ func (o *old) goesOn(ctx context.Context) error {
 			return err
 		}
 	}
+	return o.still(ctx, o.s.st.Pool())
+}
+
+// still is nil while the folder is owed, as q has it: the row is there, and the title
+// lies where it was moved to, or was removed.
+func (o *old) still(ctx context.Context, q store.Querier) error {
 	var still bool
-	if err := o.s.st.Pool().QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM com_nalet_katalog_storagemoves WHERE id = $1 AND state = 'moved')
+	if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM com_nalet_katalog_storagemoves WHERE id = $1 AND state = 'moved')
 		AND NOT EXISTS (SELECT 1 FROM com_nalet_katalog_items i WHERE i.id = ANY($2)
 			AND ($3 OR COALESCE(`+store.StorageIDSQL("i")+`, $4) <> $5))`,
 		o.m.ID, o.ids, o.removed, o.s.set.ByID("").ID, o.toID()).Scan(&still); err != nil {
@@ -254,61 +281,133 @@ func (o *old) toID() string {
 
 func (o *old) at(i int) string { return filepath.Join(o.s.files.On(o.from).Root, o.m.Folders[i]) }
 
-// but is what lies in the i-th old folder and is no part of it: a series' episodes.
-func (o *old) but(i int) string {
-	if i == 0 && strings.HasPrefix(o.m.Folders[0], library.SeriesDir+"/") && !strings.Contains(o.m.Folders[0], "/episodes/") {
+// butOf is what lies in the i-th of the folders of a title and is no part of it: a
+// series' episodes.
+func butOf(folders []string, i int) string {
+	if i == 0 && strings.HasPrefix(folders[0], library.SeriesDir+"/") && !strings.Contains(folders[0], "/episodes/") {
 		return "episodes"
 	}
 	return ""
 }
 
-// compare lists the i-th old folder,and is an error unless each file of it is at
-// its new place with its size, or the catalog removed it since.
-func (o *old) compare(ctx context.Context, i int) (tree, error) {
-	but := o.but(i)
-	look := func() error { return o.goesOn(ctx) }
-	was, err := list(o.at(i), but, look)
-	if err != nil || o.removed {
-		return was, err
+// compare answers which files of the i-th old folder, whose files lie in dir now and
+// are was, are there only: all but those that are at their new place with their size
+// and no older, that were written anew there, or that the catalog removed since.
+func (o *old) compare(ctx context.Context, i int, dir string, was tree) (only []string, err error) {
+	if o.removed || len(was.files) == 0 {
+		return nil, nil
 	}
 	at := filepath.Join(o.s.files.On(o.to).Root, o.m.Folders[i])
-	is, err := list(at, but, look)
+	is, err := list(at, butOf(o.m.Folders, i), func() error { return o.goesOn(ctx) })
 	if err != nil {
-		return was, err
+		return nil, err
 	}
-	if len(was.files) > 0 && len(is.dirs) == 0 {
-		return was, fmt.Errorf("the title has no folder on %s", o.to.Name)
+	if len(is.dirs) == 0 {
+		return nil, fmt.Errorf("the title has no folder on %s", o.to.Name)
 	}
 	for rel, f := range was.files {
 		g, there := is.files[rel]
 		switch {
-		case there && g.size == f.size:
-		case there && !fixed(rel) && !g.changed.Before(f.changed): // written anew there
+		case there && g.size == f.size && (f.near(g) || f.changed.Before(g.changed)):
+		case there && g.size > 0 && !fixed(rel) && !g.changed.Before(f.changed): // written anew there
 		case projected(rel) && is.files["metadata.json"].size > 0: // it is written from the catalog
-		case !there && (o.wasRemoved(rel) || strings.HasPrefix(filepath.Base(rel), ".nfs")):
+		case (!there || g.size > 0 && strings.HasPrefix(rel, "extras/")) && o.wasRemoved(rel): // or packaged anew
+		case !there && strings.HasPrefix(filepath.Base(rel), ".nfs"):
 		default:
-			return was, fmt.Errorf("%s is not at its new place on %s", filepath.Join(o.m.Folders[i], rel), o.to.Name)
+			only = append(only, rel)
 		}
 	}
+	slices.Sort(only)
 	// The same disk mounted twice would have both folders be one.
 	for rel := range was.files {
 		if _, there := is.files[rel]; !there {
 			continue
 		}
-		a, err := storage.Lstat(filepath.Join(o.at(i), rel))
+		a, err := storage.Lstat(filepath.Join(dir, rel))
 		if err != nil {
-			return was, err
+			return nil, err
 		}
 		b, err := storage.Lstat(filepath.Join(at, rel))
 		if err != nil {
-			return was, err
+			return nil, err
 		}
 		if os.SameFile(a, b) {
-			return was, fmt.Errorf("%s and %s are one disk", o.from.Name, o.to.Name)
+			return nil, fmt.Errorf("%s and %s are one disk", o.from.Name, o.to.Name)
 		}
 		break
 	}
-	return was, nil
+	return only, nil
+}
+
+// takeAway takes the old folders from their places, with the titles held as a switch
+// holds them: into the trash of their storage, where they are deleted (delete), or
+// go with their day where that does not come about.
+func (o *old) takeAway(ctx context.Context) error {
+	tx, err := o.s.st.Pool().Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }() // it writes nothing
+	if err := hold(ctx, tx, o.ids); err != nil {
+		return err
+	}
+	if err := o.still(ctx, tx); err != nil {
+		return err
+	}
+	for i, f := range o.m.Folders {
+		if some, err := store.FilesIn(ctx, tx, o.at(i), butOf(o.m.Folders, i)); err != nil {
+			return err
+		} else if some {
+			return fmt.Errorf("the catalog has a file in %s on record", f)
+		}
+	}
+	asks := []string{o.at(0)}
+	if o.to != nil {
+		asks = append(asks, o.s.files.On(o.to).Root)
+	}
+	if err := errors.Join(ctx.Err(), dblock.Lost(ctx), storage.There(ctx, asks...)); err != nil {
+		return err
+	}
+	for i, id := range o.ids {
+		if err := aside(o.at(i), butOf(o.m.Folders, i), o.s.files.On(o.from).MovedDir(o.s.now(), id, o.m.ID)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// aside gives the folder dir, where it is there, the name to: in one step, so that
+// all of it is at its place or nothing. What but names stays in it; then each thing
+// goes by itself, the title's record first, without which the folder is no title's.
+func aside(dir, but, to string) error {
+	all, err := storage.ReadDir(dir)
+	if library.NotThere(err) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if but == "" {
+		if err := storage.MkdirAll(filepath.Dir(to), library.DirMode); err != nil {
+			return err
+		}
+		if err := storage.Rename(dir, to); err != nil {
+			return err
+		}
+		return errors.Join(storage.SyncDir(filepath.Dir(to)), storage.SyncDir(filepath.Dir(dir)))
+	}
+	slices.SortStableFunc(all, func(a, b fs.DirEntry) int { return last(b.Name()) - last(a.Name()) })
+	for _, e := range all {
+		if e.Name() == but {
+			continue
+		}
+		if err := storage.MkdirAll(to, library.DirMode); err != nil {
+			return err
+		}
+		if err := storage.Rename(filepath.Join(dir, e.Name()), filepath.Join(to, e.Name())); err != nil {
+			return err
+		}
+	}
+	return storage.SyncDir(dir)
 }
 
 // projected reports whether the file rel is one the catalog writes from what it
@@ -346,43 +445,125 @@ func (o *old) noOriginal(version string) bool {
 	return len(made) > 0 && !slices.ContainsFunc(made, func(id string) bool { return !o.gone[id] })
 }
 
-// delete deletes the files of the i-th old folder that were compared, t, and then
-// the folders that are empty. What came there meanwhile stays, and the folder with
-// it.
-func (o *old) delete(ctx context.Context, i int, t tree) error {
-	for _, rel := range slices.Sorted(maps.Keys(t.files)) {
-		if err := o.goesOn(ctx); err != nil {
-			return err
-		}
-		if strings.HasPrefix(filepath.Base(rel), ".nfs") { // it goes once nobody reads it
-			continue
-		}
-		path := filepath.Join(o.at(i), rel)
-		fi, err := storage.Lstat(path)
-		if library.NotThere(err) {
+// delete deletes what of the i-th old folder lies in the trash, also since a pass
+// before this one, and is at its new place still: each file is compared once more.
+// Whatever else is there stays, and goes with its day (library.Retirer).
+func (o *old) delete(ctx context.Context, i int) error {
+	dirs, err := o.s.files.On(o.from).MovedDirs(o.ids[i], o.m.ID)
+	if err != nil {
+		return err
+	}
+	for _, dir := range dirs {
+		t, err := list(dir, "", func() error { return o.goesOn(ctx) })
+		var no *notPlain
+		if errors.As(err, &no) {
+			log.Printf("moves: what is left of title %s in %s goes with its day: %v", o.ids[i], dir, no)
 			continue
 		} else if err != nil {
 			return err
 		}
-		if !fi.Mode().IsRegular() || !fileOf(fi).is(t.files[rel]) {
-			return errAgain
-		}
-		if err := storage.Remove(path); err != nil && !library.NotThere(err) {
+		only, err := o.compare(ctx, i, dir, t)
+		if err != nil {
 			return err
+		} else if len(only) > 0 {
+			log.Printf("moves: %d files in %s are not at their new place as they are there, and go with their day: %s", len(only), dir, only[0])
 		}
-		o.s.at("one old file")
+		for _, rel := range slices.Sorted(maps.Keys(t.files)) {
+			if err := o.goesOn(ctx); err != nil {
+				return err
+			}
+			// One that is read still goes once nobody reads it.
+			if slices.Contains(only, rel) || strings.HasPrefix(filepath.Base(rel), ".nfs") {
+				continue
+			}
+			if err := storage.Remove(filepath.Join(dir, rel)); err != nil && !library.NotThere(err) {
+				return err
+			}
+			o.s.at("one old file")
+		}
+		for _, d := range t.deepest() {
+			if err := o.goesOn(ctx); err != nil {
+				return err
+			}
+			if err := storage.Remove(filepath.Join(dir, d)); err != nil && !library.NotThere(err) && !errors.Is(err, fs.ErrExist) {
+				return err
+			}
+		}
 	}
-	for _, d := range t.deepest() {
-		if err := o.goesOn(ctx); err != nil {
+	return nil
+}
+
+// takeBack has what the copies of the moves that were ended may have put at their
+// titles' places go into the trash there, and their rows out. Where the storage is
+// away, or others hold the title, that is done later.
+func (s *Service) takeBack(ctx context.Context) error {
+	ended, err := s.st.MovesIn(ctx, store.MoveOver)
+	if err != nil {
+		return err
+	}
+	for _, m := range ended {
+		if err := errors.Join(ctx.Err(), dblock.Lost(ctx)); err != nil {
 			return err
 		}
-		if d == "." && o.series() == o.m.ItemID {
-			continue // prune
+		d := s.set.ByID(m.To)
+		if d != nil {
+			err = s.takeBackOne(ctx, d, m)
+		} else if m.ToName != "" {
+			continue // another instance made that storage a moment ago
 		}
-		if err := storage.Remove(filepath.Join(o.at(i), d)); err != nil && !library.NotThere(err) {
+		if err == nil {
+			err = s.st.DropMove(ctx, m.ID)
+		}
+		if stop := errors.Join(ctx.Err(), dblock.Lost(ctx)); stop != nil {
+			return stop
+		}
+		msg := ""
+		if err != nil && library.StorageAway(err) == nil && !store.HeldUp(err) {
+			msg = fmt.Sprintf("what the ended move of title %s left on %s stays for now: %v", m.ItemID, m.ToName, err)
+		}
+		s.say("over "+m.ID, msg)
+	}
+	return nil
+}
+
+func (s *Service) takeBackOne(ctx context.Context, d *storage.Disk, m store.StorageMove) error {
+	ids, err := idsOf(m.Folders)
+	if err != nil {
+		return err
+	}
+	if err := d.Ask(ctx); err != nil {
+		return err
+	}
+	tx, err := s.st.Pool().Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }() // it writes nothing
+	if err := hold(ctx, tx, ids); err != nil {
+		return err
+	}
+	for i, id := range ids {
+		var lies bool // the title came there since
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM com_nalet_katalog_items i
+			WHERE i.id = $1 AND COALESCE(`+store.StorageIDSQL("i")+`, $2) = $3)`, id, s.set.ByID("").ID, d.ID).Scan(&lies); err != nil {
 			return err
+		} else if lies {
+			continue
+		}
+		dir, but := filepath.Join(s.files.On(d).Root, m.Folders[i]), butOf(m.Folders, i)
+		if err := errors.Join(ctx.Err(), dblock.Lost(ctx), storage.There(ctx, dir)); err != nil {
+			return err
+		}
+		if err := aside(dir, but, s.files.On(d).MovedDir(s.now(), id, m.ID)); err != nil {
+			return err
+		}
+		if but != "" { // empty where no episode lies there
+			if err := storage.Remove(dir); err != nil && !library.NotThere(err) && !errors.Is(err, fs.ErrExist) {
+				return err
+			}
 		}
 	}
+	s.at("taken back")
 	return nil
 }
 

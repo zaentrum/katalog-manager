@@ -9,7 +9,9 @@
 --               owed for one that was removed;
 --   from, to    the ids of the two storages;
 --   state       waiting, copying, checking, moved (it lies on the new storage,
---               and the old folder is still there) or stays;
+--               and the old folder is still there), stays, or over: it was ended
+--               before the title got its new storage, and what its copy may have
+--               put there is still to go. Nobody is shown one that is over;
 --   reason      what a waiting one waits for: work, original, no-room,
 --               storage-away, not-mounted, hours or turn; and why one stays:
 --               damaged, file-gone or not-plain;
@@ -22,9 +24,11 @@
 --   createdat   when it was ordered: the older one goes first;
 --   folders     the title's folders below the top of either storage, as
 --               movies/3f/<id>: with an episode's those of the episodes its file
---               covers. Kept, as a removed title can't be asked for them.
+--               covers. Kept, as a removed title can't be asked for them;
+--   placed      its copy was whole and was to get the title's place on the new
+--               storage: without a switch, something of it may lie there.
 -- A title has one move that is not carried out yet at the most. One that still
--- owes an old folder may stand beside it.
+-- owes an old folder, or is over, may stand beside it.
 --
 -- It rewrites no row and no path. A katalog-manager from before the migration
 -- does not know the table and leaves it as it is.
@@ -40,7 +44,7 @@ CREATE TABLE IF NOT EXISTS com_nalet_katalog_storagemoves (
   "from" VARCHAR(36) NOT NULL,
   "to" VARCHAR(36) NOT NULL,
   state VARCHAR(10) NOT NULL DEFAULT 'waiting'
-    CONSTRAINT ck_storagemoves_state CHECK (state IN ('waiting', 'copying', 'checking', 'moved', 'stays')),
+    CONSTRAINT ck_storagemoves_state CHECK (state IN ('waiting', 'copying', 'checking', 'moved', 'stays', 'over')),
   reason VARCHAR(20),
   askedby VARCHAR(255),
   bytes BIGINT NOT NULL DEFAULT 0,
@@ -49,9 +53,10 @@ CREATE TABLE IF NOT EXISTS com_nalet_katalog_storagemoves (
   since TIMESTAMPTZ NOT NULL DEFAULT now(),
   switchedat TIMESTAMPTZ,
   createdat TIMESTAMPTZ NOT NULL DEFAULT now(),
-  folders TEXT[] NOT NULL DEFAULT '{}');
+  folders TEXT[] NOT NULL DEFAULT '{}',
+  placed BOOLEAN NOT NULL DEFAULT false);
 
-CREATE UNIQUE INDEX IF NOT EXISTS uq_storagemoves_open ON com_nalet_katalog_storagemoves (item_id) WHERE state <> 'moved';
+CREATE UNIQUE INDEX IF NOT EXISTS uq_storagemoves_open ON com_nalet_katalog_storagemoves (item_id) WHERE state NOT IN ('moved', 'over');
 CREATE INDEX IF NOT EXISTS ix_storagemoves_item ON com_nalet_katalog_storagemoves (item_id);
 
 DO $$

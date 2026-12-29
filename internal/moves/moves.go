@@ -49,9 +49,9 @@ type Service struct {
 	// every is how often the orders are looked at, and look how often a copy
 	// under way asks whether it may go on; asks is how often it asks whether its
 	// title is finished still. retry is how long a move that waits, or failed, is
-	// left alone.
-	every, look, asks, retry time.Duration
-	now                      func() time.Time
+	// left alone, and commits how long a COMMIT nobody knows the end of is waited for.
+	every, look, asks, retry, commits time.Duration
+	now                               func() time.Time
 	// at is called at each step of a move with its name, in tests, to have it
 	// end there.
 	at func(step string)
@@ -65,7 +65,7 @@ type Service struct {
 // New is the moves of the titles of cfg.
 func New(st *store.Store, cfg config.Config) *Service {
 	return &Service{st: st, cfg: cfg, set: cfg.Storages, files: library.PathsOf(cfg), every: 20 * time.Second, look: time.Second,
-		asks: 10 * time.Second, retry: time.Minute, now: time.Now, at: func(string) {}, said: map[string]string{},
+		asks: 10 * time.Second, retry: time.Minute, commits: 30 * time.Second, now: time.Now, at: func(string) {}, said: map[string]string{},
 		tried: map[string]time.Time{}}
 }
 

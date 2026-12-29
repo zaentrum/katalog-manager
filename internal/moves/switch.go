@@ -53,24 +53,31 @@ func (r *run) change(ctx context.Context, now []tree, print string) error {
 	}
 }
 
+// hold takes the lock of the titles ids and their rows in tx, or is an error others
+// hold them by (store.HeldUp); and it is one where another instance may have the
+// moves meanwhile.
+func hold(ctx context.Context, tx pgx.Tx, ids []string) error {
+	if _, err := tx.Exec(ctx, `SET LOCAL lock_timeout = '500ms'`); err != nil {
+		return err
+	}
+	for _, id := range slices.Sorted(slices.Values(ids)) {
+		if err := library.LockItem(ctx, tx, id); err != nil {
+			return err
+		}
+	}
+	if err := store.HoldTitle(ctx, tx, ids); err != nil {
+		return err
+	}
+	return dblock.Lost(ctx)
+}
+
 func (r *run) switchTo(ctx context.Context, now []tree, print string) error {
 	tx, err := r.s.st.Pool().Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if _, err := tx.Exec(ctx, `SET LOCAL lock_timeout = '500ms'`); err != nil {
-		return err
-	}
-	for _, id := range slices.Sorted(slices.Values(r.ids)) {
-		if err := library.LockItem(ctx, tx, id); err != nil {
-			return err
-		}
-	}
-	if err := store.HoldTitle(ctx, tx, r.ids); err != nil {
-		return err
-	}
-	if err := dblock.Lost(ctx); err != nil {
+	if err := hold(ctx, tx, r.ids); err != nil {
 		return err
 	}
 	r.s.at("held")
@@ -127,13 +134,18 @@ func (r *run) switchTo(ctx context.Context, now []tree, print string) error {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		// Whether it was written is asked: only where it surely was not does the
-		// copy go back. Where that can't be told it stays, and the old folder too.
-		if there, no := r.s.st.MoveThere(ctx, r.m.ID); no == nil && there {
-			r.putBack(undo)
+		// Whether it was written is asked of the row, and a transaction that still
+		// ends is waited for: only where it surely was not, and no other instance is
+		// at work, does the copy go back. Where that can't be told all stays as it is,
+		// the copy and the old folder: the next run finds what the catalog says.
+		written, no := r.s.st.MoveWritten(ctx, r.m.ID, r.s.commits)
+		if no != nil {
+			return fmt.Errorf("whether its switch was written is not known: %v; %v", err, no) // and not tried again (change)
+		} else if !written {
+			if dblock.Lost(ctx) == nil {
+				r.putBack(undo)
+			}
 			return err
-		} else if no != nil {
-			return errors.Join(err, no)
 		}
 	}
 	r.s.at("switched")
@@ -142,7 +154,10 @@ func (r *run) switchTo(ctx context.Context, now []tree, print string) error {
 }
 
 // same is nil while the title, held in tx, is the one that was copied: it is still
-// to be moved, lies where it lay, is finished, and nothing of its folders changed.
+// to be moved, lies where it lay, is finished, and nothing of its folders changed. A
+// file that is overwritten in its place, with no other name on the way, leaves its
+// folder's time as it was and is not seen here: that rests on no code of this service
+// or of its workers writing a title's file like that.
 func (r *run) same(ctx context.Context, tx pgx.Tx, now []tree, print string) error {
 	pl, err := library.PlaceOf(ctx, tx, r.m.ItemID)
 	if errors.Is(err, library.ErrNoItem) {
@@ -210,6 +225,9 @@ func (r *run) place(now []tree) (done []renamed, err error) {
 	}
 	in := r.s.files.On(r.to)
 	for i, dst := range r.dst {
+		if len(now[i].dirs) == 0 { // nothing comes, and what lies there may be all there is
+			continue
+		}
 		if err := storage.MkdirAll(filepath.Dir(dst), library.DirMode); err != nil {
 			return done, err
 		}
@@ -228,7 +246,7 @@ func (r *run) place(now []tree) (done []renamed, err error) {
 			}
 		}
 		if len(lies) > 0 {
-			aside := in.MovedDir(r.s.now(), r.ids[i])
+			aside := in.MovedDir(r.s.now(), r.ids[i], r.m.ID)
 			if err := storage.MkdirAll(aside, library.DirMode); err != nil {
 				return done, err
 			}
@@ -238,9 +256,6 @@ func (r *run) place(now []tree) (done []renamed, err error) {
 				}
 			}
 			r.s.at("aside")
-		}
-		if len(now[i].dirs) == 0 {
-			continue
 		}
 		if err == nil && len(all) == len(lies) { // empty now, in the way of the rename
 			if err := storage.Remove(dst); err != nil {

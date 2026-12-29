@@ -193,9 +193,9 @@ func sleep(ctx context.Context, d time.Duration) error {
 
 // fixed reports whether the file rel of a title's folder is written once and never
 // again: what lies in a version's folder, the original and its package, but the
-// subtitles that were attached to it.
+// subtitles that were attached to it, and in an extra's.
 func fixed(rel string) bool {
-	if !strings.HasPrefix(rel, "versions/") {
+	if !strings.HasPrefix(rel, "versions/") && !strings.HasPrefix(rel, "extras/") {
 		return false
 	}
 	_, attached := library.AttachedSum(filepath.Base(rel))

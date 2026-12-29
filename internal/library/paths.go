@@ -215,10 +215,48 @@ func (p Paths) StagingTop() string { return filepath.Join(p.Work, WorkStaging) }
 // from another, by their ids (internal/moves). It is made with the first of them.
 func (p Paths) MovingTop() string { return filepath.Join(p.Work, WorkMoving) }
 
-// MovedDir is where a folder of the title itemID that lay at the place its copy
-// goes to waits to be deleted: the trash's folder of the day t.
-func (p Paths) MovedDir(t time.Time, itemID string) string {
-	return filepath.Join(p.TrashDay(t), movedPrefix+itemID+"-"+NewID()[:8])
+// MovedDir is where a folder of the title itemID that the move moveID takes from its
+// place waits to be deleted, in the trash's folder of the day t: the one the title
+// left, or one that lay where its copy goes to. Each time it is another
+// (MovedDirs).
+func (p Paths) MovedDir(t time.Time, itemID, moveID string) string {
+	return filepath.Join(p.TrashDay(t), movedOf(itemID, moveID)+NewID()[:8])
+}
+
+// movedOf starts the names of the folders of the title itemID that the move moveID
+// put into the trash.
+func movedOf(itemID, moveID string) string {
+	return movedPrefix + itemID + "-" + moveID[:min(len(moveID), 8)] + "-"
+}
+
+// MovedDirs are the folders of the title itemID that the move moveID put into the
+// trash (MovedDir), whichever day it did.
+func (p Paths) MovedDirs(itemID, moveID string) ([]string, error) {
+	days, err := storage.ReadDir(p.TrashTop())
+	if NotThere(err) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, day := range days {
+		if _, err := time.Parse("20060102", day.Name()); err != nil || !day.IsDir() {
+			continue
+		}
+		dir := filepath.Join(p.TrashTop(), day.Name())
+		all, err := storage.ReadDir(dir)
+		if NotThere(err) {
+			continue
+		} else if err != nil {
+			return nil, err
+		}
+		for _, e := range all {
+			if e.IsDir() && strings.HasPrefix(e.Name(), movedOf(itemID, moveID)) {
+				out = append(out, filepath.Join(dir, e.Name()))
+			}
+		}
+	}
+	return out, nil
 }
 
 // movedPrefix starts the name of a folder in the trash that a move put there.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"maps"
 	"path/filepath"
@@ -57,7 +58,7 @@ func (s *Service) Pass(ctx context.Context) error {
 	if ok, err := s.st.StorageMovesReady(ctx); err != nil || !ok {
 		return err
 	}
-	some, err := s.st.MovesIn(ctx, store.MoveWaiting, store.MoveCopying, store.MoveChecking, store.MoveMoved)
+	some, err := s.st.MovesIn(ctx, store.MoveWaiting, store.MoveCopying, store.MoveChecking, store.MoveMoved, store.MoveOver)
 	if err != nil {
 		return err
 	}
@@ -95,7 +96,7 @@ func (s *Service) tidy(ctx context.Context) error {
 	if err := errors.Join(ctx.Err(), dblock.Lost(ctx)); err != nil {
 		return err
 	}
-	return errors.Join(s.leave(ctx), s.sweep(ctx))
+	return errors.Join(s.takeBack(ctx), s.leave(ctx), s.sweep(ctx))
 }
 
 // next moves the first title that may move, and says of each before it what it
@@ -167,7 +168,7 @@ func (s *Service) ended(ctx context.Context, r *run, err error) error {
 	case errors.As(err, &no):
 		log.Printf("moves: the move of title %s to %s is over: %s", id, r.m.ToName, no.why)
 		s.say(r.m.ID, "")
-		if err := s.st.DropMove(ctx, r.m.ID); err != nil {
+		if err := s.st.EndMove(ctx, r.m.ID); err != nil {
 			return err
 		}
 	case errors.As(err, &stay):
@@ -498,13 +499,15 @@ func (r *run) ready(ctx context.Context, now []tree) error {
 		return err
 	}
 	var total int64
-	for i, t := range now {
+	for _, t := range now {
 		total += t.bytes()
-		if err := r.takeUp(i, t); err != nil {
+	}
+	r.m.Bytes, r.m.Copied, r.m.ReadBack = total, 0, 0
+	for i, t := range now {
+		if err := r.takeUp(ctx, i, t); err != nil {
 			return err
 		}
 	}
-	r.m.Bytes, r.m.Copied, r.m.ReadBack = total, r.done, r.done
 	if err := r.to.Ask(ctx); err != nil {
 		return err
 	}
@@ -632,27 +635,41 @@ func (r *run) original(s *library.Source, now []tree) error {
 }
 
 // takeUp finds what a run before this one copied of the i-th folder, which is t
-// now. A file whose name says that it was read back, and that is written once and
-// never again, is as it was; everything else goes and is copied anew.
-func (r *run) takeUp(i int, t tree) error {
+// now. Name, size and date say nothing of a storage that lost what it had said to
+// have written: a file that is written once and never again is read from its disk,
+// and counts where its hash is the one on record. Everything else goes and is copied
+// anew.
+func (r *run) takeUp(ctx context.Context, i int, t tree) error {
 	had, err := list(r.at[i], "", func() error { return nil })
 	if err != nil {
 		return plainly(err)
 	}
-	for rel, f := range had.files {
+	for _, rel := range slices.Sorted(maps.Keys(had.files)) {
 		was, there := t.files[rel]
-		if there && fixed(rel) && !isPart(rel) && was.near(f) {
-			r.have[i][rel] = was
-			r.done += was.size
-			r.all = false
-			continue
+		want := r.sums[filepath.Join(r.src[i], rel)]
+		if there && want != "" && fixed(rel) && !isPart(rel) && was.near(had.files[rel]) {
+			is, err := r.readBack(ctx, filepath.Join(r.at[i], rel))
+			var bad *fs.PathError
+			if err != nil && (!errors.As(err, &bad) || library.StorageAway(err) != nil) {
+				return err
+			}
+			if err == nil && is == want {
+				r.have[i][rel] = was
+				r.done += was.size
+				r.m.Copied, r.m.ReadBack = r.done, r.done
+				r.all = false
+				continue
+			}
+			r.m.ReadBack = r.done
 		}
 		if err := storage.Remove(filepath.Join(r.at[i], rel)); err != nil && !library.NotThere(err) {
 			return err
 		}
 	}
-	for d := range had.dirs {
-		r.dirs[i][d] = true
+	for d := range had.dirs { // those that are to be there are made, and synced, once more
+		if _, there := t.dirs[d]; !there {
+			r.dirs[i][d] = true
+		}
 	}
 	return nil
 }
