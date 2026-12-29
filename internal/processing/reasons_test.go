@@ -47,6 +47,17 @@ func TestTheReasonOfAFailedRunIsReadFromItsText(t *testing.T) {
 		{"lookup", "tidb", "tidb: connection reset by peer", ReasonLookupFailed},
 		{"nobody", "retire", "remove /media/a.mkv: permission denied", ReasonOther},
 		{"nobody", "subtitle", "", ReasonOther},
+		// a file's name says nothing
+		{"transcoder", "transcode", "source file missing: media:/.work/incoming/The Film that ran over the Moon.mkv", ReasonFileMissing},
+		{"packager", "package", "source file missing: media:/.work/incoming/Nobody exited the Film.mkv", ReasonFileMissing},
+		{"packager", "package", "source not found: media:/.work/incoming/The Film ran over it.mkv", ReasonFileMissing},
+		{"analyzer", "chromaprint", "file missing: [Errno 2] No such file or directory: 'media:/.work/incoming/The Film ran over it.mkv'", ReasonFileMissing},
+		{"transcoder", "transcode", "source file: [Errno 5] Input/output error: 'media:/.work/incoming/The Film ran over it.mkv'", ReasonFileUnreadable},
+		{"transcoder", "transcode", "handoff: [Errno 28] No space left on device: 'media:/.work/incoming/Nobody exited the Film.mkv'", ReasonOther},
+		{"transcoder", "transcode", "handoff: [Errno 13] Permission denied: '/media/The Film is not whole: part 2.mkv'", ReasonOther},
+		{"transcoder", "transcode", "handoff: cannot write /media/The Film made no progress for it.mkv", ReasonOther},
+		{"packager", "package", "versions/91ab is there but not a whole version (no .complete): it is left", ReasonNotWhole},
+		{"packager", "package", "versions/91ab with its package added is not whole: video/1.m4s", ReasonNotWhole},
 	} {
 		outcome, reason := EndedStep{Step: c.step, Status: StatusFailed, Error: c.text}.Outcome()
 		if outcome != OutcomeFailed || reason != c.reason {

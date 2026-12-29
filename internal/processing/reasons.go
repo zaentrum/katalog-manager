@@ -125,8 +125,9 @@ func (e EndedStep) skipReason() string {
 }
 
 // The texts the workers and katalog-manager write of a failed run, by the
-// reason each one says, the first that matches: at the start of the error, at
-// its end, or somewhere in it.
+// reason each one says: at the start of the error, at its end, or in the words
+// before the first path it names. A text is read in that order: every reason's
+// starts, then every reason's ends, then what stands in it.
 var failureTexts = []struct {
 	reason           string
 	starts, ends, in []string
@@ -142,7 +143,9 @@ var failureTexts = []struct {
 	{reason: ReasonEncodeFailed, ends: []string{"; nothing handed off"}, in: []string{" exited ", " made no progress for "}},
 }
 
-// failureReason is why a run of step failed, read from its error.
+// failureReason is why a run of step failed, read from its error. A file's
+// name does not decide it: an error names its files by their paths, and what
+// follows the first one is not looked through.
 func failureReason(step, msg string) string {
 	for _, t := range failureTexts {
 		for _, s := range t.starts {
@@ -150,13 +153,18 @@ func failureReason(step, msg string) string {
 				return t.reason
 			}
 		}
+	}
+	for _, t := range failureTexts {
 		for _, s := range t.ends {
 			if strings.HasSuffix(msg, s) {
 				return t.reason
 			}
 		}
+	}
+	words := beforePath(msg)
+	for _, t := range failureTexts {
 		for _, s := range t.in {
-			if strings.Contains(msg, s) {
+			if strings.Contains(words, s) {
 				return t.reason
 			}
 		}
@@ -165,4 +173,16 @@ func failureReason(step, msg string) string {
 		return ReasonLookupFailed
 	}
 	return ReasonOther
+}
+
+// beforePath is msg up to the first path it names: a slash that begins a word,
+// or follows a storage's name (media:/…). A slash inside a word is none
+// (versions/<id>).
+func beforePath(msg string) string {
+	for i := range len(msg) {
+		if msg[i] == '/' && (i == 0 || strings.IndexByte(" '\"(=:", msg[i-1]) >= 0) {
+			return msg[:i]
+		}
+	}
+	return msg
 }
