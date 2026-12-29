@@ -28,7 +28,7 @@ const (
 	// storage that takes its time must not wait behind a portion, and a storage
 	// that needs longer for one than storage.Answer counts as away. With 8 MiB
 	// one that became slow from one moment to the next, down to 1 MB a second, is
-	// there still; the specification allows 64.
+	// there still.
 	leastPortion = 64 << 10
 	firstPortion = 1 << 20
 	mostPortion  = 8 << 20
