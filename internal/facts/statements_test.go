@@ -5,6 +5,8 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"maps"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -16,8 +18,9 @@ import (
 
 // The database writes the fact of a step's end whatever statement ends it
 // (migration 088), but for a statement that marks what it writes as no end
-// (factquiet). So every statement of the service that writes a step's status is
-// listed here, and what it is: a new one is added with what it is.
+// (factquiet). So every statement of the service that writes a step's status,
+// or takes its retry away, is listed here, and what it is: a new one is added
+// with what it is.
 const (
 	// told: what it ends is a fact.
 	told = "told"
@@ -35,8 +38,11 @@ var statements = map[string]string{
 	"internal/processing/steps.go legacyUpsertSQL": told,
 
 	// what is told
-	"internal/retry/retry.go reap":           told,
-	"internal/retry/takein.go settleTakeIns": told,
+	"internal/retry/retry.go reap":               told,
+	"internal/retry/takein.go settleTakeIns":     told,
+	"internal/retry/takein.go claimTakeIns":      told, // a refused transcode's retry taken away
+	"internal/processing/files.go FailDiscImage": told,
+	"internal/processing/steps.go ReportUnrun":   told,
 
 	// what looks like an end and is none
 	"internal/rest/analyzer.go skipSteps":    "no end: the passes that do not apply to what a broken run left",
@@ -47,11 +53,10 @@ var statements = map[string]string{
 	"internal/retry/manual.go RetryStep":     "no end: a claim for a retry; the scan step it sets done has not run",
 	"internal/retry/manual.go RetryFailed":   "no end: a claim for a retry",
 	"internal/retry/retry.go claimDue":       "no end: a claim for a retry; the scan step it sets done has not run",
-	"internal/retry/retry.go putBack":        "no end: a step put back stands as before its claim, and was told then",
+	"internal/retry/retry.go putBack":        "no end: of a step that had ended before its claim, told then; the others are told where nothing retries them",
 
 	// what sets steps waiting or running
 	"internal/itemactions/analysis.go forgetTheAnalysis": waits,
-	"internal/processing/steps.go ReportUnrun":           waits,
 	"internal/processing/steps.go ResetForItems":         waits,
 	"internal/rest/handover.go lookAgain":                waits,
 	"internal/rest/roomwaits.go insertWaiting":           waits,
@@ -64,6 +69,39 @@ var statements = map[string]string{
 	"internal/retry/takein.go takeInDue":                 waits,
 	"internal/store/fileids.go lookUpByIDs":              waits,
 	"internal/tmdb/service.go RetryNotFound":             waits,
+}
+
+// The reader of the statements sees them also where a statement is made by
+// Sprintf or by +=, names its table by a constant of another package, or ends a
+// step by taking its retry away alone.
+func TestTheStatementsAreReadInTheFormsTheyAreWritten(t *testing.T) {
+	const tb = "com_nalet_katalog_itemprocessingsteps"
+	root := t.TempDir()
+	for path, src := range map[string]string{
+		"internal/a/a.go": "package a\n\nconst Table = `" + tb + "`\n",
+		"internal/b/b.go": `package b
+
+func sprintf()  { q(fmt.Sprintf("UPDATE %s SET status = '%s'", "` + tb + `", "done")) }
+func appended() { s := "UPDATE ` + tb + ` SET "; s += "status = 'done'"; q(s) }
+func foreign()  { q("UPDATE " + a.Table + " SET status = 'done'") }
+func unretried() { q("UPDATE ` + tb + ` SET nextretryat = NULL WHERE status = 'failed'") }
+func quiet()    { s := "UPDATE ` + tb + ` SET status = 'done'"; s += ", factquiet = statement_timestamp()"; q(s) }
+func other()    { q("UPDATE ` + tb + ` SET details = NULL"); q(fmt.Sprintf("UPDATE %s SET status = 'done'", "another")) }
+`,
+	} {
+		file := filepath.Join(root, path)
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := map[string]bool{"internal/b/b.go sprintf": false, "internal/b/b.go appended": false, "internal/b/b.go foreign": false,
+		"internal/b/b.go unretried": false, "internal/b/b.go quiet": true}
+	if got := writers(t, root); !maps.Equal(got, want) {
+		t.Errorf("read: %v\nwant: %v", got, want)
+	}
 }
 
 // The statements of the service that write a step's status are those listed,
@@ -95,14 +133,17 @@ func TestEveryStatementThatEndsAStepIsKnown(t *testing.T) {
 }
 
 var (
-	writes = regexp.MustCompile(`(?is)\b(INSERT\s+INTO|UPDATE)\s+com_nalet_katalog_itemprocessingsteps\b`)
-	insert = regexp.MustCompile(`(?is)\bINSERT\s+INTO\s+com_nalet_katalog_itemprocessingsteps(\s+AS\s+\w+)?\s*\(([^)]*)\)`)
-	setOf  = regexp.MustCompile(`(?s)\bSET\b(.*?)(\bWHERE\b|\bFROM\b|\bRETURNING\b|$)`)
-	status = regexp.MustCompile(`(^|,)\s*status\s*=`)
+	writes    = regexp.MustCompile(`(?is)\b(INSERT\s+INTO|UPDATE)\s+com_nalet_katalog_itemprocessingsteps\b`)
+	insert    = regexp.MustCompile(`(?is)\bINSERT\s+INTO\s+com_nalet_katalog_itemprocessingsteps(\s+AS\s+\w+)?\s*\(([^)]*)\)`)
+	setOf     = regexp.MustCompile(`(?s)\bSET\b(.*?)(\bWHERE\b|\bFROM\b|\bRETURNING\b|$)`)
+	status    = regexp.MustCompile(`(^|,)\s*status\s*=`)
+	unretried = regexp.MustCompile(`(?i)(^|,)\s*nextretryat\s*=\s*NULL\b`)
+	verb      = regexp.MustCompile(`%[sdvq]`)
 )
 
 // writers answers every declaration under root with a statement that writes a
-// step's status, and whether it marks what it writes as no end.
+// step's status or takes its retry away, and whether it marks what it writes
+// as no end.
 func writers(t *testing.T, root string) map[string]bool {
 	t.Helper()
 	fset := token.NewFileSet()
@@ -111,6 +152,9 @@ func writers(t *testing.T, root string) map[string]bool {
 		node ast.Node
 	}
 	packages := map[string][]decl{}
+	// the constants and variables of each package, by the name another names
+	// them by
+	exported := map[string]ast.Node{}
 	err := filepath.WalkDir(root, func(path string, e fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -142,6 +186,7 @@ func writers(t *testing.T, root string) map[string]bool {
 				for _, s := range d.Specs {
 					if v, ok := s.(*ast.ValueSpec); ok {
 						packages[dir] = append(packages[dir], decl{filepath.ToSlash(rel) + " " + v.Names[0].Name, v})
+						exported[file.Name.Name+"."+v.Names[0].Name] = v
 					}
 				}
 			}
@@ -154,20 +199,21 @@ func writers(t *testing.T, root string) map[string]bool {
 
 	out := map[string]bool{}
 	for _, decls := range packages {
-		named := map[string]ast.Node{}
+		named := maps.Clone(exported)
 		for _, d := range decls {
 			named[d.name[strings.LastIndex(d.name, " ")+1:]] = d.node
 		}
 		for _, d := range decls {
-			for _, e := range expressions(d.node) {
+			all := append(expressions(d.node), appended(d.node)...)
+			for _, e := range all {
 				own, whole := flatten(e, named, 0)
-				if !regexp.MustCompile(`(?i)\b(INSERT\s+INTO|UPDATE)\b`).MatchString(own) || !writes.MatchString(whole) || !writesStatus(whole) {
+				if !regexp.MustCompile(`(?i)\b(INSERT\s+INTO|UPDATE)\b`).MatchString(own) || !writes.MatchString(whole) || !writesEnd(whole) {
 					continue
 				}
 				quiet := false
-				for _, other := range expressions(d.node) {
-					_, all := flatten(other, named, 0)
-					quiet = quiet || strings.Contains(all, "factquiet")
+				for _, other := range all {
+					_, text := flatten(other, named, 0)
+					quiet = quiet || strings.Contains(text, "factquiet")
 				}
 				out[d.name] = out[d.name] || quiet
 			}
@@ -192,21 +238,68 @@ func saysNoEnd(n ast.Node) (found bool) {
 	return found
 }
 
-func writesStatus(sql string) bool {
+// writesEnd says whether a statement writes a status, or takes a retry away.
+func writesEnd(sql string) bool {
 	if m := insert.FindStringSubmatch(sql); m != nil {
 		return slices.ContainsFunc(strings.Split(m[2], ","), func(c string) bool { return strings.TrimSpace(c) == "status" })
 	}
 	for _, m := range setOf.FindAllStringSubmatch(sql, -1) {
 		// a SET clause, or one built elsewhere, which may set anything
-		if status.MatchString(m[1]) || strings.Contains(m[1], "‹") {
+		if status.MatchString(m[1]) || unretried.MatchString(m[1]) || strings.Contains(m[1], "‹") {
 			return true
 		}
 	}
 	return false
 }
 
-// expressions are the string expressions of a declaration: each literal, and
-// each chain of them joined by +, once.
+// appended are the strings a declaration puts together by +=: of each variable
+// it appends to, everything it assigns to it, in the order it is written.
+func appended(n ast.Node) []ast.Expr {
+	grown := map[string]bool{}
+	ast.Inspect(n, func(n ast.Node) bool {
+		if a, ok := n.(*ast.AssignStmt); ok && a.Tok == token.ADD_ASSIGN {
+			if id, ok := a.Lhs[0].(*ast.Ident); ok {
+				grown[id.Name] = true
+			}
+		}
+		return true
+	})
+	whole := map[string]ast.Expr{}
+	ast.Inspect(n, func(n ast.Node) bool {
+		a, ok := n.(*ast.AssignStmt)
+		if !ok || len(a.Lhs) != len(a.Rhs) {
+			return true
+		}
+		for i, l := range a.Lhs {
+			id, ok := l.(*ast.Ident)
+			if !ok || !grown[id.Name] {
+				continue
+			}
+			if before := whole[id.Name]; before != nil {
+				whole[id.Name] = &ast.BinaryExpr{X: before, Op: token.ADD, Y: a.Rhs[i]}
+			} else {
+				whole[id.Name] = a.Rhs[i]
+			}
+		}
+		return true
+	})
+	return slices.Collect(maps.Values(whole))
+}
+
+// sprintf is the call e makes of fmt.Sprintf, nil when it is none.
+func sprintf(e ast.Node) *ast.CallExpr {
+	c, ok := e.(*ast.CallExpr)
+	if !ok || len(c.Args) == 0 {
+		return nil
+	}
+	if s, ok := c.Fun.(*ast.SelectorExpr); ok && s.Sel.Name == "Sprintf" {
+		return c
+	}
+	return nil
+}
+
+// expressions are the string expressions of a declaration: each literal, each
+// chain of them joined by +, and each Sprintf, once.
 func expressions(n ast.Node) []ast.Expr {
 	var out []ast.Expr
 	ast.Inspect(n, func(n ast.Node) bool {
@@ -219,6 +312,11 @@ func expressions(n ast.Node) []ast.Expr {
 		case *ast.BasicLit:
 			if e.Kind == token.STRING {
 				out = append(out, e)
+			}
+		case *ast.CallExpr:
+			if sprintf(e) != nil {
+				out = append(out, e)
+				return false
 			}
 		}
 		return true
@@ -244,10 +342,26 @@ func flatten(e ast.Expr, named map[string]ast.Node, depth int) (own, whole strin
 	case *ast.ParenExpr:
 		return flatten(e.X, named, depth)
 	}
+	if c := sprintf(e); c != nil {
+		format, whole := flatten(c.Args[0], named, depth)
+		args, i := c.Args[1:], 0
+		return format, verb.ReplaceAllStringFunc(whole, func(v string) string {
+			if i >= len(args) {
+				return v
+			}
+			_, arg := flatten(args[i], named, depth)
+			i++
+			return arg
+		})
+	}
 	name := ""
 	switch x := e.(type) {
 	case *ast.Ident:
 		name = x.Name
+	case *ast.SelectorExpr:
+		if pkg, ok := x.X.(*ast.Ident); ok {
+			name = pkg.Name + "." + x.Sel.Name
+		}
 	case *ast.CallExpr:
 		if id, ok := x.Fun.(*ast.Ident); ok {
 			name = id.Name
