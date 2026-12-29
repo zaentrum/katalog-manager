@@ -1,6 +1,7 @@
 package rest
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -68,7 +69,8 @@ func (h *Handlers) attachedItem(w http.ResponseWriter, r *http.Request) (string,
 // not), and with
 // ?fingerprint=true what subtitle sources match its original by: its size,
 // its Sum64 and what its name claimed (the source record's labels), or why
-// there is none. A title taken in (no complete version: it plays the
+// there is none. It names the title's ids as an item event names them
+// (nameIdentity). A title taken in (no complete version: it plays the
 // original its version's folder holds) has the subtitle streams embedded in
 // that original for its own too, after its rows of its own and before the
 // ones attached, as the original's source record lists them; a record that
@@ -87,6 +89,10 @@ func (h *Handlers) getItemSubtitles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	answer := map[string]any{"itemId": id, "type": typ, "versionId": nil, "attachable": false, "subtitles": subs}
+	if err := h.nameIdentity(ctx, id, answer); err != nil {
+		writeError(w, http.StatusInternalServerError, "the title's ids could not be read: "+err.Error())
+		return
+	}
 	v, err := library.AttachableVersion(ctx, pool, id)
 	var no *library.NotAttachable
 	switch {
@@ -113,6 +119,29 @@ func (h *Handlers) getItemSubtitles(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, answer)
+}
+
+// nameIdentity adds to the answer what an item event names of the item id
+// (events.Identity, under its JSON names): its ids, and of an episode its
+// series' ids and its numbers, each left out where the catalog knows none. It
+// reads them now, so that a title matched anew is answered with its new ids.
+func (h *Handlers) nameIdentity(ctx context.Context, id string, answer map[string]any) error {
+	identity, err := h.d.Store.IdentityOf(ctx, id)
+	if err != nil {
+		return err
+	}
+	b, err := json.Marshal(identity.Event())
+	if err != nil {
+		return err
+	}
+	var named map[string]json.RawMessage
+	if err := json.Unmarshal(b, &named); err != nil {
+		return err
+	}
+	for name, value := range named {
+		answer[name] = value
+	}
+	return nil
 }
 
 // embeddedSubtitles are, for the item id whose version v is taken in, the

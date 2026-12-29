@@ -3295,6 +3295,14 @@ labels}`: its size, the 16 hex digits of its size plus its first and last
 source record's `labels`) — or `original: null` and why (`originalNote`:
 deleted after packaging, unreadable).
 
+The answer also says which film or episode the title of its `itemId` is, under
+the names of the item events ([events](https://github.com/zaentrum/zaentrum/blob/main/docs/extending/events.md)):
+`externalIds`, each source to its id as the catalog keeps them, and of an
+episode `seriesExternalIds`, the same of its series, and its `seasonNumber` and
+`episodeNumber`. A field the catalog knows nothing for is left out. They are
+read at each question, so a title matched to another film is answered with its
+new ids at the next one; ids that cannot be read fail the question.
+
 A title **taken in** — no complete version: it plays the original its
 version's folder holds, whose embedded subtitle streams chino-stream
 extracts as a player asks for one — has those streams for its own too,
