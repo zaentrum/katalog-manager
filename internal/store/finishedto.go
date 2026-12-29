@@ -158,28 +158,40 @@ const (
 		AND (o.status IN ('pending', 'in_progress') OR o.status = 'failed' AND o.nextretryat IS NOT NULL))`
 )
 
+// overTitles has read ask over all titles of a storage, without JIT: what is asked of each
+// title makes such a query a costly one to the planner, and compiling it takes far longer
+// than running it (noJIT).
+func (s *Store) overTitles(ctx context.Context, read func(tx pgx.Tx) error) error {
+	return pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		if err := noJIT(ctx, tx); err != nil {
+			return err
+		}
+		return read(tx)
+	})
+}
+
 // Passing is how many titles of a storage are still to go, and how many stay.
 type Passing struct{ ToGo, Stay int32 }
 
 // PassingOn is how many titles lie on each of the storages ids, "" for the first one, by
 // whether they are still to go from it.
 func (s *Store) PassingOn(ctx context.Context, ids []string) (map[string]Passing, error) {
-	rows, err := s.pool.Query(ctx, `SELECT COALESCE(i.storage_id, ''), count(*) FILTER (WHERE NOT `+tried+`)::int, count(*) FILTER (WHERE `+tried+`)::int`+
-		passing+` GROUP BY 1`, ids)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
 	out := map[string]Passing{}
-	for rows.Next() {
+	err := s.overTitles(ctx, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT COALESCE(i.storage_id, ''), count(*) FILTER (WHERE NOT `+tried+`)::int, count(*) FILTER (WHERE `+tried+`)::int`+
+			passing+` GROUP BY 1`, ids)
+		if err != nil {
+			return err
+		}
 		var id string
 		var p Passing
-		if err := rows.Scan(&id, &p.ToGo, &p.Stay); err != nil {
-			return nil, err
-		}
-		out[id] = p
-	}
-	return out, rows.Err()
+		_, err = pgx.ForEachRow(rows, []any{&id, &p.ToGo, &p.Stay}, func() error {
+			out[id] = p
+			return nil
+		})
+		return err
+	})
+	return out, err
 }
 
 // noVersionFor is how long a title without a whole version is left alone: its file may
@@ -191,15 +203,24 @@ const noVersionFor = 24 * time.Hour
 // under way. Where there is none, a series none of whose episodes there is to go, and a
 // title that has had no version for a day. But are left out. Whether one is finished is
 // still to be asked.
-func (s *Store) NextToGo(ctx context.Context, id string, but []string, n int) ([]string, error) {
-	// The steps, and whether a version is the title's last, are looked at in this order
-	// until n are found, not for every title there.
-	rows, err := s.pool.Query(ctx, `SELECT s.id FROM (SELECT i.id, v.id AS version, `+wholeAt+` AS at`+withMoves+`
+func (s *Store) NextToGo(ctx context.Context, id string, but []string, n int) (out []string, err error) {
+	err = s.overTitles(ctx, func(tx pgx.Tx) error {
+		out, err = nextToGo(ctx, tx, id, but, n)
+		return err
+	})
+	return out, err
+}
+
+func nextToGo(ctx context.Context, tx pgx.Tx, id string, but []string, n int) ([]string, error) {
+	// But, the steps, and whether a version is the title's last, are looked at in this
+	// order until n are found, not for every title there.
+	rows, err := tx.Query(ctx, `SELECT s.id FROM (SELECT i.id, v.id AS version, `+wholeAt+` AS at`+withMoves+`
 			JOIN com_nalet_katalog_itemversions v ON v.item_id = i.id AND `+wholeOf+lying+`
-			AND lower(btrim(i.type)) <> 'series' AND i.coveredby IS NULL AND NOT (i.id = ANY($2::text[]))
+			AND lower(btrim(i.type)) <> 'series' AND i.coveredby IS NULL
 			AND CASE WHEN m.id IS NULL THEN true WHEN m.state = '`+MoveStays+`' THEN NOT `+tried+` ELSE false END
 			ORDER BY 3, 1 OFFSET 0) s
-		WHERE (SELECT count(*) = 0 FROM com_nalet_katalog_itemversions v WHERE v.item_id = s.id AND `+wholeOf+` AND (`+wholeAt+`, v.id) > (s.at, s.version))
+		WHERE s.id NOT IN (SELECT unnest($2::text[]))
+			AND (SELECT count(*) = 0 FROM com_nalet_katalog_itemversions v WHERE v.item_id = s.id AND `+wholeOf+` AND (`+wholeAt+`, v.id) > (s.at, s.version))
 			AND `+noStep+` ORDER BY s.at, s.id LIMIT $3`, []string{id}, notNil(but), n)
 	if err != nil {
 		return nil, err
@@ -208,10 +229,10 @@ func (s *Store) NextToGo(ctx context.Context, id string, but []string, n int) ([
 	if err != nil || len(out) > 0 {
 		return out, err
 	}
-	rows, err = s.pool.Query(ctx, `WITH waited AS MATERIALIZED (SELECT DISTINCT COALESCE(p.parent_id, e.parent_id) AS id
+	rows, err = tx.Query(ctx, `WITH waited AS MATERIALIZED (SELECT DISTINCT COALESCE(p.parent_id, e.parent_id) AS id
 			FROM (SELECT i.parent_id`+passing+` AND lower(btrim(i.type)) = 'episode' AND i.parent_id IS NOT NULL AND NOT `+tried+` OFFSET 0) e
 			LEFT JOIN com_nalet_katalog_items p ON p.id = e.parent_id AND lower(btrim(p.type)) = 'season')
-		SELECT s.id FROM (SELECT i.id`+passing+` AND i.coveredby IS NULL AND NOT (i.id = ANY($2::text[])) AND m.id IS NULL
+		SELECT s.id FROM (SELECT i.id`+passing+` AND i.coveredby IS NULL AND i.id NOT IN (SELECT unnest($2::text[])) AND m.id IS NULL
 			AND CASE WHEN lower(btrim(i.type)) = 'series' THEN i.id NOT IN (SELECT id FROM waited WHERE id IS NOT NULL)
 				ELSE i.createdat < now() - $4::interval
 					AND NOT EXISTS (SELECT 1 FROM com_nalet_katalog_itemversions v WHERE v.item_id = i.id AND `+wholeOf+`) END
@@ -241,13 +262,21 @@ func (s *Store) GoingPrint(ctx context.Context) (print string, err error) {
 // longest first. ItemID says which, From is the storage's id, "" for the first one, and
 // Since when its version was finished, or the title made where it has none.
 func (s *Store) TitlesToGo(ctx context.Context, ids []string, f MoveFilter) (out []StorageMove, total int32, next *string, err error) {
+	err = s.overTitles(ctx, func(tx pgx.Tx) error {
+		out, total, next, err = titlesToGo(ctx, tx, ids, f)
+		return err
+	})
+	return out, total, next, err
+}
+
+func titlesToGo(ctx context.Context, tx pgx.Tx, ids []string, f MoveFilter) (out []StorageMove, total int32, next *string, err error) {
 	after, err := readCursor(f.After, ToGo)
 	if err != nil {
 		return nil, 0, nil, err
 	}
 	where := ` AND NOT ` + tried + ` AND ($2::text[] IS NULL OR i.id = ANY($2))`
 	args := []any{ids, f.Items}
-	if err := s.pool.QueryRow(ctx, `SELECT count(*)::int`+passing+where, args...).Scan(&total); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT count(*)::int`+passing+where, args...).Scan(&total); err != nil {
 		return nil, 0, nil, err
 	}
 	where = withMoves + ` LEFT JOIN (SELECT v.item_id, max(` + wholeAt + `) AS at FROM com_nalet_katalog_itemversions v
@@ -264,7 +293,7 @@ func (s *Store) TitlesToGo(ctx context.Context, ids []string, f MoveFilter) (out
 		where += ` AND (` + at + `, i.id) > ($4, $5)`
 		args = append(args, when, after.ID)
 	}
-	rows, err := s.pool.Query(ctx, `SELECT i.id, i.title, COALESCE(i.storage_id, ''), `+at+`, COALESCE(v.at, i.createdat, now())`+where+
+	rows, err := tx.Query(ctx, `SELECT i.id, i.title, COALESCE(i.storage_id, ''), `+at+`, COALESCE(v.at, i.createdat, now())`+where+
 		` ORDER BY 4, 1 LIMIT $3`, args...)
 	if err != nil {
 		return nil, 0, nil, err
@@ -295,11 +324,13 @@ func (s *Store) TitlesBytes(ctx context.Context, id string) (n int32, bytes int6
 	if err != nil {
 		return 0, 0, err
 	}
-	err = s.pool.QueryRow(ctx, fmt.Sprintf(`SELECT count(*)::int, COALESCE(sum(CASE WHEN %s THEN COALESCE(%s, 0) + COALESCE(%s, 0) ELSE 0 END
-			+ COALESCE(x.bytes, 0)), 0)::bigint
-		FROM com_nalet_katalog_items i LEFT JOIN (SELECT item_id, sum(COALESCE(sourcesize, 0) + COALESCE(packagesizebytes, 0)) AS bytes
-			FROM %s WHERE removedat IS NULL GROUP BY 1) x ON x.item_id = i.id
-		WHERE COALESCE(i.storage_id, '') = $1 AND lower(btrim(i.type)) IN ('movie', 'series', 'episode')`,
-		mayHaveFile("i"), originalBytesOf("i.id", sources), packageBytesOf("i.id"), extrasTable), id).Scan(&n, &bytes)
+	err = s.overTitles(ctx, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, fmt.Sprintf(`SELECT count(*)::int, COALESCE(sum(CASE WHEN %s THEN COALESCE(%s, 0) + COALESCE(%s, 0) ELSE 0 END
+				+ COALESCE(x.bytes, 0)), 0)::bigint
+			FROM com_nalet_katalog_items i LEFT JOIN (SELECT item_id, sum(COALESCE(sourcesize, 0) + COALESCE(packagesizebytes, 0)) AS bytes
+				FROM %s WHERE removedat IS NULL GROUP BY 1) x ON x.item_id = i.id
+			WHERE COALESCE(i.storage_id, '') = $1 AND lower(btrim(i.type)) IN ('movie', 'series', 'episode')`,
+			mayHaveFile("i"), originalBytesOf("i.id", sources), packageBytesOf("i.id"), extrasTable), id).Scan(&n, &bytes)
+	})
 	return n, bytes, err
 }

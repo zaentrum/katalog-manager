@@ -860,6 +860,13 @@ func TestL_C31_80000Titles(t *testing.T) {
 		timed(when+", the counters", time.Second, func() { _, err := w.st.GoingPrint(ctx); must(t, err) })
 	}
 	measure("80,000 to go")
+	alone, err := w.st.NextToGo(ctx, "", nil, 1000)
+	must(t, err)
+	timed("1,000 left alone for a while, the next ones", 500*time.Millisecond, func() {
+		if next, err := w.st.NextToGo(ctx, "", alone, 1); err != nil || !slices.Equal(next, []string{"88ac0000-0000-4000-8000-000000005000"}) {
+			t.Errorf("%v, %v", next, err)
+		}
+	})
 	timed("the plan", 10*time.Second, func() {
 		p, err := storageops.New(w.st, w.cfg).PassPlan(ctx, "media", "stay")
 		if err != nil || p != nil {

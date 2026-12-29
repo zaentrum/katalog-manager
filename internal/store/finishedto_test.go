@@ -114,6 +114,29 @@ func TestL_C31_WhatFinishedToMayName(t *testing.T) {
 	}
 }
 
+// What is asked over all titles of a storage is asked with JIT off, which compiles it for
+// longer than it runs, on one connection.
+func TestL_C31_TheTitlesAreReadWithJITOff(t *testing.T) {
+	ctx, st := context.Background(), storetest.Open(t)
+	threeStorages(t, st)
+	seen := &jitSeen{}
+	one := oneConnection(t, st, seen)
+	for what, ask := range map[string]func() error{
+		"the next one": func() error { _, err := one.NextToGo(ctx, "", nil, 5); return err }, // none: both are asked
+		"the count":    func() error { _, err := one.PassingOn(ctx, []string{""}); return err },
+		"the page":     func() error { _, _, _, err := one.TitlesToGo(ctx, []string{""}, store.MoveFilter{}); return err },
+		"the size":     func() error { _, _, err := one.TitlesBytes(ctx, ""); return err },
+	} {
+		seen.of()
+		if err := ask(); err != nil {
+			t.Errorf("%s: %v", what, err)
+		}
+		if got := seen.of("com_nalet_katalog_items i"); len(got) == 0 || slices.Contains(got, "on") {
+			t.Errorf("%s: jit is %v", what, got)
+		}
+	}
+}
+
 // A storage taken out is named by nobody any more, also where one of the name is made
 // later, and a name an older catalog left counts for nothing.
 func TestL_C31_AStorageTakenOutIsNamedByNobody(t *testing.T) {
