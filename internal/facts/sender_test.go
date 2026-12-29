@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zaentrum/katalog-manager/internal/dblock"
 	"github.com/zaentrum/katalog-manager/internal/events"
 	"github.com/zaentrum/katalog-manager/internal/processing"
 	"github.com/zaentrum/katalog-manager/internal/store"
@@ -336,6 +337,129 @@ func TestAFactIsRemovedOnlyOnceTheBusHasIt(t *testing.T) {
 	}
 	if ids := b.eventIDs(); len(ids) != 2 || ids[0] != ids[1] || ids[0] == "" {
 		t.Errorf("the eventIds %q, want the same twice", ids)
+	}
+}
+
+// Two catalogs of one database, each a schema of its own, send each their own
+// facts: the sender's lock is its catalog's.
+func TestEachCatalogOfADatabaseSendsItsOwn(t *testing.T) {
+	one, two := catalog(t, "m1"), catalog(t, "m2")
+	a, b := &bus{}, &bus{}
+	defer run(quick(one, a))()
+	defer run(quick(two, b))()
+	ends(t, one, "m1", "transcode")
+	ends(t, two, "m2", "package")
+	until(t, "each catalog's fact is sent", func() bool { return waiting_(t, one) == 0 && waiting_(t, two) == 0 })
+	if got, other := a.taken(), b.taken(); !slices.Equal(got, []string{"m1 transcode"}) || !slices.Equal(other, []string{"m2 package"}) {
+		t.Errorf("sent %q and %q, want each catalog's own", got, other)
+	}
+}
+
+// A sender whose lock is gone writes nothing: another instance may hold it by
+// now.
+func TestASenderThatLostItsLockWritesNothing(t *testing.T) {
+	st := catalog(t, "m1")
+	ctx := context.Background()
+	conn, err := dblock.Open(ctx, st.Pool(), dblock.Facts, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock(`+lockKey+`)`); err != nil {
+		t.Fatal(err)
+	}
+	under := dblock.Under(ctx, conn)
+	b := &bus{}
+	s := quick(st, b)
+	ends(t, st, "m1", "transcode")
+	if _, err := s.Pass(under); err != nil || len(b.taken()) != 1 {
+		t.Fatalf("under its lock: %v, %d sent", err, len(b.taken()))
+	}
+	ends(t, st, "m1", "package")
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_unlock_all()`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Pass(under); !errors.Is(err, dblock.ErrLost) || len(b.taken()) != 1 || waiting_(t, st) != 1 {
+		t.Errorf("without its lock: %v, %d sent in all, %d wait; want the lock said lost and the fact waiting",
+			err, len(b.taken()), waiting_(t, st))
+	}
+}
+
+// The service stops once the bus has a batch: its facts are removed all the
+// same, and are not sent again at the next start.
+func TestAStopAfterTheWriteStillRemovesTheFacts(t *testing.T) {
+	st := catalog(t, "m1")
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	b := &bus{}
+	s := quick(st, b)
+	s.remove = func() error { stop(); return nil }
+	ends(t, st, "m1", "transcode")
+	if _, err := s.Pass(ctx); err != nil || waiting_(t, st) != 0 || len(b.taken()) != 1 {
+		t.Errorf("stopped between the write and the removal: %v, %d wait, %d sent", err, waiting_(t, st), len(b.taken()))
+	}
+}
+
+// silent is a bus that takes a write and answers only when the write is given
+// up.
+type silent struct{}
+
+func (silent) Enabled() bool { return true }
+
+func (silent) Write(ctx context.Context, _ string, records []events.Record) []error {
+	<-ctx.Done()
+	errs := make([]error, len(records))
+	for i := range errs {
+		errs[i] = ctx.Err()
+	}
+	return errs
+}
+
+// A write has an end: a bus that answers nothing holds the sender up for so
+// long and no longer, longer than the producer waits for the broker.
+func TestAWriteThatIsNeverAnsweredIsGivenUp(t *testing.T) {
+	st := catalog(t, "m1")
+	s := quick(st, silent{})
+	if s.writeWithin <= events.FactWriteTimeout {
+		t.Errorf("a write is given %s, the producer %s for the broker's answer: the sender would give up first",
+			s.writeWithin, events.FactWriteTimeout)
+	}
+	s.writeWithin = 100 * time.Millisecond
+	ends(t, st, "m1", "transcode")
+	passed := make(chan error, 1)
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	go func() {
+		_, err := s.Pass(ctx)
+		passed <- err
+	}()
+	select {
+	case err := <-passed:
+		if err != nil || waiting_(t, st) != 1 {
+			t.Errorf("a write given up: %v, %d facts wait, want the one", err, waiting_(t, st))
+		}
+	case <-time.After(20 * time.Second):
+		stop()
+		<-passed
+		t.Error("a write nothing answers was never given up")
+	}
+}
+
+// A topic that failed is left alone for a while, not written again at once.
+func TestATopicThatFailedRests(t *testing.T) {
+	st := catalog(t, "m1")
+	writes := 0
+	b := &bus{fail: func(_, _, _ string) error { writes++; return errors.New("kafka: request timed out") }}
+	s := quick(st, b)
+	s.again = time.Hour
+	ends(t, st, "m1", "transcode")
+	for range 5 {
+		if _, err := s.Pass(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if writes != 1 {
+		t.Errorf("%d writes in five passes of a topic that rests for an hour, want one", writes)
 	}
 }
 

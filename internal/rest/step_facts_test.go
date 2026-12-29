@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -53,6 +54,19 @@ func (f *factsFilm) extra(state string, attempts, failures int) {
 	storetest.Exec(f.t, f.st, `INSERT INTO com_nalet_katalog_itemextras (id, item_id, kind, title, registeredby, sourcepath,
 			state, attempts, failures)
 		VALUES ('x1', $1, 'trailer', 'Trailer', 'api', '/e/1.mov', $2, $3, $4)`, filmItem, state, attempts, failures)
+}
+
+// silent has the extra's worker have said nothing for three hours.
+func (f *factsFilm) silent() {
+	f.t.Helper()
+	storetest.Exec(f.t, f.st, `UPDATE com_nalet_katalog_itemextras SET heartbeatat = now() - interval '3 hours' WHERE id = 'x1'`)
+}
+
+// reap takes the extras that are stuck for failed runs, as the sweep does. Its
+// error is left to what the test expects of it.
+func (f *factsFilm) reap() {
+	_, _ = f.st.ReapExtras(context.Background(), store.ExtraTimeouts{Wait: time.Hour, Silent: time.Hour, WaitLabel: "1h",
+		SilentLabel: "1h"}, processing.DefaultPolicy(), 10)
 }
 
 // put reports a step of the film, or with "x/" before it of the extra, as a
@@ -181,6 +195,30 @@ func TestEveryEndOfAStepIsAFact(t *testing.T) {
 			func(f *factsFilm) {
 				_, _ = f.st.CompleteExtraPackage(context.Background(), "x1", store.ExtraPackage{Path: "/p/x1"})
 			}, []string{"extra package done complete 1"}},
+		{"an extra no packager started on", func(f *factsFilm) { f.extra("transcoded", 3, 2); f.silent() },
+			func(f *factsFilm) { f.reap() }, []string{"extra package failed timed-out 3"}},
+		{"an extra missing after its packager went silent", func(f *factsFilm) {
+			f.extra("packaging", 1, 0)
+			f.silent()
+			f.reap()
+		}, func(f *factsFilm) { _, _ = f.st.MarkExtrasMissing(context.Background(), []string{"x1"}, "scanner") },
+			[]string{"extra package failed file-missing 1"}},
+		// a report's code is the word on its own end, not on a later one
+		{"a run after a copy, ended by a server that writes no code", func(f *factsFilm) {
+			f.step("transcode", "in_progress", 1, 0)
+			f.put("transcode", `{"status": "not_applicable"}`)
+			storetest.Exec(f.t, f.st, `UPDATE com_nalet_katalog_itemprocessingsteps SET status = 'in_progress'
+				WHERE step = 'transcode'`)
+		}, func(f *factsFilm) {
+			_, _ = f.st.Pool().Exec(context.Background(), `UPDATE com_nalet_katalog_itemprocessingsteps
+				SET status = 'done', modifiedat = localtimestamp WHERE step = 'transcode' AND status = 'in_progress'`)
+		}, []string{"transcode done complete 1"}},
+		{"an extra's package after its video was copied", func(f *factsFilm) {
+			f.extra("transcoding", 1, 0)
+			f.put("x/transcode", `{"status": "not_applicable"}`)
+		}, func(f *factsFilm) {
+			_, _ = f.st.CompleteExtraPackage(context.Background(), "x1", store.ExtraPackage{Path: "/p/x1"})
+		}, []string{"extra package done complete 1"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newFactsFilm(t)
@@ -263,6 +301,85 @@ func TestThePackagesFactNamesItsVersion(t *testing.T) {
 	}
 	if again[0].EventID == sent[0].EventID {
 		t.Error("two ends have one eventId")
+	}
+}
+
+// blockedBy waits until a session waits for a lock the transaction tx holds.
+func blockedBy(t *testing.T, st *store.Store, tx pgx.Tx) {
+	t.Helper()
+	ctx := context.Background()
+	var pid int
+	if err := tx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		if storetest.Count(t, st, `SELECT count(*) FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid))`, pid) > 0 {
+			return
+		}
+	}
+	t.Fatal("nobody waits for the transaction's lock")
+}
+
+// Completing a version locks the title's package step (migration 088). It takes
+// the title's row first, as whoever covers or removes a title does before its
+// steps, so neither is given up as a deadlock; and it takes the step last, so
+// the packager's reports wait for the commit alone.
+func TestCompletingAVersionTakesTheTitlesRowFirstAndItsStepLast(t *testing.T) {
+	ctx := context.Background()
+	for _, c := range []struct {
+		name, held string
+		meanwhile  func(t *testing.T, f *v2Film, tx pgx.Tx)
+	}{
+		{"the title's row is held: its step is free", `UPDATE com_nalet_katalog_items SET modifiedat = now() WHERE id = '` + filmItem + `'`,
+			func(t *testing.T, _ *v2Film, tx pgx.Tx) {
+				if _, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_itemprocessingsteps SET details = 'x'
+					WHERE item_id = $1 AND step = 'package'`, filmItem); err != nil {
+					t.Errorf("the step of a title whose row is held: %v", err)
+				}
+			}},
+		{"the completion is at its source: the step is reported", `SELECT 1 FROM com_nalet_katalog_itemsources WHERE id = '` + filmSource + `' FOR UPDATE`,
+			func(t *testing.T, f *v2Film, _ pgx.Tx) {
+				soon, cancel := context.WithTimeout(ctx, 10*time.Second)
+				defer cancel()
+				if err := processing.New(f.st.Pool()).Upsert(soon, filmItem, "package", processing.StatusInProgress, nil, nil); err != nil {
+					t.Errorf("a report of the package while its version is completed: %v", err)
+				}
+			}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newV2Film(t)
+			factstest.On(t, f.st)
+			if err := processing.New(f.st.Pool()).Upsert(ctx, filmItem, "package", processing.StatusInProgress, nil, nil); err != nil {
+				t.Fatal(err)
+			}
+			payload := f.payload(filmVersion, filmPackage, f.version(t, filmVersion, filmPackage))
+			tx, err := storetest.OneConn(t, f.st).Pool().Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			if _, err := tx.Exec(ctx, c.held); err != nil {
+				t.Fatal(err)
+			}
+			answered := make(chan int, 1)
+			go func() {
+				code, _ := f.complete(t, payload)
+				answered <- code
+			}()
+			blockedBy(t, f.st, tx)
+			c.meanwhile(t, f, tx)
+			if err := tx.Commit(ctx); err != nil {
+				t.Error(err)
+			}
+			if code := <-answered; code != http.StatusOK {
+				t.Errorf("packaging-complete: %d", code)
+			}
+			if n := storetest.Count(t, f.st, `SELECT count(*) FROM com_nalet_katalog_itemversions v
+				JOIN com_nalet_katalog_itemprocessingsteps s ON s.factversion = v.id
+				WHERE v.id = $1 AND v.state = 'complete' AND s.step = 'package'`, filmVersion); n != 1 {
+				t.Error("the version is not complete and noted on the package step")
+			}
+		})
 	}
 }
 
