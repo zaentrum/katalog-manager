@@ -27,7 +27,7 @@ SPLIT = {
     "internal/captions": 1,
     "internal/itemactions": 2,
     "internal/library": 3,
-    "internal/moves": 2,
+    "internal/moves": 3,
     "internal/rest": 1,
 }
 
