@@ -289,6 +289,9 @@ const (
 type ExtraReport struct {
 	Step, Status string
 	Error        *string
+	// ReasonCode is the worker's code for how its run ended
+	// (processing.ReportedReason), for the fact of the step's end.
+	ReasonCode string
 }
 
 // extraChange is what a worker's report does to an extra.
@@ -389,13 +392,20 @@ func (s *Store) ReportExtraStep(ctx context.Context, id string, rep ExtraReport,
 		}
 		msg = processing.CleanError(*msg)
 	}
+	// a transcode that does not apply copied the video
+	code := processing.ReportedReason(rep.ReasonCode)
+	if rep.Step == ExtraStepTranscode && rep.Status == processing.StatusNotApplicable {
+		code = processing.ReasonCopied
+	}
 	x, err := extraRow(ctx, tx, `UPDATE `+extrasTable+` x SET state = $2,
 			attempts = x.attempts + CASE WHEN $3 THEN 1 ELSE 0 END,
 			failures = x.failures + CASE WHEN $4 THEN 1 ELSE 0 END,
 			error = $5,
 			nextretryat = CASE WHEN $4 AND $6::float8 > 0 THEN now() + make_interval(secs => $6::float8) END,
-			dispatchedat = NULL, heartbeatat = now(), modifiedat = now()
-		WHERE id = $1 RETURNING `+xCols, id, ch.state, ch.attempt, ch.fail, msg, ch.retryIn.Seconds())
+			dispatchedat = NULL, heartbeatat = now(), modifiedat = now(),
+			reasoncode = NULLIF($7::text, ''), reasoncodeat = now(),
+			failedstep = CASE WHEN $4 THEN $8::text ELSE x.failedstep END
+		WHERE id = $1 RETURNING `+xCols, id, ch.state, ch.attempt, ch.fail, msg, ch.retryIn.Seconds(), code, rep.Step)
 	if err != nil {
 		return nil, err
 	}
@@ -573,7 +583,8 @@ func (s *Store) ReapExtras(ctx context.Context, t ExtraTimeouts, pol processing.
 			state = CASE WHEN m.delay IS NULL THEN 'failed' WHEN stale.state = 'transcoded' THEN 'transcoded' ELSE 'pending' END,
 			nextretryat = CASE WHEN m.delay IS NOT NULL AND stale.state <> 'transcoded' THEN now() + make_interval(secs => m.delay) END,
 			dispatchedat = CASE WHEN m.delay IS NOT NULL AND stale.state = 'transcoded' THEN now() END,
-			modifiedat = now()
+			modifiedat = now(),
+			failedstep = CASE WHEN stale.state IN ('queued', 'transcoding') THEN 'transcode' ELSE 'package' END
 		FROM stale, LATERAL (SELECT ($6::float8[])[stale.failures + 1] AS delay, CASE stale.state
 			WHEN 'queued' THEN 'timed out: its trigger was sent and no transcoder started it within ' || $3::text
 			WHEN 'transcoded' THEN 'timed out: no packager started on its transcode within ' || $3::text ||

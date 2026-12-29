@@ -269,26 +269,33 @@ func MarkCoveredChanged(ctx context.Context, q Querier, holder string) error {
 // reason says: every step they have but their own (processing.OwnSteps), and
 // processing.CoveredSteps made when they lack one. A step that says so
 // already is left as it is. It writes the step table with or without
-// migration 033: a step that does not apply has no failure in a row, and no
-// retry.
+// migrations 033 and 088: a step that does not apply has no failure in a row,
+// and no retry, and it is no end of the step (factquiet).
 func coverSteps(ctx context.Context, q Querier, ids []string, reason string) error {
 	reason = *processing.CleanError(reason)
-	var retries bool
-	if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('com_nalet_katalog_itemprocessingsteps')
-		AND attname = 'nextretryat' AND attnum > 0 AND NOT attisdropped)`).Scan(&retries); err != nil {
+	var retries, facts bool
+	if err := q.QueryRow(ctx, `SELECT bool_or(attname = 'nextretryat') IS TRUE, bool_or(attname = 'factquiet') IS TRUE
+		FROM pg_attribute WHERE attrelid = to_regclass('com_nalet_katalog_itemprocessingsteps')
+		AND attname IN ('nextretryat', 'factquiet') AND attnum > 0 AND NOT attisdropped`).Scan(&retries, &facts); err != nil {
 		return err
 	}
 	set := `status = 'not_applicable', error = $2, modifiedat = now()`
 	if retries {
 		set += `, failures = 0, nextretryat = NULL, dispatchedat = NULL`
 	}
+	quietCol, quietVal := "", ""
+	if facts {
+		set += `, factquiet = statement_timestamp()`
+		quietCol, quietVal = ", factquiet", ", statement_timestamp()"
+	}
 	if _, err := q.Exec(ctx, `UPDATE com_nalet_katalog_itemprocessingsteps SET `+set+`
 		WHERE item_id = ANY($1) AND NOT (step = ANY($3)) AND (status <> 'not_applicable' OR error IS DISTINCT FROM $2)`,
 		ids, reason, processing.OwnSteps); err != nil {
 		return err
 	}
-	_, err := q.Exec(ctx, `INSERT INTO com_nalet_katalog_itemprocessingsteps (id, createdat, modifiedat, item_id, step, status, attempts, error)
-		SELECT gen_random_uuid()::varchar, now(), now(), c.id, st.step, 'not_applicable', 0, $2
+	_, err := q.Exec(ctx, `INSERT INTO com_nalet_katalog_itemprocessingsteps
+		(id, createdat, modifiedat, item_id, step, status, attempts, error`+quietCol+`)
+		SELECT gen_random_uuid()::varchar, now(), now(), c.id, st.step, 'not_applicable', 0, $2`+quietVal+`
 		FROM unnest($1::text[]) AS c(id) CROSS JOIN unnest($3::text[]) AS st(step)
 		ON CONFLICT (item_id, step) DO NOTHING`, ids, reason, processing.CoveredSteps)
 	return err

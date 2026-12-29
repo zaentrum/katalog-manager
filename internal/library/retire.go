@@ -1430,12 +1430,16 @@ func (r *Retirer) hold(ctx context.Context, rt *retirement, why string) error {
 		return err
 	}
 	reason := processing.CleanError(why)
+	// An original the gate keeps is no end of the step (factquiet): nothing
+	// failed.
 	if _, err := tx.Exec(ctx, `INSERT INTO com_nalet_katalog_itemprocessingsteps
 			(id, createdat, modifiedat, item_id, step, status, finishedat, attempts, error, details, failures, lasterror,
-			 nextretryat, dispatchedat)
-		VALUES (gen_random_uuid()::varchar, now(), now(), $1, 'retire', 'failed', now(), 0, $2::text, $3::text, 1, $2::text, NULL, NULL)
+			 nextretryat, dispatchedat, factquiet)
+		VALUES (gen_random_uuid()::varchar, now(), now(), $1, 'retire', 'failed', now(), 0, $2::text, $3::text, 1, $2::text, NULL, NULL,
+			statement_timestamp())
 		ON CONFLICT (item_id, step) DO UPDATE SET status = 'failed', finishedat = now(), modifiedat = now(),
 			error = $2::text, lasterror = $2::text, details = $3::text, nextretryat = NULL, dispatchedat = NULL,
+			factquiet = statement_timestamp(),
 			failures = CASE WHEN com_nalet_katalog_itemprocessingsteps.status <> 'failed'
 				THEN com_nalet_katalog_itemprocessingsteps.failures + 1 ELSE com_nalet_katalog_itemprocessingsteps.failures END`,
 		s.ItemID, *reason, HeldDetails(rt.ver.ID)); err != nil {

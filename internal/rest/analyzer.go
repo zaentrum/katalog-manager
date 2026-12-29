@@ -354,7 +354,9 @@ func (h *Handlers) skipSteps(w http.ResponseWriter, r *http.Request) {
 		if trimBlank(step) == "" {
 			continue
 		}
-		if err := h.d.Steps.Upsert(ctx, id, step, processing.StatusNotApplicable, &reason, nil); err != nil {
+		// a step that does not apply has no end, and no fact
+		if err := h.d.Steps.Report(ctx, id, step, processing.Report{Status: processing.StatusNotApplicable,
+			Error: &reason, NoEnd: true}); err != nil {
 			if errors.Is(err, processing.ErrNoItem) {
 				writeError(w, http.StatusNotFound, err.Error()+": "+id)
 				return
@@ -705,9 +707,12 @@ func (h *Handlers) failItem(w http.ResponseWriter, r *http.Request) {
 			return h.failAnalysis(ctx, tx, id, reason, named)
 		}
 		at = "skip steps"
+		// The passes a broken run leaves are no ends of theirs (factquiet):
+		// the run is one end, the scan step's.
 		tag, err := tx.Exec(ctx, `
 			UPDATE com_nalet_katalog_itemprocessingsteps
-			SET status = 'skipped', finishedat = COALESCE(finishedat, now()), modifiedat = now()
+			SET status = 'skipped', finishedat = COALESCE(finishedat, now()), modifiedat = now(),
+				factquiet = statement_timestamp()
 			WHERE item_id = $1 AND status IN ('pending','in_progress') AND step = ANY($2)
 			  AND NOT (step = ANY($3::text[]))`,
 			id, processing.AnalyzerSteps, named)
@@ -780,7 +785,9 @@ func (h *Handlers) failAnalysis(ctx context.Context, tx pgx.Tx, itemID, reason s
 	}
 	note := processing.NewFileNote
 	for _, step := range steps {
-		if err := h.d.Steps.UpsertIn(ctx, tx, itemID, step, processing.StatusFailed, &reason, &note); err != nil {
+		// the run that broke is one end, the scan step's: none of these
+		if err := h.d.Steps.ReportIn(ctx, tx, itemID, step, processing.Report{Status: processing.StatusFailed,
+			Error: &reason, Details: &note, NoEnd: true}); err != nil {
 			return err
 		}
 	}
@@ -798,6 +805,9 @@ func (h *Handlers) putStep(w http.ResponseWriter, r *http.Request) {
 		Status  *string `json:"status"`
 		Error   *string `json:"error"`
 		Details *string `json:"details"`
+		// ReasonCode says in a word how the run ended, for the fact of the
+		// step's end (processing.ReportedReason).
+		ReasonCode string `json:"reasonCode"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "status is required")
@@ -825,7 +835,8 @@ func (h *Handlers) putStep(w http.ResponseWriter, r *http.Request) {
 	}
 
 	details := h.namingLeftOut(ctx, id, step, status, body.Details)
-	if err := h.d.Steps.Upsert(ctx, id, step, status, body.Error, details); err != nil {
+	if err := h.d.Steps.Report(ctx, id, step, processing.Report{Status: status, Error: body.Error, Details: details,
+		ReasonCode: body.ReasonCode}); err != nil {
 		if errors.Is(err, processing.ErrBadStep) || errors.Is(err, processing.ErrBadStatus) {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return

@@ -136,21 +136,46 @@ func ValidStatus(s string) bool { return validStatuses[s] }
 // A step of an item there is not is refused (ErrNoItem), and a report of one
 // that is being removed waits until that is known.
 func (s *Steps) Upsert(ctx context.Context, itemID, step, status string, errMsg, details *string) error {
+	return s.Report(ctx, itemID, step, Report{Status: status, Error: errMsg, Details: details})
+}
+
+// Report is what a step is said to be: what Upsert writes, and what the fact
+// of its end reads (migration 088).
+type Report struct {
+	Status         string
+	Error, Details *string
+	// ReasonCode is the worker's code for how its run ended (ReportedReason).
+	ReasonCode string
+	// NoEnd says that a status which would be an end is none: a pass that does
+	// not apply, not a video that was copied.
+	NoEnd bool
+}
+
+// Report is Upsert with all a report may say.
+func (s *Steps) Report(ctx context.Context, itemID, step string, r Report) error {
+	status := r.Status
 	if !validSteps[step] {
 		return ErrBadStep
 	}
 	if !validStatuses[status] {
 		return ErrBadStatus
 	}
-	em := cleanError(errMsg)
+	em := cleanError(r.Error)
 	if !s.legacy.Load() {
-		err := s.exec(ctx, upsertSQL, itemID, step, status, em, details, s.policy.delays())
+		sql, args := upsertSQL, []any{itemID, step, status, em, r.Details, s.policy.delays()}
+		switch code := ReportedReason(r.ReasonCode); {
+		case r.NoEnd:
+			sql = upsertNoEndSQL
+		case code != "":
+			sql, args = upsertReasonSQL, append(args, code)
+		}
+		err := s.exec(ctx, sql, args...)
 		if !missingRetryColumns(err) {
 			return err
 		}
 		s.legacy.Store(true)
 	}
-	return s.exec(ctx, legacyUpsertSQL, itemID, step, status, em, details)
+	return s.exec(ctx, legacyUpsertSQL, itemID, step, status, em, r.Details)
 }
 
 // Execer runs a statement: a pool, a connection or a transaction.
@@ -164,16 +189,25 @@ type Execer interface {
 // with it (the failed statement ends it), so it writes the table as Upsert
 // last found it.
 func (s *Steps) UpsertIn(ctx context.Context, q Execer, itemID, step, status string, errMsg, details *string) error {
+	return s.ReportIn(ctx, q, itemID, step, Report{Status: status, Error: errMsg, Details: details})
+}
+
+// ReportIn is UpsertIn with what Report says beside a status: NoEnd. A reason
+// code is a worker's report's, which Report writes.
+func (s *Steps) ReportIn(ctx context.Context, q Execer, itemID, step string, r Report) error {
 	if !validSteps[step] {
 		return ErrBadStep
 	}
-	if !validStatuses[status] {
+	if !validStatuses[r.Status] {
 		return ErrBadStatus
 	}
-	em := cleanError(errMsg)
-	sql, args := upsertSQL, []any{itemID, step, status, em, details, s.policy.delays()}
-	if s.legacy.Load() {
+	em := cleanError(r.Error)
+	sql, args := upsertSQL, []any{itemID, step, r.Status, em, r.Details, s.policy.delays()}
+	switch {
+	case s.legacy.Load():
 		sql, args = legacyUpsertSQL, args[:5]
+	case r.NoEnd:
+		sql = upsertNoEndSQL
 	}
 	return written(q.Exec(ctx, sql, args...))
 }
@@ -257,9 +291,23 @@ const runAttempts = `CASE WHEN EXCLUDED.status = 'in_progress' AND ` + tbl + `.s
 // seconds to wait after a step's 1st, 2nd, ... failure in a row
 // (Policy.delays): a failure beyond them schedules no retry, as the array's
 // element is NULL. Every SET expression reads the row as it was.
-const upsertSQL = `INSERT INTO ` + tbl + `
+var upsertSQL = upsertWith("", "", "")
+
+// upsertReasonSQL is upsertSQL keeping the reason code ($7) of the report's
+// worker, for the fact of the step's end; upsertNoEndSQL is upsertSQL saying
+// that what it writes is no end (factquiet).
+var (
+	upsertReasonSQL = upsertWith(", reasoncode, reasoncodeat", ", $7::text, now()",
+		", reasoncode = EXCLUDED.reasoncode, reasoncodeat = now()")
+	upsertNoEndSQL = upsertWith(", factquiet", ", statement_timestamp()", ", factquiet = statement_timestamp()")
+)
+
+// upsertWith is the upsert of a step with the columns cols, their values vals
+// for a row it makes, and set for one it finds.
+func upsertWith(cols, vals, set string) string {
+	return `INSERT INTO ` + tbl + `
 		(id, createdat, modifiedat, item_id, step, status, startedat, finishedat, attempts, error, details,
-		 failures, lasterror, nextretryat, dispatchedat)
+		 failures, lasterror, nextretryat, dispatchedat` + cols + `)
 		SELECT gen_random_uuid()::varchar, now(), now(), i.id, $2::text, $3::text,
 			CASE WHEN $3::text = 'in_progress' THEN now() ELSE NULL END,
 			CASE WHEN $3::text IN ('done','failed','skipped') THEN now() ELSE NULL END,
@@ -267,7 +315,7 @@ const upsertSQL = `INSERT INTO ` + tbl + `
 			CASE WHEN $3::text = 'failed' THEN 1 ELSE 0 END,
 			CASE WHEN $3::text = 'failed' THEN $4::text ELSE NULL END,
 			CASE WHEN $3::text = 'failed' THEN now() + make_interval(secs => ($6::float8[])[1]) END,
-			NULL
+			NULL` + vals + `
 		FROM ` + ofItem + `
 		ON CONFLICT (item_id, step) DO UPDATE SET
 			modifiedat = now(),
@@ -291,7 +339,8 @@ const upsertSQL = `INSERT INTO ` + tbl + `
 				WHEN EXCLUDED.status <> 'failed' THEN NULL
 				WHEN ` + tbl + `.status = 'failed' THEN ` + tbl + `.nextretryat
 				ELSE now() + make_interval(secs => ($6::float8[])[` + tbl + `.failures + 1]) END,
-			dispatchedat = NULL`
+			dispatchedat = NULL` + set
+}
 
 // ResetForItems sets the given steps back to pending for the given items
 // (startedat/finishedat/error = NULL, modifiedat = now; attempts preserved).
@@ -304,7 +353,7 @@ func (s *Steps) ResetForItems(ctx context.Context, itemIDs, steps []string) (int
 	if !s.legacy.Load() {
 		tag, err := s.pool.Exec(ctx, `UPDATE `+tbl+` SET
 			status = 'pending', startedat = NULL, finishedat = NULL, error = NULL, modifiedat = now(),
-			failures = 0, nextretryat = NULL, dispatchedat = NULL
+			failures = 0, nextretryat = NULL, dispatchedat = NULL, runid = NULL
 			WHERE item_id = ANY($1) AND step = ANY($2)`, itemIDs, steps)
 		if !missingRetryColumns(err) {
 			if err != nil {

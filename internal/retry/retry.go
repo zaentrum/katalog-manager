@@ -387,9 +387,10 @@ type claimed struct {
 // (pending; the scan step done, see the package doc), the trigger sent again
 // noted. An admin's claim starts its failures in a row afresh.
 func claimSet(manual bool) string {
+	// the scan step done by a claim is no end of it (factquiet)
 	set := `status = CASE WHEN s.step = 'scan' THEN 'done' ELSE 'pending' END,
 		startedat = NULL, finishedat = CASE WHEN s.step = 'scan' THEN now() ELSE NULL END,
-		error = NULL, nextretryat = NULL, dispatchedat = now(), modifiedat = now()`
+		error = NULL, nextretryat = NULL, dispatchedat = now(), modifiedat = now(), factquiet = statement_timestamp()`
 	if manual {
 		set += `, failures = 0`
 	}
@@ -517,10 +518,12 @@ func (s *Service) putBack(ctx context.Context, q processing.Execer, rows []claim
 	if automatic {
 		again = s.pol.Backoff.Seconds()
 	}
+	// The step stands again as it did before it was claimed, and its end was
+	// told then: a step put back is no end of it (factquiet).
 	_, err := q.Exec(ctx, `UPDATE `+tbl+` SET
 			status = 'failed', finishedat = now(), modifiedat = now(), error = $2,
 			nextretryat = CASE WHEN $3::float8 > 0 THEN now() + make_interval(secs => $3::float8) END,
-			dispatchedat = NULL
+			dispatchedat = NULL, factquiet = statement_timestamp()
 		WHERE id = ANY($1) AND (dispatchedat IS NOT NULL) = $4`,
 		ids, *processing.CleanError(how.what + " could not be sent: " + why.Error()), again, marked)
 	return err

@@ -177,9 +177,10 @@ func (h *Handlers) getAnalyzeExtra(w http.ResponseWriter, r *http.Request) {
 func (h *Handlers) putExtraStep(w http.ResponseWriter, r *http.Request) {
 	id, step := chi.URLParam(r, "id"), chi.URLParam(r, "step")
 	var body struct {
-		Status  *string         `json:"status"`
-		Error   *string         `json:"error"`
-		Details json.RawMessage `json:"details"`
+		Status     *string         `json:"status"`
+		Error      *string         `json:"error"`
+		Details    json.RawMessage `json:"details"`
+		ReasonCode string          `json:"reasonCode"`
 	}
 	if err := decodeJSON(r, &body); err != nil || body.Status == nil || trimBlank(*body.Status) == "" {
 		writeError(w, http.StatusBadRequest, "status is required")
@@ -198,7 +199,7 @@ func (h *Handlers) putExtraStep(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	x, err := h.d.Store.ReportExtraStep(reqCtx(r), id, store.ExtraReport{Step: step, Status: trimBlank(*body.Status),
-		Error: body.Error}, pol)
+		Error: body.Error, ReasonCode: body.ReasonCode}, pol)
 	switch {
 	case errors.Is(err, store.ErrExtraGone), errors.Is(err, store.ErrNoExtras):
 		writeError(w, http.StatusNotFound, "no such extra: "+id)
