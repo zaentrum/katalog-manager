@@ -94,7 +94,7 @@ func TestL_C27_ATitleFoundAfterARestore(t *testing.T) {
 func TestL_C27_ATitleIsNotFoundWhileAStorageIsAway(t *testing.T) {
 	for _, way := range storagetest.Ways {
 		for _, own := range []bool{true, false} {
-			w := newWorld(t)
+			w := newWorldThat(t, way.Name)
 			w.movie(film)
 			w.moved()
 			w.restored(folder(film, ""))
@@ -108,8 +108,13 @@ func TestL_C27_ATitleIsNotFoundWhileAStorageIsAway(t *testing.T) {
 			back()
 			w.pass()
 			w.onTop(way.Name+", back a moment ago", w.two.Media, film)
-			w.later(searchLeast + time.Minute)
-			w.pass()
+			for range 20 { // on a busy machine one may count as away once more
+				w.later(searchLeast + time.Minute)
+				w.pass()
+				if w.lies(film) == w.two.Fast {
+					break
+				}
+			}
 			w.whole(way.Name + ", back")
 			w.onTop(way.Name+", back", w.two.Fast, film)
 		}

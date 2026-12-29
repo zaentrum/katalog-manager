@@ -2,6 +2,8 @@ package main
 
 import (
 	"os"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -105,5 +107,7 @@ func TestTheStoragesMoveCommands_L_C27(t *testing.T) {
 	storetest.Exec(t, st, `UPDATE com_nalet_katalog_items SET storage_id = 'large' WHERE id = $1`, episode)
 	several := c.does(t, "storages move", given{"id": series, "storage": "archive"})
 	has(t, "the plan of a series on two storages", several.plan, "title: Pioneer One", "to: archive")
-	hasNot(t, "the plan of a series on two storages", several.plan, "from:")
+	if slices.ContainsFunc(several.plan, func(line string) bool { return strings.HasPrefix(line, "from") }) {
+		t.Errorf("the plan of a series on two storages names one: %q", several.plan)
+	}
 }
