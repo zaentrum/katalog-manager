@@ -383,6 +383,12 @@ func run() error {
 	if err := st.EnsureHoldOwners(bgCtx); err != nil {
 		log.Printf("catalog: migration db/migrations/082_hold_owners.sql is missing and could not be applied: %v; no automation holds or releases a title until it is", err)
 	}
+	// The facts of how steps end (migration 088, after 033, 039, 040 and
+	// 043). The statements that report and set back steps name its columns, so
+	// the service does not start without it.
+	if err := st.EnsureStepFacts(bgCtx); err != nil {
+		return fmt.Errorf("migration db/migrations/088_step_facts.sql is missing and could not be applied: %w", err)
+	}
 	go func() {
 		if n, err := library.PathsOf(cfg).KnownFolders(bgCtx, st.Pool()); err != nil {
 			log.Printf("catalog: the folders the originals came from could not all be kept, the next start goes on: %v", err)
