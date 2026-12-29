@@ -978,6 +978,10 @@ func (m *Migration) placesOf(u *Unit, s UnitSource) []string {
 // projected again, numbered up to the last of them). recordItem records the
 // item after.
 func (m *Migration) apply(ctx context.Context, tx pgx.Tx, u *Unit, gone []goneEvent) error {
+	// the title's row before its package step, which its versions lock
+	if err := LockTitleRow(ctx, tx, u.ItemID); err != nil {
+		return err
+	}
 	goneOf := map[string]Event{}
 	for _, g := range gone {
 		goneOf[g.source] = g.ev

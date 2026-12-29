@@ -62,6 +62,16 @@ func LockItem(ctx context.Context, tx pgx.Tx, itemID string) error {
 	return err
 }
 
+// LockTitleRow locks the title's row, as an update of it does, in a
+// transaction that goes on to complete a version of it. Completing a version
+// locks the title's package step (migration 088), and whoever covers, uncovers
+// or removes a title locks its row before its steps: the row first, and the
+// two don't wait for each other.
+func LockTitleRow(ctx context.Context, tx pgx.Tx, itemID string) error {
+	_, err := tx.Exec(ctx, `SELECT 1 FROM com_nalet_katalog_items WHERE id = $1 FOR NO KEY UPDATE`, itemID)
+	return err
+}
+
 // tryLockItem is LockItem that waits for nobody: false where another holds the lock.
 func tryLockItem(ctx context.Context, tx pgx.Tx, itemID string) (locked bool, err error) {
 	err = tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock(hashtext('com_nalet_katalog_library:' || $1))`, itemID).Scan(&locked)

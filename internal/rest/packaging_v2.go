@@ -394,6 +394,10 @@ func (h *Handlers) takeVersion(ctx context.Context, itemID string, in v2Payload)
 	if err := library.LockItem(ctx, tx, itemID); err != nil {
 		return nil, err
 	}
+	// the title's row before its package step, which completing the version locks
+	if err := library.LockTitleRow(ctx, tx, itemID); err != nil {
+		return nil, err
+	}
 	if err := h.notMoved(ctx, tx, pl); err != nil {
 		return nil, err
 	}
@@ -420,7 +424,8 @@ func (h *Handlers) takeVersion(ctx context.Context, itemID string, in v2Payload)
 			completed = t
 		}
 	}
-	if _, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_itemversions SET state = 'complete', packageid = $2, dir = $3,
+	// What the version holds now; it turns complete last (below).
+	if _, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_itemversions SET packageid = $2, dir = $3,
 			completedat = $4, sourceids = $5, modifiedat = now()
 		WHERE id = $1`, in.VersionID, in.PackageID, want, completed, sources); err != nil {
 		return nil, err
@@ -460,6 +465,11 @@ func (h *Handlers) takeVersion(ctx context.Context, itemID string, in v2Payload)
 	}
 	// Its package is whole: no room is promised to it any more.
 	if err := store.PlaceOver(ctx, tx, itemID, ""); err != nil {
+		return nil, err
+	}
+	// The last write: it locks the title's package step, whose reports wait
+	// from here to the commit.
+	if _, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_itemversions SET state = 'complete' WHERE id = $1`, in.VersionID); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {

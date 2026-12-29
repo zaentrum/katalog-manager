@@ -6,6 +6,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/zaentrum/katalog-manager/internal/facts/factstest"
 	"github.com/zaentrum/katalog-manager/internal/processing"
@@ -70,6 +73,65 @@ func TestTheRetireJobsEndsAreTold(t *testing.T) {
 			t.Errorf("told:\n%s\nwant: %s", got, want)
 		}
 	})
+}
+
+// blockedBy waits until a session waits for a lock the transaction tx holds.
+func blockedBy(t *testing.T, st *store.Store, tx pgx.Tx) {
+	t.Helper()
+	ctx := context.Background()
+	var pid int
+	if err := tx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		if storetest.Count(t, st, `SELECT count(*) FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid))`, pid) > 0 {
+			return
+		}
+	}
+	t.Fatal("nobody waits for the transaction's lock")
+}
+
+// Covering an episode takes its row before its steps, as completing a version
+// of it does (its package step is locked then, migration 088): the two wait for
+// each other in one order, and neither is given up as a deadlock.
+func TestCoveringTakesTheTitlesRowBeforeItsSteps(t *testing.T) {
+	st := storetest.Open(t)
+	ctx := context.Background()
+	storetest.AddItem(t, st, cvSeries, "series", "Show", "")
+	for _, id := range []string{cvE15, cvE16} {
+		storetest.AddItem(t, st, id, "episode", "E", cvSeries)
+	}
+	if err := processing.New(st.Pool()).Upsert(ctx, cvE16, "package", processing.StatusInProgress, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	factstest.On(t, st)
+
+	tx, err := storetest.OneConn(t, st).Pool().Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := LockTitleRow(ctx, tx, cvE16); err != nil {
+		t.Fatal(err)
+	}
+	linked := make(chan error, 1)
+	go func() {
+		linked <- pgx.BeginFunc(ctx, st.Pool(), func(tx pgx.Tx) error {
+			_, err := Link(ctx, tx, cvE15, cvE16)
+			return err
+		})
+	}()
+	blockedBy(t, st, tx)
+	if _, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_itemprocessingsteps SET details = 'x' WHERE item_id = $1 AND step = 'package'`,
+		cvE16); err != nil {
+		t.Errorf("the step of a title whose row is held: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Error(err)
+	}
+	if err := <-linked; err != nil {
+		t.Errorf("Link: %v", err)
+	}
 }
 
 // An episode another's file covers has no steps of a file of its own: that

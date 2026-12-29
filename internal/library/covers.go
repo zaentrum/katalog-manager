@@ -180,8 +180,9 @@ func Link(ctx context.Context, q Querier, holder, covered string) (bool, error) 
 	if holder == covered {
 		return false, fmt.Errorf("episode %s cannot cover itself", holder)
 	}
+	// The covered one's row before its steps (LockTitleRow).
 	var cur *string
-	err := q.QueryRow(ctx, `SELECT coveredby FROM com_nalet_katalog_items WHERE id = $1`, covered).Scan(&cur)
+	err := q.QueryRow(ctx, `SELECT coveredby FROM com_nalet_katalog_items WHERE id = $1 FOR NO KEY UPDATE`, covered).Scan(&cur)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, fmt.Errorf("%w: %s", ErrNoItem, covered)
 	}
