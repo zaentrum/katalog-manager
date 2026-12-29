@@ -48,9 +48,10 @@ func (s *Service) Run(ctx context.Context) {
 	}
 }
 
-// Pass carries out what can be carried out now: old folders whose time is over go,
-// copies nothing wants go, and the titles that wait are moved, one after the other.
-// With one storage it asks nothing.
+// Pass carries out what can be carried out now: titles that are not on their storage
+// are looked for (search), old folders whose time is over go, copies nothing wants
+// go, and the titles that wait are moved, one after the other. With one storage it
+// asks nothing.
 func (s *Service) Pass(ctx context.Context) error {
 	if !s.set.Several() {
 		return nil
@@ -62,7 +63,8 @@ func (s *Service) Pass(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if len(some) == 0 && !s.copies(ctx) {
+	search := s.searchDue()
+	if len(some) == 0 && !search && !s.copies(ctx) {
 		return nil
 	}
 	// The lock is held on a connection of its own: the work asks the pool.
@@ -79,6 +81,11 @@ func (s *Service) Pass(ctx context.Context) error {
 		return err
 	}
 	ctx = dblock.Under(ctx, conn)
+	if search {
+		if err := s.search(ctx); err != nil {
+			return err
+		}
+	}
 	tried := map[string]bool{}
 	for {
 		if err := s.tidy(ctx); err != nil {

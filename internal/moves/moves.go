@@ -68,8 +68,10 @@ type Service struct {
 	failed map[string]failure
 	small  map[string]string
 	stayed map[string]time.Time
-	// refused are the storages that refused a write, by their ids.
-	refused map[string]*refusal
+	// searched is when the titles were looked for on their storages last, and
+	// searchedOn the storages that were there then (search).
+	searched   time.Time
+	searchedOn []string
 }
 
 // New is the moves of the titles of cfg.

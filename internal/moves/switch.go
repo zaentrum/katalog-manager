@@ -71,21 +71,8 @@ func hold(ctx context.Context, tx pgx.Tx, ids []string) error {
 	return dblock.Lost(ctx)
 }
 
-func (r *run) switchTo(ctx context.Context, now []tree, print string) error {
-	tx, err := r.s.st.Pool().Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if err := hold(ctx, tx, r.ids); err != nil {
-		return err
-	}
-	r.s.at("held")
-	if err := r.same(ctx, tx, now, print); err != nil {
-		return err
-	}
-
-	// From here on it is written.
+// rewrite gives the title in tx its new storage, and its paths their new beginning.
+func (r *run) rewrite(ctx context.Context, tx pgx.Tx) error {
 	var folders []store.MovedFolder
 	for i := range r.src {
 		f := store.MovedFolder{From: r.src[i], To: r.dst[i]}
@@ -101,7 +88,25 @@ func (r *run) switchTo(ctx context.Context, now []tree, print string) error {
 	if r.to.IsFirst() {
 		to = ""
 	}
-	if err := store.MoveItems(ctx, tx, to, r.ids); err != nil {
+	return store.MoveItems(ctx, tx, to, r.ids)
+}
+
+func (r *run) switchTo(ctx context.Context, now []tree, print string) error {
+	tx, err := r.s.st.Pool().Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if err := hold(ctx, tx, r.ids); err != nil {
+		return err
+	}
+	r.s.at("held")
+	if err := r.same(ctx, tx, now, print); err != nil {
+		return err
+	}
+
+	// From here on it is written.
+	if err := r.rewrite(ctx, tx); err != nil {
 		return err
 	}
 	if r.all {

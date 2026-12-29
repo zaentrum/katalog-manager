@@ -277,6 +277,18 @@ func (s *Store) StorageMoves(ctx context.Context, f MoveFilter) (out []StorageMo
 	return out, total, next, err
 }
 
+// MovesStand is where the moves of the items ids to the storage to stand together:
+// the state of the one that has the furthest to go, MoveStays where none goes on and
+// one stays, "" where none is there that was not switched.
+func (s *Store) MovesStand(ctx context.Context, ids []string, to string) (state string, err error) {
+	if ok, err := s.StorageMovesReady(ctx); err != nil || !ok {
+		return "", err
+	}
+	err = s.pool.QueryRow(ctx, `SELECT COALESCE((SELECT state FROM `+movesTable+` WHERE item_id = ANY($1) AND "to" = $2 AND state <> 'moved'
+		ORDER BY array_position(ARRAY['waiting', 'copying', 'checking', 'stays'], state::text) LIMIT 1), '')`, ids, to).Scan(&state)
+	return state, err
+}
+
 // MovesIn are all the moves in one of the states, the one ordered first first.
 func (s *Store) MovesIn(ctx context.Context, states ...string) ([]StorageMove, error) {
 	return readMoves(s.pool.Query(ctx, moveRead+`WHERE m.state = ANY($1) ORDER BY m.createdat, m.id`, states))
