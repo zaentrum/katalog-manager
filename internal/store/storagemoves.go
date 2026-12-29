@@ -213,22 +213,33 @@ func (s *Store) EndMove(ctx context.Context, id string) error {
 // yet, and answers how many there were: whoever ends one ends it here, and with it
 // what is promised to it. The row of one whose copy may lie at the title's new place
 // stays, as one that is over, until that place was asked (DropMove); any other goes.
-func movesOver(ctx context.Context, tx pgx.Tx, where string, arg any) (n int, err error) {
+func movesOver(ctx context.Context, tx pgx.Tx, where string, args ...any) (n int, err error) {
 	if _, err := tx.Exec(ctx, `DELETE FROM `+placesTable+` WHERE askedfor = '`+movePlace+`' AND item_id IN
-		(SELECT item_id FROM `+movesTable+` WHERE `+where+` AND `+notSwitched+`)`, arg); err != nil {
+		(SELECT item_id FROM `+movesTable+` WHERE `+where+` AND `+notSwitched+`)`, args...); err != nil {
 		return 0, err
 	}
 	for _, sql := range []string{
 		`UPDATE ` + movesTable + ` SET state = '` + MoveOver + `', reason = NULL, file = NULL, since = now() WHERE ` + where + ` AND ` + notSwitched + ` AND placed`,
 		`DELETE FROM ` + movesTable + ` WHERE ` + where + ` AND ` + notSwitched,
 	} {
-		tag, err := tx.Exec(ctx, sql, arg)
+		tag, err := tx.Exec(ctx, sql, args...)
 		if err != nil {
 			return 0, err
 		}
 		n += int(tag.RowsAffected())
 	}
 	return n, nil
+}
+
+// TitlesFound ends, in tx, what moves the items ids have that their titles, which were
+// found on the storage on, have no use for any more: one to that storage, and one that
+// stays as its file was gone. One to another storage goes on, from where they are now.
+func TitlesFound(ctx context.Context, tx pgx.Tx, ids []string, on string) error {
+	if _, err := movesOver(ctx, tx, `item_id = ANY($1) AND ("to" = $2 OR state = '`+MoveStays+`' AND reason = '`+StaysFileGone+`')`, ids, on); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `UPDATE `+movesTable+` SET "from" = $2 WHERE item_id = ANY($1) AND `+notSwitched+` AND "from" <> $2`, ids, on)
+	return err
 }
 
 // MoveFilter is which moves a page holds: those of the titles Items, nil for

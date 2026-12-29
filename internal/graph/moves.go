@@ -3,6 +3,7 @@ package graph
 import (
 	"context"
 	"strings"
+	"sync"
 
 	graphql "github.com/graph-gophers/graphql-go"
 
@@ -20,7 +21,7 @@ type Moves interface {
 	Order(ctx context.Context, id, storage, by string) ([]store.StorageMove, error)
 	End(ctx context.Context, id string) error
 	List(ctx context.Context, item, storage string, f store.MoveFilter) ([]store.StorageMove, int32, *string, error)
-	State(ctx context.Context, id, storage string) (string, error)
+	State(ctx context.Context, id, storage string) (state, over string, err error)
 }
 
 func moveError(err error) error { return storageError(busyError(pageError(err))) }
@@ -68,18 +69,31 @@ type storageMovePageResolver struct {
 	// what the page was asked with, "" for none
 	moves         Moves
 	item, storage string
+
+	once        sync.Once // state and over are of one moment
+	state, over string
+	err         error
 }
 
-// State is asked for only where the query wants it.
+// stands asks where the title's way to the storage stands, once, and only where the
+// query wants it.
+func (p *storageMovePageResolver) stands(ctx context.Context) error {
+	p.once.Do(func() {
+		if p.item != "" && p.storage != "" {
+			p.state, p.over, p.err = p.moves.State(ctx, p.item, p.storage)
+		}
+	})
+	return moveError(p.err)
+}
+
 func (p *storageMovePageResolver) State(ctx context.Context) (*string, error) {
-	if p.item == "" || p.storage == "" {
-		return nil, nil
-	}
-	is, err := p.moves.State(ctx, p.item, p.storage)
-	if err != nil {
-		return nil, moveError(err)
-	}
-	return filled(word(is)), nil
+	err := p.stands(ctx)
+	return filled(word(p.state)), err
+}
+
+func (p *storageMovePageResolver) Over(ctx context.Context) (*string, error) {
+	err := p.stands(ctx)
+	return filled(p.over), err
 }
 
 func (p *storageMovePageResolver) Rows() []*storageMoveResolver { return p.rows }

@@ -223,8 +223,9 @@ on the storage, and fails where one stays. It reads one value every 5 seconds,
 `StorageMove.done` (`40 %`) are there for these commands too, and
 `StorageMove.file` names the file a title stays for. A move that is tried again
 (“another try”) is waited for; one that failed for good (“failed”), or was ended,
-or whose title was removed, ends the wait as failed. Its plan has no line `from`
-where the titles that would move lie on more than one storage.
+or whose title was removed, ends the wait as failed. Of the last two the wait shows
+`ended` or `removed` (`StorageMovePage.over`), as there is no move left to list. Its
+plan has no line `from` where the titles that would move lie on more than one storage.
 
 The commands that change a library or move titles send the `fingerprint` of the
 library their plan showed, so a library changed since is not touched
@@ -4156,13 +4157,24 @@ instances.
   is switched, is over, and when its title stays.
 - **A title is found again** after an older backup of the catalog was restored, which
   names the storage it was on then. At the start, when a storage is there that was not
-  all through the last search, and once a day within the hours titles move in, one file
-  of each title is asked for on its storage. A title that
-  is not there, with that storage connected, is looked for at the same path on the
-  others, and gets the one where its folder is whole: every path on record, the
-  title's record, each version's chain and each original's size. Of two others it is
-  the one whose record was written last. No file is touched, and a title that is whole
-  nowhere stays as it is; the log says how many there are.
+  all through the last search, an hour apart at least, and once a day within the hours
+  titles move in, the folders titles lie in are listed on each connected storage: the 256
+  below `movies/`, the 256 below `series/`, and each series' `episodes/`. Only a title that
+  lies in one and that the catalog has on another connected storage is looked at closely.
+  Where it is not there, it gets the storage where it is whole. After a minute the old
+  folders and the moves have their turn, and the search goes on where it stopped; a restart
+  begins it anew.
+  - Whole is what plays: the record with the title's id, for each episode a file covers its
+    own; each version with a package by its id and with its chain; the original of one
+    without a package. An original that is there has the size and the quick hash on record.
+    A link counts as nothing.
+  - An original beside a package, a subtitle or a trailer that is not there does not keep the
+    title from being found: the catalog names it still, and the log says which.
+  - Of two storages it is the one whose record was written last. No file is touched, and a
+    title that is whole nowhere stays as it is.
+  - A move of it to the storage it was found on is over, and so is one that stays as its file
+    was gone; one to another storage goes on from where the title is.
+  - A title that changed meanwhile, or that others held, is looked for again after an hour.
 
 ## Files by name
 

@@ -57,21 +57,22 @@ func TestL_C27_TheMovesAreAnswered(t *testing.T) {
 	storetest.Exec(t, f.st, `UPDATE com_nalet_katalog_items SET storage_id = NULL`)
 	storetest.Exec(t, f.st, `DELETE FROM com_nalet_katalog_storages WHERE id = 'large'`)
 	// Where an order stands, and a move in words.
-	stands := `{ storageMoves(itemId: "` + movedSeries + `", storage: "fast") { state } }`
-	f.want(t, stands, `{"storageMoves":{"state":"WAITING"}}`)
-	f.want(t, `{ storageMoves(itemId: "`+movedSeries+`") { state } }`, `{"storageMoves":{"state":null}}`)
-	f.want(t, `{ storageMoves(storage: "fast") { state } }`, `{"storageMoves":{"state":null}}`)
-	f.want(t, `{ storageMoves(itemId: "`+movedSeries+`", storage: "media") { state } }`, `{"storageMoves":{"state":"MOVED"}}`)
+	stands := `{ storageMoves(itemId: "` + movedSeries + `", storage: "fast") { state over } }`
+	f.want(t, stands, `{"storageMoves":{"state":"WAITING","over":null}}`)
+	f.want(t, `{ storageMoves(itemId: "`+movedSeries+`") { state over } }`, `{"storageMoves":{"state":null,"over":null}}`)
+	f.want(t, `{ storageMoves(storage: "fast") { state over } }`, `{"storageMoves":{"state":null,"over":null}}`)
+	f.want(t, `{ storageMoves(itemId: "`+movedSeries+`", storage: "media") { state over } }`, `{"storageMoves":{"state":"MOVED","over":null}}`)
+	f.want(t, `{ storageMoves(itemId: "3f0c0000-0000-4000-8000-00000000dead", storage: "fast") { state over } }`, `{"storageMoves":{"state":"STAYS","over":"removed"}}`)
 	storetest.Exec(t, f.st, `UPDATE com_nalet_katalog_storagemoves SET reason = 'not-mounted', bytes = 100, copied = 50, readback = 30 WHERE state = 'waiting'`)
 	f.want(t, `{ storageMoves(state: WAITING) { rows { waitsFor file done } } }`, `{"storageMoves":{"rows":[{"waitsFor":"fast: not mounted","file":null,"done":"40 %"}]}}`)
 	storetest.Exec(t, f.st, `UPDATE com_nalet_katalog_storagemoves SET state = 'stays', reason = 'file-gone', file = 'versions/1/original.mkv', copied = 0, readback = 0
 		WHERE state = 'waiting'`)
 	f.want(t, `{ storageMoves(state: STAYS) { rows { waitsFor file done } } }`,
 		`{"storageMoves":{"rows":[{"waitsFor":"file gone","file":"versions/1/original.mkv","done":null}]}}`)
-	f.want(t, stands, `{"storageMoves":{"state":"STAYS"}}`)
+	f.want(t, stands, `{"storageMoves":{"state":"STAYS","over":null}}`)
 
 	f.want(t, `mutation { endMove(itemId: "`+movedSeries+`") }`, `{"endMove":true}`)
-	f.want(t, stands, `{"storageMoves":{"state":"STAYS"}}`) // nothing goes on there
+	f.want(t, stands, `{"storageMoves":{"state":"STAYS","over":"ended"}}`) // nothing goes on there
 	f.want(t, `mutation { endMove(itemId: "`+movedSeries+`") }`, "NOT_FOUND No move of this title waits or runs.")
 	f.want(t, `mutation { moveTitle(itemId: "`+movedFilm+`", storage: "none") { id } }`, "NOT_FOUND unknown storage: none")
 	f.want(t, `mutation { moveTitle(itemId: "`+movedFilm+`", storage: "media") { id } }`, `{"moveTitle":[]}`)

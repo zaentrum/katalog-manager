@@ -51,10 +51,11 @@ type Service struct {
 	// under way asks whether it may go on; asks is how often it asks whether its
 	// title is finished still. retry is how long a move that waits is left alone, and
 	// commits how long a COMMIT nobody knows the end of is waited for; rest is how
-	// long an old folder that has to stay is.
-	every, look, asks, retry, commits, rest time.Duration
-	tries                                   []time.Duration // how long one that failed is, each time
-	now                                     func() time.Time
+	// long an old folder that has to stay is. slice is how long the titles are looked
+	// for at a time.
+	every, look, asks, retry, commits, rest, slice time.Duration
+	tries                                          []time.Duration // how long one that failed is, each time
+	now                                            func() time.Time
 	// at is called at each step of a move with its name, in tests, to have it
 	// end there.
 	at func(step string)
@@ -69,9 +70,13 @@ type Service struct {
 	failed map[string]failure
 	small  map[string]string
 	stayed map[string]time.Time
-	// searched is when the titles were looked for on their storages last, and
-	// searchedOn the storages that were there all the while (search); searchAgain
-	// says that others held a title then.
+	// refused are the storages that refused a write, by their ids.
+	refused map[string]*refusal
+	// looks is the search for the titles that is under way (search), nil for none.
+	// searched is when the last one ended, and searchedOn the storages that were
+	// there all the while; searchAgain says that others held a title then, or that it
+	// changed.
+	looks       *search
 	searched    time.Time
 	searchedOn  []string
 	searchAgain bool
@@ -80,7 +85,7 @@ type Service struct {
 // New is the moves of the titles of cfg.
 func New(st *store.Store, cfg config.Config) *Service {
 	return &Service{st: st, cfg: cfg, set: cfg.Storages, files: library.PathsOf(cfg), every: 20 * time.Second, look: time.Second,
-		asks: 10 * time.Second, retry: time.Minute, commits: 30 * time.Second, rest: time.Hour, tries: tries, now: time.Now,
+		asks: 10 * time.Second, retry: time.Minute, commits: 30 * time.Second, rest: time.Hour, slice: time.Minute, tries: tries, now: time.Now,
 		at: func(string) {}, said: map[string]string{}, tried: map[string]time.Time{}, failed: map[string]failure{},
 		small: map[string]string{}, stayed: map[string]time.Time{}, refused: map[string]*refusal{}}
 }

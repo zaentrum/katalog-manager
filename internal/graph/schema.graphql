@@ -3347,9 +3347,12 @@ type StorageMovePage {
   # Of a page with itemId and storage: where the title's way to that storage
   # stands, a series' with its episodes. MOVED once all of it lies there; else the
   # state of the move that has the furthest to go; STAYS where none goes on: one
-  # stays, or the title lies elsewhere and no move goes there, as after endMove,
-  # or it was removed. null of any other page.
+  # stays, or no move goes there and the title lies elsewhere or was removed. null
+  # of any other page.
   state: StorageMoveState
+  # of a state STAYS for which no move stays, why: “ended”, as after endMove, or
+  # “removed”. null of any other.
+  over: String
 }
 
 # What moveTitle would do.

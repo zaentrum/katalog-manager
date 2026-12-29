@@ -5176,7 +5176,7 @@
       "wait": {
         "read": {
           "body": {
-            "query": "query MoveStands($id: ID!, $storage: String!) { storageMoves(itemId: $id, storage: $storage, first: 200) { state rows { itemId title from to state waitsFor sizeBytes done file } } }",
+            "query": "query MoveStands($id: ID!, $storage: String!) { storageMoves(itemId: $id, storage: $storage, first: 200) { state over rows { itemId title from to state waitsFor sizeBytes done file } } }",
             "variables": {
               "id": "{id}",
               "storage": "{storage}"
@@ -5198,55 +5198,71 @@
           ]
         },
         "output": {
-          "when": {
-            "path": "rows",
-            "set": true
-          },
-          "items": "rows",
-          "columns": [
+          "sections": [
             {
-              "heading": "title",
-              "path": "title"
+              "when": {
+                "path": "over",
+                "set": true
+              },
+              "fields": [
+                {
+                  "label": "state",
+                  "path": "over"
+                }
+              ]
             },
             {
-              "heading": "id",
-              "path": "itemId"
-            },
-            {
-              "heading": "from",
-              "path": "from"
-            },
-            {
-              "heading": "to",
-              "path": "to"
-            },
-            {
-              "heading": "state",
-              "path": "state",
-              "values": {
-                "WAITING": "waiting",
-                "COPYING": "copying",
-                "CHECKING": "checking",
-                "MOVED": "moved",
-                "STAYS": "stays"
-              }
-            },
-            {
-              "heading": "waits for",
-              "path": "waitsFor"
-            },
-            {
-              "heading": "size",
-              "path": "sizeBytes",
-              "format": "bytes"
-            },
-            {
-              "heading": "done",
-              "path": "done"
-            },
-            {
-              "heading": "file",
-              "path": "file"
+              "when": {
+                "path": "rows",
+                "set": true
+              },
+              "items": "rows",
+              "columns": [
+                {
+                  "heading": "title",
+                  "path": "title"
+                },
+                {
+                  "heading": "id",
+                  "path": "itemId"
+                },
+                {
+                  "heading": "from",
+                  "path": "from"
+                },
+                {
+                  "heading": "to",
+                  "path": "to"
+                },
+                {
+                  "heading": "state",
+                  "path": "state",
+                  "values": {
+                    "WAITING": "waiting",
+                    "COPYING": "copying",
+                    "CHECKING": "checking",
+                    "MOVED": "moved",
+                    "STAYS": "stays"
+                  }
+                },
+                {
+                  "heading": "waits for",
+                  "path": "waitsFor"
+                },
+                {
+                  "heading": "size",
+                  "path": "sizeBytes",
+                  "format": "bytes"
+                },
+                {
+                  "heading": "done",
+                  "path": "done"
+                },
+                {
+                  "heading": "file",
+                  "path": "file"
+                }
+              ]
             }
           ]
         },

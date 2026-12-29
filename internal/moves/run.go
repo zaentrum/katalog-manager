@@ -81,10 +81,10 @@ func (s *Service) Run(ctx context.Context) {
 	}
 }
 
-// Pass carries out what can be carried out now: titles that are not on their storage
-// are looked for (search), old folders whose time is over go, copies nothing wants
-// go, and the titles that wait are moved, one after the other. With one storage it
-// asks nothing.
+// Pass carries out what can be carried out now: titles that lie on another storage than
+// the catalog says are looked for (search), a minute at a time, old folders whose time is
+// over go, copies nothing wants go, and the titles that wait are moved, one after the
+// other. With one storage it asks nothing.
 func (s *Service) Pass(ctx context.Context) error {
 	if !s.set.Several() {
 		return nil
@@ -117,18 +117,19 @@ func (s *Service) Pass(ctx context.Context) error {
 		return err
 	}
 	ctx = dblock.Under(ctx, conn)
-	if search {
-		if err := s.search(ctx); err != nil {
-			return err
-		}
-	}
 	tried := map[string]bool{}
 	for {
+		if search {
+			if err := s.search(ctx); err != nil {
+				return err
+			}
+			search = s.looks != nil // it goes on once the others had their turn
+		}
 		if err := s.tidy(ctx); err != nil {
 			return err
 		}
 		ran, err := s.next(ctx, tried)
-		if err != nil || !ran {
+		if err != nil || !ran && !search {
 			return err
 		}
 	}

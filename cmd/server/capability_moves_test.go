@@ -85,13 +85,17 @@ func TestTheStoragesMoveCommands_L_C27(t *testing.T) {
 	if r := c.run(t, "storages end-move", given{"id": film}); r.refused != "No move of this title waits or runs." {
 		t.Errorf("ended twice: %+v", r)
 	}
-	if ended, failed, _ := c.waits(t, "storages move", to); !ended || !failed {
-		t.Errorf("the wait for a move that was ended: ended %v, failed %v", ended, failed)
+	if ended, failed, out := c.waits(t, "storages move", to); !ended || !failed || !slices.Equal(out, []string{"state: ended"}) {
+		t.Errorf("the wait for a move that was ended: ended %v, failed %v: %q", ended, failed, out)
+	}
+	removed := given{"id": "3f0c0000-0000-4000-8000-00000000dead", "storage": "archive"}
+	if ended, failed, out := c.waits(t, "storages move", removed); !ended || !failed || !slices.Equal(out, []string{"state: removed"}) {
+		t.Errorf("the wait for a title that was removed: ended %v, failed %v: %q", ended, failed, out)
 	}
 	home := given{"id": film, "storage": "media"}
 	has(t, "a move to where it lies", c.does(t, "storages move", home).out, "nothing to change")
-	if ended, failed, _ := c.waits(t, "storages move", home); !ended || failed {
-		t.Errorf("a title that lies there: ended %v, failed %v", ended, failed)
+	if ended, failed, out := c.waits(t, "storages move", home); !ended || failed || len(out) > 0 {
+		t.Errorf("a title that lies there: ended %v, failed %v: %q", ended, failed, out)
 	}
 	if r := c.run(t, "storages move", given{"id": film, "storage": "none"}); r.refused != "unknown storage: none" {
 		t.Errorf("to a storage there is not: %+v", r)
