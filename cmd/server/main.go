@@ -396,9 +396,9 @@ func run() error {
 		return fmt.Errorf("migration db/migrations/089_other_facts.sql is missing and could not be applied: %w", err)
 	}
 	// What each match of a title was made by (migration 090, after 040, 071,
-	// 073 and 076).
+	// 073 and 076), and the rows of the titles that have an id and none.
 	if err := st.EnsureMatchChecks(bgCtx); err != nil {
-		log.Printf("catalog: migration db/migrations/090_match_checks.sql is missing and could not be applied: %v; nothing is kept of a match until it is", err)
+		log.Printf("catalog: migration db/migrations/090_match_checks.sql or its rows could not be applied: %v; the next start goes on", err)
 	}
 	go func() {
 		if n, err := library.PathsOf(cfg).KnownFolders(bgCtx, st.Pool()); err != nil {

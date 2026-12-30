@@ -56,12 +56,24 @@ func matchTableReady(ctx context.Context, q querier) (ok bool, err error) {
 	return ok, err
 }
 
-// EnsureMatchChecks applies db/migrations/090_match_checks.sql and
-// 090_match_checks_rows.sql when they are missing, once 040, 071, 073 and 076
-// are there, giving way to the readers and writers of the titles in turns
-// (applyLockedInTurns). Without them nothing is kept of a match, and the list of
-// the matches to check is empty.
+// EnsureMatchChecks applies db/migrations/090_match_checks.sql,
+// 090_match_checks_count.sql and 090_match_checks_rows.sql when they are
+// missing, once 040, 071, 073 and 076 are there, giving way to the readers and
+// writers of the titles in turns (applyLockedInTurns). Without them nothing is
+// kept of a match, and the list of the matches to check is empty.
+//
+// The rows of the titles that have an id and none are made every time, as the
+// service starts: the statement inserts nothing where nothing is missing, one
+// server at a time, beside writes.
 func (s *Store) EnsureMatchChecks(ctx context.Context) error {
+	if err := s.applyMatchChecks(ctx); err != nil {
+		return err
+	}
+	always := func(context.Context, querier) (bool, error) { return false, nil }
+	return s.applyLockedInTurns(ctx, always, migrations.MatchCheckRows)
+}
+
+func (s *Store) applyMatchChecks(ctx context.Context) error {
 	if ok, err := matchChecksReady(ctx, s.pool); err != nil || ok {
 		return err
 	}
@@ -87,7 +99,9 @@ func (s *Store) EnsureMatchChecks(ctx context.Context) error {
 	if err := s.applyLockedInTurns(ctx, matchTableReady, migrations.MatchChecks); err != nil {
 		return err
 	}
-	return s.applyLockedInTurns(ctx, matchChecksReady, migrations.MatchCheckRows)
+	// The rows with the trigger, under its lock: no id of a title from before
+	// is written between the two and counted as a match made now.
+	return s.applyLockedInTurns(ctx, matchChecksReady, migrations.MatchCheckCount+migrations.MatchCheckRows)
 }
 
 // SearchedName is the name and the year a title is searched by as far as they
@@ -187,12 +201,21 @@ func (s *Store) KeepMatch(ctx context.Context, itemID, tmdbID string, m MatchFac
 
 // SettleMatch leaves the item's match with no id where the title has none: what
 // a call that matched it by hand left standing while it was under way.
+//
+// The row is held first and the ids are read after, in a statement of its own:
+// a statement that waits for the row goes on with the ids as they were when it
+// began, and would take away the match of an id committed meanwhile.
 func (s *Store) SettleMatch(ctx context.Context, itemID string) error {
-	_, err := s.pool.Exec(ctx, `UPDATE `+matchesTable+` SET tmdbid = NULL, matchminutes = NULL, matchyear = NULL,
-		namediffers = false
-		WHERE item_id = $1 AND tmdbid IS NOT NULL AND NOT EXISTS (SELECT 1 FROM com_nalet_katalog_itemexternalids e
-			WHERE e.item_id = $1 AND e.source = 'tmdb')`, itemID)
-	return err
+	return pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM `+matchesTable+` WHERE item_id = $1 FOR UPDATE`, itemID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `UPDATE `+matchesTable+` SET tmdbid = NULL, matchminutes = NULL, matchyear = NULL,
+			namediffers = false
+			WHERE item_id = $1 AND tmdbid IS NOT NULL AND NOT EXISTS (SELECT 1 FROM com_nalet_katalog_itemexternalids e
+				WHERE e.item_id = $1 AND e.source = 'tmdb')`, itemID)
+		return err
+	})
 }
 
 // ForgetSearched empties, in q, the name and year kept of the item's match,
@@ -317,16 +340,24 @@ type matchCursor struct {
 
 const matchCursorList = "matchChecks"
 
+// String is the cursor as a page answers it.
+func (c matchCursor) String() string {
+	b, _ := json.Marshal(c)
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
 func matchCursorOf(cursor string) (matchCursor, error) {
 	var c matchCursor
 	b, err := base64.RawURLEncoding.DecodeString(cursor)
 	ok := err == nil && json.Unmarshal(b, &c) == nil && c.List == matchCursorList && c.V == 1 &&
 		c.Lines >= 1 && c.Lines <= 3 && c.ID != "" && !strings.ContainsRune(c.ID, 0)
 	if ok && c.At != "" {
+		// Only as it is written: the database reads other times than we do.
 		at, err := time.Parse(time.RFC3339Nano, c.At)
-		ok = err == nil && at.Year() >= 1 && !strings.Contains(c.At, ",")
+		ok = err == nil && at.Year() >= 1 && at.UTC().Format(time.RFC3339Nano) == c.At
 	}
-	if !ok {
+	// And the whole of it as it is written.
+	if !ok || c.String() != cursor {
 		return c, &TitleRefused{Code: titleBadCursor,
 			Reason: "after is no cursor of the list of matches to check: pass the nextCursor of a page"}
 	}
@@ -401,8 +432,7 @@ func (s *Store) MatchChecks(ctx context.Context, first int32, after string) (Mat
 			if last.At != nil {
 				cur.At = last.At.UTC().Format(time.RFC3339Nano)
 			}
-			b, _ := json.Marshal(cur)
-			next := base64.RawURLEncoding.EncodeToString(b)
+			next := cur.String()
 			out.NextCursor = &next
 			break
 		}

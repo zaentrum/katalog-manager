@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"strings"
@@ -347,6 +348,149 @@ func TestKC48TheRowIsTheLastLock(t *testing.T) {
 	}
 }
 
+// K.C48: settling a call by hand waits for whoever writes the match's row, and
+// then sees the id that one committed: the match of it stays.
+func TestKC48SettlingBesideAnIDThatArrives(t *testing.T) {
+	st := storetest.Open(t)
+	ctx := context.Background()
+	kcTitle(t, st, "late", "movie")
+	// A call by hand took the id away and left the row standing.
+	storetest.Exec(t, st, `ALTER TABLE com_nalet_katalog_itemexternalids DISABLE TRIGGER katalog_match_gone`)
+	storetest.Exec(t, st, `DELETE FROM com_nalet_katalog_itemexternalids WHERE item_id = 'late'`)
+	beside, err := st.Pool().Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = beside.Rollback(ctx) }()
+	// Another id is written; the trigger has run, the commit is not through.
+	for _, sql := range []string{
+		`INSERT INTO com_nalet_katalog_itemexternalids (id, item_id, source, externalid) VALUES ('late-8', 'late', 'tmdb', '8')`,
+		`SET CONSTRAINTS ALL IMMEDIATE`,
+	} {
+		if _, err := beside.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	done := make(chan error, 1)
+	go func() { done <- st.SettleMatch(ctx, "late") }()
+	for end := time.Now().Add(20 * time.Second); storetest.Count(t, st, `SELECT count(*) FROM pg_stat_activity
+		WHERE wait_event_type = 'Lock' AND query LIKE '%com_nalet_katalog_matches%' AND pid <> pg_backend_pid()`) == 0; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("nothing waited for the row")
+		}
+	}
+	if err := beside.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if n := storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_matches
+		WHERE item_id = 'late' AND tmdbid = '8' AND revision = 2`); n != 1 {
+		t.Error("the match of the id that arrived was taken away")
+	}
+}
+
+// kcRow is the title's row: the id it speaks of, the revision, the match's
+// length and year and the name searched.
+func kcRow(t *testing.T, st *store.Store, id string) (row string) {
+	t.Helper()
+	if err := st.Pool().QueryRow(context.Background(), `SELECT concat_ws(' ', COALESCE(tmdbid, '-'), revision,
+			COALESCE(matchminutes::text, '-'), COALESCE(matchyear::text, '-'), COALESCE(searchname, '-'))
+		FROM com_nalet_katalog_matches WHERE item_id = $1`, id).Scan(&row); err != nil {
+		t.Fatal(err)
+	}
+	return row
+}
+
+// K.C48: another id has neither the length nor the year of the one before.
+func TestKC48AnotherIDKeepsNoLengthAndYear(t *testing.T) {
+	st := storetest.Open(t)
+	kcTitle(t, st, "moved", "movie")
+	kcKeep(t, st, "moved", 100, 2000, 2000, false)
+	storetest.Exec(t, st, `UPDATE com_nalet_katalog_itemexternalids SET externalid = '8' WHERE item_id = 'moved'`)
+	if got, want := kcRow(t, st, "moved"), "8 2 - - Quorvex"; got != want {
+		t.Errorf("after another id: %q, want %q", got, want)
+	}
+}
+
+// K.C48: an id whose source is no longer the reference database leaves the title
+// without a match.
+func TestKC48AnIDOfAnotherSourceIsNoMatch(t *testing.T) {
+	st := storetest.Open(t)
+	kcTitle(t, st, "resourced", "movie")
+	kcKeep(t, st, "resourced", 100, 2000, 2000, false)
+	storetest.Exec(t, st, `UPDATE com_nalet_katalog_itemexternalids SET source = 'imdb' WHERE item_id = 'resourced'`)
+	if got, want := kcRow(t, st, "resourced"), "- 1 - - Quorvex"; got != want {
+		t.Errorf("after the source changed: %q, want %q", got, want)
+	}
+}
+
+// K.C48: a name that is settled stays, also where it is settled as none.
+func TestKC48ASettledNameStays(t *testing.T) {
+	st := storetest.Open(t)
+	ctx := context.Background()
+	other := "Another Name"
+	keep := func(id string) {
+		t.Helper()
+		if err := st.KeepMatch(ctx, id, "7", store.MatchFacts{Searched: &store.SearchedName{Name: &other},
+			Differs: func(string) bool { return false }}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	kcTitle(t, st, "named", "movie")
+	kcKeep(t, st, "named", 100, 2000, 2000, false)
+	keep("named")
+	if got, want := kcRow(t, st, "named"), "7 1 - - Quorvex"; got != want {
+		t.Errorf("a settled name: %q, want %q", got, want)
+	}
+	kcTitle(t, st, "forgotten", "movie")
+	kcKeep(t, st, "forgotten", 100, 2000, 2000, false)
+	if err := st.ForgetSearched(ctx, st.Pool(), "forgotten"); err != nil {
+		t.Fatal(err)
+	}
+	keep("forgotten")
+	if got, want := kcRow(t, st, "forgotten"), "7 1 - - -"; got != want {
+		t.Errorf("a name settled as none: %q, want %q", got, want)
+	}
+}
+
+// K.C48: a title whose name its details file gave is searched by the one from
+// before the file only while no match has written the title.
+func TestKC48TheNameFromBeforeADetailsFile(t *testing.T) {
+	st := storetest.Open(t)
+	ctx := context.Background()
+	for _, id := range []string{"unmatched", "matched"} {
+		storetest.AddItem(t, st, id, "movie", "Name Of The File Beside", "")
+		storetest.Exec(t, st, `UPDATE com_nalet_katalog_items SET year = 2001,
+			fieldsources = '{"title": "FILES", "year": "FILES"}' WHERE id = $1`, id)
+		storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_beforefiles (item_id, title, sorttitle, year)
+			VALUES ($1, 'Quorvex', 'quorvex', 1999)`, id)
+	}
+	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_itemprocessingsteps (id, item_id, step, status)
+		VALUES ('step', 'matched', 'tmdb', 'done')`)
+	got, err := st.SearchedAs(ctx, st.Pool(), "unmatched")
+	if err != nil || got.Name == nil || *got.Name != "Quorvex" || got.Year == nil || *got.Year != 1999 {
+		t.Errorf("before any match: %+v %v", got, err)
+	}
+	got, err = st.SearchedAs(ctx, st.Pool(), "matched")
+	if err != nil || got.Name != nil || got.Year != nil {
+		t.Errorf("of a matched title: %+v %v", got, err)
+	}
+}
+
+// K.C48: a package of no length is as one without any: it says nothing.
+func TestKC48APackageOfNoLength(t *testing.T) {
+	st := storetest.Open(t)
+	kcTitle(t, st, "empty", "movie")
+	kcKeep(t, st, "empty", 100, 0, 0, false)
+	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_playbackassets (id, item_id, path, kind, isprimary, durationms)
+		VALUES ('empty-package', 'empty', '/media/empty', 'packaged', false, 0)`)
+	if got := kcSigns(t, st, "empty"); got != "" {
+		t.Errorf("a package of length 0: %q", got)
+	}
+}
+
 // kcUnmigrated takes the migration away again.
 func kcUnmigrated(t *testing.T, st *store.Store) {
 	t.Helper()
@@ -637,6 +781,35 @@ func TestKC48TheListOfTheMatchesToCheck(t *testing.T) {
 		var refused *store.TitleRefused
 		if !errors.As(err, &refused) || refused.Code != "BAD_CURSOR" {
 			t.Errorf("after %q: %v", bad, err)
+		}
+	}
+}
+
+// K.C48: a cursor that isn't one a page answered is refused as such: of another
+// version, or written otherwise, which the database would refuse in its words.
+func TestKC48ACursorThatIsNotOursIsRefused(t *testing.T) {
+	st := storetest.Open(t)
+	kcListedTitle(t, st, "a", 1, "2026-01-01 10:00:00+00")
+	cursor := func(s string) string { return base64.RawURLEncoding.EncodeToString([]byte(s)) }
+	ours := cursor(`{"l":"matchChecks","v":1,"n":1,"a":"2026-01-01T10:00:00Z","i":"a"}`)
+	if _, total, _ := kcListed(t, st, 1, ours); total != 1 {
+		t.Fatalf("a cursor of ours: %d in all", total)
+	}
+	for name, bad := range map[string]string{
+		"an older version": `{"l":"matchChecks","v":0,"n":1,"a":"2026-01-01T10:00:00Z","i":"a"}`,
+		"a newer version":  `{"l":"matchChecks","v":2,"n":1,"a":"2026-01-01T10:00:00Z","i":"a"}`,
+		"a zone too far":   `{"l":"matchChecks","v":1,"n":1,"a":"2026-01-01T10:00:00+23:00","i":"a"}`,
+		"another zone":     `{"l":"matchChecks","v":1,"n":1,"a":"2026-01-01T11:00:00+01:00","i":"a"}`,
+		"another form":     `{"l":"matchChecks","v":1,"n":1,"a":"2026-01-01T10:00:00.000Z","i":"a"}`,
+		"another order":    `{"v":1,"l":"matchChecks","n":1,"i":"a"}`,
+		"a field more":     `{"l":"matchChecks","v":1,"n":1,"i":"a","x":1}`,
+		"an id of no text": "{\"l\":\"matchChecks\",\"v\":1,\"n\":1,\"i\":\"\xff\"}",
+		"half of a pair":   `{"l":"matchChecks","v":1,"n":1,"i":"\ud800"}`,
+	} {
+		_, err := st.MatchChecks(context.Background(), 0, cursor(bad))
+		var refused *store.TitleRefused
+		if !errors.As(err, &refused) || refused.Code != "BAD_CURSOR" {
+			t.Errorf("%s: %v", name, err)
 		}
 	}
 }

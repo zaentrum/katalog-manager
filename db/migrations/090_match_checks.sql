@@ -1,7 +1,7 @@
 -- 090_match_checks.sql — what each match of a movie or a series was made by,
 -- so that what speaks against it can be told (idempotent; change K.C48). It
--- needs 040, 071, 073 and 076, and 090_match_checks_rows.sql runs after it, in
--- a transaction of its own.
+-- needs 040, 071, 073 and 076, and 090_match_checks_count.sql and
+-- 090_match_checks_rows.sql run after it, in a transaction of their own.
 --
 -- com_nalet_katalog_matches: a row for each title that has had a match, gone
 -- with the title.
