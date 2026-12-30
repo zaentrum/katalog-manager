@@ -1098,6 +1098,27 @@ func (s *statements) take() []string {
 	return out
 }
 
+// An id TMDB gives the same match later makes no fact, and the next match's says
+// that the title had it.
+func TestKC49TheFactSaysTheIdsAMatchHadLast(t *testing.T) {
+	w := newWholeWorld(t)
+	id := w.title(t)
+	w.f.details("movie/9101", map[string]any{"imdb_id": "tt0009111"})
+	storetest.Exec(t, w.st, `DELETE FROM com_nalet_katalog_itemexternalids WHERE item_id = $1 AND source = 'imdb'`, id)
+	if status, msg, err := w.s.EnrichOne(context.Background(), id); err != nil || status != statusDone {
+		t.Fatalf("a refresh: %s %q %v", status, msg, err)
+	}
+	const facts = `SELECT concat_ws(' ', data->'before'->>'tmdb', data->'before'->>'imdb', data->'after'->>'tmdb', data->'after'->>'imdb')
+		FROM com_nalet_katalog_facts WHERE topic = 'catalog.item.matched' AND itemid = $1`
+	if got := columnOf(t, w.st, facts, id); got != "9101 tt0009101" {
+		t.Errorf("after a refresh the facts are %q", got)
+	}
+	w.identify(t, id, newFilm)
+	if got := columnOf(t, w.st, facts, id); got != "9101 tt0009101 | 9101 tt0009111 9202 tt0009202" {
+		t.Errorf("after the next match the facts are %q", got)
+	}
+}
+
 // The fact is written while the match's row is held, and waits for no sender;
 // where it cannot be written the match is made all the same.
 func TestKC49AFactIsNoHindranceToAMatch(t *testing.T) {
