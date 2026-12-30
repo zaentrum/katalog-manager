@@ -23,16 +23,21 @@ func stepFactsReady(ctx context.Context, q querier) (bool, error) {
 	var ok bool
 	err := q.QueryRow(ctx, `SELECT to_regclass('com_nalet_katalog_facts') IS NOT NULL
 		AND to_regclass('com_nalet_katalog_factbus') IS NOT NULL
-		AND (SELECT count(*) FROM pg_trigger WHERE NOT tgisinternal AND tgname LIKE 'katalog\_fact\_%'
-			AND tgrelid IN (to_regclass('com_nalet_katalog_itemprocessingsteps'),
-				to_regclass('com_nalet_katalog_itemextras'), to_regclass('com_nalet_katalog_itemversions'))) = 6
+		AND NOT EXISTS (SELECT 1 FROM (VALUES
+				('com_nalet_katalog_itemprocessingsteps', 'katalog_fact_step_added'),
+				('com_nalet_katalog_itemprocessingsteps', 'katalog_fact_step_ended'),
+				('com_nalet_katalog_itemprocessingsteps', 'katalog_fact_set_back'),
+				('com_nalet_katalog_itemversions', 'katalog_fact_version_added'),
+				('com_nalet_katalog_itemversions', 'katalog_fact_version_completed'),
+				('com_nalet_katalog_itemextras', 'katalog_fact_extra_ended')) AS w (tab, trig)
+			WHERE NOT EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = to_regclass(w.tab) AND t.tgname = w.trig))
 		AND EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('com_nalet_katalog_reencodequeue')
 			AND attname = 'runid' AND NOT attisdropped)`).Scan(&ok)
 	return ok, err
 }
 
 // SetFactBus notes whether the service has an event bus: without one, no fact
-// is written of a step that ends.
+// is written.
 func (s *Store) SetFactBus(ctx context.Context, bus bool) error {
 	sql := `DELETE FROM com_nalet_katalog_factbus`
 	if bus {

@@ -80,13 +80,51 @@ func (s *Store) SetHold(ctx context.Context, id string, hold bool, by, automatio
 			return err
 		}
 		found = len(ids) > 0
+		var changes bool
+		if err := tx.QueryRow(ctx, holdChanges, ids, hold).Scan(&changes); err != nil {
+			return err
+		}
 		// The expressions read the row as it was: held already, it keeps whom
 		// it names against an automation. A release names nobody.
 		_, err = tx.Exec(ctx, `UPDATE com_nalet_katalog_items SET retirehold = $2,
 			retireholdby = CASE WHEN $4 <> '' AND retirehold THEN retireholdby WHEN $2 THEN NULLIF($3, '') END,
 			retireholdautomation = CASE WHEN $4 <> '' AND retirehold THEN retireholdautomation WHEN $2 THEN NULLIF($4, '') END
 			WHERE id = ANY($1)`, ids, hold, by, automation)
-		return err
+		if err != nil || !changes {
+			return err
+		}
+		return tellHold(ctx, tx, id, hold, automation)
+	})
+	return found, err
+}
+
+// holdChanges asks whether the hold $2 changes any of the titles $1, whose rows
+// the asker has locked. A hold that changes nothing is no fact, and one of a
+// series is one fact, whichever of its episodes it changes.
+const holdChanges = `SELECT EXISTS (SELECT 1 FROM com_nalet_katalog_items WHERE id = ANY($1) AND retirehold <> $2)`
+
+// SetHoldOfNobody is SetHold on a catalog without migration 082, whose holds
+// name nobody: an admin's.
+func (s *Store) SetHoldOfNobody(ctx context.Context, id string, hold bool) (found bool, err error) {
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT id FROM com_nalet_katalog_items WHERE `+heldWith+`
+			ORDER BY id FOR NO KEY UPDATE`, id)
+		if err != nil {
+			return err
+		}
+		ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return err
+		}
+		found = len(ids) > 0
+		var changes bool
+		if err := tx.QueryRow(ctx, holdChanges, ids, hold).Scan(&changes); err != nil || !changes {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_items SET retirehold = $2 WHERE id = ANY($1)`, ids, hold); err != nil {
+			return err
+		}
+		return tellHold(ctx, tx, id, hold, "")
 	})
 	return found, err
 }
@@ -153,6 +191,9 @@ func (s *Store) ReleaseOwnHold(ctx context.Context, id, automation string) error
 			return ErrNotItsHold
 		}
 		_, err = tx.Exec(ctx, `UPDATE com_nalet_katalog_items SET retirehold = false WHERE id = ANY($1)`, own)
-		return err
+		if err != nil || len(own) == 0 {
+			return err
+		}
+		return tellHold(ctx, tx, id, false, automation)
 	})
 }

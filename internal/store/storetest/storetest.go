@@ -279,6 +279,9 @@ func openBeforeLibraries(t testing.TB, tz string) *store.Store {
 	if err := st.EnsureStepFacts(ctx); err != nil {
 		t.Fatalf("apply the step facts migration: %v", err)
 	}
+	if err := st.EnsureOtherFacts(ctx); err != nil {
+		t.Fatalf("apply the other facts migration: %v", err)
+	}
 	return st
 }
 

@@ -28,9 +28,10 @@
 // store.EnsureExportTickets, store.EnsureCommandKeys,
 // store.EnsureHoldOwners, store.EnsureEpisodeLists,
 // store.EnsureStorageMoves, store.EnsureRemovedMarks,
-// store.EnsureFinishedTo, which applies 087 after 080 and 085, and
-// store.EnsureStepFacts, which applies 088 after 043 and without which the
-// service does not start).
+// store.EnsureFinishedTo, which applies 087 after 080 and 085,
+// store.EnsureStepFacts, which applies 088 after 043, and
+// store.EnsureOtherFacts, which applies 089 after 088; without either of the
+// last two the service does not start).
 // It applies 035, which drops what is left of a retired integration, at every
 // start when any of that is there (store.DropRetiredJobTables), and 049, the
 // catalog search, in the background after startup, one statement at a time:

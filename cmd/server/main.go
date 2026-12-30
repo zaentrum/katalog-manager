@@ -390,6 +390,11 @@ func run() error {
 	if err := st.EnsureStepFacts(bgCtx); err != nil {
 		return fmt.Errorf("migration db/migrations/088_step_facts.sql is missing and could not be applied: %w", err)
 	}
+	// The facts of originals, versions and scans (migration 089, after 056 and
+	// 088). The retire job and the holds write with it.
+	if err := st.EnsureOtherFacts(bgCtx); err != nil {
+		return fmt.Errorf("migration db/migrations/089_other_facts.sql is missing and could not be applied: %w", err)
+	}
 	go func() {
 		if n, err := library.PathsOf(cfg).KnownFolders(bgCtx, st.Pool()); err != nil {
 			log.Printf("catalog: the folders the originals came from could not all be kept, the next start goes on: %v", err)

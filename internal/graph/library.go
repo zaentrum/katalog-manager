@@ -498,17 +498,11 @@ func (r *Resolver) setHold(ctx context.Context, id string, hold bool) error {
 			return Refused(http.StatusServiceUnavailable, "UNAVAILABLE",
 				"migration 082 (db/migrations/082_hold_owners.sql) is not applied: no hold says who set it")
 		}
-		tag, err := r.store.Pool().Exec(ctx, `UPDATE com_nalet_katalog_items SET retirehold = $2
-			WHERE id = $1 OR (type = 'episode' AND (parent_id = $1
-				OR parent_id IN (SELECT s.id FROM com_nalet_katalog_items s WHERE s.parent_id = $1 AND s.type = 'season'))
-				AND EXISTS (SELECT 1 FROM com_nalet_katalog_items t WHERE t.id = $1 AND t.type = 'series'))`, id, hold)
-		if err != nil {
-			return err
+		found, err := r.store.SetHoldOfNobody(ctx, id, hold)
+		if err == nil && !found {
+			err = Refused(http.StatusNotFound, "NOT_FOUND", "unknown item: %s", id)
 		}
-		if tag.RowsAffected() == 0 {
-			return Refused(http.StatusNotFound, "NOT_FOUND", "unknown item: %s", id)
-		}
-		return nil
+		return err
 	}
 	if automation != "" && !hold {
 		err = r.store.ReleaseOwnHold(ctx, id, automation)

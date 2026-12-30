@@ -69,6 +69,7 @@ func New(ctx context.Context, dsn, user, password string, configure ...func(*pgx
 		cfg.ConnConfig.Password = password
 	}
 	inUTC(cfg.ConnConfig.RuntimeParams)
+	cfg.ConnConfig.OnNotice = new(warnings).noticed(cfg.ConnConfig.OnNotice)
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("open pool: %w", err)
