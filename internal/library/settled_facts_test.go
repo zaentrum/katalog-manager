@@ -570,15 +570,22 @@ func TestAVolumeThatIsAwayMakesNoVersionBroken(t *testing.T) {
 func TestAStorageThatIsAwayMakesNoVersionBroken(t *testing.T) {
 	eachAway(t, func(t *testing.T, s *stored, take func(root string) (back func())) {
 		factstest.On(t, s.st)
-		broken := &Broken{File: filepath.Join(s.version, "hls/v0/seg9.m4s"), Reason: "it is gone", Cause: os.ErrNotExist}
-		tell := func() {
-			TellBroken(context.Background(), s.st.Pool(), s.fast, ltVersion, s.version, ltPackage, time.Now(), broken)
+		file := filepath.Join(s.version, "hls/v0/seg9.m4s")
+		gone := &Broken{File: file, Reason: "it is gone", Cause: os.ErrNotExist}
+		changed := &Broken{File: file, Reason: "its hash is another"}
+		tell := func(since time.Time, broken *Broken) {
+			TellBroken(context.Background(), s.st.Pool(), s.fast, ltVersion, s.version, ltPackage, since, broken)
 		}
+		before := time.Now()
 		back := take(s.two.Fast)
-		tell()
+		tell(time.Now(), gone)
+		tell(time.Now(), changed)
 		back()
+		// Nor does a check begun before the storage went, though it is there
+		// again by now: its mark alone remembers that.
+		tell(before, changed)
 		tells(t, s.st, "away")
-		tell()
+		tell(time.Now(), gone)
 		if got := saidOf(t, s.st); len(got) != 1 || !strings.HasPrefix(got[0], "version.verified broken ") {
 			t.Errorf("there again, told %q", got)
 		}
