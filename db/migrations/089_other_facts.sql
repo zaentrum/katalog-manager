@@ -105,7 +105,8 @@ CREATE TRIGGER fact_original_kept
 
 -- Another file is another original: what was told of the one before says nothing
 -- of it. Its hash tells, or its size where one of the two has no hash. The same
--- file in another place is the same.
+-- file in another place is the same. An extra whose record leaves the library,
+-- as where a takeover is reverted, is left with nothing told of it either.
 CREATE OR REPLACE FUNCTION fact_another_file() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
@@ -122,10 +123,11 @@ CREATE TRIGGER fact_another_file
   EXECUTE FUNCTION fact_another_file();
 DROP TRIGGER IF EXISTS fact_another_file ON com_nalet_katalog_itemextras;
 CREATE TRIGGER fact_another_file
-  BEFORE UPDATE OF sourceqh1, sourcesize ON com_nalet_katalog_itemextras
+  BEFORE UPDATE OF sourceqh1, sourcesize, recordpath ON com_nalet_katalog_itemextras
   FOR EACH ROW WHEN (OLD.keptfor IS NOT NULL AND NEW.keptfor IS NOT DISTINCT FROM OLD.keptfor
-    AND CASE WHEN NEW.sourceqh1 IS NULL OR OLD.sourceqh1 IS NULL THEN NEW.sourcesize IS DISTINCT FROM OLD.sourcesize
-      ELSE NEW.sourceqh1 <> OLD.sourceqh1 END)
+    AND ((NEW.recordpath IS NULL AND OLD.recordpath IS NOT NULL)
+      OR CASE WHEN NEW.sourceqh1 IS NULL OR OLD.sourceqh1 IS NULL THEN NEW.sourcesize IS DISTINCT FROM OLD.sourcesize
+        ELSE NEW.sourceqh1 <> OLD.sourceqh1 END))
   EXECUTE FUNCTION fact_another_file();
 
 -- An admin keeps a superseded original for good, which is a hold of it alone,

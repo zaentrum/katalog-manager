@@ -64,6 +64,7 @@ func TestASlowTopicHoldsUpNoOther(t *testing.T) {
 	st := catalog(t, "m1", "m2")
 	b := &slow{topic: events.TopicStepEnded, letGo: make(chan struct{}), writing: map[string]int{}}
 	stop := run(quick(st, b))
+	defer func() { stop() }() // also where it fails with a write under way
 	ends(t, st, "m1", "transcode")
 	until(t, "the step's fact is on its way", func() bool { return b.underWay() == 1 })
 	for n := range 3 {
