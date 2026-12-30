@@ -3,6 +3,7 @@ package graph
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	graphql "github.com/graph-gophers/graphql-go"
@@ -18,9 +19,17 @@ import (
 func isSecretSetting(key string) bool { return model.IsSecretSetting(key) }
 
 // errSecretSetting refuses a write of a secret setting by the general
-// setting mutations.
+// setting mutations. It names the commands of zae that set and clear the key,
+// which take only the keys the service reads.
 func errSecretSetting(key string) error {
-	return fmt.Errorf("%s is a secret setting: set it with setSecretSetting, clear it with clearSecretSetting", key)
+	name := strings.TrimSpace(key)
+	if keys := model.ServiceKeys(); !slices.Contains(keys, name) {
+		last := len(keys) - 1
+		return fmt.Errorf("%s is a secret setting, and zae has no command that sets it: zae catalog keys set takes only %s and %s",
+			key, strings.Join(keys[:last], ", "), keys[last])
+	}
+	return fmt.Errorf("%s is a secret setting: set it with zae catalog keys set %s, clear it with zae catalog keys clear %s",
+		key, name, name)
 }
 
 // SecretChecker checks the value of a secret setting with the service it is
@@ -220,7 +229,10 @@ func (r *Resolver) SetSecretSetting(ctx context.Context, args struct {
 		return nil, fmt.Errorf("%q is not a secret setting: set it with createSetting or updateSetting", key)
 	}
 	if value == "" {
-		return nil, fmt.Errorf("%s: a secret setting is cleared with clearSecretSetting, not set blank", key)
+		if !slices.Contains(model.ServiceKeys(), key) {
+			return nil, fmt.Errorf("%s: a blank value is not set", key)
+		}
+		return nil, fmt.Errorf("%s: a blank value is not set; clear the key with zae catalog keys clear %s", key, key)
 	}
 	var check *SecretCheck
 	if r.svc.Secrets != nil {

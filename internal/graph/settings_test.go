@@ -112,7 +112,7 @@ func TestSetAndClearASecret(t *testing.T) {
 
 	for q, says := range map[string]string{
 		`mutation { setSecretSetting(key: "packager.languages", value: "fr") { id } }`: `"packager.languages" is not a secret setting`,
-		`mutation { setSecretSetting(key: "alerts.token", value: "  ") { id } }`:       "alerts.token: a secret setting is cleared with clearSecretSetting",
+		`mutation { setSecretSetting(key: "alerts.token", value: "  ") { id } }`:       "alerts.token: a blank value is not set",
 		`mutation { clearSecretSetting(key: "packager.languages") }`:                   `"packager.languages" is not a secret setting`,
 	} {
 		if got := exec(t, st, q, true); !strings.Contains(got, says) {
@@ -250,7 +250,7 @@ func TestTheGeneralSettingWritesRefuseSecrets(t *testing.T) {
 	st := storetest.Open(t)
 	someSettings(t, st)
 	for q, says := range map[string]string{
-		`mutation { createSetting(key: "tmdb.api_key", valueText: "x") { id } }`:  "tmdb.api_key is a secret setting: set it with setSecretSetting",
+		`mutation { createSetting(key: "tmdb.api_key", valueText: "x") { id } }`:  "tmdb.api_key is a secret setting: set it with zae catalog keys set tmdb.api_key",
 		`mutation { createSetting(key: "smtp.password", valueText: "x") { id } }`: "smtp.password is a secret setting",
 		`mutation { createSetting(key: "license.key ", valueText: "x") { id } }`:  "license.key  is a secret setting",
 		`mutation { updateSetting(id: "s3", valueText: "x") { id } }`:             "fanart.client_key is a secret setting",

@@ -17,6 +17,10 @@ var (
 	secretKeySuffix = regexp.MustCompile(`(?i)(^|[._-])key$`)
 )
 
+// ServiceKeys are the keys the service reads as API keys, the ones `zae
+// catalog keys set` and `keys clear` take.
+func ServiceKeys() []string { return slices.Clone(secretSettingKeys) }
+
 // IsSecretSetting reports whether the setting key holds a credential: one of
 // the keys the service reads as API keys, or a key that names one, spaces
 // around it aside. Its value is write-only: no GraphQL field returns it, only
