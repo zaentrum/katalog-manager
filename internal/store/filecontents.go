@@ -47,7 +47,7 @@ type Check struct {
 	At    *time.Time
 	Level *string
 
-	FailedAt                        *time.Time
+	FailedAt                       *time.Time
 	Failure, FailedFile, FailedHow *string
 }
 
