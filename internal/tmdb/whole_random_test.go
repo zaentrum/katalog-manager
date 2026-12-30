@@ -409,7 +409,9 @@ func (w *wholeWorld) analyzed(t testing.TB, id string, takes time.Duration) stri
 		return rec
 	}
 	rec := call(http.MethodGet, "/api/analyze/items/"+id, "")
-	if rec.Code == http.StatusNotFound {
+	// A title deleted while its record is put together has it fail.
+	if rec.Code == http.StatusNotFound || rec.Code != http.StatusOK &&
+		columnOf(t, w.st, `SELECT count(*)::text FROM com_nalet_katalog_items WHERE id = $1`, id) == "0" {
 		return "no title"
 	}
 	var item struct {
