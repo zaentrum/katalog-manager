@@ -65,8 +65,8 @@ func (r *pacedReads) parts() int {
 	return len(r.at)
 }
 
-// again is a verifier that looks often, its clock what now holds.
-func again(f *retireFixture, now *time.Time) *Verifier {
+// rereader is a verifier that looks often, its clock what now holds.
+func rereader(f *retireFixture, now *time.Time) *Verifier {
 	v := verifierOf(f, now)
 	v.look = time.Millisecond
 	return v
@@ -140,7 +140,7 @@ func TestL_C33_TheFilesAreReadAgainOnceTheirCheckIsOld(t *testing.T) {
 	f := newRetireFixture(t)
 	factstest.On(t, f.st)
 	now := time.Now()
-	v := again(f, &now)
+	v := rereader(f,&now)
 	read := countedReads(t, 1<<20, nil)
 	if rep := verifyPass(t, v); rep.Verified != 1 || rep.Originals != 0 || read.parts() != 0 {
 		t.Fatalf("with 0: %+v, %d parts read again", rep, read.parts())
@@ -193,7 +193,7 @@ func TestL_C33_ADamageIsFoundByTheNextReading(t *testing.T) {
 					t.Fatal(err)
 				}
 				now := time.Now()
-				v := again(f, &now)
+				v := rereader(f,&now)
 				verifyPass(t, v)
 				now = now.AddDate(0, 0, 31)
 				verifyPass(t, v)
@@ -262,7 +262,7 @@ func TestL_C33_AnOriginalIsHeldAgainstItsRecord(t *testing.T) {
 		rec["file"].(map[string]any)["fixity"].(map[string]any)["sha256"] = "sha256:" + wrong
 	}, nil)
 	now := time.Now().AddDate(0, 0, 2)
-	if rep := verifyPass(t, again(f, &now)); rep.Left != 1 {
+	if rep := verifyPass(t, rereader(f,&now)); rep.Left != 1 {
 		t.Fatalf("%+v", rep)
 	}
 	want := "the original " + f.original + " has the hash " + sumOf(t, f.original) + ", and its record says " + wrong
@@ -275,7 +275,7 @@ func TestL_C33_AnOriginalIsHeldAgainstItsRecord(t *testing.T) {
 func TestL_C33_WithZeroNothingIsReadAgain(t *testing.T) {
 	f := newRetireFixture(t)
 	now := time.Now()
-	v := again(f, &now)
+	v := rereader(f,&now)
 	read := countedReads(t, 1<<20, nil)
 	verifyPass(t, v)
 	now = now.AddDate(20, 0, 0)
@@ -306,7 +306,7 @@ func TestL_C33_TheLongestUncheckedIsReadFirst(t *testing.T) {
 	age("com_nalet_katalog_itemsources", rtSource, 60)
 	age("com_nalet_katalog_itemsources", source, 50)
 	f.set(t, SettingVerifyAgain, "30")
-	v := again(f, &now)
+	v := rereader(f,&now)
 	var order []string
 	name := func(path string) string {
 		switch {
@@ -365,7 +365,7 @@ func TestL_C33_TheReadingKeepsTheRate(t *testing.T) {
 			f.set(t, SettingVerifyAgain, "1")
 			f.set(t, SettingMoveRate, rate)
 			now := time.Now()
-			v := again(f, &now)
+			v := rereader(f,&now)
 			v.look = rereadLook
 			verifyPass(t, v)
 			now = now.AddDate(0, 0, 2)
@@ -400,7 +400,7 @@ func TestL_C33_TheReadingRestsOutsideTheHours(t *testing.T) {
 	f.big(t, 1<<20)
 	f.set(t, SettingVerifyAgain, "1")
 	now := time.Now()
-	v := again(f, &now)
+	v := rereader(f,&now)
 	verifyPass(t, v)
 	now = now.AddDate(0, 0, 2)
 	read := countedReads(t, 64<<10, nil)
@@ -482,7 +482,7 @@ func readyAgain(t *testing.T) (f *retireFixture, v *Verifier, now *time.Time) {
 	f.set(t, SettingVerifyAgain, "1")
 	now = new(time.Time)
 	*now = time.Now()
-	v = again(f, now)
+	v = rereader(f,now)
 	verifyPass(t, v)
 	*now = now.AddDate(0, 0, 2)
 	return f, v, now
@@ -568,7 +568,7 @@ func TestL_C33_ARestartBeginsTheFileAnew(t *testing.T) {
 		t.Fatalf("a reading that ended left %+v", k)
 	}
 	read := countedReads(t, 64<<10, nil)
-	if rep := verifyPass(t, again(f, now)); rep.Originals != 1 || read.of(f.original) != 1<<20 {
+	if rep := verifyPass(t, rereader(f,now)); rep.Originals != 1 || read.of(f.original) != 1<<20 {
 		t.Fatalf("%+v, %d bytes", rep, read.of(f.original))
 	}
 }
@@ -576,7 +576,7 @@ func TestL_C33_ARestartBeginsTheFileAnew(t *testing.T) {
 // Two instances read one file at a time, and each once.
 func TestL_C33_TwoInstancesReadOnce(t *testing.T) {
 	f, v, now := readyAgain(t)
-	w := again(f, now)
+	w := rereader(f,now)
 	read := countedReads(t, 64<<10, nil)
 	var wg sync.WaitGroup
 	for _, x := range []*Verifier{v, w} {
@@ -599,7 +599,7 @@ func TestL_C33_AVersionThatMovedWhileItWasReadKeepsNothing(t *testing.T) {
 	f := newRetireFixture(t)
 	f.set(t, SettingVerifyAgain, "1")
 	now := time.Now()
-	v := again(f, &now)
+	v := rereader(f,&now)
 	verifyPass(t, v)
 	now = now.AddDate(0, 0, 2)
 	f.execSQL(t, `UPDATE com_nalet_katalog_itemsources SET wholeat = $1`, now)
@@ -789,7 +789,7 @@ func TestL_C33_TheNextOneAmong20000Titles(t *testing.T) {
 	set.Layout, set.VerifyAgain = LayoutV2, 30
 	for what, days := range map[string]int{"none is due": 0, "all are due": 100} {
 		now := time.Now().AddDate(0, 0, days)
-		v := again(f, &now)
+		v := rereader(f,&now)
 		var worst time.Duration
 		for range 20 {
 			began := time.Now()
