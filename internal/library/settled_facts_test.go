@@ -452,16 +452,113 @@ func TestACheckThatCouldNotBeMadeTellsNothing(t *testing.T) {
 		{"another folder by now", ctx, rtVersion, f.versionDir + "x", rtPackage, broken, nil},
 		{"no such version", ctx, rtNewVersion, f.versionDir, rtPackage, broken, nil},
 	} {
-		TellBroken(c.ctx, f.st.Pool(), c.id, c.dir, c.pkg, now, c.err)
+		TellBroken(c.ctx, f.st.Pool(), f.p, c.id, c.dir, c.pkg, now, c.err)
 		tells(t, f.st, c.name, c.want...)
 	}
 	over, stop := context.WithCancel(ctx)
 	stop()
-	TellBroken(over, f.st.Pool(), rtVersion, f.versionDir, rtPackage, now, broken)
+	TellBroken(over, f.st.Pool(), f.p, rtVersion, f.versionDir, rtPackage, now, broken)
 	tells(t, f.st, "the service stops")
 	f.execSQL(t, `UPDATE com_nalet_katalog_itemversions SET state = 'superseded'`)
-	TellBroken(ctx, f.st.Pool(), rtVersion, f.versionDir, rtPackage, now, broken)
+	TellBroken(ctx, f.st.Pool(), f.p, rtVersion, f.versionDir, rtPackage, now, broken)
 	tells(t, f.st, "superseded by now")
+}
+
+// A volume that is away makes no version broken, also where the catalog has one
+// storage, whose mark says nothing: the empty folder it leaves, or nothing at
+// all, holds neither movies/ nor series/, and one that came back before the
+// answer has the file the check missed. A version whose folder is gone is told,
+// also where its title has no other one.
+func TestAVolumeThatIsAwayMakesNoVersionBroken(t *testing.T) {
+	ctx := context.Background()
+	unmount := func(t *testing.T, root string) (back func()) {
+		away := root + "-unmounted"
+		if err := os.Rename(root, away); err != nil {
+			t.Fatal(err)
+		}
+		return func() {
+			if err := os.RemoveAll(root); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(away, root); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, c := range []struct {
+		name  string
+		check func(t *testing.T, f *retireFixture, check func() (*Chain, error)) (*Chain, error)
+		want  []string
+	}{
+		{"away, an empty mount point left", func(t *testing.T, f *retireFixture, check func() (*Chain, error)) (*Chain, error) {
+			unmount(t, f.p.Root)
+			if err := os.Mkdir(f.p.Root, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			return check()
+		}, nil},
+		{"away, nothing left", func(t *testing.T, f *retireFixture, check func() (*Chain, error)) (*Chain, error) {
+			unmount(t, f.p.Root)
+			return check()
+		}, nil},
+		{"back before the answer", func(t *testing.T, f *retireFixture, check func() (*Chain, error)) (*Chain, error) {
+			defer unmount(t, f.p.Root)()
+			return check()
+		}, nil},
+		{"its folder gone", func(t *testing.T, f *retireFixture, check func() (*Chain, error)) (*Chain, error) {
+			if err := os.RemoveAll(f.versionDir); err != nil {
+				t.Fatal(err)
+			}
+			return check()
+		}, []string{"version.verified broken item=film version=v1"}},
+	} {
+		for _, by := range []string{"the verifier", "the retire job"} {
+			t.Run(c.name+"/"+by, func(t *testing.T) {
+				f := newRetireFixture(t)
+				factstest.On(t, f.st)
+				checked := 0
+				read := func(ctx context.Context, dir string, full bool) (*Chain, error) {
+					checked++
+					return c.check(t, f, func() (*Chain, error) { return VerifyVersionContext(ctx, dir, full) })
+				}
+				if by == "the verifier" {
+					now := time.Now().UTC().Truncate(time.Second)
+					v := verifierOf(f, &now)
+					v.read = read
+					_, _ = v.Pass(ctx)
+				} else {
+					was := verifyVersion
+					t.Cleanup(func() { verifyVersion = was })
+					verifyVersion = read
+					_, _ = f.r.Pass(ctx)
+				}
+				if checked != 1 {
+					t.Fatalf("checked %d times", checked)
+				}
+				tells(t, f.st, c.name, c.want...)
+			})
+		}
+	}
+}
+
+// A storage that is away by its mark makes no version broken, whatever lies
+// where it was, another's library too.
+func TestAStorageThatIsAwayMakesNoVersionBroken(t *testing.T) {
+	eachAway(t, func(t *testing.T, s *stored, take func(root string) (back func())) {
+		factstest.On(t, s.st)
+		broken := &Broken{File: filepath.Join(s.version, "hls/v0/seg9.m4s"), Reason: "it is gone", Cause: os.ErrNotExist}
+		tell := func() {
+			TellBroken(context.Background(), s.st.Pool(), s.fast, ltVersion, s.version, ltPackage, time.Now(), broken)
+		}
+		back := take(s.two.Fast)
+		tell()
+		back()
+		tells(t, s.st, "away")
+		tell()
+		if got := saidOf(t, s.st); len(got) != 1 || !strings.HasPrefix(got[0], "version.verified broken ") {
+			t.Errorf("there again, told %q", got)
+		}
+	})
 }
 
 // A full check is noted, and the deletion it lets go goes on, where that it was

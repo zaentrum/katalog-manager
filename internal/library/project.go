@@ -124,26 +124,8 @@ func (p *Projector) libraryThere(ctx context.Context) error { return p.libraryTh
 // transaction the caller has open, which asks through itself.
 func (p *Projector) libraryThereAs(ctx context.Context, q Querier) error {
 	root := PathsOf(p.cfg).Root
-	fi, err := storage.Stat(root)
-	if err == nil && !fi.IsDir() {
-		err = fmt.Errorf("%s is no folder", root)
-	}
-	if err != nil {
-		return fmt.Errorf("the library's folder cannot be read: %w", err)
-	}
-	var failed error
-	for _, top := range []string{MoviesDir, SeriesDir} {
-		_, err := storage.Stat(filepath.Join(root, top))
-		if err == nil {
-			return nil
-		}
-		if failed == nil && !NotThere(err) {
-			failed = err
-		}
-	}
-	// A folder the disk says something else of is not one that is missing.
-	if failed != nil {
-		return failed
+	if holds, err := holdsTitles(root); holds || err != nil {
+		return err
 	}
 	// A new library holds nothing yet.
 	var recorded bool
@@ -156,6 +138,31 @@ func (p *Projector) libraryThereAs(ctx context.Context, q Querier) error {
 			"A new or emptied one needs %s made once", root, MoviesDir, SeriesDir, filepath.Join(root, MoviesDir))
 	}
 	return nil
+}
+
+// holdsTitles reports whether the library's folder root holds movies/ or
+// series/, which hold the titles' records: the empty mount point a volume that
+// is away leaves holds neither. It is an error where that cannot be told.
+func holdsTitles(root string) (bool, error) {
+	fi, err := storage.Stat(root)
+	if err == nil && !fi.IsDir() {
+		err = fmt.Errorf("%s is no folder", root)
+	}
+	if err != nil {
+		return false, fmt.Errorf("the library's folder cannot be read: %w", err)
+	}
+	var failed error
+	for _, top := range []string{MoviesDir, SeriesDir} {
+		_, err := storage.Stat(filepath.Join(root, top))
+		if err == nil {
+			return true, nil
+		}
+		if failed == nil && !NotThere(err) {
+			failed = err
+		}
+	}
+	// A folder the disk says something else of is not one that is missing.
+	return false, failed
 }
 
 // Run projects every interval until ctx ends, while the layout is v2.

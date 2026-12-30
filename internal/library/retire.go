@@ -1541,7 +1541,7 @@ func (r *Retirer) verify(ctx context.Context, set Settings, now time.Time, v *Ve
 	clock.reads(0)
 	if err != nil {
 		if level == VerifyFull {
-			TellBroken(ctx, r.pool, v.ID, dir, deref(v.PackageID), began, err)
+			TellBroken(ctx, r.pool, PathsOf(r.cfg), v.ID, dir, deref(v.PackageID), began, err)
 		}
 		return level, err
 	}
@@ -2263,7 +2263,7 @@ func (r *Retirer) mayGo(ctx context.Context, set Settings, rt *retirement) error
 		return err
 	}
 	if found.chain != nil && stands != nil {
-		TellBroken(ctx, r.pool, stands.ID, deref(stands.Dir), deref(stands.PackageID), began, found.chain)
+		TellBroken(ctx, r.pool, PathsOf(r.cfg), stands.ID, deref(stands.Dir), deref(stands.PackageID), began, found.chain)
 	}
 	if unseen != nil {
 		found.pkg = append(found.pkg, fmt.Sprintf("the package can't be read: %v", unseen))

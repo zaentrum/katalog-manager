@@ -261,7 +261,7 @@ func (r *run) tellBroken(ctx context.Context, i int, rel string, since time.Time
 	if len(parts) != 3 || parts[0] != "versions" || library.IsOriginalName(parts[2]) {
 		return
 	}
-	library.TellBroken(ctx, r.s.st.Pool(), parts[1], library.VersionDir(r.src[i], parts[1]), "", since,
+	library.TellBroken(ctx, r.s.st.Pool(), r.s.files, parts[1], library.VersionDir(r.src[i], parts[1]), "", since,
 		&library.Broken{File: filepath.Join(r.src[i], rel), Reason: "its hash is not the one on record"})
 }
 
