@@ -65,6 +65,9 @@ type Service struct {
 	// lists keeps the episode lists of the series (episodelists.go); nil: none
 	// is kept.
 	lists episodeListStore
+	// matches keeps what each match of a title was made by (matches.go); nil:
+	// none is kept.
+	matches matchStore
 	// filmsAgain is when a pass looks for films to ask about again, as Unix
 	// nanoseconds (FilmSeriesPass).
 	filmsAgain atomic.Int64
@@ -135,6 +138,9 @@ func New(st storePool, cfg config.Config, steps *processing.Steps, ch *chaptersd
 	}
 	if ls, ok := st.(episodeListStore); ok {
 		s.lists = ls
+	}
+	if ms, ok := st.(matchStore); ok {
+		s.matches = ms
 	}
 	roles := cfg.CreditRoles
 	if len(roles) == 0 {
@@ -232,12 +238,15 @@ func (s *Service) IdentifyOne(ctx context.Context, id, titleOverride string, tmd
 		title = typed
 	}
 	s.settleSources(ctx, id)
+	// What the title was searched by is read before the match by hand touches it.
+	ctx = s.searchedFor(calledBy(ctx), id, typ)
 	if ctx, err = s.identifying(ctx, id, tmdbID); err != nil {
 		return "", "", fmt.Errorf("match item %s: %w", id, err)
 	}
 	// A person's match: the ids of its details file have no say in it.
 	status, msg := s.enrich(context.WithValue(ctx, handMatch{}, true), id, typ, title, year, rematch)
 	s.identified(ctx, id)
+	s.settleMatch(context.WithoutCancel(ctx), id)
 	return status, msg, nil
 }
 
@@ -512,6 +521,7 @@ func (s *Service) enrichMovie(ctx context.Context, id, title string, year *int, 
 	if !s.applyMovie(ctx, id, m, replace) {
 		return statusAgain, ""
 	}
+	s.noteMatch(ctx, id, tmdbID, m.Runtime, m.ReleaseDate, m.Title, m.OriginalTitle)
 	s.rateEnriched(ctx, id, "movie", tmdbID)
 
 	if c, ok := s.tmdb.getCredits(ctx, tmdbID); ok {
@@ -573,6 +583,7 @@ func (s *Service) enrichSeries(ctx context.Context, id, title string, year *int,
 	if !s.applyTv(ctx, id, t, replace) {
 		return statusAgain, ""
 	}
+	s.noteMatch(ctx, id, tmdbID, 0, t.FirstAirDate, t.Name, t.OriginalName)
 	s.rateEnriched(ctx, id, "series", tmdbID)
 
 	if credits != nil {

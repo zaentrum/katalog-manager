@@ -44,6 +44,8 @@ type Store struct {
 	// moves is set once migrations 085 and 087 were seen in place
 	// (StorageMovesReady).
 	moves atomic.Bool
+	// matches is set once migration 090 was seen in place (MatchChecksReady).
+	matches atomic.Bool
 	// clock is the time that says which day it is for the episodes a series
 	// lacks (gapParts); nil: the system's. A test sets it.
 	clock func() time.Time

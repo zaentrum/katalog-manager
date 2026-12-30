@@ -115,6 +115,7 @@ const statusAgain = "again"
 // that one, and what the first lookup wrote of it is replaced.
 func (s *Service) enrich(ctx context.Context, id, typ, title string, year *int, replace bool) (status, message string) {
 	s.settleSources(ctx, id)
+	ctx = s.searchedFor(ctx, id, typ)
 	made := &claimedBy{}
 	status, message, note := s.lookUp(context.WithValue(ctx, claimedKey{}, made), id, typ, title, year, replace)
 	s.noteMaker(ctx, id, made)
@@ -222,10 +223,14 @@ func (s *Service) dropOldMatch(ctx context.Context, id string) {
 }
 
 // inTxOf runs do in a transaction that holds the title id's row, as whoever
-// gives the title another identity does.
+// gives the title another identity does. In a match by hand the transaction
+// says who matches (markCall).
 func (s *Service) inTxOf(ctx context.Context, id string, do func(tx pgx.Tx) error) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `SELECT 1 FROM com_nalet_katalog_items WHERE id = $1 FOR NO KEY UPDATE`, id); err != nil {
+			return err
+		}
+		if err := markCall(ctx, tx); err != nil {
 			return err
 		}
 		return do(tx)

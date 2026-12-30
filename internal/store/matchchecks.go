@@ -1,0 +1,424 @@
+package store
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/zaentrum/katalog-manager/db/migrations"
+	"github.com/zaentrum/katalog-manager/internal/details"
+	"github.com/zaentrum/katalog-manager/internal/model"
+)
+
+// What a match of a movie or a series was made by, and what speaks against it
+// (migration 090, change K.C48). The database keeps a row's revision and id
+// right (a trigger on the reference ids); the service adds what only it knows.
+//
+// The name a title was searched by came from a file. It stays in this table: no
+// answer, error, log line, record or event holds it.
+const matchesTable = "com_nalet_katalog_matches"
+
+// Who a match is made by.
+const (
+	MatchedByAdmin      = "ADMIN"
+	MatchedByAutomation = "AUTOMATION"
+	MatchedByEnrichment = "ENRICHMENT"
+)
+
+func matchChecksReady(ctx context.Context, q querier) (ok bool, err error) {
+	err = q.QueryRow(ctx, `SELECT to_regclass($1::text) IS NOT NULL AND (SELECT count(*) = 3 FROM pg_trigger
+		WHERE tgrelid = to_regclass('com_nalet_katalog_itemexternalids')
+			AND tgname IN ('katalog_match_added', 'katalog_match_changed', 'katalog_match_gone'))`, matchesTable).Scan(&ok)
+	return ok, err
+}
+
+// MatchChecksReady reports whether migration 090 is in place, remembered once
+// it is.
+func (s *Store) MatchChecksReady(ctx context.Context, q Querier) (bool, error) {
+	if s.matches.Load() {
+		return true, nil
+	}
+	ok, err := matchChecksReady(ctx, q)
+	if ok {
+		s.matches.Store(true)
+	}
+	return ok, err
+}
+
+func matchTableReady(ctx context.Context, q querier) (ok bool, err error) {
+	err = q.QueryRow(ctx, `SELECT to_regclass($1::text) IS NOT NULL`, matchesTable).Scan(&ok)
+	return ok, err
+}
+
+// EnsureMatchChecks applies db/migrations/090_match_checks.sql and
+// 090_match_checks_rows.sql when they are missing, once 040, 071, 073 and 076
+// are there, giving way to the readers and writers of the titles in turns
+// (applyLockedInTurns). Without them nothing is kept of a match, and the list of
+// the matches to check is empty.
+func (s *Store) EnsureMatchChecks(ctx context.Context) error {
+	if ok, err := matchChecksReady(ctx, s.pool); err != nil || ok {
+		return err
+	}
+	var sources bool
+	if err := s.pool.QueryRow(ctx, `SELECT to_regclass($1::text) IS NOT NULL`, VersionsTable).Scan(&sources); err != nil {
+		return err
+	}
+	handed, err := HandedOverReady(ctx, s.pool)
+	if err != nil {
+		return err
+	}
+	fields, err := titleFieldsReady(ctx, s.pool)
+	if err != nil {
+		return err
+	}
+	if !sources || !handed || !fields {
+		return errors.New("migrations 040, 071, 073 and 076 come first, and one is missing")
+	}
+	// Two transactions: the one that makes the table locks the titles' table,
+	// the one that fills it the ids' table. One for both would hold the first
+	// while it waits for the second, and a writer of titles holds them the other
+	// way round.
+	if err := s.applyLockedInTurns(ctx, matchTableReady, migrations.MatchChecks); err != nil {
+		return err
+	}
+	return s.applyLockedInTurns(ctx, matchChecksReady, migrations.MatchCheckRows)
+}
+
+// SearchedName is the name and the year a title is searched by as far as they
+// are its file's side: nil for one that is not, or not known.
+type SearchedName struct {
+	Name *string
+	Year *int32
+	// YearByHand says that an admin set or emptied the title's year.
+	YearByHand bool
+}
+
+// SearchedAs reads, through q, what the item is searched by from its file's
+// side, the name and the year each for themselves: its own, where their source
+// is the file's name; the ones from before its details file, where that gave
+// what it holds and no match wrote the title before. What a match or an admin
+// wrote is neither.
+func (s *Store) SearchedAs(ctx context.Context, q Querier, itemID string) (SearchedName, error) {
+	var out SearchedName
+	t, err := titleFieldsOf(ctx, q, itemID, false)
+	if err != nil || t == nil {
+		return out, err
+	}
+	var before *string
+	var beforeYear *int32
+	if !t.matched {
+		err := q.QueryRow(ctx, `SELECT title, year FROM `+beforeFilesTable+` WHERE item_id = $1`, itemID).
+			Scan(&before, &beforeYear)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return out, err
+		}
+	}
+	switch t.source(details.Title) {
+	case SourceFileName:
+		out.Name = &t.title
+	case SourceFiles:
+		out.Name = before
+	}
+	switch t.source(details.Year) {
+	case SourceManual:
+		out.YearByHand = true
+	case SourceFileName:
+		out.Year = t.year
+	case SourceFiles:
+		out.Year = beforeYear
+	}
+	return out, nil
+}
+
+// NameSettled reports whether the name and year the item was searched by are
+// kept, or settled as not known: a later match keeps them.
+func (s *Store) NameSettled(ctx context.Context, itemID string) (settled bool, err error) {
+	err = s.pool.QueryRow(ctx, `SELECT searched FROM `+matchesTable+` WHERE item_id = $1`, itemID).Scan(&settled)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return settled, err
+}
+
+// MatchFacts is what the service knows of a match: the match's own length, of a
+// movie, and year, what the title was searched by (nil: it was not read), and
+// whether a name differs from the match's.
+type MatchFacts struct {
+	Minutes, Year *int
+	Searched      *SearchedName
+	Differs       func(name string) bool
+}
+
+// KeepMatch adds to the item's match of the TMDB id what the service knows of
+// it, and settles the name and year it was searched by where they are not yet.
+// It holds the match's row alone. A title that has another id by now keeps
+// nothing of it.
+func (s *Store) KeepMatch(ctx context.Context, itemID, tmdbID string, m MatchFacts) error {
+	return Again(func() error {
+		return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+			var settled bool
+			var name *string
+			var year *int32
+			err := tx.QueryRow(ctx, `SELECT searched, searchname, searchyear FROM `+matchesTable+`
+				WHERE item_id = $1 AND tmdbid = $2 FOR UPDATE`, itemID, tmdbID).Scan(&settled, &name, &year)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if !settled && m.Searched != nil {
+				settled, name, year = true, m.Searched.Name, m.Searched.Year
+			}
+			differs := name != nil && m.Differs(*name)
+			_, err = tx.Exec(ctx, `UPDATE `+matchesTable+` SET matchminutes = $2, matchyear = $3, searchname = $4,
+				searchyear = $5, searched = $6, namediffers = $7 WHERE item_id = $1`,
+				itemID, m.Minutes, m.Year, name, year, settled, differs)
+			return err
+		})
+	})
+}
+
+// SettleMatch leaves the item's match with no id where the title has none: what
+// a call that matched it by hand left standing while it was under way.
+func (s *Store) SettleMatch(ctx context.Context, itemID string) error {
+	_, err := s.pool.Exec(ctx, `UPDATE `+matchesTable+` SET tmdbid = NULL, matchminutes = NULL, matchyear = NULL,
+		namediffers = false
+		WHERE item_id = $1 AND tmdbid IS NOT NULL AND NOT EXISTS (SELECT 1 FROM com_nalet_katalog_itemexternalids e
+			WHERE e.item_id = $1 AND e.source = 'tmdb')`, itemID)
+	return err
+}
+
+// ForgetSearched empties, in q, the name and year kept of the item's match,
+// which were those of a file it has no more: they stay empty. It takes the
+// match's row, so it is the last thing its transaction does.
+func (s *Store) ForgetSearched(ctx context.Context, q Querier, itemID string) error {
+	if ok, err := s.MatchChecksReady(ctx, q); err != nil || !ok {
+		return err
+	}
+	_, err := q.Exec(ctx, `UPDATE `+matchesTable+` SET searchname = NULL, searchyear = NULL, searched = true,
+		namediffers = false WHERE item_id = $1`, itemID)
+	return err
+}
+
+// MatchCheck is a title's match and what speaks against it.
+type MatchCheck struct {
+	ItemID   string
+	Revision int32
+	By       *string
+	At       *time.Time
+	// FileMinutes is the length of a movie's file, MatchMinutes the match's.
+	FileMinutes, MatchMinutes, SearchedYear, MatchYear *int32
+	// The signs: the length, the year and the name.
+	Length, Year, Name bool
+}
+
+// matchChecksSQL is, in SQL, the entries of a WITH clause whose last, s, is each
+// title's match with its signs: of the titles $1 alone when asked for some.
+//
+// The title's id is read from its ids, so that a row that lags behind says
+// nothing. A movie's file is as long as its one file; without one, without its
+// length, and where it has several, which may be parts or copies, as long as its
+// package, but for a package made of a file the title has no more.
+func matchChecksSQL(some bool) string {
+	ofAsset, ofMatch := "", ""
+	if some {
+		ofAsset, ofMatch = ` WHERE a.item_id = ANY($1::text[])`, ` AND m.item_id = ANY($1::text[])`
+	}
+	const file = `a.isprimary = true AND COALESCE(a.kind, 'primary') = 'primary'`
+	return `f AS (SELECT a.item_id,
+			count(*) FILTER (WHERE ` + file + `) AS files,
+			max(a.durationms) FILTER (WHERE ` + file + ` AND a.durationms > 0) AS file,
+			max(a.durationms) FILTER (WHERE a.kind = 'packaged' AND a.durationms > 0) AS package,
+			bool_or(a.sourceid IS NOT NULL AND EXISTS (SELECT 1 FROM ` + VersionsTable + ` v
+					WHERE v.item_id = a.item_id AND v.state = 'complete' AND NOT a.sourceid = ANY(v.sourceids)))
+				FILTER (WHERE ` + file + ` AND COALESCE(a.durationms, 0) <= 0) AS replaced
+		FROM com_nalet_katalog_playbackassets a` + ofAsset + ` GROUP BY a.item_id),
+	l AS (SELECT m.item_id, m.revision, m.matchedby, m.matchedat, m.matchyear, m.searchyear, m.namediffers,
+			CASE WHEN lower(btrim(i.type)) = 'movie' THEN m.matchminutes END AS matchminutes,
+			CASE WHEN lower(btrim(i.type)) <> 'movie' THEN NULL
+				WHEN f.files = 1 AND f.file IS NOT NULL THEN f.file
+				WHEN f.replaced THEN NULL ELSE f.package END AS ms
+		FROM ` + matchesTable + ` m
+		JOIN com_nalet_katalog_items i ON i.id = m.item_id
+		LEFT JOIN f ON f.item_id = m.item_id
+		WHERE m.tmdbid IS NOT NULL AND lower(btrim(i.type)) IN ('movie', 'series') AND EXISTS (
+			SELECT 1 FROM com_nalet_katalog_itemexternalids e
+			WHERE e.item_id = m.item_id AND e.source = 'tmdb' AND btrim(e.externalid) = m.tmdbid)` + ofMatch + `),
+	g AS (SELECT l.*,
+			COALESCE(abs((ms + 500) / 1000 - matchminutes * 60) > 300
+				AND abs((ms + 500) / 1000 - matchminutes * 60) * 10 > matchminutes * 60, false) AS bylength,
+			COALESCE(abs(searchyear - matchyear) > 1, false) AS byyear
+		FROM l),
+	s AS (SELECT g.*, namediffers AND (matchedby IS DISTINCT FROM 'ADMIN' OR bylength OR byyear) AS byname FROM g)`
+}
+
+// matchCheckColumns are a MatchCheck's, of the rows of s.
+const matchCheckColumns = `item_id, revision, matchedby, matchedat, ((ms + 30000) / 60000)::int, matchminutes, searchyear,
+	matchyear, bylength, byyear, byname`
+
+func (c *MatchCheck) columns() []any {
+	return []any{&c.ItemID, &c.Revision, &c.By, &c.At, &c.FileMinutes, &c.MatchMinutes, &c.SearchedYear, &c.MatchYear,
+		&c.Length, &c.Year, &c.Name}
+}
+
+// MatchChecksOf is the match of each of the items with what speaks against it,
+// by its id: none for a title without a match, and none without migration 090.
+func (s *Store) MatchChecksOf(ctx context.Context, itemIDs []string) (map[string]*MatchCheck, error) {
+	if ok, err := s.MatchChecksReady(ctx, s.pool); err != nil || !ok {
+		return nil, err
+	}
+	rows, err := s.pool.Query(ctx, `WITH `+matchChecksSQL(true)+` SELECT `+matchCheckColumns+` FROM s`, itemIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]*MatchCheck{}
+	for rows.Next() {
+		var c MatchCheck
+		if err := rows.Scan(c.columns()...); err != nil {
+			return nil, err
+		}
+		out[c.ItemID] = &c
+	}
+	return out, rows.Err()
+}
+
+// MatchCheckPage is a page of the matches to check: its titles, each with its
+// check, how many there are in all, and the cursor of the next page, nil on the
+// last.
+type MatchCheckPage struct {
+	Rows       []MatchCheckRow
+	Total      int32
+	NextCursor *string
+}
+
+// MatchCheckRow is a title to check.
+type MatchCheckRow struct {
+	Item  *model.ItemRow
+	Check MatchCheck
+}
+
+// matchCursor is where a page of the matches to check ended: how much spoke
+// against the last title, when its match was made, "" for no time, and its id.
+type matchCursor struct {
+	List  string `json:"l"`
+	V     int    `json:"v"`
+	Lines int    `json:"n"`
+	At    string `json:"a,omitempty"`
+	ID    string `json:"i"`
+}
+
+const matchCursorList = "matchChecks"
+
+func matchCursorOf(cursor string) (matchCursor, error) {
+	var c matchCursor
+	b, err := base64.RawURLEncoding.DecodeString(cursor)
+	ok := err == nil && json.Unmarshal(b, &c) == nil && c.List == matchCursorList && c.V == 1 &&
+		c.Lines >= 1 && c.Lines <= 3 && c.ID != "" && !strings.ContainsRune(c.ID, 0)
+	if ok && c.At != "" {
+		at, err := time.Parse(time.RFC3339Nano, c.At)
+		ok = err == nil && at.Year() >= 1 && !strings.Contains(c.At, ",")
+	}
+	if !ok {
+		return c, &TitleRefused{Code: titleBadCursor,
+			Reason: "after is no cursor of the list of matches to check: pass the nextCursor of a page"}
+	}
+	return c, nil
+}
+
+// MatchChecks is a page of the titles to check, those with the most that speaks
+// against them first, then the match made last, those without a time at the
+// end, then by id: at most first (1 to 200, else 50) after the cursor after ("" for
+// the first page), and how many there are in all, counted in the same view.
+func (s *Store) MatchChecks(ctx context.Context, first int32, after string) (MatchCheckPage, error) {
+	var out MatchCheckPage
+	past, args := "", []any{}
+	if after != "" {
+		c, err := matchCursorOf(after)
+		if err != nil {
+			return out, err
+		}
+		at := c.At
+		if at == "" {
+			at = "-infinity"
+		}
+		past = ` WHERE lines < $1 OR lines = $1 AND (made < $2::text::timestamptz
+			OR made = $2::text::timestamptz AND item_id > $3)`
+		args = []any{c.Lines, at, c.ID}
+	}
+	n := int(first)
+	if n <= 0 || n > titlePageMax {
+		n = titlePageDefault
+	}
+	if ok, err := s.MatchChecksReady(ctx, s.pool); err != nil || !ok {
+		return out, err
+	}
+
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return out, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if err := noJIT(ctx, tx); err != nil {
+		return out, err
+	}
+	with := `WITH ` + matchChecksSQL(false) + `,
+		c AS (SELECT s.*, bylength::int + byyear::int + byname::int AS lines,
+				COALESCE(matchedat, '-infinity') AS made, count(*) OVER () AS total
+			FROM s WHERE bylength OR byyear OR byname)`
+	// One more than the page, to know whether another follows.
+	rows, err := tx.Query(ctx, with+`, p AS (SELECT * FROM c`+past+fmt.Sprintf(`
+			ORDER BY lines DESC, made DESC, item_id LIMIT %d)
+		SELECT `, n+1)+matchCheckColumns+`, lines, total, i.id, i.createdat, i.createdby, i.modifiedat, i.modifiedby,
+			i.type, i.title, i.sorttitle, i.year, i.description, i.rating, i.durationms, i.parent_id, i.seasonnumber,
+			i.episodenumber, i.tagline
+		FROM p JOIN com_nalet_katalog_items i ON i.id = p.item_id
+		ORDER BY lines DESC, made DESC, item_id`, args...)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	var total int64
+	lines, lastLines := 0, 0
+	for rows.Next() {
+		var c MatchCheck
+		var r model.ItemRow
+		if err := rows.Scan(append(c.columns(), &lines, &total, &r.ID, &r.CreatedAt, &r.CreatedBy, &r.ModifiedAt,
+			&r.ModifiedBy, &r.Type, &r.Title, &r.SortTitle, &r.Year, &r.Description, &r.Rating, &r.DurationMs,
+			&r.ParentID, &r.SeasonNumber, &r.EpisodeNumber, &r.Tagline)...); err != nil {
+			return out, err
+		}
+		if len(out.Rows) == n {
+			last := out.Rows[n-1].Check
+			cur := matchCursor{List: matchCursorList, V: 1, Lines: lastLines, ID: last.ItemID}
+			if last.At != nil {
+				cur.At = last.At.UTC().Format(time.RFC3339Nano)
+			}
+			b, _ := json.Marshal(cur)
+			next := base64.RawURLEncoding.EncodeToString(b)
+			out.NextCursor = &next
+			break
+		}
+		lastLines = lines
+		out.Rows = append(out.Rows, MatchCheckRow{Item: &r, Check: c})
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return out, err
+	}
+	// A page past the last title has no row to say how many there are.
+	if len(out.Rows) == 0 && after != "" {
+		if err := tx.QueryRow(ctx, with+` SELECT count(*) FROM c`).Scan(&total); err != nil {
+			return out, err
+		}
+	}
+	out.Total = int32(total)
+	return out, nil
+}

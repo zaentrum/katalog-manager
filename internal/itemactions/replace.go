@@ -556,6 +556,11 @@ func (s *Service) replaceSource(ctx, asked context.Context, in graph.ReplaceSour
 	if _, err := storage.Stat(arrival); err != nil {
 		return res, graph.RefuseSource(codeSourceBusy, "the file %s went meanwhile: the title keeps the one it has: %v", arrival, err)
 	}
+	// The name and year the match was searched by were the old file's. Last: it
+	// takes the match's row.
+	if err := s.st.ForgetSearched(ctx, tx, src.itemID); err != nil {
+		return res, fmt.Errorf("give item %s the file %s: %w", src.itemID, arrival, err)
+	}
 	if err := tx.Commit(ctx); err != nil {
 		// Whether it was committed is read again: a commit whose answer was
 		// lost may have been.
