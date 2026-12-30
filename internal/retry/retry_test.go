@@ -458,7 +458,6 @@ func TestAnAdminRetriesAStep(t *testing.T) {
 		{"m2", "package", false, "not_applicable", "package does not apply to the item: nothing to retry", ""},
 		{"m2", "subtitle", false, "skipped", "subtitle was skipped, which is final: nothing to retry", ""},
 		{"m2", "tidb", false, "", "the item has no tidb step: nothing to retry", ""},
-		{"gone", "transcode", false, "", "the item has no transcode step", ""},
 		{"e1", "scan", true, "done", "retried: the item's pipeline runs again from its start", events.TopicDiscovered + " e1 tmdb retry retry episode"},
 	} {
 		res, err := s.RetryStep(context.Background(), tc.item, tc.step)
@@ -482,6 +481,10 @@ func TestAnAdminRetriesAStep(t *testing.T) {
 	}
 	if got := state(t, st, "m1", "package"); !strings.HasPrefix(got, "in_progress 0") || strings.Contains(got, "sent=true") {
 		t.Errorf("a running step was touched: %s", got)
+	}
+	// An id that is no item's is refused.
+	if _, err := s.RetryStep(context.Background(), "gone", "transcode"); err == nil || err.Error() != "unknown item: gone" {
+		t.Errorf("a title that is not there: %v", err)
 	}
 	// A retry asked again while it waits is refused: no step is sent twice.
 	if res, err := s.RetryStep(context.Background(), "m1", "transcode"); err != nil || res.Retried || !strings.Contains(res.Message, "waiting for its worker") {

@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -25,6 +28,9 @@ func (s *Service) RetryStep(ctx context.Context, itemID, step string) (graph.Ret
 	res := graph.RetryStepResult{ItemID: itemID, Step: step}
 	if !processing.ValidStep(step) {
 		return res, errUnknownStep(step)
+	}
+	if err := s.titleThere(ctx, itemID); err != nil {
+		return res, err
 	}
 	if step == processing.StepRetire {
 		return s.retryRetire(ctx, res)
@@ -95,6 +101,22 @@ func (s *Service) RetryStep(ctx context.Context, itemID, step string) (graph.Ret
 	}
 	res.Retried, res.Status = true, &status
 	return res, nil
+}
+
+// titleThere refuses an id that is no item's, as the other mutations do. An
+// id the database cannot hold as text is none either.
+func (s *Service) titleThere(ctx context.Context, id string) error {
+	var there bool
+	if utf8.ValidString(id) && !strings.ContainsRune(id, 0) {
+		if err := s.st.Pool().QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM com_nalet_katalog_items WHERE id = $1)`,
+			id).Scan(&there); err != nil {
+			return err
+		}
+	}
+	if !there {
+		return graph.Refused(http.StatusNotFound, "NOT_FOUND", "unknown item: %s", id)
+	}
+	return nil
 }
 
 // retryRetire has an item's failed retire step wait for the retire job's

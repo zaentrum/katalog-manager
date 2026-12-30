@@ -1404,7 +1404,7 @@ done.
 - **By hand.** `retryStep(itemId, step)` retries a failed step (with or
   without attempts left) or a silent one now, its failures afresh;
   `retryFailed(step)` every failed step. The result says why a step was left
-  alone.
+  alone. An id that is no title's is refused by `retryStep` (`NOT_FOUND`).
 - **Runs.** A step counts the runs it started (`attempts`): one more each
   time it turns in progress, and one for its worker's first report of it. A
   worker saying in progress again (the analyzer's heartbeat), a run's end
