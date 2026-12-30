@@ -43,6 +43,17 @@ func (w *world) verifiedWhole(id string) {
 	w.exec(`UPDATE com_nalet_katalog_itemversions SET verifiedat = $2, verifiedlevel = 'full' WHERE id = $1`, versionOf(id), time.Now())
 }
 
+// forgets takes the failed check of the title id's original away without telling
+// anyone, for a test of what else has the field try a title that stayed again: a
+// move keeps a failure of what it finds damaged, and the field reads no title
+// while one stands.
+func (w *world) forgets(id string) {
+	w.t.Helper()
+	w.exec(`ALTER TABLE com_nalet_katalog_itemsources DISABLE TRIGGER check_found_whole`)
+	w.exec(`UPDATE com_nalet_katalog_itemsources SET failedat = NULL, failure = NULL, retryat = NULL WHERE id = $1`, sourceOf(id))
+	w.exec(`ALTER TABLE com_nalet_katalog_itemsources ENABLE TRIGGER check_found_whole`)
+}
+
 // A move that carried an original by its hash notes it as a check of it, and
 // keeps the hash.
 func TestL_C33_AMoveKeepsTheHashOfTheOriginalItCarried(t *testing.T) {
@@ -88,9 +99,6 @@ func TestL_C33_TheFieldDoesNotMoveATitleThatFails(t *testing.T) {
 					WHERE id = $1`, sourceOf(film))
 			}
 			w.field("media", "fast")
-			if n := w.passing("media"); n != (store.Passing{ToGo: 1, Stay: 1}) {
-				t.Errorf("before they go: %+v", n)
-			}
 			w.pass()
 			if w.lies(film) != w.two.Media || w.lies(other) != w.two.Fast {
 				t.Fatalf("film on %s, other on %s", w.lies(film), w.lies(other))
@@ -100,6 +108,14 @@ func TestL_C33_TheFieldDoesNotMoveATitleThatFails(t *testing.T) {
 			}
 			if n := w.passing("media"); n != (store.Passing{Stay: 1}) {
 				t.Errorf("after: %+v", n)
+			}
+			// the field set anew orders it again, and it is not read
+			begun := w.begins()
+			w.field("media", "fast")
+			w.later(2 * restLeast)
+			w.pass()
+			if is := w.move(film); is != "stays damaged" || *begun != 0 || w.lies(film) != w.two.Media {
+				t.Errorf("with the field set anew: %q, begun %d times, on %s", is, *begun, w.lies(film))
 			}
 			if of == "its version" {
 				w.verifiedWhole(film)

@@ -77,6 +77,18 @@ func TestL_C33_AnOriginalShowsItsFailedCheckAndTheListFindsIt(t *testing.T) {
 		t.Errorf("once whole and replaced it lists %s", got)
 	}
 
+	// an episode counts for itself, its series and season not for it
+	const series, season, episode = "a1a1a1a1-0000-4000-8000-000000000004", "a1a1a1a1-0000-4000-8000-000000000005",
+		"a1a1a1a1-0000-4000-8000-000000000006"
+	storetest.AddItem(t, st, series, "series", "Example Series", "")
+	storetest.AddItem(t, st, season, "season", "Season 1", series)
+	storetest.AddItem(t, st, episode, "episode", "First Part", season)
+	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_itemversions (id, item_id, sourceids, state, packageid, dir, completedat,
+		failedat, failure, retryat) VALUES ('v6', $1, '{}', 'complete', 'p6', '/y', now(), now(), 'x', now())`, episode)
+	if got, want := list(`check: FAILED, `), `{"titles":{"rows":[{"id":"`+episode+`"}]}}`; got != want {
+		t.Errorf("with a failed episode it lists %s, want %s", got, want)
+	}
+
 	// with 0 nothing reads an original again
 	storetest.Exec(t, st, `UPDATE com_nalet_katalog_itemsources SET failedat = $1, failure = 'x', failedhow = $2, retryat = $1`,
 		failed, library.HowMissing)

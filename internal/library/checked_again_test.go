@@ -34,9 +34,10 @@ func countedReads(t *testing.T, chunk int, then func(path string, n int)) *paced
 	rereadMost = chunk
 	atReread = func(path string, off int64) {
 		r.mu.Lock()
-		r.bytes[path] += off - r.last[path]
-		if off < r.last[path] { // begun anew
-			r.bytes[path] += r.last[path]
+		if off <= r.last[path] { // begun anew
+			r.bytes[path] += off
+		} else {
+			r.bytes[path] += off - r.last[path]
 		}
 		r.last[path] = off
 		if len(r.order) == 0 || r.order[len(r.order)-1] != path {
@@ -225,7 +226,8 @@ func TestL_C33_ADamageIsFoundByTheNextReading(t *testing.T) {
 				} else {
 					k := originalOf(t, f, rtSource)
 					failed, sentence = k.failed != nil, k.sentence
-					tells(t, f.st, "found broken")
+					// no fact of an original: the one of its version, read with it
+					tells(t, f.st, "found broken", "version.verified whole item=film version=v1")
 				}
 				if !failed || !strings.Contains(sentence, f.p.Root) {
 					t.Fatalf("kept %t %q", failed, sentence)
@@ -552,24 +554,37 @@ func TestL_C33_ANewVersionIsVerifiedWhileTheReadingRests(t *testing.T) {
 	}
 }
 
-// A service that ends in a file reads it from its start the next time.
+// A service that ends in a file, or once it is read and before that is noted,
+// notes nothing of it and reads it from its start the next time.
 func TestL_C33_ARestartBeginsTheFileAnew(t *testing.T) {
-	f, v, now := readyAgain(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	countedReads(t, 64<<10, func(path string, _ int) {
-		if path == f.original {
-			cancel()
-		}
-	})
-	if _, err := v.Pass(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if k := originalOf(t, f, rtSource); k.tries != 0 || k.failed != nil {
-		t.Fatalf("a reading that ended left %+v", k)
-	}
-	read := countedReads(t, 64<<10, nil)
-	if rep := verifyPass(t, rereader(f, now)); rep.Originals != 1 || read.of(f.original) != 1<<20 {
-		t.Fatalf("%+v, %d bytes", rep, read.of(f.original))
+	for _, when := range []string{"in the file", "before the note"} {
+		t.Run(when, func(t *testing.T) {
+			f, v, now := readyAgain(t)
+			before := originalOf(t, f, rtSource)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var read *pacedReads
+			read = countedReads(t, 64<<10, func(path string, _ int) {
+				if path == f.original && (when == "in the file" || read.of(path) == 1<<20) {
+					cancel()
+				}
+			})
+			if _, err := v.Pass(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if ctx.Err() == nil {
+				t.Fatal("the reading was not ended")
+			}
+			k := originalOf(t, f, rtSource)
+			noted := (k.whole == nil) != (before.whole == nil) || k.whole != nil && !k.whole.Equal(*before.whole)
+			if k.tries != 0 || k.failed != nil || k.sum != before.sum || noted {
+				t.Fatalf("a reading that ended left %+v", k)
+			}
+			read = countedReads(t, 64<<10, nil)
+			if rep := verifyPass(t, rereader(f, now)); rep.Originals != 1 || read.of(f.original) != 1<<20 {
+				t.Fatalf("%+v, %d bytes", rep, read.of(f.original))
+			}
+		})
 	}
 }
 
@@ -635,7 +650,8 @@ func TestL_C33_AVersionThatMovedWhileItWasReadKeepsNothing(t *testing.T) {
 			})
 			rep := verifyPass(t, v)
 			back.Wait()
-			if !moved || rep.Left != 0 || rep.Verified != 0 {
+			// the reading stops, and the version is read where it lies now
+			if !moved || rep.Left != 0 || rep.Changed != 1 || rep.Verified != 1 {
 				t.Fatalf("%+v", rep)
 			}
 			if k := checkOf(t, f, rtVersion); k.failed != nil || k.tries != 0 {
@@ -691,6 +707,55 @@ func TestL_C33_AStorageThatIsAwayKeepsNothing(t *testing.T) {
 			if rep := verifyPass(t, v); rep.Verified != 1 || rep.Originals != 1 {
 				t.Errorf("once back: %+v", rep)
 			}
+		})
+	}
+}
+
+// A further storage that is away, in each of the ways, before a reading or in
+// the middle of one, leaves nothing of the title kept there.
+func TestL_C33_AFurtherStorageThatIsAwayKeepsNothing(t *testing.T) {
+	for _, when := range []string{"before the reading", "in the middle of it"} {
+		t.Run(when, func(t *testing.T) {
+			eachAway(t, func(t *testing.T, s *stored, take func(string) func()) {
+				f := s.retireFixture
+				f.set(t, SettingVerifyAgain, "1")
+				now := time.Now()
+				v := rereader(f, &now)
+				verifyPass(t, v)
+				now = now.AddDate(0, 0, 2)
+				// only what lies on the further storage is due
+				f.execSQL(t, `UPDATE com_nalet_katalog_itemversions SET wholeat = $2 WHERE item_id <> $1`, ltFilm, now)
+				f.execSQL(t, `UPDATE com_nalet_katalog_itemsources SET wholeat = $2 WHERE item_id <> $1`, ltFilm, now)
+				factstest.On(t, f.st)
+				before := originalOf(t, f, ltSource)
+				var back func()
+				if when == "before the reading" {
+					back = take(s.two.Fast)
+				} else {
+					f.execSQL(t, `UPDATE com_nalet_katalog_itemsources SET wholeat = $2 WHERE item_id = $1`, ltFilm, now)
+					countedReads(t, 4, func(path string, _ int) {
+						if back == nil && Within(s.version, path) {
+							back = take(s.two.Fast)
+						}
+					})
+				}
+				rep := verifyPass(t, v)
+				if back == nil || rep.Verified+rep.Left+rep.Originals != 0 {
+					t.Fatalf("%+v, taken %t", rep, back != nil)
+				}
+				atReread = nil
+				back()
+				if k := originalOf(t, f, ltSource); k.failed != nil || k.tries != before.tries {
+					t.Errorf("the original: %+v", k)
+				}
+				if k := checkOf(t, f, ltVersion); k.failed != nil || k.tries != 0 {
+					t.Errorf("the version: %+v", k)
+				}
+				tells(t, f.st, "while it was away")
+				if rep := verifyPass(t, v); rep.Verified != 1 {
+					t.Errorf("once back: %+v", rep)
+				}
+			})
 		})
 	}
 }
@@ -781,7 +846,9 @@ func TestL_C33_ARetirementReadsAFailedOriginalWhole(t *testing.T) {
 	changed := slices.Clone(content)
 	changed[len(changed)/2] ^= 1
 	librarytest.Write(t, f.original, changed)
-	f.pass(t)
+	if rep, err := f.r.Pass(context.Background()); rep.Originals != 0 || err == nil {
+		t.Fatalf("the pass: %+v, %v", rep, err)
+	}
 	f.kept(t)
 	if step := f.step(t, rtFilm); !strings.Contains(step, "failed") || !strings.Contains(step, "the original stays:") {
 		t.Errorf("the step: %s", step)
@@ -800,14 +867,23 @@ func TestL_C33_ARetirementReadsAFailedOriginalWhole(t *testing.T) {
 // The reading before a deletion that finds the original another keeps that
 // failure.
 func TestL_C33_TheLastReadingBeforeADeletionKeepsItsFailure(t *testing.T) {
-	f := newRetireFixture(t)
+	f, _ := newWholeFixture(t, nil)
+	f.recordedBefore(t)
+	fi, err := os.Stat(f.original)
+	if err != nil {
+		t.Fatal(err)
+	}
 	content, err := os.ReadFile(f.original)
 	if err != nil {
 		t.Fatal(err)
 	}
+	// the middle of the file changed, its size, its ends and its time not
 	content[len(content)/2] ^= 1
 	librarytest.Write(t, f.original, content)
-	f.pass(t)
+	if err := os.Chtimes(f.original, fi.ModTime(), fi.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	f.passKeeping(t)
 	f.kept(t)
 	if k := originalOf(t, f, rtSource); k.failed == nil || k.how != HowHash {
 		t.Errorf("%+v, step %s", k, f.step(t, rtFilm))
@@ -818,14 +894,19 @@ func TestL_C33_TheLastReadingBeforeADeletionKeepsItsFailure(t *testing.T) {
 // goes for good.
 func TestL_C33_NothingGoesForGoodWhileAnOriginalFailed(t *testing.T) {
 	f := newRetireFixture(t)
+	f.set(t, SettingTrashGrace, "1h")
 	f.pass(t)
 	if s := f.source(t, rtSource); s.State != SourceDeleted {
 		t.Fatalf("not retired: %s", s.State)
 	}
 	trashed := f.trashed(t)
+	if len(trashed) == 0 {
+		t.Fatal("nothing lies in the trash")
+	}
 	f.execSQL(t, `INSERT INTO com_nalet_katalog_itemsources (id, item_id, filename, arrivalpath, sizebytes, state, failedat, failure, retryat)
 		VALUES ('second', $1, 'second.mkv', $2, 1, 'present', now(), 'x', now())`, rtFilm, filepath.Join(f.folder, "second.mkv"))
-	f.set(t, SettingTrashGrace, "0")
+	// the day of the trash is over
+	f.r.now = func() time.Time { return time.Now().Add(96 * time.Hour) }
 	f.pass(t)
 	if now := f.trashed(t); !slices.Equal(now, trashed) {
 		t.Errorf("the trash held %q, holds %q", trashed, now)

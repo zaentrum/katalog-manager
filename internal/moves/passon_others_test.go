@@ -291,6 +291,7 @@ func TestL_C31_ARestIsOfOneStorage(t *testing.T) {
 	if w.move(film) != "stays damaged" || *tried != 1 || w.s.resting[storagetest.MediaID] == nil {
 		t.Fatalf("%q, tried %d times, it rests: %t", w.move(film), *tried, w.s.resting[storagetest.MediaID] != nil)
 	}
+	w.forgets(film) // its failed check would keep it from being read (L.C33)
 	w.field("media", "large")
 	if w.pass(); *tried != 2 {
 		t.Errorf("tried %d times", *tried)

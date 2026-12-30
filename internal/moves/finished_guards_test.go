@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/zaentrum/katalog-manager/internal/storage/storagetest"
+	"github.com/zaentrum/katalog-manager/internal/storageops"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
@@ -64,7 +65,9 @@ func TestL_C31_TheFieldsMoveEndsOnceTheFieldNamesAnother(t *testing.T) {
 	if len(out) != 1 {
 		t.Fatalf("ordered %+v", out)
 	}
+	// as another instance's change reaches this one: the move is not ended with it
 	w.exec(`UPDATE com_nalet_katalog_storages SET finishedto = 'stay' WHERE id = $1`, storagetest.MediaID)
+	must(t, storageops.New(w.st, w.cfg).Load(context.Background()))
 	w.pass()
 	if w.lies(film) != w.two.Media || w.move(film) != "" {
 		t.Fatalf("it lies on %s, its move %q", w.lies(film), w.move(film))
