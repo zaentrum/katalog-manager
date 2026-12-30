@@ -96,7 +96,12 @@ The surface is split deliberately:
     [Track languages](#track-languages)); packaging-complete replaces the
     package's subtitles, each with whether it is forced, keeps those files
     (the packager's rendition of one gets no row of its own), and records
-    the source's tracks the manifest lists.
+    the source's tracks the manifest lists. The item record's `matchRevision`
+    says which match its TMDB ids are of, an episode's its series'; left out
+    of a title without one. A worker sends it back with the segments, and those
+    of source `tidb` are left out where the title has another match by now
+    (the answer counts them, `ofAnotherMatch`); of a worker that names none,
+    where its `tidb` step began before the match was made.
   - `PUT /api/segments/items/{id}/byhand/{kind}` and `DELETE` of the same, for
     admins alone: what is set by hand of one kind of a title's marks, `kind`
     being `intro`, `recap`, `credits` or `preview`. `PUT` says the title has
@@ -1047,20 +1052,69 @@ not always rightly: a film without dialogue tagged `und`, English tagged
 ## Identify
 
 `identify(id, title, tmdbId)` matches a title by hand: a TMDB id pinned, or a
-search with a corrected title. It is a re-match whatever the match it lands
-on: the title's genres, trailers and artwork are the match's, and what an
-earlier match left goes. The match's genres replace the title's (none when
-it has none); TMDB's trailers without a local copy go, also when the match
-has none, while one with a local copy (`downloadedAt`, `localPath`) and one
-added by hand stay; every poster and backdrop row goes but the marker of a
-keyframe the analyzer extracted from the title's own file, and the image of
-a kind the match gives none of goes unless it is that keyframe. A series'
-episodes the new match knows are re-matched alike. An identify that finds no
-match changes none of them. A refresh (enrichment, the sweep, the change
-lists) adds genres, keeps the trailers when TMDB cannot be asked, and
-replaces TMDB's trailers with the list TMDB answers, an empty one too.
-A title sent as a details file gave it is not searched for
-([details beside the files](#details-beside-the-files)).
+search with a corrected title. A title sent as a details file gave it is not
+searched for ([details beside the files](#details-beside-the-files)).
+
+A movie matched to another one is wholly the one or wholly the other, whoever
+reads it and whenever the service stops:
+
+- **Asked first.** TMDB is asked for the match's details and its age rating
+  before anything is written, and while it is asked no title is held. Without
+  a key, or an answer to one of the two, nothing changes and `identify` is
+  refused with `ENRICHMENT_UNAVAILABLE`; a match that is not found changes
+  nothing either (`not_found`). That TMDB has no rating for it is an answer.
+- **Written at once**, in one transaction that begins with the age rating: the
+  ids, the title, year, texts, genres, rating, length and original language,
+  the series of films, and who made the match. What the new match has none of
+  is empty. In it goes what the old match brought: its cast, its trailers,
+  those with a local copy too (the copy's file is not touched), its poster,
+  backdrop and logo, for which the frame the analyzer took of the title's own
+  file stands in, and the chapters and marks looked up by it. `identify`
+  answers then.
+- **Fetched after**: the poster and backdrop, the cast, the trailers, and the
+  chapters where the catalog looks them up. Each is written only while the
+  title still has that match. What does not come is due, and is tried again
+  after a minute, then twice as long each time, once an hour after the tenth;
+  it is never given up, no restart loses it, and the title's `tmdb` step says
+  what is due and how often it was tried. The marks are the analyzer's to look
+  up: the next sweep of the retries sends the title's `tidb` step.
+- **What stays**, whatever the match: what an admin set (fields, an age, marks,
+  trailers, tags, a collection), what a file beside the title gives, the
+  title's own file with its tracks, packages, subtitles, frames, and the
+  chapters and marks read from it, and an addon's extras. A chapter from before
+  the catalog noted where chapters come from (migration 092) stays too: nobody
+  can tell. People stay in the catalog when their last title loses them, until
+  a refresh finds nobody credits them. Of a locked title only what a match
+  alone gives changes: its fields stay.
+- **The same match again** by an admin reads all of it anew: what it has none
+  of is emptied, its pictures, cast and trailers are replaced once the new
+  ones are there, and the chapters and marks looked up stay. So it mends a
+  title an older release left as a mix of two.
+- **Two at once**: the last to be written is the title's, wholly. A look-up, a
+  refresh, a change list or a backfill that asked for the old match writes
+  nothing of it: each compares the match, its revision and its id, in the
+  transaction that writes. A title without a match counts as revision 0 without
+  an id, so of two look-ups of a new title the second finds the first one's.
+
+A match enrichment makes in place of another, by the ids of a details file or
+of a file handed over, is put in place the same way. A first match also waits
+for its age rating: without an answer the step fails and is retried, and once
+its runs are used up it is taken up again every hour. A film TMDB does not know
+and OMDb does is matched by its IMDb id alone: it has no `revision` and no fact
+tells of it.
+
+A refresh (enrichment, the sweep, the change lists) of the match a title has
+adds genres, keeps the rating, the cast and the trailers when TMDB cannot be
+asked, and replaces TMDB's trailers with the list TMDB answers, an empty one
+too.
+
+Without migration 092 (`db/migrations/092_match_whole.sql`, applied at startup
+after 090 as soon as it gets its locks) a movie is matched as a series is.
+
+A series is matched part by part: its genres, trailers and artwork are replaced
+one after the other, those of the episodes the new match knows alike; TMDB's
+trailers with a local copy stay; and an identify that finds no match changes
+none of them.
 
 ### Matches to check
 
@@ -1376,7 +1430,8 @@ separated by commas, in order (`CH,DE,US` when it names none): the first
 country with a certification the table rates wins, and of its certifications
 the strictest. The title keeps the certification as TMDB gives it, the
 country and the minimum age it means; none of them when no country of the
-list rates it. TMDB failing keeps the rating a title had. `metadataLocked`
+list rates it. TMDB failing keeps the rating a title had, and no movie becomes
+[another one](#identify) before its rating was answered for. `metadataLocked`
 does not stop it; an admin rates a title by hand with `setMinAgeOverride`,
 whose age wins over TMDB's, and a series' over its episodes' (one with its
 own override keeps it). An episode is rated as its series. Identify, the
@@ -2890,9 +2945,9 @@ format, and gives the title what it says. The catalog writes, moves and deletes 
   the match stays. An episode's ids are written by the scan, an episode's TMDB id under
   `tmdb-episode`.
 - **A match gives way only to an answer.** Another id than the match's replaces it once TMDB
-  has answered for it and for its title: ids, texts, age rating and series of films change
-  together, and the old match's genres, credits, trailers and pictures are replaced after.
-  Until then nothing of the old match goes, and a look-up without an answer (a 404 of the
+  has answered for it and for its title. A movie's is put in place whole
+  ([Identify](#identify)); of a series ids, texts and age rating change together, and the old
+  match's genres, credits, trailers and pictures are replaced after. Until then nothing of the old match goes, and a look-up without an answer (a 404 of the
   look-up by id included) leaves the step `failed`, which is retried. A match by an IMDb id
   alone that gets a TMDB id is looked up anew.
 - **Where an id changes nothing**, the title's tmdb step says which id of which file: one
@@ -3561,14 +3616,26 @@ the file is then put back: for a title's own original the end of its `retire`
 step, a step fact written at the same commit, which stays as it is; and for any
 original a statement that is cancelled or a connection that is cut.
 
+## Facts of matches
+
+`<KAFKA_TOPIC_PREFIX>catalog.item.matched`, keyed by the title, says that a movie
+or a series got its first match (`outcome`: `matched`) or another one
+(`changed`), whoever made it (`by`: `admin`, `automation` or `enrichment`): the
+reference ids it has (`after`) and had (`before`, left out of a first one), by their
+source. It names no title's name. The database writes it with the match
+(`db/migrations/092_match_whole.sql`), one for each, and sends it as the step
+facts are sent. The same id again tells nothing, nor does a match by an IMDb id
+alone. Where it can't be written the match is made all the same, and the log
+says so; it waits 2 seconds at most for a lock on the facts' table.
+
 ## Facts declared
 
-The capability descriptor names these four topics under `facts[]`, each with its
+The capability descriptor names these five topics under `facts[]`, each with its
 `label`, the kinds of data it holds and the path of its schema. The schema,
 `/.well-known/zaentrum-facts/<name>.json`, is the fact's JSON Schema in one
 piece: what the envelope's schema says stands where it was referred to, and
 `examples` holds the examples of `facts/v1`. The copies of `facts/v1` are in
-`internal/facts/schema`, kept by hand. The item topics
+`internal/facts/schema`, kept by hand. The other item topics
 (`<prefix>catalog.item.…`) are not declared: they start the workers too.
 
 ## Extras
@@ -4535,18 +4602,12 @@ catalog makes a collection of every series it holds two films of.
   runs at a time and which finds a film deleted or given another type, a year
   corrected and a collection handed back. Fewer than two films left: the
   collection goes, and it is made again once there are two.
-- **A film matched to another film** changes its series as TMDB says what the
-  new one belongs to: at once where TMDB answers the enrichment, else when a
-  pass asks again, within five minutes or so, and an hour after an answer that
-  did not come. Until then it stays in the collection it is in, though it is
-  another film: the new one can be of the same series, and a collection that
-  went would lose its pictures and its id. Without a key, and where OMDb alone
-  knows the film while TMDB does not answer, it stays until it is enriched
-  or matched again and TMDB answers. Where TMDB answers that it knows no such film
-  and OMDb does, it leaves within a minute, unless its IMDb id is the one of the
-  film it was. A new match that finds nothing anywhere leaves the film in its
-  series. A film [handed over](#a-file-a-scan-took-first) as another one than its
-  file's name matched is such a film too.
+- **A film matched to another film** changes its series with its match, as no
+  match is made without TMDB's answer ([Identify](#identify)). Where OMDb alone
+  knows the film, it leaves, unless its IMDb id is the one of the film it was.
+  A new match that finds nothing anywhere leaves the film in its series. A film
+  [handed over](#a-file-a-scan-took-first) as another one than its file's name
+  matched is in its series until it is looked up as that.
 - **Films matched before** the catalog kept their series are asked for by that
   pass, 30 a minute at most, one request each: 10,000 films take about 5.6
   hours. What was asked is kept, so a restart goes on where it was. Each
