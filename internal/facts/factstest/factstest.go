@@ -8,6 +8,9 @@ import (
 	"context"
 	"embed"
 	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -24,11 +27,28 @@ var schemas embed.FS
 
 const base = "https://zaentrum.github.io/schemas/facts/v1/"
 
-var stepEnded = sync.OnceValues(func() (*jsonschema.Schema, error) {
+// The topics' names, as a Fact says its own.
+const (
+	StepEnded       = "catalog.step.ended"
+	OriginalSettled = "catalog.original.settled"
+	VersionVerified = "catalog.version.verified"
+	ScanFinished    = "catalog.scan.finished"
+)
+
+// nameOf is the name of a topic of the facts.
+func nameOf(topic string) string {
+	return map[string]string{events.TopicStepEnded: StepEnded, events.TopicOriginalSettled: OriginalSettled,
+		events.TopicVersionVerified: VersionVerified, events.TopicScanFinished: ScanFinished}[topic]
+}
+
+// compiled are the schemas of the topics, by name.
+var compiled = sync.OnceValues(func() (map[string]*jsonschema.Schema, error) {
 	c := jsonschema.NewCompiler()
 	c.DefaultDraft(jsonschema.Draft2020)
 	c.AssertFormat()
-	for _, name := range []string{"envelope.schema.json", "catalog.step.ended.schema.json"} {
+	topics := []string{StepEnded, OriginalSettled, VersionVerified, ScanFinished}
+	for _, topic := range append([]string{"envelope"}, topics...) {
+		name := topic + ".schema.json"
 		b, err := schemas.ReadFile("schemas/" + name)
 		if err != nil {
 			return nil, err
@@ -41,15 +61,27 @@ var stepEnded = sync.OnceValues(func() (*jsonschema.Schema, error) {
 			return nil, err
 		}
 	}
-	return c.Compile(base + "catalog.step.ended.schema.json")
+	out := map[string]*jsonschema.Schema{}
+	for _, topic := range topics {
+		schema, err := c.Compile(base + topic + ".schema.json")
+		if err != nil {
+			return nil, err
+		}
+		out[topic] = schema
+	}
+	return out, nil
 })
 
-// Check fails t unless message is a fact of its schema.
-func Check(t testing.TB, message []byte) {
+// Check fails t unless message is a fact of the topic name, by its schema.
+func Check(t testing.TB, name string, message []byte) {
 	t.Helper()
-	schema, err := stepEnded()
+	all, err := compiled()
 	if err != nil {
-		t.Fatalf("the schema of catalog.step.ended: %v", err)
+		t.Fatalf("the schemas of the facts: %v", err)
+	}
+	schema := all[name]
+	if schema == nil {
+		t.Fatalf("no schema of a topic %q: %s", name, message)
 	}
 	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(message))
 	if err != nil {
@@ -129,8 +161,68 @@ type Fact struct {
 	Attempt           int               `json:"attempt"`
 	RunID             string            `json:"runId"`
 	VersionID         string            `json:"versionId"`
+	SourceID          string            `json:"sourceId"`
+	Reasons           []string          `json:"reasons"`
+	By                string            `json:"by"`
+	ScanID            string            `json:"scanId"`
+	Added             int               `json:"added"`
+	Known             int               `json:"known"`
+	// Topic is the name of the topic it went to, without its prefix.
+	Topic string `json:"-"`
 	// Fields are the message's own fields, by name.
 	Fields map[string]any `json:"-"`
+}
+
+// Settled is what the fact says of an original, a version or a scan, in one
+// line: its outcome, of what, and with what.
+func (f Fact) Settled() string {
+	out := []string{strings.TrimPrefix(f.Topic, "catalog."), f.Outcome}
+	for _, v := range [][2]string{{"item", f.ItemID}, {"extra", f.ExtraID}, {"parent", f.ParentID}, {"source", f.SourceID},
+		{"version", f.VersionID}, {"scan", f.ScanID}, {"by", f.By}, {"for", strings.Join(f.Reasons, ",")}} {
+		if v[1] != "" {
+			out = append(out, v[0]+"="+v[1])
+		}
+	}
+	if f.Topic == ScanFinished {
+		out = append(out, fmt.Sprintf("added=%d known=%d", f.Added, f.Known))
+	}
+	return strings.Join(out, " ")
+}
+
+// Of are the facts of all that are of the topic name.
+func Of(name string, all []Fact) []Fact {
+	var out []Fact
+	for _, f := range all {
+		if f.Topic == name {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// Same holds the fact got to the example of facts/v1 in the file example: its
+// fields, and the values of those that do not differ from one catalog to
+// another. The profile is none yet: the pipeline does not have it.
+func Same(t testing.TB, example string, got Fact) {
+	t.Helper()
+	want := Example(t, example)
+	delete(want, "profile")
+	own := []string{"eventId", "itemId", "extraId", "parentId", "sourceId", "versionId", "scanId", "occurredAt"}
+	for name, value := range want {
+		have, ok := got.Fields[name]
+		switch {
+		case !ok:
+			t.Errorf("%s: the fact has no %s", example, name)
+		case slices.Contains(own, name):
+		case fmt.Sprint(have) != fmt.Sprint(value):
+			t.Errorf("%s: %s is %v, want %v", example, name, have, value)
+		}
+	}
+	for name, have := range got.Fields {
+		if _, ok := want[name]; !ok {
+			t.Errorf("%s: the fact has a %s the example has not: %v", example, name, have)
+		}
+	}
 }
 
 //go:embed examples/*.json
@@ -144,7 +236,7 @@ func Example(t testing.TB, name string) map[string]any {
 	if err != nil {
 		t.Fatal(err)
 	}
-	Check(t, b)
+	Check(t, strings.Join(strings.Split(name, ".")[:3], "."), b)
 	var fields map[string]any
 	if err := json.Unmarshal(b, &fields); err != nil {
 		t.Fatalf("the example %s: %v", name, err)
@@ -161,7 +253,7 @@ func On(t testing.TB, st *store.Store) {
 }
 
 // Send sends the facts that wait in st and answers them, each held to its
-// schema, in the order they went.
+// schema, those of each topic in the order they went.
 func Send(t testing.TB, st *store.Store) []Fact {
 	t.Helper()
 	bus := &Bus{}
@@ -177,16 +269,16 @@ func Send(t testing.TB, st *store.Store) []Fact {
 	}
 	var out []Fact
 	for _, m := range bus.Take() {
-		Check(t, m.Value)
-		var f Fact
+		f := Fact{Topic: nameOf(m.Topic)}
+		Check(t, f.Topic, m.Value)
 		if err := json.Unmarshal(m.Value, &f); err != nil {
 			t.Fatalf("a fact: %v", err)
 		}
 		if err := json.Unmarshal(m.Value, &f.Fields); err != nil {
 			t.Fatalf("a fact: %v", err)
 		}
-		if m.Topic != events.TopicStepEnded || m.Key != f.ItemID+f.ExtraID {
-			t.Errorf("a fact went to %s by %q, want %s by its title or extra: %s", m.Topic, m.Key, events.TopicStepEnded, m.Value)
+		if m.Key != f.ItemID+f.ExtraID+f.ScanID {
+			t.Errorf("a fact went to %s by %q, want by its title, extra or scan: %s", m.Topic, m.Key, m.Value)
 		}
 		out = append(out, f)
 	}
@@ -199,14 +291,15 @@ func Waiting(t testing.TB, st *store.Store) int {
 	return storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_facts`)
 }
 
-// RollBack has every transaction that writes a step or an extra of st fail at
-// its commit, after the facts are written, until the function it answers is
-// called.
+// RollBack has every transaction that writes a step, an extra, an original, a
+// version, a title or a scan of st fail at its commit, after the facts are
+// written, until the function it answers is called.
 func RollBack(t testing.TB, st *store.Store) (undo func()) {
 	t.Helper()
 	storetest.Exec(t, st, `CREATE OR REPLACE FUNCTION zz_roll_back() RETURNS trigger LANGUAGE plpgsql AS
 		$$ BEGIN RAISE EXCEPTION 'rolled back by the test'; END $$`)
-	tables := []string{"com_nalet_katalog_itemprocessingsteps", "com_nalet_katalog_itemextras"}
+	tables := []string{"com_nalet_katalog_itemprocessingsteps", "com_nalet_katalog_itemextras", "com_nalet_katalog_itemsources",
+		"com_nalet_katalog_itemversions", "com_nalet_katalog_items", "com_nalet_katalog_scanjobs"}
 	for _, table := range tables {
 		storetest.Exec(t, st, `CREATE CONSTRAINT TRIGGER zz_roll_back AFTER INSERT OR UPDATE ON `+table+`
 			DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION zz_roll_back()`)

@@ -425,28 +425,6 @@ func TestTheSchemasExamplesAreMadeByTheService(t *testing.T) {
 		t.Fatalf("no fact of %s %s among %+v", step, outcome, sent)
 		return factstest.Fact{}
 	}
-	// same holds the fact to the example: its fields, and the values of those
-	// that do not differ from one catalog to another
-	same := func(t *testing.T, example string, got factstest.Fact) {
-		t.Helper()
-		want := factstest.Example(t, example)
-		delete(want, "profile")
-		for name, value := range want {
-			have, ok := got.Fields[name]
-			switch {
-			case !ok:
-				t.Errorf("%s: the fact has no %s", example, name)
-			case slices.Contains([]string{"eventId", "itemId", "extraId", "parentId", "versionId", "occurredAt"}, name):
-			case fmt.Sprint(have) != fmt.Sprint(value):
-				t.Errorf("%s: %s is %v, want %v", example, name, have, value)
-			}
-		}
-		for name := range got.Fields {
-			if _, ok := want[name]; !ok {
-				t.Errorf("%s: the fact has a %s the example has not: %v", example, name, got.Fields[name])
-			}
-		}
-	}
 	t.Run("a disc image", func(t *testing.T) {
 		st := storetest.Open(t)
 		factstest.On(t, st)
@@ -454,13 +432,13 @@ func TestTheSchemasExamplesAreMadeByTheService(t *testing.T) {
 		if err := processing.New(st.Pool()).FailDiscImage(context.Background(), "m1"); err != nil {
 			t.Fatal(err)
 		}
-		same(t, "catalog.step.ended.disc.json", of(t, factstest.Send(t, st), "package", "failed"))
+		factstest.Same(t, "catalog.step.ended.disc.json", of(t, factstest.Send(t, st), "package", "failed"))
 	})
 	t.Run("an extra's transcode", func(t *testing.T) {
 		f := newFactsFilm(t)
 		f.extra("transcoding", 3, 2)
 		f.put("x/transcode", `{"status": "failed", "error": "libx265 exited 1 after 3s: broken; nothing handed off"}`)
-		same(t, "catalog.step.ended.extra.json", of(t, factstest.Send(t, f.st), "transcode", "failed"))
+		factstest.Same(t, "catalog.step.ended.extra.json", of(t, factstest.Send(t, f.st), "transcode", "failed"))
 	})
 	t.Run("a package", func(t *testing.T) {
 		f := newV2Film(t)
@@ -478,7 +456,7 @@ func TestTheSchemasExamplesAreMadeByTheService(t *testing.T) {
 			t.Fatalf("packaging-complete: %d %v", code, answer)
 		}
 		put("done")
-		same(t, "catalog.step.ended.json", of(t, factstest.Send(t, f.st), "package", "done"))
+		factstest.Same(t, "catalog.step.ended.json", of(t, factstest.Send(t, f.st), "package", "done"))
 	})
 }
 

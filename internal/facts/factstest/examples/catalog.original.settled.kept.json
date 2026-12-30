@@ -1,0 +1,10 @@
+{
+  "eventId": "2bd58fa1c3ea5a7b93cd24860191dcd7",
+  "itemId": "3c9d1f6e-2a7b-4c58-9e04-5b8a1d7c6f21",
+  "type": "movie",
+  "occurredAt": "2027-01-06T02:15:00Z",
+  "source": "katalog-manager",
+  "outcome": "kept",
+  "sourceId": "e58b2d17-6c4a-4930-b1f8-9a0d3c7e5b42",
+  "reasons": ["subtitleLanguages:de"]
+}

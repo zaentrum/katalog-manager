@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://zaentrum.github.io/schemas/facts/v1/catalog.version.verified.schema.json",
+  "title": "catalog.version.verified",
+  "description": "The full check of a version ended. It starts nothing.",
+  "type": "object",
+  "allOf": [
+    { "$ref": "envelope.schema.json" },
+    { "$ref": "envelope.schema.json#/$defs/identity" }
+  ],
+  "required": ["itemId", "outcome", "versionId"],
+  "properties": {
+    "outcome": { "enum": ["whole", "broken"] },
+    "versionId": { "type": "string", "minLength": 1 }
+  }
+}

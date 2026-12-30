@@ -80,6 +80,13 @@ var (
 	// TopicStepEnded says how a step of a title or an extra ended (facts/v1).
 	// A fact starts nothing.
 	TopicStepEnded = "stube.catalog.step.ended"
+	// TopicOriginalSettled says that an original was deleted, is held, was let
+	// go of its hold, or is kept by the deletion gate; TopicVersionVerified how
+	// a full check of a version ended; TopicScanFinished how a scan did. Facts,
+	// too.
+	TopicOriginalSettled = "stube.catalog.original.settled"
+	TopicVersionVerified = "stube.catalog.version.verified"
+	TopicScanFinished    = "stube.catalog.scan.finished"
 )
 
 // Configure derives the topic names from a tenant prefix. Blank falls back to
@@ -103,6 +110,9 @@ func Configure(prefix string) {
 	TopicExtraTranscoded = p + "catalog.extra.transcoded"
 	TopicExtraPackaged = p + "catalog.extra.packaged"
 	TopicStepEnded = p + "catalog.step.ended"
+	TopicOriginalSettled = p + "catalog.original.settled"
+	TopicVersionVerified = p + "catalog.version.verified"
+	TopicScanFinished = p + "catalog.scan.finished"
 }
 
 // ItemEvent is the minimal envelope carried on the catalog topics: identity +

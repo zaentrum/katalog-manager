@@ -100,7 +100,17 @@ func ends(t *testing.T, st *store.Store, item string, steps ...string) {
 	}
 }
 
-func waiting_(t *testing.T, st *store.Store) int {
+// checked has a version of each item noted whole, one after the other: a fact of
+// another topic than a step's.
+func checked(t *testing.T, st *store.Store, items ...string) {
+	t.Helper()
+	for _, id := range items {
+		storetest.Exec(t, st, `SELECT fact_write('catalog.version.verified', $1, NULL, '{"outcome": "whole", "versionId": "v"}')`, id)
+	}
+}
+
+// left are the facts that wait still.
+func left(t *testing.T, st *store.Store) int {
 	t.Helper()
 	return storetest.Count(t, st, `SELECT count(*) FROM `+tbl)
 }
@@ -190,7 +200,7 @@ func TestOneInstanceSendsAtATime(t *testing.T) {
 
 	ends(t, st, "m2", "transcode", "subtitle", "package")
 	ends(t, st, "m1", "subtitle")
-	until(t, "all are sent", func() bool { return waiting_(t, st) == 0 })
+	until(t, "all are sent", func() bool { return left(t, st) == 0 })
 	want := []string{"m1 transcode", "m1 package", "m2 transcode", "m2 subtitle", "m2 package", "m1 subtitle"}
 	if got := a.taken(); !slices.Equal(got, want) || len(b.taken()) != 0 {
 		t.Errorf("the holder of the lock sent %q and the other %q; want %q and nothing", got, b.taken(), want)
@@ -198,14 +208,14 @@ func TestOneInstanceSendsAtATime(t *testing.T) {
 
 	terminateSender(t, st)
 	ends(t, st, "m2", "tmdb")
-	until(t, "the facts are sent after the holder's connection ended", func() bool { return waiting_(t, st) == 0 })
+	until(t, "the facts are sent after the holder's connection ended", func() bool { return left(t, st) == 0 })
 	if got := len(a.taken()) + len(b.taken()); got != len(want)+1 {
 		t.Errorf("%d messages, want %d: each fact once", got, len(want)+1)
 	}
 
 	stopA()
 	ends(t, st, "m2", "chapter")
-	until(t, "the other instance sends once the first stopped", func() bool { return waiting_(t, st) == 0 })
+	until(t, "the other instance sends once the first stopped", func() bool { return left(t, st) == 0 })
 	if got := b.taken(); len(got) == 0 || got[len(got)-1] != "m2 chapter" {
 		t.Errorf("the instance left sent %q, want the last fact", got)
 	}
@@ -234,19 +244,19 @@ func TestTheFactsWaitForTheBus(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if n := waiting_(t, st); n != 2 || len(b.taken()) != 0 {
+	if n := left(t, st); n != 2 || len(b.taken()) != 0 {
 		t.Fatalf("with the bus away %d facts wait and %d went, want 2 and none", n, len(b.taken()))
 	}
 	if n := out.count("cannot be written"); n != 1 {
 		t.Errorf("20 failed writes are said %d times, want once in ten minutes", n)
 	}
 	away, b.lost = false, true
-	if _, err := s.Pass(ctx); err != nil || waiting_(t, st) != 2 {
-		t.Fatalf("a write whose answer is lost: %v, %d facts wait, want 2", err, waiting_(t, st))
+	if _, err := s.Pass(ctx); err != nil || left(t, st) != 2 {
+		t.Fatalf("a write whose answer is lost: %v, %d facts wait, want 2", err, left(t, st))
 	}
 	b.lost = false
-	if _, err := s.Pass(ctx); err != nil || waiting_(t, st) != 0 {
-		t.Fatalf("the write made again: %v, %d facts wait", err, waiting_(t, st))
+	if _, err := s.Pass(ctx); err != nil || left(t, st) != 0 {
+		t.Fatalf("the write made again: %v, %d facts wait", err, left(t, st))
 	}
 	want := []string{"m1 transcode", "m1 package", "m1 transcode", "m1 package"}
 	if got := b.taken(); !slices.Equal(got, want) {
@@ -261,12 +271,6 @@ func TestTheFactsWaitForTheBus(t *testing.T) {
 // a failed one of its title stays with it.
 func TestATopicThatIsMissingHoldsItsOwnFacts(t *testing.T) {
 	st := catalog(t, "m1", "m2")
-	before := topics
-	t.Cleanup(func() { topics = before })
-	topics = append(slices.Clone(topics), struct {
-		name  string
-		topic func() string
-	}{"test.other", func() string { return "test.other" }})
 	missing := true
 	b := &bus{}
 	b.fail = func(topic, _, _ string) error {
@@ -279,19 +283,18 @@ func TestATopicThatIsMissingHoldsItsOwnFacts(t *testing.T) {
 	s.again = 0
 	ctx := context.Background()
 	ends(t, st, "m1", "transcode")
-	storetest.Exec(t, st, `INSERT INTO `+tbl+` (topic, itemid, eventid, occurredat, data)
-		VALUES ('test.other', 'm2', 'other-1', now(), '{"step": "transcode", "status": "done"}')`)
+	checked(t, st, "m2")
 	if _, err := s.Pass(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if got := b.taken(); !slices.Equal(got, []string{"m2 transcode"}) || waiting_(t, st) != 1 {
-		t.Errorf("sent %q with %d left, want the other topic's fact and the step's waiting", got, waiting_(t, st))
+	if got := b.taken(); !slices.Equal(got, []string{"m2 "}) || b.on[events.TopicVersionVerified] != 1 || left(t, st) != 1 {
+		t.Errorf("sent %q with %d left, want the other topic's fact and the step's waiting", got, left(t, st))
 	}
 
 	// of one title's facts the second fails: the third waits with it
 	missing = false
-	if _, err := s.Pass(ctx); err != nil || waiting_(t, st) != 0 {
-		t.Fatal(err, waiting_(t, st))
+	if _, err := s.Pass(ctx); err != nil || left(t, st) != 0 {
+		t.Fatal(err, left(t, st))
 	}
 	ends(t, st, "m1", "subtitle", "package", "chapter")
 	ends(t, st, "m2", "package")
@@ -329,11 +332,11 @@ func TestAFactIsRemovedOnlyOnceTheBusHasIt(t *testing.T) {
 	s := quick(st, b)
 	s.remove = func() error { return errors.New("the process ends here") }
 	ends(t, st, "m1", "transcode")
-	if _, err := s.Pass(context.Background()); err == nil || waiting_(t, st) != 1 || len(b.taken()) != 1 {
-		t.Fatalf("ended between send and removal: %v, %d wait, %d sent", err, waiting_(t, st), len(b.taken()))
+	if _, err := s.Pass(context.Background()); err == nil || left(t, st) != 1 || len(b.taken()) != 1 {
+		t.Fatalf("ended between send and removal: %v, %d wait, %d sent", err, left(t, st), len(b.taken()))
 	}
-	if _, err := quick(st, b).Pass(context.Background()); err != nil || waiting_(t, st) != 0 {
-		t.Fatal(err, waiting_(t, st))
+	if _, err := quick(st, b).Pass(context.Background()); err != nil || left(t, st) != 0 {
+		t.Fatal(err, left(t, st))
 	}
 	if ids := b.eventIDs(); len(ids) != 2 || ids[0] != ids[1] || ids[0] == "" {
 		t.Errorf("the eventIds %q, want the same twice", ids)
@@ -349,7 +352,7 @@ func TestEachCatalogOfADatabaseSendsItsOwn(t *testing.T) {
 	defer run(quick(two, b))()
 	ends(t, one, "m1", "transcode")
 	ends(t, two, "m2", "package")
-	until(t, "each catalog's fact is sent", func() bool { return waiting_(t, one) == 0 && waiting_(t, two) == 0 })
+	until(t, "each catalog's fact is sent", func() bool { return left(t, one) == 0 && left(t, two) == 0 })
 	if got, other := a.taken(), b.taken(); !slices.Equal(got, []string{"m1 transcode"}) || !slices.Equal(other, []string{"m2 package"}) {
 		t.Errorf("sent %q and %q, want each catalog's own", got, other)
 	}
@@ -379,9 +382,9 @@ func TestASenderThatLostItsLockWritesNothing(t *testing.T) {
 	if _, err := conn.Exec(ctx, `SELECT pg_advisory_unlock_all()`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Pass(under); !errors.Is(err, dblock.ErrLost) || len(b.taken()) != 1 || waiting_(t, st) != 1 {
+	if _, err := s.Pass(under); !errors.Is(err, dblock.ErrLost) || len(b.taken()) != 1 || left(t, st) != 1 {
 		t.Errorf("without its lock: %v, %d sent in all, %d wait; want the lock said lost and the fact waiting",
-			err, len(b.taken()), waiting_(t, st))
+			err, len(b.taken()), left(t, st))
 	}
 }
 
@@ -395,8 +398,8 @@ func TestAStopAfterTheWriteStillRemovesTheFacts(t *testing.T) {
 	s := quick(st, b)
 	s.remove = func() error { stop(); return nil }
 	ends(t, st, "m1", "transcode")
-	if _, err := s.Pass(ctx); err != nil || waiting_(t, st) != 0 || len(b.taken()) != 1 {
-		t.Errorf("stopped between the write and the removal: %v, %d wait, %d sent", err, waiting_(t, st), len(b.taken()))
+	if _, err := s.Pass(ctx); err != nil || left(t, st) != 0 || len(b.taken()) != 1 {
+		t.Errorf("stopped between the write and the removal: %v, %d wait, %d sent", err, left(t, st), len(b.taken()))
 	}
 }
 
@@ -435,8 +438,8 @@ func TestAWriteThatIsNeverAnsweredIsGivenUp(t *testing.T) {
 	}()
 	select {
 	case err := <-passed:
-		if err != nil || waiting_(t, st) != 1 {
-			t.Errorf("a write given up: %v, %d facts wait, want the one", err, waiting_(t, st))
+		if err != nil || left(t, st) != 1 {
+			t.Errorf("a write given up: %v, %d facts wait, want the one", err, left(t, st))
 		}
 	case <-time.After(20 * time.Second):
 		stop()
@@ -478,11 +481,11 @@ func TestAFactIsKeptSevenDaysAtMost(t *testing.T) {
 		t.Fatal(err)
 	}
 	stop := run(quick(st, off))
-	until(t, "the old facts are dropped", func() bool { return waiting_(t, st) == 1 })
+	until(t, "the old facts are dropped", func() bool { return left(t, st) == 1 })
 	time.Sleep(100 * time.Millisecond) // more drops, which find nothing
 	ends(t, st, "m1", "chapter", "tmdb")
 	stop()
-	if n := waiting_(t, st); n != 1 || len(off.taken()) != 0 {
+	if n := left(t, st); n != 1 || len(off.taken()) != 0 {
 		t.Errorf("without a bus %d facts wait and %d went, want the one young fact and none", n, len(off.taken()))
 	}
 	if n := out.count("catalog facts: dropped 2 facts that waited more than 7 days for the bus"); n != 1 {

@@ -1,0 +1,9 @@
+{
+  "eventId": "1ac47e90b2d9496a82bc13759080cbc6",
+  "itemId": "0b6e2d94-3f1c-4a7d-8b25-c9a4e7f10d38",
+  "type": "series",
+  "occurredAt": "2027-01-06T02:10:00Z",
+  "source": "katalog-manager",
+  "outcome": "held",
+  "by": "admin"
+}

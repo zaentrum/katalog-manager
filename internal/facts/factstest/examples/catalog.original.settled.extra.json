@@ -1,0 +1,10 @@
+{
+  "eventId": "09b36d8fa1c8385971ab02648f793ab5",
+  "extraId": "d41a7c35-9b2e-4f86-a0c3-7e5d1f8b6a29",
+  "parentId": "3c9d1f6e-2a7b-4c58-9e04-5b8a1d7c6f21",
+  "type": "extra",
+  "occurredAt": "2027-01-06T02:05:00Z",
+  "source": "katalog-manager",
+  "outcome": "kept",
+  "reasons": ["noRecord"]
+}

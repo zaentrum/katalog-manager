@@ -1,13 +1,16 @@
 // Package facts sends the facts that wait in the catalog onto the bus: how
-// each step of a title or an extra ended (facts/v1 of the schemas,
-// catalog.step.ended). The database writes them, in the transaction that ends
-// a step (migration 088); this package only sends them.
+// each step of a title or an extra ended, what became of an original, how a
+// full check of a version ended and how a scan did (facts/v1 of the schemas:
+// catalog.step.ended, catalog.original.settled, catalog.version.verified,
+// catalog.scan.finished). The database writes them, in the transaction that
+// writes what they say (migrations 088 and 089); this package only sends them.
 //
-// One instance sends at a time, in the order the facts were written, so those
-// of one title arrive in that order. A fact is removed once the bus has it, so
-// one is sent at least once, each time with the same eventId. One that can't
-// be sent waits: a topic that can't be written holds its own facts alone. A
-// fact that has waited keepFor is dropped, and the log says how many were.
+// One instance sends at a time, each topic by itself in the order its facts
+// were written, so those of one title arrive in that order. A fact is removed
+// once the bus has it, so one is sent at least once, each time with the same
+// eventId. One that can't be sent waits: a topic that is missing, or slow to
+// take its facts, holds up its own alone. A fact that has waited keepFor is
+// dropped, and the log says how many were.
 package facts
 
 import (
@@ -15,12 +18,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
-	"strings"
+	"sync"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/zaentrum/katalog-manager/internal/dblock"
 	"github.com/zaentrum/katalog-manager/internal/events"
-	"github.com/zaentrum/katalog-manager/internal/processing"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
@@ -34,15 +38,8 @@ const (
 	lockKey = `hashtext('katalog-facts/send/' || current_schema())`
 )
 
-// topics are the topics of the facts, by the name a fact keeps.
-var topics = []struct {
-	name  string
-	topic func() string
-}{
-	{"catalog.step.ended", func() string { return events.TopicStepEnded }},
-}
-
-// Publisher writes records to a topic (events.Producer).
+// Publisher writes records to a topic (events.Producer), of several topics at
+// a time.
 type Publisher interface {
 	Enabled() bool
 	Write(ctx context.Context, topic string, records []events.Record) []error
@@ -53,11 +50,12 @@ type Sender struct {
 	st  *store.Store
 	pub Publisher
 
-	// How long the sender waits when nothing waits, after a write that
-	// failed, for the lock another instance holds, between two drops of old
-	// facts and two words about one topic; how long a write may take.
+	// How long the sender waits between two looks for facts, after a write
+	// that failed, for the lock another instance holds, between two drops of
+	// old facts and two words about one topic; how long a write may take.
 	idle, again, standBy, dropEvery, sayEvery, writeWithin time.Duration
 
+	mu    sync.Mutex           // of rests and said
 	rests map[string]time.Time // until when a topic is left alone
 	said  map[string]time.Time // when it was last said that a topic fails
 
@@ -115,26 +113,34 @@ func (s *Sender) send(ctx context.Context) error {
 			return nil
 		}
 	}
-	ctx = dblock.Under(ctx, conn)
+	w := s.batches(dblock.Under(ctx, conn))
+	defer w.stop() // before the lock goes
 	var dropped time.Time
-	for ctx.Err() == nil {
-		if time.Since(dropped) >= s.dropEvery {
-			s.drop(ctx)
-			dropped = time.Now()
-		}
-		full, err := s.Pass(ctx)
-		if err != nil {
-			return err
-		}
-		pause := s.idle
-		if full {
-			pause = 0
-		}
-		if !wait(ctx, pause) {
-			break
+	look := time.NewTimer(0)
+	defer look.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case e := <-w.ends:
+			delete(w.busy, e.name)
+			if e.err != nil {
+				return e.err
+			}
+			if e.more {
+				w.start(e.name)
+			}
+		case <-look.C:
+			if time.Since(dropped) >= s.dropEvery {
+				s.drop(w.ctx)
+				dropped = time.Now()
+			}
+			if err := w.look(); err != nil {
+				return err
+			}
+			look.Reset(s.idle)
 		}
 	}
-	return nil
 }
 
 // wait waits d, and answers false once ctx has ended.
@@ -155,74 +161,97 @@ func wait(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-// Pass sends one batch of every topic that is not resting, and answers whether
-// one of them may have more that can go now. Run makes its passes under the
-// sender's lock.
-func (s *Sender) Pass(ctx context.Context) (full bool, err error) {
+// batches are those on their way to the bus, one of a topic at most, each by
+// itself: none waits for another's.
+type batches struct {
+	s      *Sender
+	ctx    context.Context
+	cancel context.CancelFunc
+	busy   map[string]bool // the topics a batch of is on its way
+	ends   chan ended
+}
+
+// ended is how a batch of the topic name ended: whether more may wait that can
+// go now, and an error that ends the sender.
+type ended struct {
+	name string
+	more bool
+	err  error
+}
+
+func (s *Sender) batches(ctx context.Context) *batches {
+	ctx, cancel := context.WithCancel(ctx)
+	return &batches{s: s, ctx: ctx, cancel: cancel, busy: map[string]bool{}, ends: make(chan ended, len(topics))}
+}
+
+// look starts a batch of every topic that has facts, but for one that rests or
+// has a batch on its way: one question for all of them.
+func (w *batches) look() error {
+	var due []string
+	w.s.mu.Lock()
 	for _, t := range topics {
-		if time.Now().Before(s.rests[t.name]) {
-			continue
+		if !w.busy[t.name] && !time.Now().Before(w.s.rests[t.name]) {
+			due = append(due, t.name)
 		}
-		more, err := s.sendTopic(ctx, t.name, t.topic())
-		if err != nil {
-			return false, err
+	}
+	w.s.mu.Unlock()
+	if len(due) == 0 {
+		return nil
+	}
+	rows, err := w.s.st.Pool().Query(w.ctx, `SELECT t FROM unnest($1::text[]) t
+		WHERE EXISTS (SELECT 1 FROM `+tbl+` f WHERE f.topic = t)`, due)
+	if err != nil {
+		return fmt.Errorf("look for facts: %w", err)
+	}
+	with, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("look for facts: %w", err)
+	}
+	for _, name := range with {
+		w.start(name)
+	}
+	return nil
+}
+
+// start has a batch of the topic name sent.
+func (w *batches) start(name string) {
+	for _, t := range topics {
+		if t.name == name {
+			w.busy[name] = true
+			go func() {
+				more, err := w.s.sendTopic(w.ctx, t)
+				w.ends <- ended{name, more, err}
+			}()
 		}
-		full = full || more
+	}
+}
+
+// stop gives up what is on its way and waits for its end: what the bus has by
+// then is still removed.
+func (w *batches) stop() {
+	w.cancel()
+	for len(w.busy) > 0 {
+		delete(w.busy, (<-w.ends).name)
+	}
+}
+
+// Pass looks once, sends a batch of every topic that has facts and waits for
+// their ends. It answers whether one of them may have more that can go now.
+func (s *Sender) Pass(ctx context.Context) (full bool, err error) {
+	w := s.batches(ctx)
+	defer w.stop()
+	if err := w.look(); err != nil {
+		return false, err
+	}
+	for len(w.busy) > 0 {
+		e := <-w.ends
+		delete(w.busy, e.name)
+		if e.err != nil {
+			return false, e.err
+		}
+		full = full || e.more
 	}
 	return full, nil
-}
-
-// waiting is a fact as it waits.
-type waiting struct {
-	id                       int64
-	itemID, extraID, eventID string
-	occurredAt               time.Time
-	data                     data
-}
-
-// data is what the database keeps of a fact (migration 088).
-type data struct {
-	Step, Status, Error, Details, Code string
-	Attempt                            int
-	RunID, Type, VersionID, ParentID   string
-}
-
-// key is what the fact's message goes by: its title, or its extra.
-func (w waiting) key() string {
-	if w.extraID != "" {
-		return w.extraID
-	}
-	return w.itemID
-}
-
-// stepEnded is the message of catalog.step.ended.
-type stepEnded struct {
-	EventID  string `json:"eventId"`
-	ItemID   string `json:"itemId,omitempty"`
-	ExtraID  string `json:"extraId,omitempty"`
-	ParentID string `json:"parentId,omitempty"`
-	Type     string `json:"type,omitempty"`
-	events.Identity
-	OccurredAt string `json:"occurredAt"`
-	Source     string `json:"source"`
-	Step       string `json:"step"`
-	Outcome    string `json:"outcome"`
-	Reason     string `json:"reason"`
-	Attempt    int    `json:"attempt"`
-	RunID      string `json:"runId,omitempty"`
-	VersionID  string `json:"versionId,omitempty"`
-}
-
-func (w waiting) message(identity events.Identity) stepEnded {
-	d := w.data
-	outcome, reason := processing.EndedStep{Step: d.Step, Status: d.Status, Code: d.Code, Error: d.Error,
-		Details: d.Details}.Outcome()
-	return stepEnded{
-		EventID: w.eventID, ItemID: w.itemID, ExtraID: w.extraID, ParentID: d.ParentID,
-		Type: strings.ToLower(strings.TrimSpace(d.Type)), Identity: identity,
-		OccurredAt: w.occurredAt.UTC().Format(time.RFC3339), Source: "katalog-manager",
-		Step: d.Step, Outcome: outcome, Reason: reason, Attempt: max(d.Attempt, 0), RunID: d.RunID, VersionID: d.VersionID,
-	}
 }
 
 // read reads the oldest facts of the topic name, at most a batch.
@@ -249,9 +278,10 @@ func (s *Sender) read(ctx context.Context, name string) ([]waiting, error) {
 	return out, rows.Err()
 }
 
-// sendTopic sends the oldest facts of the topic name to topic and removes the
-// ones the bus has. It answers whether more may wait that can go now.
-func (s *Sender) sendTopic(ctx context.Context, name, topic string) (more bool, err error) {
+// sendTopic sends the oldest facts of the topic t and removes the ones the bus
+// has. It answers whether more may wait that can go now.
+func (s *Sender) sendTopic(ctx context.Context, t topic) (more bool, err error) {
+	name, topic := t.name, t.topic()
 	facts, err := s.read(ctx, name)
 	if err != nil {
 		return false, fmt.Errorf("read the facts of %s: %w", name, err)
@@ -259,10 +289,7 @@ func (s *Sender) sendTopic(ctx context.Context, name, topic string) (more bool, 
 	if len(facts) == 0 {
 		return false, nil
 	}
-	records, err := s.records(ctx, facts)
-	if err != nil {
-		return false, err
-	}
+	records := s.records(ctx, t, facts)
 	// another instance may have the lock by now, and send
 	if err := dblock.Lost(ctx); err != nil {
 		return false, err
@@ -301,8 +328,10 @@ func (s *Sender) sendTopic(ctx context.Context, name, topic string) (more bool, 
 		}
 	}
 	if first != nil {
-		s.rests[name] = time.Now().Add(s.again)
 		if ctx.Err() == nil {
+			s.mu.Lock()
+			s.rests[name] = time.Now().Add(s.again)
+			s.mu.Unlock()
 			s.say(name, fmt.Sprintf("catalog facts: %s cannot be written, and its facts wait: %v", topic, first))
 		}
 		return false, nil
@@ -310,10 +339,10 @@ func (s *Sender) sendTopic(ctx context.Context, name, topic string) (more bool, 
 	return len(facts) == batch, nil
 }
 
-// records are the messages of facts, each title's identities read as they are
-// sent, in one go. They are optional fields: ones that can't be read are left
-// out, and the fact goes all the same.
-func (s *Sender) records(ctx context.Context, facts []waiting) ([]events.Record, error) {
+// records are the messages of facts of the topic t, each title's identities
+// read as they are sent, in one go. They are optional fields: ones that can't
+// be read are left out, and the fact goes all the same.
+func (s *Sender) records(ctx context.Context, t topic, facts []waiting) []events.Record {
 	var ids []string
 	seen := map[string]bool{}
 	for _, f := range facts {
@@ -322,10 +351,13 @@ func (s *Sender) records(ctx context.Context, facts []waiting) ([]events.Record,
 			ids = append(ids, f.itemID)
 		}
 	}
-	identities, err := store.IdentitiesOf(ctx, s.st.Pool(), ids)
-	if err != nil {
-		s.say("identities", fmt.Sprintf("catalog facts: the identities of %d titles could not be read, and their facts name none: %v",
-			len(ids), err))
+	var identities map[string]store.Identity
+	if len(ids) > 0 {
+		var err error
+		if identities, err = store.IdentitiesOf(ctx, s.st.Pool(), ids); err != nil {
+			s.say("identities", fmt.Sprintf("catalog facts: the identities of %d titles could not be read, and their facts name none: %v",
+				len(ids), err))
+		}
 	}
 	records := make([]events.Record, len(facts))
 	for i, f := range facts {
@@ -333,9 +365,9 @@ func (s *Sender) records(ctx context.Context, facts []waiting) ([]events.Record,
 		if found, ok := identities[f.itemID]; ok {
 			identity = found.Event()
 		}
-		records[i] = events.Record{Key: f.key(), Value: f.message(identity)}
+		records[i] = events.Record{Key: f.key(), Value: t.message(f, f.head(identity))}
 	}
-	return records, nil
+	return records
 }
 
 // drop removes the facts that have waited longer than keepFor.
@@ -352,7 +384,9 @@ func (s *Sender) drop(ctx context.Context) {
 
 // say logs line about what, once in sayEvery.
 func (s *Sender) say(what, line string) {
-	if time.Since(s.said[what]) < s.sayEvery {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if at, ok := s.said[what]; ok && time.Since(at) < s.sayEvery {
 		return
 	}
 	s.said[what] = time.Now()
