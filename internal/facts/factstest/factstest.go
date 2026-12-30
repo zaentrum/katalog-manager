@@ -30,12 +30,14 @@ const (
 	OriginalSettled = "catalog.original.settled"
 	VersionVerified = "catalog.version.verified"
 	ScanFinished    = "catalog.scan.finished"
+	ItemMatched     = "catalog.item.matched"
 )
 
 // nameOf is the name of a topic of the facts.
 func nameOf(topic string) string {
 	return map[string]string{events.TopicStepEnded: StepEnded, events.TopicOriginalSettled: OriginalSettled,
-		events.TopicVersionVerified: VersionVerified, events.TopicScanFinished: ScanFinished}[topic]
+		events.TopicVersionVerified: VersionVerified, events.TopicScanFinished: ScanFinished,
+		events.TopicItemMatched: ItemMatched}[topic]
 }
 
 // compiled are the two schemas of each topic, by name: as the schemas'
@@ -55,7 +57,7 @@ var compiled = sync.OnceValues(func() (map[string][]*jsonschema.Schema, error) {
 		return c.AddResource(url, doc)
 	}
 	split := compiler()
-	topics := []string{StepEnded, OriginalSettled, VersionVerified, ScanFinished}
+	topics := []string{StepEnded, OriginalSettled, VersionVerified, ScanFinished, ItemMatched}
 	for _, topic := range append([]string{"envelope"}, topics...) {
 		name := topic + ".schema.json"
 		b, err := schema.Copies.ReadFile("schemas/" + name)
@@ -188,6 +190,8 @@ type Fact struct {
 	ScanID            string            `json:"scanId"`
 	Added             int               `json:"added"`
 	Known             int               `json:"known"`
+	Before            map[string]string `json:"before"`
+	After             map[string]string `json:"after"`
 	// Topic is the name of the topic it went to, without its prefix.
 	Topic string `json:"-"`
 	// Fields are the message's own fields, by name.

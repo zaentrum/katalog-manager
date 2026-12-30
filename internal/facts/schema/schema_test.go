@@ -91,7 +91,7 @@ func examples(t *testing.T, name string) []string {
 }
 
 func TestEachSchemaIsInOnePieceAndHoldsItsExamples(t *testing.T) {
-	want := []string{"catalog.original.settled", "catalog.scan.finished", "catalog.step.ended", "catalog.version.verified"}
+	want := []string{"catalog.item.matched", "catalog.original.settled", "catalog.scan.finished", "catalog.step.ended", "catalog.version.verified"}
 	if got := Names(); !slices.Equal(got, want) {
 		t.Fatalf("the facts with a schema: %v", got)
 	}
@@ -146,7 +146,7 @@ func TestEachSchemaIsInOnePieceAndHoldsItsExamples(t *testing.T) {
 // fields are the names a message is changed at, and one nobody has.
 var fields = []string{"eventId", "itemId", "extraId", "parentId", "type", "occurredAt", "source", "externalIds",
 	"seriesExternalIds", "seasonNumber", "episodeNumber", "step", "outcome", "reason", "attempt", "runId", "profile",
-	"versionId", "sourceId", "reasons", "by", "scanId", "added", "known", "unknown"}
+	"versionId", "sourceId", "reasons", "by", "scanId", "added", "known", "before", "after", "unknown"}
 
 // values are what a field is set to: the words the schemas name, and what no
 // field takes.
@@ -154,7 +154,7 @@ var values = []any{nil, true, "", "x", 0, 1, -1, 1.5, []any{}, []any{""}, []any{
 	map[string]any{}, map[string]any{"tmdb": "1"}, map[string]any{"tmdb": 1}, "2027-01-05T11:30:00.123456Z",
 	"2027-13-05T11:30:00Z", "yesterday", "done", "skipped", "failed", "retired", "held", "released", "kept", "whole",
 	"broken", "complete", "copied", "other", "no-match", "not-video", "file-missing", "timed-out", "scan", "package",
-	"retire", "policy", "admin", "automation"}
+	"retire", "policy", "admin", "automation", "enrichment", "matched", "changed", map[string]any{"tmdb": ""}}
 
 // The served schema says of a message what the split one says.
 func TestTheServedSchemaMeansWhatTheSplitOneMeans(t *testing.T) {
@@ -202,6 +202,19 @@ func TestTheServedSchemaMeansWhatTheSplitOneMeans(t *testing.T) {
 		if right < 40 || wrong < 40 {
 			t.Errorf("%s: %d messages right and %d wrong: too few of one to say much", name, right, wrong)
 		}
+	}
+}
+
+// A description beside a reference is the place's own; the target keeps its own
+// elsewhere.
+func TestADescriptionBesideAReference(t *testing.T) {
+	refs := map[string]any{"#/$defs/ids": map[string]any{"type": "object", "description": "ids"}}
+	got, err := inline([]any{map[string]any{"$ref": "#/$defs/ids", "description": "before"},
+		map[string]any{"$ref": "#/$defs/ids"}}, refs)
+	want := []any{map[string]any{"type": "object", "description": "before"},
+		map[string]any{"type": "object", "description": "ids"}}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("%v, %v", got, err)
 	}
 }
 

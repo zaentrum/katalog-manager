@@ -27,6 +27,12 @@
       "label": "scan ended",
       "data": ["title", "file"],
       "schema": "/.well-known/zaentrum-facts/catalog.scan.finished.json"
+    },
+    {
+      "name": "catalog.item.matched",
+      "label": "title matched",
+      "data": ["title", "file"],
+      "schema": "/.well-known/zaentrum-facts/catalog.item.matched.json"
     }
   ],
   "commands": [

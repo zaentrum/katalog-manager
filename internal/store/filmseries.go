@@ -92,68 +92,9 @@ func filmSeriesReady(ctx context.Context, q querier) (ok bool, err error) {
 // ids are.
 func (s *Store) KeepFilmSeries(ctx context.Context, item string, tmdbID int64, series string,
 	released *time.Time) (before string, kept bool, err error) {
-	asked := strconv.FormatInt(tmdbID, 10)
 	err = Again(func() error {
-		before, kept = "", false
-		return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-			var typ string
-			err := tx.QueryRow(ctx, `SELECT lower(btrim(type)) FROM com_nalet_katalog_items WHERE id = $1
-				FOR NO KEY UPDATE`, item).Scan(&typ)
-			if errors.Is(err, pgx.ErrNoRows) || err == nil && typ != "movie" {
-				return nil
-			}
-			if err != nil {
-				return err
-			}
-			// setby is migration 073's, and says nothing before it: the series is
-			// told by the film's match, and so comes from where that came from.
-			var same, saysBy bool
-			var setBy *string
-			err = tx.QueryRow(ctx, `SELECT btrim(e.externalid) = $2, to_jsonb(e) ? 'setby', to_jsonb(e)->>'setby'
-				FROM com_nalet_katalog_itemexternalids e WHERE e.item_id = $1 AND e.source = 'tmdb'
-				ORDER BY e.id LIMIT 1`, item, asked).Scan(&same, &saysBy, &setBy)
-			if errors.Is(err, pgx.ErrNoRows) || err == nil && !same {
-				return nil
-			}
-			if err != nil {
-				return err
-			}
-			err = tx.QueryRow(ctx, `SELECT externalid FROM com_nalet_katalog_itemexternalids
-				WHERE item_id = $1 AND source = $2 ORDER BY id LIMIT 1`, item, FilmSeriesSource).Scan(&before)
-			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-				return err
-			}
-			if before != series {
-				if _, err := tx.Exec(ctx, `DELETE FROM com_nalet_katalog_itemexternalids
-					WHERE item_id = $1 AND source = $2`, item, FilmSeriesSource); err != nil {
-					return err
-				}
-				if series != "" {
-					cols, values, args := "", "", []any{item, FilmSeriesSource, series}
-					if setBy != nil {
-						cols, values, args = ", setby", ", $4", append(args, *setBy)
-					}
-					if _, err := tx.Exec(ctx, `INSERT INTO com_nalet_katalog_itemexternalids (id, item_id, source, externalid`+cols+`)
-						VALUES (gen_random_uuid()::varchar, $1, $2, $3`+values+`)`, args...); err != nil {
-						return err
-					}
-				}
-			} else if series != "" && saysBy {
-				// Whoever set the match since set this too.
-				if _, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_itemexternalids SET setby = $3
-					WHERE item_id = $1 AND source = $2 AND setby IS DISTINCT FROM $3`, item, FilmSeriesSource, setBy); err != nil {
-					return err
-				}
-			}
-			kept = true
-			ready, err := filmSeriesReady(ctx, tx)
-			if err != nil || !ready {
-				return err
-			}
-			_, err = tx.Exec(ctx, `INSERT INTO com_nalet_katalog_filmseriesreads (item_id, tmdbid, readat, releasedate)
-				VALUES ($1, $2, now(), $3) ON CONFLICT (item_id) DO UPDATE SET tmdbid = excluded.tmdbid,
-				readat = excluded.readat, triedat = now(), releasedate = excluded.releasedate, otherfilm = false`,
-				item, asked, released)
+		return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) (err error) {
+			before, kept, err = KeepFilmSeriesIn(ctx, tx, item, tmdbID, series, released)
 			return err
 		})
 	})
@@ -161,6 +102,103 @@ func (s *Store) KeepFilmSeries(ctx context.Context, item string, tmdbID int64, s
 		return "", false, err
 	}
 	return before, kept, nil
+}
+
+// KeepFilmSeriesIn is KeepFilmSeries in tx.
+func KeepFilmSeriesIn(ctx context.Context, tx pgx.Tx, item string, tmdbID int64, series string,
+	released *time.Time) (before string, kept bool, err error) {
+	asked := strconv.FormatInt(tmdbID, 10)
+	var typ string
+	err = tx.QueryRow(ctx, `SELECT lower(btrim(type)) FROM com_nalet_katalog_items WHERE id = $1
+		FOR NO KEY UPDATE`, item).Scan(&typ)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && typ != "movie" {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	// setby is migration 073's, and says nothing before it: the series is
+	// told by the film's match, and so comes from where that came from.
+	var same, saysBy bool
+	var setBy *string
+	err = tx.QueryRow(ctx, `SELECT btrim(e.externalid) = $2, to_jsonb(e) ? 'setby', to_jsonb(e)->>'setby'
+		FROM com_nalet_katalog_itemexternalids e WHERE e.item_id = $1 AND e.source = 'tmdb'
+		ORDER BY e.id LIMIT 1`, item, asked).Scan(&same, &saysBy, &setBy)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && !same {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	if before, err = filmSeriesIn(ctx, tx, item); err != nil {
+		return "", false, err
+	}
+	if before != series {
+		if _, err := tx.Exec(ctx, `DELETE FROM com_nalet_katalog_itemexternalids
+			WHERE item_id = $1 AND source = $2`, item, FilmSeriesSource); err != nil {
+			return "", false, err
+		}
+		if series != "" {
+			cols, values, args := "", "", []any{item, FilmSeriesSource, series}
+			if setBy != nil {
+				cols, values, args = ", setby", ", $4", append(args, *setBy)
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO com_nalet_katalog_itemexternalids (id, item_id, source, externalid`+cols+`)
+				VALUES (gen_random_uuid()::varchar, $1, $2, $3`+values+`)`, args...); err != nil {
+				return "", false, err
+			}
+		}
+	} else if series != "" && saysBy {
+		// Whoever set the match since set this too.
+		if _, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_itemexternalids SET setby = $3
+			WHERE item_id = $1 AND source = $2 AND setby IS DISTINCT FROM $3`, item, FilmSeriesSource, setBy); err != nil {
+			return "", false, err
+		}
+	}
+	ready, err := filmSeriesReady(ctx, tx)
+	if err != nil || !ready {
+		return before, err == nil, err
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO com_nalet_katalog_filmseriesreads (item_id, tmdbid, readat, releasedate)
+		VALUES ($1, $2, now(), $3) ON CONFLICT (item_id) DO UPDATE SET tmdbid = excluded.tmdbid,
+		readat = excluded.readat, triedat = now(), releasedate = excluded.releasedate, otherfilm = false`,
+		item, asked, released)
+	return before, err == nil, err
+}
+
+// filmSeriesIn is the series of films the film item belongs to, "" for none.
+func filmSeriesIn(ctx context.Context, q querier, item string) (series string, err error) {
+	err = q.QueryRow(ctx, `SELECT externalid FROM com_nalet_katalog_itemexternalids
+		WHERE item_id = $1 AND source = $2 ORDER BY id LIMIT 1`, item, FilmSeriesSource).Scan(&series)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return series, err
+}
+
+// LeaveFilmSeriesIn takes the film item, in tx, which holds its row, out of the
+// series of films of the match it had, and out of the collection the catalog
+// makes of it: at once, and not when the collection is settled, which puts the
+// others in order. One of the new match (series), "" for none or not known, it
+// keeps. It answers the series it left.
+func LeaveFilmSeriesIn(ctx context.Context, tx pgx.Tx, item, series string) (left string, err error) {
+	if left, err = filmSeriesIn(ctx, tx, item); err != nil || left == series {
+		return "", err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM com_nalet_katalog_itemexternalids WHERE item_id = $1 AND source = $2`,
+		item, FilmSeriesSource); err != nil {
+		return "", err
+	}
+	ready, err := filmSeriesReady(ctx, tx)
+	if err != nil || !ready {
+		return left, err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM com_nalet_katalog_filmseriesreads WHERE item_id = $1`, item); err != nil {
+		return "", err
+	}
+	_, err = tx.Exec(ctx, `DELETE FROM com_nalet_katalog_collectionitems n USING com_nalet_katalog_collections c
+		WHERE c.id = n.collection_id AND n.item_id = $1 AND c.madeby = 'catalog' AND c.filmseries = $2`, item, left)
+	return left, err
 }
 
 // ForgetFilmSeries takes the film item out of its series of films: it was

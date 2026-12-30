@@ -82,11 +82,13 @@ var (
 	TopicStepEnded = "stube.catalog.step.ended"
 	// TopicOriginalSettled says that an original was deleted, is held, was let
 	// go of its hold, or is kept by the deletion gate; TopicVersionVerified how
-	// a full check of a version ended; TopicScanFinished how a scan did. Facts,
-	// too.
+	// a full check of a version ended; TopicScanFinished how a scan did;
+	// TopicItemMatched that a movie or a series got its first match, or another
+	// one. Facts, too.
 	TopicOriginalSettled = "stube.catalog.original.settled"
 	TopicVersionVerified = "stube.catalog.version.verified"
 	TopicScanFinished    = "stube.catalog.scan.finished"
+	TopicItemMatched     = "stube.catalog.item.matched"
 )
 
 // Configure derives the topic names from a tenant prefix. Blank falls back to
@@ -113,6 +115,7 @@ func Configure(prefix string) {
 	TopicOriginalSettled = p + "catalog.original.settled"
 	TopicVersionVerified = p + "catalog.version.verified"
 	TopicScanFinished = p + "catalog.scan.finished"
+	TopicItemMatched = p + "catalog.item.matched"
 }
 
 // ItemEvent is the minimal envelope carried on the catalog topics: identity +

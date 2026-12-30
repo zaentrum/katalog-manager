@@ -1,0 +1,11 @@
+{
+  "eventId": "6d0e2f4a8b1c4d93a7e5f0b2c8d4a617",
+  "itemId": "a71d4c9e-0f63-4b28-95d2-7c3e8a1b6f04",
+  "type": "series",
+  "source": "katalog-manager",
+  "occurredAt": "2027-01-05T09:31:00Z",
+  "externalIds": { "tmdb": "200002", "tvdb": "300003" },
+  "outcome": "matched",
+  "by": "enrichment",
+  "after": { "tmdb": "200002", "tvdb": "300003" }
+}

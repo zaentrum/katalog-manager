@@ -1,0 +1,12 @@
+{
+  "eventId": "b2a4c1d8e9f04a7b8c6d5e4f3a2b1c09",
+  "itemId": "3f0c8a2d-5b14-4e97-a6c3-1d9f7b2e8a45",
+  "type": "MOVIE",
+  "source": "katalog-manager",
+  "occurredAt": "2026-12-30T10:12:04Z",
+  "externalIds": { "tmdb": "990211", "imdb": "tt9902110" },
+  "outcome": "changed",
+  "by": "admin",
+  "before": { "tmdb": "990417", "imdb": "tt9904170" },
+  "after": { "tmdb": "990211", "imdb": "tt9902110" }
+}

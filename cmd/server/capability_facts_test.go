@@ -46,6 +46,7 @@ func TestTheCatalogDeclaresItsFacts_R_C47(t *testing.T) {
 		{"catalog.original.settled", "original deleted or kept"},
 		{"catalog.version.verified", "version checked"},
 		{"catalog.scan.finished", "scan ended"},
+		{"catalog.item.matched", "title matched"},
 	}
 	var names []string
 	var said [][2]string

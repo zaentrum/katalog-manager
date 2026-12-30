@@ -175,28 +175,31 @@ type MatchFacts struct {
 // nothing of it.
 func (s *Store) KeepMatch(ctx context.Context, itemID, tmdbID string, m MatchFacts) error {
 	return Again(func() error {
-		return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-			var settled bool
-			var name *string
-			var year *int32
-			err := tx.QueryRow(ctx, `SELECT searched, searchname, searchyear FROM `+matchesTable+`
-				WHERE item_id = $1 AND tmdbid = $2 FOR UPDATE`, itemID, tmdbID).Scan(&settled, &name, &year)
-			if errors.Is(err, pgx.ErrNoRows) {
-				return nil
-			}
-			if err != nil {
-				return err
-			}
-			if !settled && m.Searched != nil {
-				settled, name, year = true, m.Searched.Name, m.Searched.Year
-			}
-			differs := name != nil && m.Differs(*name, year)
-			_, err = tx.Exec(ctx, `UPDATE `+matchesTable+` SET matchminutes = $2, matchyear = $3, searchname = $4,
-				searchyear = $5, searched = $6, namediffers = $7 WHERE item_id = $1`,
-				itemID, m.Minutes, m.Year, name, year, settled, differs)
-			return err
-		})
+		return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error { return s.KeepMatchIn(ctx, tx, itemID, tmdbID, m) })
 	})
+}
+
+// KeepMatchIn is KeepMatch in tx, which locks nothing after it.
+func (s *Store) KeepMatchIn(ctx context.Context, tx pgx.Tx, itemID, tmdbID string, m MatchFacts) error {
+	var settled bool
+	var name *string
+	var year *int32
+	err := tx.QueryRow(ctx, `SELECT searched, searchname, searchyear FROM `+matchesTable+`
+		WHERE item_id = $1 AND tmdbid = $2 FOR UPDATE`, itemID, tmdbID).Scan(&settled, &name, &year)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !settled && m.Searched != nil {
+		settled, name, year = true, m.Searched.Name, m.Searched.Year
+	}
+	differs := name != nil && m.Differs(*name, year)
+	_, err = tx.Exec(ctx, `UPDATE `+matchesTable+` SET matchminutes = $2, matchyear = $3, searchname = $4,
+		searchyear = $5, searched = $6, namediffers = $7 WHERE item_id = $1`,
+		itemID, m.Minutes, m.Year, name, year, settled, differs)
+	return err
 }
 
 // SettleMatch leaves the item's match with no id where the title has none: what

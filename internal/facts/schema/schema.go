@@ -1,7 +1,7 @@
 // Package schema holds the schemas of the facts and serves each in one piece.
 //
 // schemas and examples are copies of facts/v1 of zaentrum/schemas, as they are
-// at commit f5a7ee8: of the envelope and of each fact this service sends. They
+// at commit 3b8e9f8: of the envelope and of each fact this service sends. They
 // are kept by hand: a change there is copied here.
 package schema
 
@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"maps"
 	"slices"
 	"strings"
 )
@@ -83,7 +84,13 @@ func build(files fs.FS) (map[string][]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		joined, err := inline(doc, refs)
+		own := maps.Clone(refs)
+		defs, _ := doc["$defs"].(map[string]any)
+		for name, def := range defs {
+			own["#/$defs/"+name] = def
+		}
+		delete(doc, "$defs")
+		joined, err := inline(doc, own)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}
@@ -101,17 +108,28 @@ func build(files fs.FS) (map[string][]byte, error) {
 
 // inline answers v with each reference replaced by what refs holds for it. A
 // reference it does not know, or one with words beside it, is an error: the
-// answer would not mean what v means.
+// answer would not mean what v means. A description beside it says nothing of
+// what is right: it stands in the place of the target's own.
 func inline(v any, refs map[string]any) (any, error) {
 	switch x := v.(type) {
 	case map[string]any:
 		if ref, ok := x["$ref"]; ok {
 			name, _ := ref.(string)
 			target, known := refs[name]
-			if !known || len(x) != 1 {
+			about, described := x["description"]
+			if !known || len(x) != 1 && !(described && len(x) == 2) {
 				return nil, fmt.Errorf("a reference that cannot be put in its place: %v", x)
 			}
-			return inline(target, refs)
+			joined, err := inline(target, refs)
+			if err != nil || !described {
+				return joined, err
+			}
+			into, ok := joined.(map[string]any)
+			if !ok {
+				return nil, fmt.Errorf("a description of what is no object: %v", x)
+			}
+			into["description"] = about
+			return into, nil
 		}
 		out := make(map[string]any, len(x))
 		for key, value := range x {

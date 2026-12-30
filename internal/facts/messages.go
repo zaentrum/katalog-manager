@@ -21,6 +21,7 @@ var topics = []topic{
 	{"catalog.original.settled", func() string { return events.TopicOriginalSettled }, originalSettledOf},
 	{"catalog.version.verified", func() string { return events.TopicVersionVerified }, versionVerifiedOf},
 	{"catalog.scan.finished", func() string { return events.TopicScanFinished }, scanFinishedOf},
+	{"catalog.item.matched", func() string { return events.TopicItemMatched }, itemMatchedOf},
 }
 
 // waiting is a fact as it waits.
@@ -31,8 +32,8 @@ type waiting struct {
 	data                     data
 }
 
-// data is what the database keeps of a fact (migrations 088 and 089): of each
-// topic its own fields.
+// data is what the database keeps of a fact (migrations 088, 089 and 092): of
+// each topic its own fields.
 type data struct {
 	Type, ParentID, VersionID, Outcome string
 
@@ -44,6 +45,8 @@ type data struct {
 
 	ScanID       string
 	Added, Known int
+
+	Before, After map[string]string
 }
 
 // key is what the fact's message goes by: its title, its extra, or its scan.
@@ -137,4 +140,17 @@ type scanFinished struct {
 func scanFinishedOf(w waiting, h head) any {
 	d := w.data
 	return scanFinished{head: h, ScanID: d.ScanID, Outcome: d.Outcome, Added: d.Added, Known: d.Known}
+}
+
+type itemMatched struct {
+	head
+	Outcome string            `json:"outcome"`
+	Before  map[string]string `json:"before,omitempty"`
+	After   map[string]string `json:"after"`
+	By      string            `json:"by"`
+}
+
+func itemMatchedOf(w waiting, h head) any {
+	d := w.data
+	return itemMatched{head: h, Outcome: d.Outcome, Before: d.Before, After: d.After, By: d.By}
 }
