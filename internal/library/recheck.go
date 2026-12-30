@@ -194,8 +194,18 @@ func (v *Verifier) rereadOriginal(ctx context.Context, q Querier, r *reading, s 
 			v.leftOriginal(s, rep)(d, f.Sentence)
 			return nil
 		}
-		rep.Changed++
-		log.Printf("library: the verifier kept nothing of original %s of %s: the catalog changed it while it was read", s.ID, s.ItemID)
+		same, err := r.same(note)
+		switch {
+		case err != nil:
+			v.later(s.ID, v.leftOriginal(s, rep), "its row can't be read again: "+f.Sentence)
+			return err
+		case !same:
+			rep.Changed++
+			log.Printf("library: the verifier kept nothing of original %s of %s: %v", s.ID, s.ItemID, errMoved)
+		default:
+			// else it would be read again at once, and again
+			v.later(s.ID, v.leftOriginal(s, rep), "its row can't be written: "+f.Sentence)
+		}
 		return nil
 	}
 	noted, err := noteSourceWhole(note, q, s, began, sum)

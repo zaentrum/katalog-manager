@@ -368,12 +368,14 @@ func (v *Verifier) verifyAs(ctx context.Context, q Querier, w waiting, rep *Veri
 		return failed(f)
 	}
 	// proven: the note is written even when ctx ends now; a version read again
-	// has an older one
+	// has an older one, or a newer one of the records alone, which left alone
+	// would have it due again at once
 	note := context.WithoutCancel(ctx)
 	tag, err := q.Exec(note, `UPDATE com_nalet_katalog_itemversions SET verifiedat = $5, verifiedlevel = $6,
 			modifiedat = now()
 		WHERE id = $1 AND item_id = $2 AND state = 'complete' AND dir = $3 AND packageid = $4
-		  AND (verifiedat IS NULL OR $7 AND verifiedat < $5) AND (failedat IS NULL OR failedat < $5)`,
+		  AND (verifiedat IS NULL OR $7 AND (verifiedat < $5 OR verifiedlevel IS DISTINCT FROM $6))
+		  AND (failedat IS NULL OR failedat < $5)`,
 		w.id, w.itemID, w.dir, w.packageID, began, VerifyFull, r != nil)
 	if err != nil {
 		v.later(w.id, left, "its note could not be written: "+err.Error())
