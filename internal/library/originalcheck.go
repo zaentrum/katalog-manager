@@ -82,14 +82,17 @@ func checkOriginal(ctx context.Context, itemDir string, s *Source, path string,
 
 // originalFailure is what err, of a check of the original s at path begun at
 // since, says of it: a failure; or why it says nothing of it, its storage being
-// away, or ctx having ended (away).
+// away, or ctx having ended (away). untold is why it says nothing of the original
+// though its storage is there, which holds titles: a folder on the way to it is
+// empty, as a disk that is not mounted leaves one, or it lies there after all.
+// The original alone waits then.
 func originalFailure(ctx context.Context, cfg config.Config, since time.Time, s *Source, path string,
-	err error) (f *Failure, away string) {
+	err error) (f *Failure, untold, away string) {
 	if ctx.Err() != nil {
-		return nil, ctx.Err().Error()
+		return nil, "", ctx.Err().Error()
 	}
 	if gone := storage.WasAway(ctx, since, path); gone != nil {
-		return nil, gone.Error()
+		return nil, "", gone.Error()
 	}
 	// the root it lies under, the one closest to it
 	p := PathsOf(cfg).Holding(path)
@@ -103,20 +106,34 @@ func originalFailure(ctx context.Context, cfg config.Config, since time.Time, s 
 		root = filepath.Dir(filepath.Dir(path))
 	}
 	if NotThere(err) {
+		why := ""
 		if gone := surelyNot(root, path, filepath.Dir(path)); gone != nil {
-			return nil, gone.Error()
+			why = gone.Error()
+		} else if _, again := storage.Stat(path); !NotThere(again) {
+			why = path + " is there, and a file of its check was missed"
 		}
-		if _, again := storage.Stat(path); !NotThere(again) {
-			return nil, path + " is there again" // its volume came back in between
+		if why == "" {
+			return &Failure{Sentence: originalSentence(s, "is not there"), How: HowMissing, Broken: true}, "", ""
 		}
-		return &Failure{Sentence: originalSentence(s, "is not there"), How: HowMissing, Broken: true}, ""
+		// the storage's own folder holds titles where it is there; a file that
+		// lies outside it has the folder it lies under asked
+		holds, unread := false, error(nil)
+		if Within(p.Root, path) {
+			holds, unread = holdsTitles(p.Root)
+		} else {
+			holds, unread = HoldsSome(root)
+		}
+		if unread != nil || !holds {
+			return nil, "", why
+		}
+		return nil, why, ""
 	}
 	if holds, unread := HoldsSome(root); unread != nil {
-		return nil, unread.Error()
+		return nil, "", unread.Error()
 	} else if !holds {
-		return nil, root + " holds nothing: its volume is away"
+		return nil, "", root + " holds nothing: its volume is away"
 	}
-	return &Failure{Sentence: originalSentence(s, "can't be read: %v", err), How: HowUnread}, ""
+	return &Failure{Sentence: originalSentence(s, "can't be read: %v", err), How: HowUnread}, "", ""
 }
 
 // KeepOriginalFailure keeps that the original s, read by another than the
@@ -200,12 +217,12 @@ func checkRetiring(ctx context.Context, q Querier, cfg config.Config, itemDir st
 		return ctx.Err()
 	}
 	if err != nil {
-		var away string
+		var untold, away string
 		if errors.Is(err, errRewritten) {
 			return &kept{"the original stays: " + err.Error()}
 		}
-		if f, away = originalFailure(ctx, cfg, since, s, path, err); away != "" {
-			return &unanswered{msg: away}
+		if f, untold, away = originalFailure(ctx, cfg, since, s, path, err); untold+away != "" {
+			return &unanswered{msg: untold + away}
 		}
 	}
 	if f != nil {

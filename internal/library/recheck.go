@@ -25,6 +25,7 @@ type due struct {
 	version  *waiting
 	original *Source
 	at       time.Time // its last check, or when it is to be tried again
+	failed   bool      // its last check failed
 }
 
 // due is what is to be read again now, nil where nothing is. It asks the
@@ -51,8 +52,11 @@ func (v *Verifier) due(ctx context.Context, q Querier, set Settings) (*due, erro
 			return nil, err
 		}
 	}
-	if d := earlier(version, original); d != nil || !again {
+	if d := earlier(version, original); d != nil {
+		d.failed = true
 		return d, nil
+	} else if !again {
+		return nil, nil
 	}
 	// the longest unchecked of those whose last check is older than the setting
 	older := now.AddDate(0, 0, -set.VerifyAgain)
@@ -127,7 +131,8 @@ func (v *Verifier) reread(ctx context.Context, conn *dblock.Conn, d *due, rep *V
 	q := conn.Q()
 	r := &reading{v: v, conn: conn, rep: rep}
 	if w := d.version; w != nil {
-		r.wanted = func(s Settings) bool { return s.VerifyAgain > 0 || s.VerifyNew }
+		// library.verify.new alone has a failed one read again, and no other
+		r.wanted = func(s Settings) bool { return s.VerifyAgain > 0 || s.VerifyNew && d.failed }
 		r.same = func(ctx context.Context) (same bool, err error) {
 			err = q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM com_nalet_katalog_itemversions
 				WHERE id = $1 AND state = 'complete' AND dir = $2 AND packageid = $3)`, w.id, w.dir, w.packageID).Scan(&same)
@@ -179,10 +184,13 @@ func (v *Verifier) rereadOriginal(ctx context.Context, q Querier, r *reading, s 
 	case errors.Is(err, errRewritten):
 		return wait(err.Error())
 	case err != nil:
-		var away string
-		if f, away = originalFailure(ctx, v.cfg, r.since, s, deref(s.ArrivalPath), err); away != "" {
+		var untold, away string
+		if f, untold, away = originalFailure(ctx, v.cfg, r.since, s, deref(s.ArrivalPath), err); away != "" {
 			log.Printf("library: the verifier left original %s of %s, without a result: %s", s.ID, s.ItemID, away)
 			return errRest
+		}
+		if untold != "" {
+			return wait(untold) // it holds up no other
 		}
 		if f.How == HowMissing && s.State == SourceSuperseded {
 			return wait("the superseded original is not there")
