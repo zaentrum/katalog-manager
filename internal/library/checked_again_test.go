@@ -448,21 +448,37 @@ func TestL_C33_TheReadingRestsOutsideTheHours(t *testing.T) {
 	}
 }
 
-// restAt has the reading of the original rest at its first part, for do, and
-// go on a moment later.
-func restAt(t *testing.T, f *retireFixture, rest, goOn func()) (*pacedReads, *sync.WaitGroup) {
+// restAt has the reading of the original by v rest at its first part, for rest,
+// and go on once it rested, however quick or slow the machine is.
+func restAt(t *testing.T, f *retireFixture, v *Verifier, rest, goOn func()) (*pacedReads, *sync.WaitGroup) {
 	t.Helper()
 	done, back := false, &sync.WaitGroup{}
+	// a reading that rests asks for the time at each look, and nothing else asks
+	// for it so often
+	looks, rested, now := 0, make(chan struct{}), v.now
+	v.now = func() time.Time {
+		if done {
+			if looks++; looks == 50 {
+				close(rested)
+			}
+		}
+		return now()
+	}
 	read := countedReads(t, 64<<10, func(path string, n int) {
 		if path != f.original || done {
 			return
 		}
 		done = true
 		rest()
+		// it looks before the next part, however quick the first one and rest were
+		time.Sleep(2 * v.look)
 		back.Add(1)
 		go func() {
 			defer back.Done()
-			time.Sleep(300 * time.Millisecond)
+			select {
+			case <-rested:
+			case <-time.After(time.Minute): // it did not rest, which the test finds
+			}
 			goOn()
 		}()
 	})
@@ -496,7 +512,7 @@ func TestL_C33_AMoveGoesFirst(t *testing.T) {
 	f, v, _ := readyAgain(t)
 	var over func()
 	var from, to time.Time
-	read, back := restAt(t, f, func() { over, from = f.moving(t), time.Now() }, func() { to = time.Now(); over() })
+	read, back := restAt(t, f, v, func() { over, from = f.moving(t), time.Now() }, func() { to = time.Now(); over() })
 	if rep := verifyPass(t, v); rep.Originals != 1 {
 		t.Fatalf("%+v", rep)
 	}
@@ -519,7 +535,7 @@ func TestL_C33_AMoveGoesFirst(t *testing.T) {
 func TestL_C33_AFileWrittenWhileItRestedIsReadAnew(t *testing.T) {
 	f, v, _ := readyAgain(t)
 	var over func()
-	read, back := restAt(t, f, func() { over = f.moving(t) }, func() {
+	read, back := restAt(t, f, v, func() { over = f.moving(t) }, func() {
 		later := time.Now().Add(time.Hour)
 		if err := os.Chtimes(f.original, later, later); err != nil {
 			t.Error(err)
@@ -545,7 +561,7 @@ func TestL_C33_ANewVersionIsVerifiedWhileTheReadingRests(t *testing.T) {
 	const version = "9e1f2a3b-4c5d-4e6f-9a1b-3c4d5e6f7a8b"
 	var over func()
 	var there string
-	_, back := restAt(t, f, func() {
+	_, back := restAt(t, f, v, func() {
 		f.addMovie(t, "7c9d0e1f-2a3b-4c5d-9e0f-1a2b3c4d5e6f", "8d0e1f2a-3b4c-4d5e-8f0a-2b3c4d5e6f7a", version,
 			"af2a3b4c-5d6e-4f7a-8b2c-4d5e6f7a8b9c", "Second Film")
 		over = f.moving(t)
