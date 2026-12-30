@@ -40,14 +40,27 @@ type Version struct {
 	RemovedAt        *time.Time
 	RemoveEventID    *string
 	CreatedAt        time.Time
+	// What the last check that failed found (migration 091): when it ended, the
+	// sentence, the file it names under the version's folder, its kind (How*),
+	// and when the verifier reads the version again. FailedAt nil: the last
+	// check did not fail. A version with one has no VerifiedAt.
+	FailedAt   *time.Time
+	Failure    *string
+	FailedFile *string
+	FailedHow  *string
+	RetryAt    *time.Time
+	// WholeAt is when a check of every file last found it whole.
+	WholeAt *time.Time
 }
 
 const versionCols = `id, item_id, sourceids, state, packageid, dir, completedat, verifiedat, verifiedlevel,
-	supersededby, supersededat, supersedeeventid, removedat, removeeventid, createdat`
+	supersededby, supersededat, supersedeeventid, removedat, removeeventid, createdat,
+	failedat, failure, failedfile, failedhow, retryat, wholeat`
 
 func scanVersion(row pgx.Row, v *Version) error {
 	return row.Scan(&v.ID, &v.ItemID, &v.SourceIDs, &v.State, &v.PackageID, &v.Dir, &v.CompletedAt, &v.VerifiedAt,
-		&v.VerifiedLevel, &v.SupersededBy, &v.SupersededAt, &v.SupersedeEventID, &v.RemovedAt, &v.RemoveEventID, &v.CreatedAt)
+		&v.VerifiedLevel, &v.SupersededBy, &v.SupersededAt, &v.SupersedeEventID, &v.RemovedAt, &v.RemoveEventID, &v.CreatedAt,
+		&v.FailedAt, &v.Failure, &v.FailedFile, &v.FailedHow, &v.RetryAt, &v.WholeAt)
 }
 
 func versionRow(ctx context.Context, q Querier, sql string, args ...any) (*Version, error) {

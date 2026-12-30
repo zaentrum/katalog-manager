@@ -46,9 +46,35 @@ func IsArtefact(name string) bool { return osArtefacts.MatchString(name) }
 type Broken struct {
 	File, Reason string
 	Cause        error
+	// Mismatch says that File's bytes are not the ones its chain names, and
+	// Unlisted that File is one the chain does not list.
+	Mismatch, Unlisted bool
 }
 
 func (e *Broken) Error() string { return e.File + ": " + e.Reason }
+
+// The kinds of what a check found (Broken.How), as a version keeps them.
+const (
+	HowHash     = "hash"     // File doesn't match its hash
+	HowMissing  = "missing"  // File is not there
+	HowUnlisted = "unlisted" // File is not in the list of the version's files
+	HowUnread   = "unread"   // File can't be read
+)
+
+// How is the kind of what was found; "" for another reason than these.
+func (e *Broken) How() string {
+	switch {
+	case e.Cause != nil && NotThere(e.Cause):
+		return HowMissing
+	case e.Cause != nil:
+		return HowUnread
+	case e.Mismatch:
+		return HowHash
+	case e.Unlisted:
+		return HowUnlisted
+	}
+	return ""
+}
 
 func broken(file, format string, args ...any) error {
 	b := &Broken{File: file, Reason: fmt.Sprintf(format, args...)}
@@ -58,6 +84,11 @@ func broken(file, format string, args ...any) error {
 		}
 	}
 	return b
+}
+
+// mismatch is broken of a file whose bytes are not the ones named.
+func mismatch(file, format string, args ...any) error {
+	return &Broken{File: file, Reason: fmt.Sprintf(format, args...), Mismatch: true}
 }
 
 // Chain is a version's or an extra's package as its chain records it.
@@ -130,7 +161,7 @@ func verifyChain(ctx context.Context, dir, record string, dirs []string, full bo
 		return nil, broken(at(PackageFile), "%v", err)
 	}
 	if c.Complete != "sha256:"+SHA256(pkg) {
-		return nil, broken(at(CompleteFile), "it says %s, and package.json's hash is sha256:%s", c.Complete, SHA256(pkg))
+		return nil, mismatch(at(CompleteFile), "it says %s, and package.json's hash is sha256:%s", c.Complete, SHA256(pkg))
 	}
 	if c.Package, err = DecodeDoc(pkg); err != nil {
 		return nil, broken(at(PackageFile), "no JSON object: %v", err)
@@ -155,7 +186,7 @@ func verifyChain(ctx context.Context, dir, record string, dirs []string, full bo
 			return nil, broken(at(SumsFile), "%v", err)
 		}
 		if want := str(sums, "sha256"); want != "sha256:"+SHA256(listing) {
-			return nil, broken(at(SumsFile), "package.json says its hash is %s, and it is sha256:%s", want, SHA256(listing))
+			return nil, mismatch(at(SumsFile), "package.json says its hash is %s, and it is sha256:%s", want, SHA256(listing))
 		}
 		if c.Listed, err = ReadChecksums(at(SumsFile)); err != nil {
 			return nil, broken(at(SumsFile), "%v", err)
@@ -209,7 +240,7 @@ func verifyChain(ctx context.Context, dir, record string, dirs []string, full bo
 				return 0, broken(at(rel), "%v", err)
 			}
 			if digest != sum {
-				return 0, broken(at(rel), "an attached subtitle whose hash is sha256:%s, and its name says %s", digest, sum)
+				return 0, mismatch(at(rel), "an attached subtitle whose hash is sha256:%s, and its name says %s", digest, sum)
 			}
 			return 0, nil
 		}
@@ -252,7 +283,8 @@ func verifyChain(ctx context.Context, dir, record string, dirs []string, full bo
 			Reason: fmt.Sprintf("checksums.sha256 lists it, and it is not there (%d listed files missing)", len(missing))}
 	}
 	if len(unlisted) > 0 {
-		return nil, broken(at(unlisted[0]), "it is not listed in checksums.sha256 (%d files unlisted)", len(unlisted))
+		return nil, &Broken{File: at(unlisted[0]), Unlisted: true,
+			Reason: fmt.Sprintf("it is not listed in checksums.sha256 (%d files unlisted)", len(unlisted))}
 	}
 	if n, ok := number(sums, "files"); ok && n != float64(len(c.Listed)) {
 		return nil, broken(at(SumsFile), "it lists %d files, and package.json says %v", len(c.Listed), n)
@@ -270,7 +302,7 @@ func verifyChain(ctx context.Context, dir, record string, dirs []string, full bo
 				return 0, broken(path, "%v", err)
 			}
 			if digest != c.Listed[name] {
-				return 0, broken(path, "its hash is sha256:%s, and checksums.sha256 lists %s", digest, c.Listed[name])
+				return 0, mismatch(path, "its hash is sha256:%s, and checksums.sha256 lists %s", digest, c.Listed[name])
 			}
 			return size, nil
 		}

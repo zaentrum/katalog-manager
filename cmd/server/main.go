@@ -400,6 +400,11 @@ func run() error {
 	if err := st.EnsureMatchChecks(bgCtx); err != nil {
 		log.Printf("catalog: migration db/migrations/090_match_checks.sql or its rows could not be applied: %v; the next start goes on", err)
 	}
+	// The failed checks of titles' files (migration 091, after 089). The
+	// verifier, the retire job and what deletes for good ask them.
+	if err := st.EnsureFailedChecks(bgCtx); err != nil {
+		return fmt.Errorf("migration db/migrations/091_failed_checks.sql is missing and could not be applied: %w", err)
+	}
 	go func() {
 		if n, err := library.PathsOf(cfg).KnownFolders(bgCtx, st.Pool()); err != nil {
 			log.Printf("catalog: the folders the originals came from could not all be kept, the next start goes on: %v", err)

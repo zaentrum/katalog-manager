@@ -783,6 +783,11 @@ type retirement struct {
 	// read is the catalog's read of the original the gate let it go on,
 	// which its event carries (captionsRead)
 	read *CaptionsRead
+	// checked says that the check which reads again what failed before is
+	// done: a failed check of what stands for the original calls it off from
+	// here on, one kept while it was read too. Never before: that check is
+	// what clears a failure.
+	checked bool
 	// noRecord says a superseded original is held for want of a record, and
 	// unknown one whose records can't tell what its master carries of it.
 	noRecord, unknown bool
@@ -921,6 +926,13 @@ func (r *Retirer) retireNow(ctx context.Context, p Paths, set Settings, now time
 		if err := r.fromEvent(ctx, rt, recorded); err != nil {
 			return false, r.notGone(ctx, rt, err)
 		}
+		master, err := Current(ctx, r.pool, s.ItemID)
+		if err != nil {
+			return false, err
+		}
+		if err := r.readFailed(ctx, set, now, rt, master); err != nil {
+			return false, r.notGone(ctx, rt, err)
+		}
 	} else {
 		if s.State == SourceRetiring {
 			if why, err := r.calledOff(ctx, rt); err != nil {
@@ -934,6 +946,25 @@ func (r *Retirer) retireNow(ctx context.Context, p Paths, set Settings, now time
 		}
 	}
 	return r.goes(ctx, p, set, now, rt)
+}
+
+// readFailed reads again, whole, what stands for the original of a retirement
+// gone on with from its event, where the last check of it failed: master, the
+// version whose package stands for it (nil: none, which what follows asks).
+// Found whole, the failure is cleared and the retirement goes on. Not, the
+// original is kept, with that sentence; where the storage is away, it waits.
+func (r *Retirer) readFailed(ctx context.Context, set Settings, now time.Time, rt *retirement, master *Version) error {
+	if master != nil && master.FailedAt != nil {
+		began := time.Now()
+		if _, err := r.verify(ctx, set, now, master, rt.clock); err != nil {
+			if _, away := FailureOf(ctx, PathsOf(r.cfg), deref(master.Dir), began, err); away != "" {
+				return &unanswered{msg: away}
+			}
+			return &kept{fmt.Sprintf("the original stays: version %s does not verify: %v", master.ID, err)}
+		}
+	}
+	rt.checked = true
+	return nil
 }
 
 // resumed looks where the original of a retirement gone on with lies. One in the
@@ -967,7 +998,7 @@ func (r *Retirer) goes(ctx context.Context, p Paths, set Settings, now time.Time
 	if err := r.deleted(ctx, now, rt); err != nil {
 		return false, r.notGone(ctx, rt, err)
 	}
-	r.finish(p, set, rt)
+	r.finish(ctx, p, set, rt)
 	r.say("source:"+rt.src.ID, "")
 	r.say("check:"+rt.src.ID, "")
 	r.say("aside:"+rt.src.ID, "")
@@ -1259,6 +1290,7 @@ func (r *Retirer) prepare(ctx context.Context, p Paths, set Settings, now time.T
 	if err != nil {
 		return r.fail(ctx, rt, fmt.Sprintf("version %s does not verify (%s): %v; the original is kept", rt.ver.ID, level, err))
 	}
+	rt.checked = true
 	if why, err := r.calledOff(ctx, rt); err != nil {
 		return err
 	} else if why != "" {
@@ -1529,6 +1561,16 @@ func (r *Retirer) verify(ctx context.Context, set Settings, now time.Time, v *Ve
 		!v.VerifiedAt.Before(now.Add(-set.VerifyMaxAge)) {
 		level = VerifyChain
 	}
+	// a version whose last check failed is read whole, whatever the setting
+	// says, and noted as of when that reading began
+	failed, err := failedVersion(ctx, r.pool, v.ID)
+	if err != nil {
+		return level, err
+	}
+	at := now
+	if failed {
+		level, at = VerifyFull, r.now()
+	}
 	dir := deref(v.Dir)
 	if dir == "" {
 		return level, errors.New("the catalog does not say where its folder is")
@@ -1541,7 +1583,7 @@ func (r *Retirer) verify(ctx context.Context, set Settings, now time.Time, v *Ve
 	clock.reads(0)
 	if err != nil {
 		if level == VerifyFull {
-			TellBroken(ctx, r.pool, PathsOf(r.cfg), v.ID, dir, deref(v.PackageID), began, err)
+			KeepCheck(ctx, r.pool, PathsOf(r.cfg), v.ID, dir, deref(v.PackageID), began, r.now(), err)
 		}
 		return level, err
 	}
@@ -1550,12 +1592,18 @@ func (r *Retirer) verify(ctx context.Context, set Settings, now time.Time, v *Ve
 		// would tell a damaged one, and it is not deleted on a count
 		return level, ErrChecksumsPending
 	}
+	if level == VerifyFull {
+		if f := AnotherPackage(c, v.PackageID); f != nil {
+			KeepFailure(ctx, r.pool, v.ID, dir, deref(v.PackageID), r.now(), f)
+			return level, errors.New(f.Sentence)
+		}
+	}
 	// A chain verified keeps a full verification within its age as it is.
 	_, err = r.pool.Exec(ctx, `UPDATE com_nalet_katalog_itemversions SET verifiedat = $2::timestamptz, verifiedlevel = $3::text,
 			modifiedat = now()
 		WHERE id = $1 AND NOT ($3::text = 'chain' AND verifiedlevel = 'full'
 			AND verifiedat >= $2::timestamptz - make_interval(secs => $4::float8))`,
-		v.ID, now, level, set.VerifyMaxAge.Seconds())
+		v.ID, at, level, set.VerifyMaxAge.Seconds())
 	return level, err
 }
 
@@ -2263,7 +2311,7 @@ func (r *Retirer) mayGo(ctx context.Context, set Settings, rt *retirement) error
 		return err
 	}
 	if found.chain != nil && stands != nil {
-		TellBroken(ctx, r.pool, PathsOf(r.cfg), stands.ID, deref(stands.Dir), deref(stands.PackageID), began, found.chain)
+		KeepCheck(ctx, r.pool, PathsOf(r.cfg), stands.ID, deref(stands.Dir), deref(stands.PackageID), began, r.now(), found.chain)
 	}
 	if unseen != nil {
 		found.pkg = append(found.pkg, fmt.Sprintf("the package can't be read: %v", unseen))

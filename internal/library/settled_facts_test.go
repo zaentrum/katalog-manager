@@ -476,15 +476,15 @@ func TestACheckThatCouldNotBeMadeTellsNothing(t *testing.T) {
 		{"another folder by now", ctx, rtVersion, f.versionDir + "x", rtPackage, broken, nil},
 		{"no such version", ctx, rtNewVersion, f.versionDir, rtPackage, broken, nil},
 	} {
-		TellBroken(c.ctx, f.st.Pool(), f.p, c.id, c.dir, c.pkg, now, c.err)
+		KeepCheck(c.ctx, f.st.Pool(), f.p, c.id, c.dir, c.pkg, now, time.Now(), c.err)
 		tells(t, f.st, c.name, c.want...)
 	}
 	over, stop := context.WithCancel(ctx)
 	stop()
-	TellBroken(over, f.st.Pool(), f.p, rtVersion, f.versionDir, rtPackage, now, broken)
+	KeepCheck(over, f.st.Pool(), f.p, rtVersion, f.versionDir, rtPackage, now, time.Now(), broken)
 	tells(t, f.st, "the service stops")
 	f.execSQL(t, `UPDATE com_nalet_katalog_itemversions SET state = 'superseded'`)
-	TellBroken(ctx, f.st.Pool(), f.p, rtVersion, f.versionDir, rtPackage, now, broken)
+	KeepCheck(ctx, f.st.Pool(), f.p, rtVersion, f.versionDir, rtPackage, now, time.Now(), broken)
 	tells(t, f.st, "superseded by now")
 }
 
@@ -574,7 +574,7 @@ func TestAStorageThatIsAwayMakesNoVersionBroken(t *testing.T) {
 		gone := &Broken{File: file, Reason: "it is gone", Cause: os.ErrNotExist}
 		changed := &Broken{File: file, Reason: "its hash is another"}
 		tell := func(since time.Time, broken *Broken) {
-			TellBroken(context.Background(), s.st.Pool(), s.fast, ltVersion, s.version, ltPackage, since, broken)
+			KeepCheck(context.Background(), s.st.Pool(), s.fast, ltVersion, s.version, ltPackage, since, time.Now(), broken)
 		}
 		before := time.Now()
 		back := take(s.two.Fast)

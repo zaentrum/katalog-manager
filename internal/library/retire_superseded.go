@@ -279,6 +279,13 @@ func (r *Retirer) retireSuperseded(ctx context.Context, p Paths, set Settings, n
 		if err := r.fromSupersededEvent(rt, recorded); err != nil {
 			return false, r.notGone(ctx, rt, err)
 		}
+		master, err := r.masterOf(ctx, s)
+		if err != nil {
+			return false, err
+		}
+		if err := r.readFailed(ctx, set, now, rt, master); err != nil {
+			return false, r.notGone(ctx, rt, err)
+		}
 	case s.State == SourceRetiring && !hasRecord && gone(s.ArrivalPath):
 		// No record, so no event: where its file left its place in this
 		// retirement (left, which deleteFiles asks), it goes on with tx B.
@@ -364,6 +371,8 @@ func (r *Retirer) supersededCalledOff(ctx context.Context, q Querier, rt *retire
 		return "no complete version of the title made of the file that took its place holds: the superseded original is kept", nil
 	case asked != nil && master.ID != asked.ID:
 		return "the title's master changed meanwhile, to version " + master.ID + ": it is looked at again", nil
+	case rt.checked && master.FailedAt != nil:
+		return "the last check of the title's master, version " + master.ID + ", failed: the superseded original is kept", nil
 	}
 	return "", nil
 }
@@ -461,6 +470,7 @@ func (r *Retirer) prepareSuperseded(ctx context.Context, p Paths, set Settings, 
 		return r.fail(ctx, rt, fmt.Sprintf("the title's master, version %s, does not verify (%s): %v; the original is kept",
 			master.ID, level, err))
 	}
+	rt.checked = true
 	if why, err := r.supersededCalledOff(ctx, r.pool, rt); err != nil {
 		return err
 	} else if why != "" {

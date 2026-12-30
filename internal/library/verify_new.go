@@ -3,7 +3,6 @@ package library
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log"
 	"path/filepath"
 	"strings"
@@ -15,7 +14,6 @@ import (
 
 	"github.com/zaentrum/katalog-manager/internal/config"
 	"github.com/zaentrum/katalog-manager/internal/dblock"
-	"github.com/zaentrum/katalog-manager/internal/storage"
 )
 
 // The verifier of new versions. A version the packager completed carries its
@@ -33,13 +31,15 @@ import (
 // the fill run notes one: verifiedat the moment it began, verifiedlevel full,
 // only while the version is what it read (complete, in that folder, of the
 // package its package.json names, and noted by no one meanwhile). A version
-// whose chain does not hold, whose checksums are pending, whose folder lies
-// outside the library or whose package.json is another package's, one whose
-// folder or package the catalog changed while it was read, and one whose
-// note could not be written, is left as it is, said in the log, and tried
-// again after VerifyNewBackoff, twice as long each time after, at most
-// VerifyNewBackoffMax (the waits are the process's: a restart tries each
-// again). One that went or that another verified meanwhile waits for no one.
+// whose chain does not hold, whose folder lies outside the library or whose
+// package.json is another package's keeps that failure beside it (checks.go);
+// one whose checksums are pending, or whose folder or package the catalog
+// changed while it was read, keeps only a wait. Each is said in the log and
+// read again after VerifyNewBackoff, twice as long each time after, at most
+// VerifyNewBackoffMax, a restart between or not. One whose note could not be
+// written waits in the process's memory alone, and one that went or that
+// another verified meanwhile waits for no one. A storage that is away ends the
+// pass, with nothing kept: what waits for it is read once it is back.
 // It reads the library and writes nothing in it, all of it on one
 // connection, the one that holds its lock; a shutdown stops it at the files
 // it is at (a verification reads verifyReads at once), and one that comes
@@ -155,7 +155,9 @@ func (v *Verifier) pass(ctx context.Context) (VerifyReport, error) {
 		if err != nil || w == nil {
 			return rep, err
 		}
-		if err := v.verify(ctx, q, *w, &rep); err != nil {
+		if err := v.verify(ctx, q, *w, &rep); errors.Is(err, errRest) {
+			return rep, nil
+		} else if err != nil {
 			return rep, err
 		}
 		if on, err := v.on(ctx, q); err != nil || !on {
@@ -190,9 +192,13 @@ type waiting struct {
 	id, itemID, dir, packageID string
 }
 
-// next is the complete version no one verified that was completed first, of
-// those the verifier left whose wait is not over, and none on a storage that is
-// away; nil when there is none.
+// errRest is a pass that ends because a storage is away: the next minute asks
+// for the same version again.
+var errRest = errors.New("a storage is away")
+
+// next is the complete version no one verified that was completed last, of
+// those whose wait is over, and none on a storage that is away; nil when there
+// is none.
 func (v *Verifier) next(ctx context.Context, q Querier) (*waiting, error) {
 	now := v.now()
 	skip := make([]string, 0, len(v.left)) // never nil: NOT (id = ANY(NULL)) would match no row
@@ -209,8 +215,9 @@ func (v *Verifier) next(ctx context.Context, q Querier) (*waiting, error) {
 	var w waiting
 	err := q.QueryRow(ctx, `SELECT id, item_id, dir, packageid FROM com_nalet_katalog_itemversions
 		WHERE state = 'complete' AND verifiedat IS NULL AND dir IS NOT NULL AND packageid IS NOT NULL
+		  AND (retryat IS NULL OR retryat <= $2)
 		  AND NOT (id = ANY($1::text[])) AND `+PathsOf(v.cfg).TitleThere(ctx, "item_id")+`
-		ORDER BY completedat DESC NULLS LAST, id LIMIT 1`, skip).Scan(&w.id, &w.itemID, &w.dir, &w.packageID)
+		ORDER BY completedat DESC NULLS LAST, id LIMIT 1`, skip, now).Scan(&w.id, &w.itemID, &w.dir, &w.packageID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -222,20 +229,36 @@ func (v *Verifier) next(ctx context.Context, q Querier) (*waiting, error) {
 
 // verify verifies the version w in full and notes it verified on q, or
 // leaves it, saying why; it counts what it did in rep. An error is the
-// catalog's; ctx ending stops it at the files it is at, nothing noted, and
-// once every file is hashed it notes the version all the same.
+// catalog's, or errRest; ctx ending stops it at the files it is at, nothing
+// noted, and once every file is hashed it notes the version all the same.
 func (v *Verifier) verify(ctx context.Context, q Querier, w waiting, rep *VerifyReport) error {
-	leave := func(why string) {
-		l := v.left[w.id]
-		l.at, l.times = v.now(), l.times+1
-		v.left[w.id] = l
+	left := func(wait time.Duration, why string) {
 		rep.Left++
 		log.Printf("library: the verifier left version %s of %s unverified, to try again in %s: %s", w.id, w.itemID,
-			DurationText(backoff(l.times)), why)
+			DurationText(wait), why)
+	}
+	// what the check found is kept beside the version
+	failed := func(f *Failure) {
+		if wait, kept := KeepFailure(context.WithoutCancel(ctx), q, w.id, w.dir, w.packageID, v.now(), f); kept {
+			left(wait, f.Sentence)
+			return
+		}
+		// the version is no longer what was read, or nothing can be written
+		v.later(w.id, left, "the catalog changed its folder or its package while it was read, or its row can't be written: "+f.Sentence)
+	}
+	// it says nothing of the version: only when it is read again is kept
+	wait := func(why string) error {
+		d, err := keepWait(context.WithoutCancel(ctx), q, w.id, v.now())
+		if err != nil {
+			v.later(w.id, left, why)
+			return err
+		}
+		left(d, why)
+		return nil
 	}
 	dir := filepath.Clean(w.dir)
 	if !Within(PathsOf(v.cfg).Holding(dir).Root, dir) {
-		leave("its folder " + w.dir + " lies outside the library")
+		failed(&Failure{Sentence: "its folder " + w.dir + " lies outside the library"})
 		return nil
 	}
 	began, since := v.now(), time.Now()
@@ -243,31 +266,35 @@ func (v *Verifier) verify(ctx context.Context, q Querier, w waiting, rep *Verify
 	if err != nil && ctx.Err() != nil {
 		return nil // stopped at a file: it waits for the next pass
 	}
-	if away := storage.WasAway(ctx, since, dir); err != nil && away != nil {
-		log.Printf("library: the verifier left version %s of %s, without a result: %v", w.id, w.itemID, away)
-		return nil // it says nothing of the version, which waits for its storage alone
+	if err != nil {
+		f, away := FailureOf(ctx, PathsOf(v.cfg), dir, since, err)
+		switch {
+		case away != "":
+			// it says nothing of the version, which waits for its storage alone
+			log.Printf("library: the verifier left version %s of %s, without a result: %s", w.id, w.itemID, away)
+			return errRest
+		case f != nil:
+			failed(f)
+			return nil
+		}
+		return wait(chainFailure + err.Error())
 	}
-	switch {
-	case err != nil:
-		TellBroken(ctx, q, PathsOf(v.cfg), w.id, w.dir, w.packageID, since, err)
-		leave("its chain does not hold: " + err.Error())
-		return nil
-	case c.Pending:
-		leave(ErrChecksumsPending.Error())
-		return nil
+	if c.Pending {
+		return wait(ErrChecksumsPending.Error())
 	}
-	if id := str(c.Package, "packageId"); id != w.packageID {
-		leave(fmt.Sprintf("its package.json is package %q's, and the catalog holds package %s", id, w.packageID))
+	if f := AnotherPackage(c, &w.packageID); f != nil {
+		failed(f)
 		return nil
 	}
 	// proven: the note is written even when ctx ends now
 	note := context.WithoutCancel(ctx)
 	tag, err := q.Exec(note, `UPDATE com_nalet_katalog_itemversions SET verifiedat = $5, verifiedlevel = $6,
 			modifiedat = now()
-		WHERE id = $1 AND item_id = $2 AND state = 'complete' AND dir = $3 AND packageid = $4 AND verifiedat IS NULL`,
+		WHERE id = $1 AND item_id = $2 AND state = 'complete' AND dir = $3 AND packageid = $4 AND verifiedat IS NULL
+		  AND (failedat IS NULL OR failedat < $5)`,
 		w.id, w.itemID, w.dir, w.packageID, began, VerifyFull)
 	if err != nil {
-		leave("its note could not be written: " + err.Error())
+		v.later(w.id, left, "its note could not be written: "+err.Error())
 		return err
 	}
 	if tag.RowsAffected() == 1 {
@@ -280,9 +307,15 @@ func (v *Verifier) verify(ctx context.Context, q Querier, w waiting, rep *Verify
 	}
 	var state string
 	var verified *time.Time
-	err = q.QueryRow(note, `SELECT state, verifiedat FROM com_nalet_katalog_itemversions WHERE id = $1`, w.id).
-		Scan(&state, &verified)
+	var since2 bool // another check of it failed while it was read
+	err = q.QueryRow(note, `SELECT state, verifiedat, COALESCE(failedat >= $2, false)
+		FROM com_nalet_katalog_itemversions WHERE id = $1`, w.id, began).Scan(&state, &verified, &since2)
 	switch {
+	case err == nil && state == VersionComplete && verified == nil && since2:
+		delete(v.left, w.id)
+		rep.Changed++
+		log.Printf("library: the verifier did not note version %s of %s: another check of it failed meanwhile", w.id, w.itemID)
+		return nil
 	case errors.Is(err, pgx.ErrNoRows) || err == nil && (state != VersionComplete || verified != nil):
 		delete(v.left, w.id)
 		rep.Changed++
@@ -296,9 +329,17 @@ func (v *Verifier) verify(ctx context.Context, q Querier, w waiting, rep *Verify
 		log.Printf("library: the verifier did not note version %s of %s: %s", w.id, w.itemID, what)
 		return nil
 	case err != nil:
-		leave("its row could not be read again once its note was not written: " + err.Error())
+		v.later(w.id, left, "its row could not be read again once its note was not written: "+err.Error())
 		return err
 	}
-	leave("the catalog changed its folder or its package while it was read")
-	return nil
+	return wait("the catalog changed its folder or its package while it was read")
+}
+
+// later has the version id wait in the process's memory, where the catalog
+// could not be written: read again at once, it would be read every minute.
+func (v *Verifier) later(id string, left func(time.Duration, string), why string) {
+	l := v.left[id]
+	l.at, l.times = v.now(), l.times+1
+	v.left[id] = l
+	left(backoff(l.times), why)
 }

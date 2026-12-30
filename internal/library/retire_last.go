@@ -131,6 +131,8 @@ func (r *Retirer) calledOffNow(ctx context.Context, q Querier, rt *retirement) (
 		return "the title has no complete version any more: the original is kept", nil
 	case now.ID != rt.ver.ID:
 		return "version " + now.ID + " of the title is complete meanwhile, not version " + rt.ver.ID + ": it is looked at again", nil
+	case rt.checked && now.FailedAt != nil:
+		return "the last check of version " + now.ID + " of the title failed: the original is kept", nil
 	}
 	return "", nil
 }

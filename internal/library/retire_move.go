@@ -67,6 +67,8 @@ const (
 	stepRemoving = "its removal noted, its folder there still"
 	// of an old package's folder (legacyPackage)
 	stepLegacy = "right before its folder is looked for"
+	// of what goes for good from the trash or the legacy folder (purge)
+	stepPurging = "listed to go for good, not asked yet"
 )
 
 // atMove is a test's seam: told of each step of the move of the file at path; nil
@@ -771,9 +773,22 @@ func (r *Retirer) goesStill(ctx context.Context, tx pgx.Tx, rt *retirement) erro
 // finish ends the retirement of rt, its deletion noted: with a trash grace of 0 its
 // files go, from the trash; and the folders they left empty are pruned. What a stop
 // leaves of it is the purge's.
-func (r *Retirer) finish(p Paths, set Settings, rt *retirement) {
+func (r *Retirer) finish(ctx context.Context, p Paths, set Settings, rt *retirement) {
 	moveStep(stepNoted, deref(rt.src.ArrivalPath))
-	if set.TrashGrace == 0 {
+	gone := set.TrashGrace == 0
+	// a check of the title that failed since its deletion was noted keeps the
+	// files in the trash, where the purge asks again
+	if gone {
+		why, err := KeptForCheck(context.WithoutCancel(ctx), r.pool, rt.src.ItemID)
+		if err != nil {
+			why = err.Error()
+		}
+		if why != "" {
+			gone = false
+			r.say("trash:"+rt.src.ID, fmt.Sprintf("the trash keeps original %s of item %s: %s", rt.src.ID, rt.src.ItemID, why))
+		}
+	}
+	if gone {
 		a := rt.aside(p)
 		if rt.movedAway() {
 			_ = storage.Remove(rt.at)

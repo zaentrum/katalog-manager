@@ -729,7 +729,9 @@ func (r *run) recorded(ctx context.Context, now []tree) error {
 				}
 				return stay
 			}
-			if chain.Pending {
+			// what the move reads is not noted as this version verified where
+			// its checksums are pending, or its package.json is another's
+			if chain.Pending || library.AnotherPackage(chain, v.PackageID) != nil {
 				r.all = false
 			}
 		}

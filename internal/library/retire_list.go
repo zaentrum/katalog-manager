@@ -1269,6 +1269,8 @@ func (l *RetireList) versionOf(ctx context.Context, id, claimed string) (*Versio
 		return nil, nil, "", err
 	case v == nil:
 		return nil, nil, "it has no complete version", nil
+	case v.FailedAt != nil:
+		return v, nil, "the last check of its complete version " + v.ID + " failed: " + deref(v.Failure), nil
 	case v.VerifiedAt == nil:
 		return v, nil, "its complete version " + v.ID + " was never verified", nil
 	case len(v.SourceIDs) != 1:

@@ -11,7 +11,7 @@ import (
 )
 
 // The facts of originals, versions and scans are written by the triggers of
-// migration 089, or by the statement itself (fact_write). So every statement
+// migrations 089 and 091, or by the statement itself (fact_write). So every statement
 // that writes what they are told by is listed here, with what it tells: a new
 // one is added with what it is.
 var otherStatements = map[string]string{
@@ -34,11 +34,11 @@ var otherStatements = map[string]string{
 	"internal/library/superseded.go DecideSuperseded": "itemsources.keptfor itemsources.supersededdecision: held, or released where it was kept; an accept forgets what was told",
 
 	// a check of a version
-	"internal/library/retire.go verify":          "itemversions.verifiedat: whole, where it was a full one",
-	"internal/library/verify_new.go verify":      "itemversions.verifiedat: whole",
-	"internal/library/filled.go noteFilled":      "itemversions.verifiedat: whole, where the fill read every file",
-	"internal/moves/switch.go switchTo":          "itemversions.verifiedat: whole, where the move read every file",
-	"internal/library/broken_fact.go TellBroken": "fact_write: broken",
+	"internal/library/retire.go verify":      "itemversions.verifiedat: whole, where it was a full one",
+	"internal/library/verify_new.go verify":  "itemversions.verifiedat: whole",
+	"internal/library/filled.go noteFilled":  "itemversions.verifiedat: whole, where the fill read every file",
+	"internal/moves/switch.go switchTo":      "itemversions.verifiedat: whole, where the move read every file",
+	"internal/library/checks.go KeepFailure": "itemversions.failedat itemversions.verifiedat: broken, by the trigger of migration 091, where the check found the files broken",
 
 	// a scan's end
 	"internal/store/scans.go EndScan":                "scanjobs.status: done or failed",
@@ -65,7 +65,7 @@ var toldBy = map[string][]string{
 	"com_nalet_katalog_itemsources":  {"state", "keptfor", "supersededdecision"},
 	"com_nalet_katalog_itemextras":   {"sourcedeletedat", "keptfor"},
 	"com_nalet_katalog_items":        {"retirehold"},
-	"com_nalet_katalog_itemversions": {"verifiedat"},
+	"com_nalet_katalog_itemversions": {"verifiedat", "failedat"},
 	"com_nalet_katalog_scanjobs":     {"status"},
 }
 
