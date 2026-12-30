@@ -45,15 +45,26 @@ type Source struct {
 	DeletedBy            *string
 	Lost                 []byte
 	Error                *string
+	// What the checks of the original left (migration 091, originalcheck.go):
+	// the hash the catalog keeps of it where its record has none, when it was
+	// last found whole, and of a failed check when, what, its kind and when it
+	// is read again.
+	KeptSHA256 *string
+	WholeAt    *time.Time
+	FailedAt   *time.Time
+	Failure    *string
+	FailedHow  *string
+	RetryAt    *time.Time
 }
 
 const sourceCols = `id, item_id, filename, arrivalpath, librarypath, sizebytes, qh1, state, recordedat, recorddir,
-	sidecars, retireeventid, retireeventat, trashpath, deletedat, deletedby, lost, error`
+	sidecars, retireeventid, retireeventat, trashpath, deletedat, deletedby, lost, error, keptsha256, wholeat,
+	failedat, failure, failedhow, retryat`
 
 func scanSource(row pgx.Row, s *Source) error {
 	return row.Scan(&s.ID, &s.ItemID, &s.Filename, &s.ArrivalPath, &s.LibraryPath, &s.SizeBytes, &s.QH1, &s.State,
 		&s.RecordedAt, &s.RecordDir, &s.Sidecars, &s.RetireEventID, &s.RetireEventAt, &s.TrashPath, &s.DeletedAt,
-		&s.DeletedBy, &s.Lost, &s.Error)
+		&s.DeletedBy, &s.Lost, &s.Error, &s.KeptSHA256, &s.WholeAt, &s.FailedAt, &s.Failure, &s.FailedHow, &s.RetryAt)
 }
 
 func querySources(ctx context.Context, q Querier, sql string, args ...any) ([]*Source, error) {

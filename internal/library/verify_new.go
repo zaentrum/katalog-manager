@@ -41,12 +41,15 @@ import (
 // written waits in the process's memory alone, and one that went or that
 // another verified meanwhile waits for no one. A storage that is away ends the
 // pass, with nothing kept: what waits for it is read once it is back.
+// Once nothing new waits, it reads again what is due (library.verify.again,
+// recheck.go), gently (reread.go).
 // It reads the library and writes nothing in it, all of it on one
 // connection, the one that holds its lock; a shutdown stops it at the files
 // it is at (a verification reads verifyReads at once), and one that comes
 // once every file is hashed lets the note be written. It runs with
-// library.layout=v2 and library.verify.new on (the default), every
-// VerifyNewInterval, in one instance at a time.
+// library.layout=v2 and library.verify.new on (the default) or
+// library.verify.again above 0, every VerifyNewInterval, in one instance at a
+// time.
 
 // VerifyNewInterval is how often the verifier looks for versions to verify.
 const VerifyNewInterval = time.Minute
@@ -67,6 +70,7 @@ type Verifier struct {
 	cfg  config.Config
 	now  func() time.Time
 	read func(ctx context.Context, dir string, full bool) (*Chain, error) // VerifyVersionContext
+	look time.Duration                                                    // how often a second reading looks (rereadLook)
 
 	mu   sync.Mutex
 	left map[string]leftVersion
@@ -82,15 +86,17 @@ type leftVersion struct {
 // NewVerifier is the verifier of the catalog pool, its library where cfg
 // puts it.
 func NewVerifier(pool *pgxpool.Pool, cfg config.Config) *Verifier {
-	return &Verifier{pool: pool, cfg: cfg, now: time.Now, read: VerifyVersionContext, left: map[string]leftVersion{}}
+	return &Verifier{pool: pool, cfg: cfg, now: time.Now, read: VerifyVersionContext, look: rereadLook,
+		left: map[string]leftVersion{}}
 }
 
 // VerifyReport is what a pass did.
 type VerifyReport struct {
-	Verified int   // versions verified in full and noted so
-	Bytes    int64 // the bytes of their packages' files
-	Left     int   // versions left unverified, to be tried again after their wait
-	Changed  int   // versions that went, or that another verified, while they were read
+	Verified  int   // versions verified in full and noted so
+	Originals int   // originals read again, found whole and noted so
+	Bytes     int64 // the bytes of their files
+	Left      int   // versions and originals left, to be tried again after their wait
+	Changed   int   // those that went, or that another verified, while they were read
 }
 
 // backoff is how long a version left times times waits.
@@ -118,11 +124,12 @@ func (v *Verifier) Run(ctx context.Context) {
 	}
 }
 
-// Pass verifies the versions waiting, one at a time, until none is left, the
-// settings stop it (read again after each) or ctx ends (no error then), under
-// the verifier's lock: another instance verifying, this one does nothing. It
-// asks all it asks through the lock's connection, which is none of the pool's
-// (a version may take hours to read), so a pass ends with it.
+// Pass verifies the versions waiting and reads again what is due, one at a
+// time, until nothing is left, the settings stop it (read again after each) or
+// ctx ends (no error then), under the verifier's lock: another instance
+// verifying, this one does nothing. It asks all it asks through the lock's
+// connection, which is none of the pool's (a version may take hours to read),
+// so a pass ends with it.
 func (v *Verifier) Pass(ctx context.Context) (VerifyReport, error) {
 	rep, err := v.pass(ctx)
 	if ctx.Err() != nil {
@@ -135,7 +142,8 @@ func (v *Verifier) pass(ctx context.Context) (VerifyReport, error) {
 	var rep VerifyReport
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	if on, err := v.on(ctx, v.pool); err != nil || !on {
+	set, on, err := v.on(ctx, v.pool)
+	if err != nil || !on {
 		return rep, err
 	}
 	conn, err := dblock.Open(ctx, v.pool, dblock.Verifier, 0)
@@ -152,40 +160,64 @@ func (v *Verifier) pass(ctx context.Context) (VerifyReport, error) {
 	}
 	q := conn.Q()
 	for ctx.Err() == nil {
-		w, err := v.next(ctx, q)
-		if err != nil || w == nil {
-			return rep, err
-		}
-		if err := v.verify(ctx, q, *w, &rep); errors.Is(err, errRest) {
+		read, err := v.step(ctx, conn, set, &rep)
+		if errors.Is(err, errRest) || errors.Is(err, errStop) {
 			return rep, nil
-		} else if err != nil {
+		}
+		if err != nil || !read {
 			return rep, err
 		}
-		if on, err := v.on(ctx, q); err != nil || !on {
+		if set, on, err = v.on(ctx, q); err != nil || !on {
 			return rep, err
 		}
 	}
 	return rep, nil
 }
 
-// on reports whether the settings let the verifier verify, and says once a
-// value of library.verify.new it cannot read (one it takes for on).
-func (v *Verifier) on(ctx context.Context, q Querier) (bool, error) {
-	set, err := ReadSettings(ctx, q)
-	if err != nil {
-		return false, err
-	}
-	problem := ""
-	for _, p := range set.Problems {
-		if strings.HasPrefix(p, SettingVerifyNew+" ") {
-			problem = p
+// step reads one of what waits, and reports whether there was one: a version
+// never verified, else, within the hours and while no title moves, what is due
+// to be read again.
+func (v *Verifier) step(ctx context.Context, conn *dblock.Conn, set Settings, rep *VerifyReport) (bool, error) {
+	q := conn.Q()
+	if set.VerifyNew {
+		w, err := v.next(ctx, q)
+		if err != nil {
+			return false, err
+		}
+		if w != nil {
+			return true, v.verify(ctx, q, *w, rep)
 		}
 	}
+	if free, err := v.free(ctx, q, set); err != nil || !free {
+		return false, err
+	}
+	d, err := v.due(ctx, q, set)
+	if err != nil || d == nil {
+		return false, err
+	}
+	return true, v.reread(ctx, conn, d, rep)
+}
+
+// on reads the settings, reports whether they let the verifier read, and says
+// once a value of library.verify.new (one it takes for on) or of
+// library.verify.again (one it takes for never) it cannot read.
+func (v *Verifier) on(ctx context.Context, q Querier) (Settings, bool, error) {
+	set, err := ReadSettings(ctx, q)
+	if err != nil {
+		return set, false, err
+	}
+	var problems []string
+	for _, p := range set.Problems {
+		if strings.HasPrefix(p, SettingVerifyNew+" ") || strings.HasPrefix(p, SettingVerifyAgain+" ") {
+			problems = append(problems, p)
+		}
+	}
+	problem := strings.Join(problems, "; ")
 	if problem != v.said && problem != "" {
 		log.Print("library: the verifier: " + problem)
 	}
 	v.said = problem
-	return set.V2() && set.VerifyNew, nil
+	return set, set.V2() && (set.VerifyNew || set.VerifyAgain > 0), nil
 }
 
 // waiting is a version the verifier verifies, as its row has it.
@@ -197,11 +229,8 @@ type waiting struct {
 // for the same version again.
 var errRest = errors.New("a storage is away")
 
-// next is the complete version no one verified that was completed last, of
-// those whose wait is over, and none on a storage that is away; nil when there
-// is none.
-func (v *Verifier) next(ctx context.Context, q Querier) (*waiting, error) {
-	now := v.now()
+// skipped are the versions and originals that wait in the process's memory.
+func (v *Verifier) skipped(now time.Time) []string {
 	skip := make([]string, 0, len(v.left)) // never nil: NOT (id = ANY(NULL)) would match no row
 	for id, l := range v.left {
 		switch since := now.Sub(l.at); {
@@ -213,10 +242,20 @@ func (v *Verifier) next(ctx context.Context, q Querier) (*waiting, error) {
 			delete(v.left, id)
 		}
 	}
+	return skip
+}
+
+// next is the complete version no one verified that was completed last, never
+// found whole (one that was, and whose check failed since, is read again gently,
+// recheck.go), of those whose wait is over, and none on a storage that is away;
+// nil when there is none.
+func (v *Verifier) next(ctx context.Context, q Querier) (*waiting, error) {
+	now := v.now()
+	skip := v.skipped(now)
 	var w waiting
 	err := q.QueryRow(ctx, `SELECT id, item_id, dir, packageid FROM com_nalet_katalog_itemversions
-		WHERE state = 'complete' AND verifiedat IS NULL AND dir IS NOT NULL AND packageid IS NOT NULL
-		  AND (retryat IS NULL OR retryat <= $2)
+		WHERE state = 'complete' AND verifiedat IS NULL AND (failedat IS NULL OR wholeat IS NULL)
+		  AND dir IS NOT NULL AND packageid IS NOT NULL AND (retryat IS NULL OR retryat <= $2)
 		  AND NOT (id = ANY($1::text[])) AND `+PathsOf(v.cfg).TitleThere(ctx, "item_id")+`
 		ORDER BY completedat DESC NULLS LAST, id LIMIT 1`, skip, now).Scan(&w.id, &w.itemID, &w.dir, &w.packageID)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -233,19 +272,41 @@ func (v *Verifier) next(ctx context.Context, q Querier) (*waiting, error) {
 // catalog's, or errRest; ctx ending stops it at the files it is at, nothing
 // noted, and once every file is hashed it notes the version all the same.
 func (v *Verifier) verify(ctx context.Context, q Querier, w waiting, rep *VerifyReport) error {
+	return v.verifyAs(ctx, q, w, rep, nil)
+}
+
+// verifyAs is verify of the version w; with a reading r, of one read again, its
+// files read gently (reread.go).
+func (v *Verifier) verifyAs(ctx context.Context, q Querier, w waiting, rep *VerifyReport, r *reading) error {
 	left := func(wait time.Duration, why string) {
 		rep.Left++
 		log.Printf("library: the verifier left version %s of %s unverified, to try again in %s: %s", w.id, w.itemID,
 			DurationText(wait), why)
 	}
+	// moved says that a version read again is no longer what was read
+	moved := func() (bool, error) {
+		if r == nil {
+			return false, nil
+		}
+		same, err := r.same(context.WithoutCancel(ctx))
+		if err == nil && !same {
+			rep.Changed++
+			log.Printf("library: the verifier kept nothing of version %s of %s: %v", w.id, w.itemID, errMoved)
+		}
+		return !same, err
+	}
 	// what the check found is kept beside the version
-	failed := func(f *Failure) {
+	failed := func(f *Failure) error {
 		if wait, kept := KeepFailure(context.WithoutCancel(ctx), q, w.id, w.dir, w.packageID, v.now(), f); kept {
 			left(wait, f.Sentence)
-			return
+			return nil
+		}
+		if is, err := moved(); err != nil || is {
+			return err
 		}
 		// the version is no longer what was read, or nothing can be written
 		v.later(w.id, left, "the catalog changed its folder or its package while it was read, or its row can't be written: "+f.Sentence)
+		return nil
 	}
 	// it says nothing of the version: only when it is read again is kept
 	wait := func(why string) error {
@@ -259,11 +320,26 @@ func (v *Verifier) verify(ctx context.Context, q Querier, w waiting, rep *Verify
 	}
 	dir := filepath.Clean(w.dir)
 	if !Within(PathsOf(v.cfg).Holding(dir).Root, dir) {
-		failed(&Failure{Sentence: "its folder " + w.dir + " lies outside the library"})
-		return nil
+		return failed(&Failure{Sentence: "its folder " + w.dir + " lies outside the library"})
 	}
 	began, since := v.now(), time.Now()
-	c, err := v.read(ctx, dir, true)
+	var c *Chain
+	var err error
+	if r == nil {
+		c, err = v.read(ctx, dir, true)
+	} else {
+		r.since = since
+		c, err = verifyChainBy(ctx, dir, VersionFile, versionPackageDirs, true, 1, r.hash)
+		switch {
+		case errors.Is(r.stopped, errMoved):
+			rep.Changed++
+			log.Printf("library: the verifier stopped reading version %s of %s: %v", w.id, w.itemID, errMoved)
+			return nil
+		case r.stopped != nil:
+			return r.stopped
+		}
+		since = r.since // the storage is asked of since the file at hand was opened
+	}
 	if err != nil && ctx.Err() != nil {
 		return nil // stopped at a file: it waits for the next pass
 	}
@@ -275,11 +351,13 @@ func (v *Verifier) verify(ctx context.Context, q Querier, w waiting, rep *Verify
 			log.Printf("library: the verifier left version %s of %s, without a result: %s", w.id, w.itemID, away)
 			return errRest
 		case f != nil:
-			failed(f)
-			return nil
-		case there != "":
-			// it holds up no other
-			return wait(there)
+			return failed(f)
+		}
+		if is, err := moved(); err != nil || is {
+			return err
+		}
+		if there != "" {
+			return wait(there) // it holds up no other
 		}
 		return wait(chainFailure + err.Error())
 	}
@@ -287,16 +365,16 @@ func (v *Verifier) verify(ctx context.Context, q Querier, w waiting, rep *Verify
 		return wait(ErrChecksumsPending.Error())
 	}
 	if f := AnotherPackage(c, &w.packageID); f != nil {
-		failed(f)
-		return nil
+		return failed(f)
 	}
-	// proven: the note is written even when ctx ends now
+	// proven: the note is written even when ctx ends now; a version read again
+	// has an older one
 	note := context.WithoutCancel(ctx)
 	tag, err := q.Exec(note, `UPDATE com_nalet_katalog_itemversions SET verifiedat = $5, verifiedlevel = $6,
 			modifiedat = now()
-		WHERE id = $1 AND item_id = $2 AND state = 'complete' AND dir = $3 AND packageid = $4 AND verifiedat IS NULL
-		  AND (failedat IS NULL OR failedat < $5)`,
-		w.id, w.itemID, w.dir, w.packageID, began, VerifyFull)
+		WHERE id = $1 AND item_id = $2 AND state = 'complete' AND dir = $3 AND packageid = $4
+		  AND (verifiedat IS NULL OR $7 AND verifiedat < $5) AND (failedat IS NULL OR failedat < $5)`,
+		w.id, w.itemID, w.dir, w.packageID, began, VerifyFull, r != nil)
 	if err != nil {
 		v.later(w.id, left, "its note could not be written: "+err.Error())
 		return err
@@ -312,8 +390,13 @@ func (v *Verifier) verify(ctx context.Context, q Querier, w waiting, rep *Verify
 	var state string
 	var verified *time.Time
 	var since2 bool // another check of it failed while it was read
-	err = q.QueryRow(note, `SELECT state, verifiedat, COALESCE(failedat >= $2, false)
-		FROM com_nalet_katalog_itemversions WHERE id = $1`, w.id, began).Scan(&state, &verified, &since2)
+	var changed bool
+	err = q.QueryRow(note, `SELECT state, verifiedat, COALESCE(failedat >= $2, false),
+			dir IS DISTINCT FROM $3 OR packageid IS DISTINCT FROM $4
+		FROM com_nalet_katalog_itemversions WHERE id = $1`, w.id, began, w.dir, w.packageID).Scan(&state, &verified, &since2, &changed)
+	if r != nil && verified != nil && verified.Before(began) {
+		verified = nil // what was noted before it was read again
+	}
 	switch {
 	case err == nil && state == VersionComplete && verified == nil && since2:
 		delete(v.left, w.id)
@@ -335,6 +418,10 @@ func (v *Verifier) verify(ctx context.Context, q Querier, w waiting, rep *Verify
 	case err != nil:
 		v.later(w.id, left, "its row could not be read again once its note was not written: "+err.Error())
 		return err
+	case r != nil && changed:
+		rep.Changed++
+		log.Printf("library: the verifier did not note version %s of %s: %v", w.id, w.itemID, errMoved)
+		return nil
 	}
 	return wait("the catalog changed its folder or its package while it was read")
 }

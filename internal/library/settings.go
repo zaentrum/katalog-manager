@@ -95,6 +95,10 @@ const (
 	// SettingMoveWindow is when titles move, "HH:MM-HH:MM" in the service's
 	// local time ("23:00-07:00" crosses midnight); empty, any time.
 	SettingMoveWindow = "library.move.window"
+	// SettingVerifyAgain is after how many days each title's files are read
+	// again and compared with their record: whole days, 0 to 3650; 0, the
+	// default, is never.
+	SettingVerifyAgain = "library.verify.again"
 )
 
 // The values of the settings.
@@ -114,6 +118,7 @@ const (
 	defaultReencode  = 4
 	defaultMoveRate  = 40
 	mostMoveRate     = 1 << 20 // a TiB a second
+	mostVerifyAgain  = 3650    // days
 )
 
 // ParseSupersededAccept reads a value of library.superseded.accept: the
@@ -182,7 +187,8 @@ func ScanSidecars(ctx context.Context, q store.Querier) (bool, error) {
 // CheckSetting says why value can't be the value of the setting key, nil when
 // it can: a setting a reader would read as other than it is meant is refused
 // when it is set (library.superseded.accept, library.move.rate,
-// library.move.window, scan.settle, scan.nightly, scan.sidecars).
+// library.move.window, library.verify.again, scan.settle, scan.nightly,
+// scan.sidecars).
 func CheckSetting(key, value string) error {
 	switch v := strings.TrimSpace(value); {
 	case v == "":
@@ -193,6 +199,10 @@ func CheckSetting(key, value string) error {
 	case strings.TrimSpace(key) == SettingMoveWindow:
 		if _, err := ParseWindow(v); err != nil {
 			return fmt.Errorf("%s can't be %q: it is empty for any time, or two times of day, as 23:00-07:00", SettingMoveWindow, value)
+		}
+	case strings.TrimSpace(key) == SettingVerifyAgain:
+		if _, err := parseVerifyAgain(v); err != nil {
+			return fmt.Errorf("%s can't be %q: it is a number of days from 0 to %d, 0 for never", SettingVerifyAgain, value, mostVerifyAgain)
 		}
 	}
 	if strings.TrimSpace(key) == SettingScanSidecars {
@@ -219,6 +229,14 @@ func CheckSetting(key, value string) error {
 	return nil
 }
 
+func parseVerifyAgain(v string) (int, error) {
+	n, err := strconv.Atoi(v)
+	if err == nil && (n < 0 || n > mostVerifyAgain) {
+		err = strconv.ErrRange
+	}
+	return n, err
+}
+
 func parseMoveRate(v string) (int, error) {
 	n, err := strconv.Atoi(v)
 	if err == nil && (n < 0 || n > mostMoveRate) {
@@ -242,7 +260,10 @@ type Settings struct {
 	Verify       string
 	VerifyMaxAge time.Duration
 	// VerifyNew is whether the verifier verifies new versions.
-	VerifyNew       bool
+	VerifyNew bool
+	// VerifyAgain is after how many days the titles' files are read again,
+	// 0 for never.
+	VerifyAgain     int
 	SupersededGrace time.Duration
 	TrashGrace      time.Duration
 	// ReencodeRate, ReencodeInflight and ReencodeWindow are how the sweep
@@ -352,6 +373,12 @@ func (s *Settings) set(key, value string) {
 			s.VerifyNew = lower == VerifyNewOn
 		} else {
 			bad("on or off; new versions are verified")
+		}
+	case SettingVerifyAgain:
+		if n, err := parseVerifyAgain(v); err == nil {
+			s.VerifyAgain = n
+		} else {
+			bad(fmt.Sprintf("a number of days from 0 to %d; no file is read again", mostVerifyAgain))
 		}
 	case SettingRetireRate:
 		if n, err := strconv.Atoi(v); err == nil && n >= 1 {

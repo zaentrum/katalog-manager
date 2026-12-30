@@ -963,8 +963,35 @@ func (r *Retirer) readFailed(ctx context.Context, set Settings, now time.Time, r
 			return &kept{fmt.Sprintf("the original stays: version %s does not verify: %v", master.ID, err)}
 		}
 	}
+	// where its file is: one nowhere is deleteFiles' to tell
+	if rt.at != "" {
+		if err := r.readOriginal(ctx, rt, rt.at); err != nil {
+			return err
+		}
+	}
 	rt.checked = true
 	return nil
+}
+
+// readOriginal reads whole, at at, the original of rt where its last check
+// failed (checkRetiring).
+func (r *Retirer) readOriginal(ctx context.Context, rt *retirement, at string) error {
+	if rt.src.FailedAt == nil {
+		return nil
+	}
+	rt.clock.reads(rt.src.SizeBytes)
+	defer rt.clock.reads(0)
+	return checkRetiring(ctx, r.pool, r.cfg, rt.itemDir, rt.src, at, r.now)
+}
+
+// originalKept is what a retirement does with err of readOriginal before its
+// event is recorded: a step that failed, or a wait.
+func (r *Retirer) originalKept(ctx context.Context, rt *retirement, err error) error {
+	var stays *kept
+	if errors.As(err, &stays) {
+		return r.fail(ctx, rt, stays.msg)
+	}
+	return r.failed(ctx, rt, err)
 }
 
 // resumed looks where the original of a retirement gone on with lies. One in the
@@ -1289,6 +1316,9 @@ func (r *Retirer) prepare(ctx context.Context, p Paths, set Settings, now time.T
 	level, err := r.verify(ctx, set, now, rt.ver, rt.clock)
 	if err != nil {
 		return r.fail(ctx, rt, fmt.Sprintf("version %s does not verify (%s): %v; the original is kept", rt.ver.ID, level, err))
+	}
+	if err := r.readOriginal(ctx, rt, *s.ArrivalPath); err != nil {
+		return r.originalKept(ctx, rt, err)
 	}
 	rt.checked = true
 	if why, err := r.calledOff(ctx, rt); err != nil {
@@ -2305,13 +2335,19 @@ func (r *Retirer) mayGo(ctx context.Context, set Settings, rt *retirement) error
 	}
 	rt.clock.reads(rt.src.SizeBytes + stood.bytes)
 	began := time.Now()
-	found := askDisk(ctx, rt.at, contractBytes(rt.itemDir, rt.src.ID, facts), dir, pkg)
+	sha := contractBytes(rt.itemDir, rt.src.ID, facts)
+	found := askDisk(ctx, rt.at, sha, dir, pkg)
 	rt.clock.reads(0)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if found.chain != nil && stands != nil {
 		KeepCheck(ctx, r.pool, PathsOf(r.cfg), stands.ID, deref(stands.Dir), deref(stands.PackageID), began, r.now(), found.chain)
+	}
+	// an original that was read and is another keeps that failure too
+	if found.differs {
+		keepSourceFailure(ctx, r.pool, rt.src, r.now(), &Failure{How: HowHash,
+			Sentence: originalSentence(rt.src, "is not the file that was read before")})
 	}
 	if unseen != nil {
 		found.pkg = append(found.pkg, fmt.Sprintf("the package can't be read: %v", unseen))

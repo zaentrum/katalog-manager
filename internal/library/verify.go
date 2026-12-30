@@ -149,6 +149,13 @@ func VerifyExtra(dir string, full bool) (*Chain, error) {
 // package's files under dirs, reading reads of its files at once
 // (verifyReads; a test reads one at a time to compare).
 func verifyChain(ctx context.Context, dir, record string, dirs []string, full bool, reads int) (*Chain, error) {
+	return verifyChainBy(ctx, dir, record, dirs, full, reads, hashFile)
+}
+
+// verifyChainBy is verifyChain, hashing a file with hash: the second reading of
+// a title's files reads them to its own pace (reread.go).
+func verifyChainBy(ctx context.Context, dir, record string, dirs []string, full bool, reads int,
+	hash func(context.Context, string) (string, int64, error)) (*Chain, error) {
 	c := &Chain{}
 	at := func(name string) string { return filepath.Join(dir, name) }
 	complete, err := storage.ReadFile(at(CompleteFile))
@@ -235,7 +242,7 @@ func verifyChain(ctx context.Context, dir, record string, dirs []string, full bo
 		subtitle := func(ctx context.Context, i int) (int64, error) {
 			rel := attached[i]
 			sum, _ := AttachedSum(filepath.Base(rel))
-			digest, _, err := hashFile(ctx, at(rel))
+			digest, _, err := hash(ctx, at(rel))
 			if err != nil {
 				return 0, broken(at(rel), "%v", err)
 			}
@@ -297,7 +304,7 @@ func verifyChain(ctx context.Context, dir, record string, dirs []string, full bo
 	listed := func(ctx context.Context, i int) (int64, error) {
 		name, path := names[i], at(names[i])
 		if name == record || full {
-			digest, size, err := hashFile(ctx, path)
+			digest, size, err := hash(ctx, path)
 			if err != nil {
 				return 0, broken(path, "%v", err)
 			}

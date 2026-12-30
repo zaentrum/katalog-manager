@@ -120,6 +120,15 @@ func (r *Retirer) calledOffNow(ctx context.Context, q Querier, rt *retirement) (
 		return "the title holds its originals (retirehold): the original is kept", nil
 	case busy:
 		return "the title's pipeline reads its original again: the retirement waits for it", nil
+	}
+	if rt.checked {
+		if failed, err := originalFailed(ctx, q, rt.src.ID); err != nil {
+			return "", err
+		} else if failed {
+			return "the last check of the original failed: it is kept", nil
+		}
+	}
+	switch {
 	case rt.ver == nil:
 		return "", nil
 	}

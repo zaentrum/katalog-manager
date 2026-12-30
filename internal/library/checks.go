@@ -16,8 +16,9 @@ import (
 
 // What a failed check of a title's files leaves behind (migration 091). A
 // check that found a version broken, or could not read one of its files while
-// its storage was there, is kept beside the version: when, what did not hold,
-// when it is read again, and how often it failed. Such a version counts as
+// its storage was there, is kept beside the version (a kept original's is kept
+// in its row, originalcheck.go): when, what did not hold, when it is read
+// again, and how often it failed. Such a version counts as
 // verified nowhere, and only a check of every file begun after that one ended
 // verifies it again (the trigger checked_version). A check that could not be
 // made, its storage away or the service ending, leaves nothing.
@@ -155,27 +156,43 @@ func KeepCheck(ctx context.Context, q Querier, p Paths, id, dir, pkg string, sin
 }
 
 // KeptForCheck says why nothing of the title item may go for good: the check
-// of its complete version failed, and none since found it whole. "" for no
-// reason, which it is too of a title the catalog holds no more: what an admin
-// removed goes. An episode another's file covers is that one's. It is asked
-// right before each deletion for good (an original in the trash, the folder a
-// move left, a superseded version, the package folder before the library), so
-// that a failure kept since the deletion was listed keeps it all the same; an
-// error keeps it too.
+// of its complete version, or of an original of it that is kept, failed, and
+// none since found it whole. "" for no reason, which it is too of a title the
+// catalog holds no more: what an admin removed goes. An episode another's file
+// covers is that one's. It is asked right before each deletion for good (an
+// original in the trash, the folder a move left, a superseded version, the
+// package folder before the library), so that a failure kept since the
+// deletion was listed keeps it all the same; an error keeps it too.
 func KeptForCheck(ctx context.Context, q interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }, item string) (string, error) {
-	var version, failure string
-	err := q.QueryRow(ctx, `SELECT v.id, COALESCE(v.failure, '') FROM com_nalet_katalog_items i
-		JOIN com_nalet_katalog_itemversions v ON v.item_id = COALESCE(to_jsonb(i)->>'coveredby', i.id)
-		WHERE i.id = $1 AND v.state = 'complete' AND v.failedat IS NOT NULL LIMIT 1`, item).Scan(&version, &failure)
+	why, _, err := Failing(ctx, q, item)
+	return why, err
+}
+
+// Failing is KeptForCheck, and the file that failed, "" where the check named
+// none.
+func Failing(ctx context.Context, q interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}, item string) (why, file string, err error) {
+	var what, failure string
+	err = q.QueryRow(ctx, `WITH title AS (SELECT COALESCE(to_jsonb(i)->>'coveredby', i.id) AS id
+			FROM com_nalet_katalog_items i WHERE i.id = $1)
+		SELECT 'version ' || v.id, COALESCE(v.failure, ''), COALESCE(v.dir || '/' || v.failedfile, v.dir, '')
+			FROM title JOIN com_nalet_katalog_itemversions v ON v.item_id = title.id
+			WHERE v.state = 'complete' AND v.failedat IS NOT NULL
+		UNION ALL
+		SELECT 'an original', COALESCE(s.failure, ''), COALESCE(s.arrivalpath, '')
+			FROM title JOIN com_nalet_katalog_itemsources s ON s.item_id = title.id
+			WHERE s.state IN ('present', 'superseded', 'retiring') AND s.failedat IS NOT NULL
+		LIMIT 1`, item).Scan(&what, &failure, &file)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
-		return "", nil
+		return "", "", nil
 	case err != nil:
-		return "", fmt.Errorf("whether the title's files were found whole can't be asked: %w", err)
+		return "", "", fmt.Errorf("whether the title's files were found whole can't be asked: %w", err)
 	}
-	return "the last check of version " + version + " of its title failed: " + failure, nil
+	return "the last check of " + what + " of its title failed: " + failure, file, nil
 }
 
 // keepWait keeps the wait of the version id, which the verifier leaves without

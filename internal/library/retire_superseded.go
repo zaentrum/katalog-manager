@@ -359,6 +359,13 @@ func (r *Retirer) supersededCalledOff(ctx context.Context, q Querier, rt *retire
 	case busy:
 		return "the title's pipeline reads an original again: the retirement waits for it", nil
 	}
+	if rt.checked {
+		if failed, err := originalFailed(ctx, q, rt.src.ID); err != nil {
+			return "", err
+		} else if failed {
+			return "the last check of the superseded original failed: it is kept", nil
+		}
+	}
 	master, err := masterNow(ctx, q, rt.src)
 	asked := rt.stands // whose package was read for it, else the one checked
 	if asked == nil {
@@ -469,6 +476,9 @@ func (r *Retirer) prepareSuperseded(ctx context.Context, p Paths, set Settings, 
 	if err != nil {
 		return r.fail(ctx, rt, fmt.Sprintf("the title's master, version %s, does not verify (%s): %v; the original is kept",
 			master.ID, level, err))
+	}
+	if err := r.readOriginal(ctx, rt, path); err != nil {
+		return r.originalKept(ctx, rt, err)
 	}
 	rt.checked = true
 	if why, err := r.supersededCalledOff(ctx, r.pool, rt); err != nil {

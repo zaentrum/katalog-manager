@@ -111,3 +111,83 @@ CREATE TRIGGER check_failed_told
   AFTER UPDATE OF failedat ON com_nalet_katalog_itemversions
   FOR EACH ROW WHEN (NEW.failedfact AND NEW.failedat IS NOT NULL AND NEW.failedat IS DISTINCT FROM OLD.failedat)
   EXECUTE FUNCTION check_failed_told();
+
+-- The files of the titles read again (change L.C33). On an original
+-- (com_nalet_katalog_itemsources):
+--   keptsha256  the hex hash the first check of it read, where its record has
+--               none
+--   wholeat     when a check of it that found it whole began
+--   failedat, failure, failedhow, retryat, checktries  as on a version
+ALTER TABLE com_nalet_katalog_itemsources
+  ADD COLUMN IF NOT EXISTS keptsha256 VARCHAR(64),
+  ADD COLUMN IF NOT EXISTS wholeat    TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS failedat   TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS failure    TEXT,
+  ADD COLUMN IF NOT EXISTS failedhow  VARCHAR(20),
+  ADD COLUMN IF NOT EXISTS retryat    TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS checktries INTEGER NOT NULL DEFAULT 0;
+
+-- The next one to read is the first row of one of these.
+CREATE INDEX IF NOT EXISTS ix_itemversions_new ON com_nalet_katalog_itemversions (completedat DESC NULLS LAST, id)
+  WHERE state = 'complete' AND verifiedat IS NULL;
+CREATE INDEX IF NOT EXISTS ix_itemversions_checked ON com_nalet_katalog_itemversions ((COALESCE(wholeat, completedat, createdat)), id)
+  WHERE state = 'complete';
+CREATE INDEX IF NOT EXISTS ix_itemversions_retry ON com_nalet_katalog_itemversions (retryat, id) WHERE failedat IS NOT NULL;
+CREATE INDEX IF NOT EXISTS ix_itemversions_failed ON com_nalet_katalog_itemversions (item_id) WHERE failedat IS NOT NULL;
+CREATE INDEX IF NOT EXISTS ix_itemsources_checked ON com_nalet_katalog_itemsources ((COALESCE(wholeat, recordedat, createdat)), id)
+  WHERE state IN ('present', 'superseded');
+CREATE INDEX IF NOT EXISTS ix_itemsources_retry ON com_nalet_katalog_itemsources (retryat, id) WHERE failedat IS NOT NULL;
+CREATE INDEX IF NOT EXISTS ix_itemsources_failed ON com_nalet_katalog_itemsources (item_id) WHERE failedat IS NOT NULL;
+
+-- What was found of an original says nothing of another file, and an original
+-- that is no more keeps no failure.
+CREATE OR REPLACE FUNCTION checked_original() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.sizebytes IS DISTINCT FROM OLD.sizebytes OR (OLD.qh1 IS NOT NULL AND NEW.qh1 IS DISTINCT FROM OLD.qh1) THEN
+    NEW.keptsha256 := NULL;
+    NEW.wholeat := NULL;
+  ELSIF NEW.state NOT IN ('deleted', 'removed') THEN
+    RETURN NEW;
+  END IF;
+  NEW.failedat := NULL;
+  NEW.failure := NULL;
+  NEW.failedhow := NULL;
+  NEW.retryat := NULL;
+  NEW.checktries := 0;
+  RETURN NEW;
+END $$;
+
+DROP TRIGGER IF EXISTS checked_original ON com_nalet_katalog_itemsources;
+CREATE TRIGGER checked_original
+  BEFORE UPDATE ON com_nalet_katalog_itemsources
+  FOR EACH ROW EXECUTE FUNCTION checked_original();
+
+-- A title that stayed on its storage as damaged is tried again once a check
+-- found it whole: the field's row of it goes. It is no error of the check.
+CREATE OR REPLACE FUNCTION check_found_whole() RETURNS trigger
+LANGUAGE plpgsql SET search_path FROM CURRENT SET lock_timeout = '2s' AS $$
+BEGIN
+  BEGIN
+    IF EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('com_nalet_katalog_storagemoves')
+        AND attname = 'orderedby' AND NOT attisdropped) THEN
+      DELETE FROM com_nalet_katalog_storagemoves
+       WHERE item_id = NEW.item_id AND state = 'stays' AND reason = 'damaged' AND orderedby = 'field';
+    END IF;
+  EXCEPTION WHEN OTHERS THEN
+    RAISE WARNING 'storage moves: that title % is whole again could not be told: %', NEW.item_id, SQLERRM;
+  END;
+  RETURN NULL;
+END $$;
+
+DROP TRIGGER IF EXISTS check_found_whole ON com_nalet_katalog_itemversions;
+CREATE TRIGGER check_found_whole
+  AFTER UPDATE ON com_nalet_katalog_itemversions
+  FOR EACH ROW WHEN (OLD.failedat IS NOT NULL AND NEW.failedat IS NULL)
+  EXECUTE FUNCTION check_found_whole();
+
+DROP TRIGGER IF EXISTS check_found_whole ON com_nalet_katalog_itemsources;
+CREATE TRIGGER check_found_whole
+  AFTER UPDATE ON com_nalet_katalog_itemsources
+  FOR EACH ROW WHEN (OLD.failedat IS NOT NULL AND NEW.failedat IS NULL)
+  EXECUTE FUNCTION check_found_whole();

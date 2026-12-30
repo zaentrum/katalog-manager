@@ -231,13 +231,17 @@ type SupersededOriginal struct {
 	Path            *string
 	State           string
 	SizeBytes       int64
+	// the last check of its file, as Source has it
+	FailedAt, RetryAt, WholeAt *time.Time
+	Failure, FailedHow         *string
 }
 
 // SupersededOriginals lists the originals that are superseded now, those
 // waiting for an admin first (held: those alone), the ones superseded first
 // first, at most limit.
 func SupersededOriginals(ctx context.Context, q Querier, held bool, limit int) ([]*SupersededOriginal, error) {
-	rows, err := q.Query(ctx, `SELECT `+supersededColsOf("s")+`, i.title, s.filename, s.arrivalpath, s.state, s.sizebytes
+	rows, err := q.Query(ctx, `SELECT `+supersededColsOf("s")+`, i.title, s.filename, s.arrivalpath, s.state, s.sizebytes,
+			s.failedat, s.retryat, s.wholeat, s.failure, s.failedhow
 		FROM com_nalet_katalog_itemsources s JOIN com_nalet_katalog_items i ON i.id = s.item_id
 		WHERE s.state = 'superseded' AND (NOT $1 OR (s.supersededhold IS NOT NULL AND s.supersededdecision IS NULL))
 		ORDER BY (s.supersededhold IS NOT NULL AND s.supersededdecision IS NULL) DESC, s.supersededat, s.id
@@ -254,7 +258,8 @@ func SupersededOriginals(ctx context.Context, q Querier, held bool, limit int) (
 		var x SupersededOriginal
 		var losses, accepted []byte
 		if err := rows.Scan(&x.SourceID, &x.ItemID, &x.By, &x.At, &x.Hold, &x.HoldFor, &losses, &x.Decision, &accepted,
-			&x.DecidedBy, &x.DecidedAt, &x.Title, &x.Filename, &x.Path, &x.State, &x.SizeBytes); err != nil {
+			&x.DecidedBy, &x.DecidedAt, &x.Title, &x.Filename, &x.Path, &x.State, &x.SizeBytes,
+			&x.FailedAt, &x.RetryAt, &x.WholeAt, &x.Failure, &x.FailedHow); err != nil {
 			return nil, err
 		}
 		x.Losses, x.Accepted = namesOf(losses), namesOf(accepted)

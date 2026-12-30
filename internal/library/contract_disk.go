@@ -41,6 +41,9 @@ type diskProblems struct {
 	// chain is what the full check of the package's chain answered, nil where
 	// it holds or was not come to
 	chain error
+	// differs is set where the original was read whole and is another file
+	// than the one that was read before
+	differs bool
 }
 
 func (d diskProblems) none() bool { return len(d.original) == 0 && len(d.pkg) == 0 && d.seen != nil }
@@ -73,9 +76,11 @@ func contractDeletionProblems(ctx context.Context, original, sha, folder string,
 	} else {
 		defer func() { _ = f.Close() }()
 		out.seen, _ = f.Stat()
-		if got, err := sha256Of(ctx, f); err != nil || sha == "" || got != sha {
+		got, err := sha256Of(ctx, f)
+		if err != nil || sha == "" || got != sha {
 			out.original = append(out.original, "the original is not the file its scan and its read-through read")
 		}
+		out.differs = err == nil && sha != "" && got != sha
 	}
 	add := func(format string, args ...any) { out.pkg = append(out.pkg, fmt.Sprintf(format, args...)) }
 	cant := func(err error) diskProblems {

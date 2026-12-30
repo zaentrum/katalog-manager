@@ -4813,6 +4813,10 @@ The library's settings are read on every use, as `extras.scan` is:
 - `library.verify.new` (`on`): whether the verifier verifies each new
   version in full once (see below); `off` leaves new versions unverified
   until the retire job verifies one.
+- `library.verify.again` (`0`, never): after how many days, `1` to `3650`,
+  each title's files are read again and compared with their record (see
+  [Files read again](#files-read-again)). Anything else is refused where it
+  is set.
 - `library.retire.delay` (`10m`), `library.retire.rate` (`30` a minute),
   `library.verify` (`full` or `chain`), `library.verify.maxAge` (`30d`),
   `library.superseded.grace` (`24h`), `library.trash.grace` (`24h`, from its
@@ -5670,6 +5674,28 @@ small, and on a network share a file's open and first read cost more than
 its bytes, so that read one after another the share mostly waits. Of
 several files that do not hold it names the first by name, as reading them
 one after another does.
+
+### Files read again
+
+With `library.verify.again` above `0`, the verifier also reads each complete
+version and each original that is kept (present, or superseded and still
+there) once the check that last found it whole is older than that many days;
+an original never checked counts from the day it was recorded. A version no
+one verified goes first, then a failed one whose wait is over, then the
+longest unchecked. One file at a time, no quicker than `library.move.rate`,
+within `library.move.window`, and resting while a title moves, which it asks
+every ten seconds, in the middle of a file too; a file written while it
+rested is read from its start, and a restart begins anew. A version is read by
+the verifier's own check. An original is held against its size, its quick hash
+and the hash of its record, or where that has none the one the catalog kept at
+its first reading. It writes nothing in the library.
+
+A kept original that fails is kept as a failed version is: its retirement ends
+as a failed step, nothing of its title is deleted for good, and its state in
+`item.library` stays, the line under it saying the failure. A title with a
+failing version or original is not moved by itself: it stays, as `damaged`,
+until a check or a move finds it whole. `titles(check: FAILED)`, `titles.csv`
+with `check=FAILED` and `zae catalog titles --check failed` list the titles.
 
 Once a title's original is retired, nothing reads it any more: reencodeItem
 says so, naming the event (a better version is a new arrival:
