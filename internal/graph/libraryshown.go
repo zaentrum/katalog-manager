@@ -103,13 +103,19 @@ func (r *librarySourceResolver) shown() (state, line string) {
 	case library.SourcePresent, library.SourceSuperseded, library.SourceRetiring:
 		if r.m.FailedAt != nil {
 			var again *time.Time
-			if r.retries {
+			if r.readAgain() {
 				again = r.m.RetryAt
 			}
 			line = failureLine(r.m.ArrivalPath, r.m.FailedHow, r.m.Failure, again, time.Now())
 		}
 	}
 	return state, line
+}
+
+// readAgain reports whether the reading reads the original again, whose last
+// check failed: not one being deleted, which its retirement reads.
+func (r *librarySourceResolver) readAgain() bool {
+	return r.retries && r.m.State != library.SourceRetiring
 }
 
 // told is the original's state, and the line under it as long as no check of it

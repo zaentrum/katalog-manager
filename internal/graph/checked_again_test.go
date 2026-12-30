@@ -56,6 +56,14 @@ func TestL_C33_AnOriginalShowsItsFailedCheckAndTheListFindsIt(t *testing.T) {
 		t.Errorf("failed:\n got  %s\n want %s", got, want)
 	}
 
+	// the reading does not read one being deleted, so no time is named for it
+	storetest.Exec(t, st, `UPDATE com_nalet_katalog_itemsources SET state = 'retiring'`)
+	if got, want := read(`{ item(id: "`+film+`") { library { sources { stateName stateLine retryAt } } } }`),
+		sources(`"stateName":"being deleted","stateLine":"Example Film.mkv doesn't match its hash","retryAt":null`); got != want {
+		t.Errorf("being deleted:\n got  %s\n want %s", got, want)
+	}
+	storetest.Exec(t, st, `UPDATE com_nalet_katalog_itemsources SET state = 'present'`)
+
 	list := func(filter string) string {
 		return read(`{ titles(` + filter + `sort: TITLE) { rows { id } } }`)
 	}

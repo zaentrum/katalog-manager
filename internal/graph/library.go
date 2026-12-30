@@ -204,7 +204,7 @@ func (r *librarySourceResolver) FailedAt() *graphql.Time { return utcTime(r.m.Fa
 func (r *librarySourceResolver) Failure() *string        { return sentenceOf(r.cfg, r.m.Failure) }
 
 func (r *librarySourceResolver) RetryAt() *graphql.Time {
-	if r.m.FailedAt == nil || !r.retries {
+	if r.m.FailedAt == nil || !r.readAgain() {
 		return nil
 	}
 	return utcTime(r.m.RetryAt)
