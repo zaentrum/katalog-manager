@@ -440,11 +440,14 @@ func (s *Store) deleteItemsAndUnlink(ctx context.Context, ids []string, d Deleti
 	return n, unlinked, nil
 }
 
-// HoldSeriesOf holds, in tx, the series the episodes among ids are of, for who
-// is about to hold an episode's row and delete it: that marks the series changed
-// (migration 041), and whoever changes a series' match holds the series before
-// its episodes.
-func HoldSeriesOf(ctx context.Context, tx pgx.Tx, ids ...string) error {
+// holdSeriesOf holds, in tx, the series the episodes among ids are of, before
+// their rows: their delete marks the series changed (migration 041), and whoever
+// changes a series' match holds the series before its episodes. A removal of a
+// title with its files holds the episode's row long before, while it looks at its
+// storage, and keeps no series waiting for that: it and a match may be a
+// deadlock here, before a file of it is gone, which the database ends and both
+// try again (Again).
+func holdSeriesOf(ctx context.Context, tx pgx.Tx, ids []string) error {
 	_, err := tx.Exec(ctx, `SELECT 1 FROM com_nalet_katalog_items WHERE type = 'series' AND NOT (id = ANY($1)) AND id IN (
 			SELECT CASE WHEN p.type = 'series' THEN p.id ELSE p.parent_id END FROM com_nalet_katalog_items e
 			JOIN com_nalet_katalog_items p ON p.id = e.parent_id WHERE e.id = ANY($1) AND e.type = 'episode')
@@ -465,7 +468,7 @@ func DeleteItemsIn(ctx context.Context, tx pgx.Tx, ids []string, d Deletion) (in
 		return 0, nil, err
 	}
 	// a series before its seasons and episodes, as whoever moves or adds one
-	if err := HoldSeriesOf(ctx, tx, ids...); err != nil {
+	if err := holdSeriesOf(ctx, tx, ids); err != nil {
 		return 0, nil, err
 	}
 	if _, err := tx.Exec(ctx, `SELECT 1 FROM com_nalet_katalog_items WHERE id = ANY($1)
