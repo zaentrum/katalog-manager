@@ -6887,7 +6887,7 @@
       "path": "/query",
       "role": "admin",
       "body": {
-        "query": "mutation Retry($id: ID!, $step: String!) { retryStep(itemId: $id, step: $step) { retried status message } }",
+        "query": "mutation Retry($id: ID!, $step: String!) { retryStep(itemId: $id, step: $step) { step retried status message } }",
         "variables": {
           "id": "{id}",
           "step": "{step}"
@@ -6913,9 +6913,41 @@
         }
       ],
       "output": {
-        "lines": [
+        "sections": [
           {
-            "text": "{message}"
+            "fields": [
+              {
+                "label": "step",
+                "path": "step"
+              },
+              {
+                "label": "retried",
+                "path": "retried",
+                "values": {
+                  "true": "yes",
+                  "false": "no"
+                }
+              },
+              {
+                "label": "state",
+                "path": "status",
+                "when": {
+                  "path": "status",
+                  "set": true
+                }
+              }
+            ]
+          },
+          {
+            "when": {
+              "path": "retried",
+              "set": false
+            },
+            "lines": [
+              {
+                "text": "{message}"
+              }
+            ]
           }
         ]
       }
@@ -6948,9 +6980,37 @@
       ],
       "confirm": {},
       "output": {
-        "lines": [
+        "sections": [
           {
-            "text": "{message}"
+            "fields": [
+              {
+                "label": "retried",
+                "path": "retried"
+              },
+              {
+                "label": "titles",
+                "path": "items"
+              },
+              {
+                "label": "not sent",
+                "path": "notSent",
+                "when": {
+                  "path": "notSent",
+                  "set": true
+                }
+              }
+            ]
+          },
+          {
+            "when": {
+              "path": "notSent",
+              "set": true
+            },
+            "lines": [
+              {
+                "text": "{message}"
+              }
+            ]
           }
         ]
       }
