@@ -81,6 +81,25 @@ func TestAHoldIsToldWhereItChanges(t *testing.T) {
 	}
 }
 
+// The end of a scan is written also where its fact can't be: nobody ends a
+// scan a second time.
+func TestAScanEndsWithoutItsFact(t *testing.T) {
+	st := storetest.Open(t)
+	ctx := context.Background()
+	factstest.On(t, st)
+	storetest.Exec(t, st, `ALTER TABLE com_nalet_katalog_facts ADD CONSTRAINT zz_none CHECK (topic <> 'catalog.scan.finished')`)
+	id := library(t, st, "host/a")()
+	if err := st.EndScan(ctx, id, store.ScanCounts{}, store.ScanJobResult{Status: "done"}); err != nil {
+		t.Fatalf("the end of the scan: %v", err)
+	}
+	if n := storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_scanjobs WHERE id = $1 AND status = 'done'`, id); n != 1 {
+		t.Error("the scan has not ended")
+	}
+	if n := factstest.Waiting(t, st); n != 0 {
+		t.Errorf("%d facts wait", n)
+	}
+}
+
 // A hold of a series as an admin sets it is the example of facts/v1.
 func TestTheExampleOfAHoldIsMadeByTheService(t *testing.T) {
 	st := storetest.Open(t)

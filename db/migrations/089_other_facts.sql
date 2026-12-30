@@ -40,11 +40,15 @@ BEGIN
       ELSE (SELECT i.type FROM com_nalet_katalog_items i WHERE i.id = of_title) END)));
 END $$;
 
+-- Three facts may be left out, and nothing waits long for them: the triggers
+-- below that write them catch their own error, with a warning, which the
+-- service logs too, and wait 2 seconds at most for a lock on the facts' table.
+
 -- An original deleted. Its file has left its place by then, and is put back
 -- where this transaction fails: so a fact that can't be written is no error of
--- it. It is left out, with a warning, which the service logs too.
+-- it.
 CREATE OR REPLACE FUNCTION fact_original_retired() RETURNS trigger
-LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
+LANGUAGE plpgsql SET search_path FROM CURRENT SET lock_timeout = '2s' AS $$
 BEGIN
   BEGIN
     IF TG_TABLE_NAME = 'com_nalet_katalog_itemextras' THEN
@@ -149,11 +153,17 @@ CREATE TRIGGER fact_superseded_decided
   EXECUTE FUNCTION fact_superseded_decided();
 
 -- A version noted as checked in full. One noted by its chain alone was not.
+-- A fact that can't be written is no error of the note: without it the check
+-- would be lost, and with it an original that may go would stay.
 CREATE OR REPLACE FUNCTION fact_version_whole() RETURNS trigger
-LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
+LANGUAGE plpgsql SET search_path FROM CURRENT SET lock_timeout = '2s' AS $$
 BEGIN
-  PERFORM fact_write('catalog.version.verified', NEW.item_id, NULL,
-    jsonb_build_object('outcome', 'whole', 'versionId', NEW.id));
+  BEGIN
+    PERFORM fact_write('catalog.version.verified', NEW.item_id, NULL,
+      jsonb_build_object('outcome', 'whole', 'versionId', NEW.id));
+  EXCEPTION WHEN OTHERS THEN
+    RAISE WARNING 'catalog facts: that the version % was found whole could not be told: %', NEW.id, SQLERRM;
+  END;
   RETURN NULL;
 END $$;
 
@@ -167,14 +177,19 @@ CREATE TRIGGER fact_version_whole
 -- A scan that ran and ended, by its own word or by another's that took it for
 -- lost: the first word counts. Its counts are what it had written by then: the
 -- files it added (before migration 066 the titles), and those whose title the
--- catalog had, which a scan writes at its end alone.
+-- catalog had, which a scan writes at its end alone. A fact that can't be
+-- written is no error of the end: nobody ends a scan a second time.
 CREATE OR REPLACE FUNCTION fact_scan_finished() RETURNS trigger
-LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
+LANGUAGE plpgsql SET search_path FROM CURRENT SET lock_timeout = '2s' AS $$
 BEGIN
-  PERFORM fact_write('catalog.scan.finished', NULL, NULL, jsonb_build_object(
-    'scanId', NEW.id, 'outcome', NEW.status,
-    'added', COALESCE((to_jsonb(NEW)->>'added')::int, NEW.itemsinserted, 0),
-    'known', COALESCE(NEW.itemsupdated, 0)));
+  BEGIN
+    PERFORM fact_write('catalog.scan.finished', NULL, NULL, jsonb_build_object(
+      'scanId', NEW.id, 'outcome', NEW.status,
+      'added', COALESCE((to_jsonb(NEW)->>'added')::int, NEW.itemsinserted, 0),
+      'known', COALESCE(NEW.itemsupdated, 0)));
+  EXCEPTION WHEN OTHERS THEN
+    RAISE WARNING 'catalog facts: that the scan % ended could not be told: %', NEW.id, SQLERRM;
+  END;
   RETURN NULL;
 END $$;
 

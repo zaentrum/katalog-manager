@@ -464,6 +464,66 @@ func TestACheckThatCouldNotBeMadeTellsNothing(t *testing.T) {
 	tells(t, f.st, "superseded by now")
 }
 
+// A full check is noted, and the deletion it lets go goes on, where that it was
+// found whole can't be told.
+func TestACheckIsNotedWithoutItsFact(t *testing.T) {
+	f := newRetireFixture(t)
+	factstest.On(t, f.st)
+	f.execSQL(t, `ALTER TABLE com_nalet_katalog_facts ADD CONSTRAINT zz_none CHECK (topic <> 'catalog.version.verified')`)
+	said := logged(t)
+	if rep := f.pass(t); rep.Originals != 1 {
+		t.Fatalf("the pass: %+v", rep)
+	}
+	if n := countOf(t, f, `SELECT count(*) FROM com_nalet_katalog_itemversions WHERE verifiedlevel = 'full'`); n != 1 {
+		t.Errorf("%d versions noted as checked", n)
+	}
+	if lines := said.lines("catalog facts: that the version"); len(lines) != 1 || !strings.Contains(lines[0], rtVersion) {
+		t.Errorf("the fact left out is logged: %q", lines)
+	}
+	tells(t, f.st, "the deletion alone", "original.settled retired item=film source=old version=v1 by=policy")
+}
+
+// The three facts that may be left out wait 2 seconds at most for their table,
+// which another holds: what they tell is written without them.
+func TestAFactThatMayBeLeftOutWaitsNotLongForItsTable(t *testing.T) {
+	ctx := context.Background()
+	f := newRetireFixture(t)
+	factstest.On(t, f.st)
+	job, err := f.st.StartScanJob(ctx, "nfs", "host/a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.execSQL(t, `UPDATE com_nalet_katalog_itemsources SET state = 'retiring', retireeventid = 'ev-1', retireeventat = now()
+		WHERE id = $1`, rtSource)
+	tx, err := storetest.OneConn(t, f.st).Pool().Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `LOCK TABLE com_nalet_katalog_facts IN ACCESS EXCLUSIVE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ name, sql, id string }{
+		{"an original deleted", `UPDATE com_nalet_katalog_itemsources SET state = 'deleted', deletedat = now(), arrivalpath = NULL
+			WHERE id = $1`, rtSource},
+		{"a version found whole", `UPDATE com_nalet_katalog_itemversions SET verifiedat = now(), verifiedlevel = 'full' WHERE id = $1`,
+			rtVersion},
+		{"a scan's end", `UPDATE com_nalet_katalog_scanjobs SET status = 'done' WHERE id = $1`, job.ID},
+	} {
+		within, done := context.WithTimeout(ctx, 10*time.Second)
+		began := time.Now()
+		tag, err := f.st.Pool().Exec(within, c.sql, c.id)
+		done()
+		if waited := time.Since(began); err != nil || tag.RowsAffected() != 1 || waited < time.Second {
+			t.Errorf("%s: %d rows after %s, %v; want it written once the fact is given up", c.name, tag.RowsAffected(), waited, err)
+		}
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	tells(t, f.st, "the facts are lost")
+}
+
 // The library's part of the examples facts/v1 gives, made by the service.
 func TestTheExamplesOfOriginalsAreMadeByTheService(t *testing.T) {
 	one := func(t *testing.T, f *retireFixture, topic string) factstest.Fact {
