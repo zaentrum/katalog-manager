@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -793,6 +794,9 @@ type outcome struct {
 	source          *string
 	bytes           *int64
 	version, digest *string
+	// codes are why the gate keeps the original, where that is why a run that
+	// retires passed it over (Gate.keepsFor)
+	codes []string
 }
 
 func (l *RetireList) note(ctx context.Context, run string, position int, o outcome) error {
@@ -801,9 +805,13 @@ func (l *RetireList) note(ctx context.Context, run string, position int, o outco
 		r := clip(o.reason, 1000)
 		reason = &r
 	}
-	_, err := l.pool.Exec(ctx, `UPDATE com_nalet_katalog_retirerunitems SET result = $3, reason = $4, bytes = $5,
+	// Why the gate keeps an original is noted beside it as the retire job notes
+	// it, in the statement that says so of the list's title.
+	_, err := l.pool.Exec(ctx, `WITH kept AS (UPDATE com_nalet_katalog_itemsources SET keptfor = $9
+			WHERE id = $6 AND cardinality($9::text[]) > 0 AND keptfor IS DISTINCT FROM $9)
+		UPDATE com_nalet_katalog_retirerunitems SET result = $3, reason = $4, bytes = $5,
 			source_id = COALESCE($6, source_id), version_id = COALESCE($7, version_id), digest = $8, phase = NULL, at = now()
-		WHERE run_id = $1 AND position = $2`, run, position, o.result, reason, o.bytes, o.source, o.version, o.digest)
+		WHERE run_id = $1 AND position = $2`, run, position, o.result, reason, o.bytes, o.source, o.version, o.digest, o.codes)
 	return err
 }
 
@@ -902,8 +910,15 @@ func (l *RetireList) title(ctx context.Context, conn lockSession, run *running, 
 	if why := l.r.away(ctx); why != "" {
 		return outcome{result: ListSkipped, reason: why}, nil
 	}
+	// what the gate kept it for as it was asked again: a disk that didn't answer
+	// in time may still be asking
+	var again atomic.Pointer[[]string]
 	auth := Authority{By: RetireListedBy(run.by), Reason: RetireListedReason,
-		Recheck: func(ctx context.Context, s *Source) (string, error) { return l.recheck(ctx, s, rv) }}
+		Recheck: func(ctx context.Context, s *Source) (string, error) {
+			why, codes, err := l.recheck(ctx, s, rv)
+			again.Store(&codes)
+			return why, err
+		}}
 	if it.phase != nil && *it.phase == listPhaseRetiring && it.sourceID != nil {
 		s, err := SourceByID(ctx, l.pool, *it.sourceID)
 		if err != nil {
@@ -955,6 +970,9 @@ func (l *RetireList) title(ctx context.Context, conn lockSession, run *running, 
 	switch {
 	case why != "":
 		o.result, o.reason = ListSkipped, why
+		if !run.dry { // which tells nothing
+			o.codes = f.codes
+		}
 		return o, nil
 	case run.dry:
 		o.result, o.reason, o.digest = ListWouldRetire, f.preview, &f.digest
@@ -966,6 +984,9 @@ func (l *RetireList) title(ctx context.Context, conn lockSession, run *running, 
 	}
 	res, err := l.retire(ctx, auth, set, f.src)
 	res.version = o.version
+	if codes := again.Load(); codes != nil && res.result == ListSkipped {
+		res.codes = *codes
+	}
 	return res, err
 }
 
@@ -1021,6 +1042,9 @@ type found struct {
 	src             *Source
 	ver             *Version
 	preview, digest string
+	// codes are why the gate keeps the original, where it is the gate that
+	// does (Gate.keepsFor)
+	codes []string
 }
 
 // check holds the title id against every condition its original is retired
@@ -1103,6 +1127,7 @@ func (l *RetireList) check(ctx context.Context, id string, rv *review, set Setti
 		if expected, err := SurroundExpected(ctx, l.pool); err != nil {
 			return f, "", err
 		} else if expected {
+			f.codes = []string{keptSurround}
 			return f, SurroundHeld, nil
 		}
 	}
@@ -1112,7 +1137,7 @@ func (l *RetireList) check(ctx context.Context, id string, rv *review, set Setti
 	if why := l.fileOf(s, itemDir, set); why != "" {
 		return f, why, nil
 	}
-	f.preview, f.digest, why, err = l.preflight(ctx, itemDir, dir, v, s)
+	why, err = l.preflight(ctx, itemDir, dir, &f)
 	if err != nil || why != "" {
 		return f, why, err
 	}
@@ -1132,41 +1157,43 @@ func (l *RetireList) check(ctx context.Context, id string, rv *review, set Setti
 // is still made of s alone, nothing reads it, and the episodes its file
 // covers hold too; of a run's title, its version is still the one its dry
 // run checked (rv), and retiring it still gives up what the dry run showed.
-func (l *RetireList) recheck(ctx context.Context, s *Source, rv *review) (string, error) {
+// codes are why the gate keeps it, where that is the word.
+func (l *RetireList) recheck(ctx context.Context, s *Source, rv *review) (why string, codes []string, err error) {
 	if why, err := l.passed(ctx, s.ItemID); err != nil || why != "" {
-		return why, err
+		return why, nil, err
 	}
 	if why, err := l.itemOf(ctx, s.ItemID); err != nil || why != "" {
-		return why, err
+		return why, nil, err
 	}
 	v, _, why, err := l.versionOf(ctx, s.ItemID, s.ID)
 	if err != nil || why != "" {
-		return why, err
+		return why, nil, err
 	}
 	if why := rv.changed(s, v); why != "" {
-		return why, nil
+		return why, nil, nil
 	}
 	if why, err := l.atWork(ctx, s.ItemID); err != nil || why != "" {
-		return why, err
+		return why, nil, err
 	}
 	if why, err := l.coveredOf(ctx, s.ItemID); err != nil || why != "" || rv == nil {
-		return why, err
+		return why, nil, err
 	}
 	pl, err := PlaceOf(ctx, l.pool, s.ItemID)
 	if err != nil && !notPlaced(err) {
-		return "", err
+		return "", nil, err
 	}
 	if err != nil {
-		return "the title has no folder in the library: " + err.Error(), nil
+		return "the title has no folder in the library: " + err.Error(), nil, nil
 	}
-	preview, digest, why, err := l.preflight(ctx, PathsOf(l.cfg).ItemDir(pl), deref(v.Dir), v, s)
+	f := found{src: s, ver: v}
+	why, err = l.preflight(ctx, PathsOf(l.cfg).ItemDir(pl), deref(v.Dir), &f)
 	if err != nil || why != "" {
-		return why, err
+		return why, f.codes, err
 	}
-	if digest != rv.digest {
-		return changedLoss(preview), nil
+	if f.digest != rv.digest {
+		return changedLoss(f.preview), nil, nil
 	}
-	return "", nil
+	return "", nil, nil
 }
 
 // itemOf says why the title id is none whose original a list retires, ""
@@ -1387,51 +1414,52 @@ func (l *RetireList) fileOf(s *Source, itemDir string, set Settings) string {
 }
 
 // preflight checks what the retire path reads before it records the event
-// of the original s of the version v (its folder dir, which is there) that
-// reads small files alone (not the original's bytes, not the package's), and
-// answers what retiring it gives up, as a dry run says it (preview) and its
-// digest (reviewDigest), or why the retirement would be refused: the
-// version's checksums are not pending, the source's record verifies, no file
-// beside the original would be lost with it, the records tell what the
-// package carries of the original's subtitles, and what the package lacks of
-// it is nothing but what the master spec drops by design (SpecHeld says what
-// else).
+// of the original f.src of the version f.ver (its folder dir, which is there)
+// that reads small files alone (not the original's bytes, not the package's),
+// and says in f what retiring it gives up, as a dry run says it (preview) and
+// its digest (reviewDigest), or answers why the retirement would be refused
+// (and in f by which codes, where it is the gate that does): the version's
+// checksums are not pending, the source's record verifies, no file beside the
+// original would be lost with it, the records tell what the package carries of
+// the original's subtitles, and what the package lacks of it is nothing but
+// what the master spec drops by design (SpecHeld says what else).
 // What it gives up is what the package doesn't carry of the original (the
 // deletion gate) and the files that go with it into the trash.
-func (l *RetireList) preflight(ctx context.Context, itemDir, dir string, v *Version, s *Source) (preview, digest, why string,
-	err error) {
+func (l *RetireList) preflight(ctx context.Context, itemDir, dir string, f *found) (why string, err error) {
+	v, s := f.ver, f.src
 	if pending, err := checksumsPending(dir); err != nil {
-		return "", "", fmt.Sprintf("its version’s package.json can’t be read: %v", err), nil
+		return fmt.Sprintf("its version’s package.json can’t be read: %v", err), nil
 	} else if pending {
-		return "", "", "its version’s checksums are pending: no file of its package was hashed yet, so nothing proves it", nil
+		return "its version’s checksums are pending: no file of its package was hashed yet, so nothing proves it", nil
 	}
 	record, err := VerifySource(SourceDir(itemDir, s.ID))
 	if err != nil {
-		return "", "", fmt.Sprintf("the source’s record does not verify: %v", err), nil
+		return fmt.Sprintf("the source’s record does not verify: %v", err), nil
 	}
 	rt := &retirement{src: s, itemDir: itemDir, ver: v, record: record}
 	sidecars, err := l.r.sidecarsOf(ctx, rt, true)
 	var refused *sidecarRefused
 	if errors.As(err, &refused) {
-		return "", "", refused.msg, nil
+		return refused.msg, nil
 	} else if err != nil {
-		return "", "", "", err
+		return "", err
 	}
 	facts, err := FactsOf(ctx, l.pool, s)
 	if err != nil {
-		return "", "", "", err
+		return "", err
 	}
 	g, err := ReadGateWith(itemDir, v.ID, facts, s.ID)
 	if err == nil {
 		l.r.sayReasons(s, map[string]Gate{v.ID: g})
 	}
+	f.codes = g.keepsFor()
 	switch {
 	case err != nil:
-		return "", "", fmt.Sprintf("the deletion gate can’t be read: %v", err), nil
+		return fmt.Sprintf("the deletion gate can’t be read: %v", err), nil
 	case g.Unknown != "":
-		return "", "", g.Unknown, nil
+		return g.Unknown, nil
 	case len(g.Beyond()) > 0:
-		return "", "", SpecHeldOf(g), nil
+		return SpecHeldOf(g), nil
 	}
 	accepted := g.Accepts()
 	lacks := orNothing(accepted)
@@ -1445,8 +1473,9 @@ func (l *RetireList) preflight(ctx context.Context, itemDir, dir string, v *Vers
 	if len(moving) > 0 {
 		goes = strings.Join(moving, ", ")
 	}
-	return "what its package doesn’t carry of it: " + lacks + "; the files that go with it: " + goes,
-		reviewDigest(accepted, moving), "", nil
+	f.preview = "what its package doesn’t carry of it: " + lacks + "; the files that go with it: " + goes
+	f.digest = reviewDigest(accepted, moving)
+	return "", nil
 }
 
 // checksumsPending reports whether the package.json of the version folder

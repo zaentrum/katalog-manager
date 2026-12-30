@@ -217,7 +217,7 @@ func isPart(rel string) bool {
 // it back.
 func (r *run) copyFile(ctx context.Context, i int, rel string, was file) error {
 	from, to := filepath.Join(r.src[i], rel), filepath.Join(r.at[i], rel)
-	want := r.sums[from]
+	want, began := r.sums[from], time.Now()
 	if sum, attached := library.AttachedSum(filepath.Base(rel)); attached && want == "" {
 		want = sum
 	}
@@ -230,6 +230,7 @@ func (r *run) copyFile(ctx context.Context, i int, rel string, was file) error {
 			if try == 1 { // read once more, past what this machine has in memory
 				continue
 			}
+			r.tellBroken(ctx, i, rel, began)
 			return &stays{store.StaysDamaged, fmt.Sprintf("it has the hash %s, and its record says %s", sum, want), from}
 		}
 		r.s.at("written")
@@ -250,6 +251,18 @@ func (r *run) copyFile(ctx context.Context, i int, rel string, was file) error {
 	r.done += was.size
 	r.m.Copied, r.m.ReadBack = r.done, r.done
 	return nil
+}
+
+// tellBroken says that the file rel of the title's i-th folder is not what its
+// record says, where it is one of a version's package: a move reads every file of
+// one, which is a full check of it. The version's original is none of them.
+func (r *run) tellBroken(ctx context.Context, i int, rel string, since time.Time) {
+	parts := strings.SplitN(filepath.ToSlash(rel), "/", 3)
+	if len(parts) != 3 || parts[0] != "versions" || library.IsOriginalName(parts[2]) {
+		return
+	}
+	library.TellBroken(ctx, r.s.st.Pool(), parts[1], library.VersionDir(r.src[i], parts[1]), "", since,
+		&library.Broken{File: filepath.Join(r.src[i], rel), Reason: "its hash is not the one on record"})
 }
 
 // write writes the file at from, that is was, to to, with its date, and has it on

@@ -16,12 +16,12 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/store/storetest"
 )
 
-// toldOf sends the facts that wait and answers them, "item step outcome
-// reason".
+// toldOf sends the facts that wait and answers those of steps, "item step
+// outcome reason".
 func toldOf(t *testing.T, st *store.Store) string {
 	t.Helper()
 	var out []string
-	for _, f := range factstest.Send(t, st) {
+	for _, f := range factstest.Of(factstest.StepEnded, factstest.Send(t, st)) {
 		out = append(out, strings.Join([]string{f.ItemID, f.Step, f.Outcome, f.Reason}, " "))
 	}
 	return strings.Join(out, "\n")

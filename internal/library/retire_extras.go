@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -45,7 +46,7 @@ const ExtrasGated = true
 // it keeps every one, Unknown ExtraNoRecord. A rule that reads a record of
 // an extra's original reads it here.
 func ExtraGate(dir string) (Gate, error) {
-	return Gate{Unknown: ExtraNoRecord}, nil
+	return Gate{Unknown: ExtraNoRecord, unknownCode: keptNoRecord}, nil
 }
 
 // extraKept is why the gate g keeps an extra's original, "" when it lets it
@@ -106,6 +107,9 @@ func (r *Retirer) extras(ctx context.Context, p Paths, set Settings, now time.Ti
 	}
 	var errs []error
 	kept := map[string]int{}
+	told := map[string]keptTogether{}
+	// also of a pass that stops half way
+	defer func() { r.tellKeptExtras(ctx, told) }()
 	for _, x := range due {
 		if ctx.Err() != nil || done+failed >= n || dblock.Lost(ctx) != nil {
 			break
@@ -120,8 +124,13 @@ func (r *Retirer) extras(ctx context.Context, p Paths, set Settings, now time.Ti
 			if why := extraKept(g); why != "" {
 				r.keep(Kept{SourceID: x.id, ItemID: x.itemID, Why: why, For: KeptExtra})
 				kept[why]++
+				if codes := g.keepsFor(); len(codes) > 0 {
+					k := told[strings.Join(codes, " ")]
+					told[strings.Join(codes, " ")] = keptTogether{codes, append(k.ids, x.id)}
+				}
 				continue
 			}
+			letGo(ctx, r.pool, "com_nalet_katalog_itemextras", x.id)
 		}
 		if err == nil {
 			clock := r.patience()
@@ -142,6 +151,21 @@ func (r *Retirer) extras(ctx context.Context, p Paths, set Settings, now time.Ti
 		r.say("extras:"+why, fmt.Sprintf("%d extras' originals are kept: %s", k, why))
 	}
 	return done, failed, errors.Join(errs...)
+}
+
+// keptTogether are the extras a pass keeps for one reason, as its codes.
+type keptTogether struct{ codes, ids []string }
+
+// tellKeptExtras notes why the gate keeps the originals of the extras of kept,
+// which tells it of those it is new of. It changes nothing else of them, and
+// where it can't be written the next pass writes it.
+func (r *Retirer) tellKeptExtras(ctx context.Context, kept map[string]keptTogether) {
+	for _, k := range kept {
+		if _, err := r.pool.Exec(ctx, `UPDATE com_nalet_katalog_itemextras SET keptfor = $2
+			WHERE id = ANY($1) AND sourcepath IS NOT NULL AND keptfor IS DISTINCT FROM $2`, k.ids, k.codes); err != nil && ctx.Err() == nil {
+			log.Printf("library: why the originals of %d extras are kept could not be noted: %v", len(k.ids), err)
+		}
+	}
 }
 
 // beforeExtraMove is a test's seam: called right before an extra's original

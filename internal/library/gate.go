@@ -216,6 +216,9 @@ type Gate struct {
 	// a package that don't say their streams counted (TrackCounts), of the
 	// originals of a version made of several.
 	Unknown string
+	// unknownCode is Unknown as a fact tells it (keepsFor), "" where it says
+	// what the contract's keys say.
+	unknownCode string
 	// Scan says why an original in fields is kept (inFields), "" unless it
 	// is: what marks it, or found it to hold them.
 	Scan string
@@ -231,6 +234,9 @@ type Gate struct {
 	// captionsUnknown is why the captions rule can't tell yet, "" when it
 	// can (OnlyCaptionsUnknown).
 	captionsUnknown string
+	// probeUnread says that a stored probe can't be read, which keeps the
+	// original as one in fields.
+	probeUnread bool
 	// contract is the answer of the contract's deletion check, {key: why}
 	// (contractAsked): what it keeps, Lost, Unknown and Scan keep too, and
 	// Accepts is of it.
@@ -376,7 +382,7 @@ func ReadGateWith(itemDir, versionID string, f GateFacts, sourceIDs ...string) (
 		if r := recover(); r != nil {
 			log.Printf("library: the gate of version %s of %s failed: %v; the original is kept\n%s", versionID, itemDir, r,
 				debug.Stack())
-			g, err = Gate{Unknown: fmt.Sprintf("%s (%v)", GateFailed, r)}, nil
+			g, err = Gate{Unknown: fmt.Sprintf("%s (%v)", GateFailed, r), unknownCode: keptGateFailed}, nil
 		}
 	}()
 	return readGateWith(itemDir, versionID, f, sourceIDs...)
@@ -391,13 +397,13 @@ func readGateWith(itemDir, versionID string, f GateFacts, sourceIDs ...string) (
 	pkg, err := readWritten(filepath.Join(VersionDir(itemDir, versionID), PackageFile), true)
 	if why := unwrittenWhy(err); why != "" {
 		// a package in no form its writers write: kept, saying why
-		return Gate{Unknown: "its package can't be read: " + why}, nil
+		return Gate{Unknown: "its package can't be read: " + why, unknownCode: keptPackage}, nil
 	} else if err != nil {
 		return Gate{}, err
 	}
 	if len(sourceIDs) == 0 {
 		// no original to tell of: nothing it lets go
-		return Gate{Unknown: "the gate is asked of no original", pkg: pkg}, nil
+		return Gate{Unknown: "the gate is asked of no original", unknownCode: keptSources, pkg: pkg}, nil
 	}
 	var records, essences, probes []Doc
 	var unreadable []string
@@ -405,7 +411,7 @@ func readGateWith(itemDir, versionID string, f GateFacts, sourceIDs ...string) (
 	for _, sid := range sourceIDs {
 		rec, err := readWritten(filepath.Join(SourceDir(itemDir, sid), "source.json"), false)
 		if why := unwrittenWhy(err); why != "" {
-			return Gate{Unknown: "its source record can't be read: " + why}, nil
+			return Gate{Unknown: "its source record can't be read: " + why, unknownCode: keptRecords}, nil
 		} else if err != nil {
 			return Gate{}, err
 		}
@@ -487,7 +493,14 @@ func readGateWith(itemDir, versionID string, f GateFacts, sourceIDs ...string) (
 		lost = append(lost, "hdr")
 	}
 	sort.Strings(lost)
-	unknown := SubtitlesUnknown(records, pkg, VersionDir(itemDir, versionID))
+	// the first why stays, with its code
+	unknown, code := "", ""
+	tell := func(why, as string) {
+		if why != "" && unknown == "" {
+			unknown, code = why, as
+		}
+	}
+	tell(SubtitlesUnknown(records, pkg, VersionDir(itemDir, versionID)), keptSubtitles)
 	// track by track, of the version's own original: a package track says
 	// the stream it was made from, not of which original
 	made := versionSources(itemDir, versionID)
@@ -500,12 +513,10 @@ func readGateWith(itemDir, versionID string, f GateFacts, sourceIDs ...string) (
 	case own && len(made) == 1:
 		var tracks string
 		lost, tracks, labels = Tracks(lost, records[0], pkg, corr)
-		if unknown == "" {
-			unknown = tracks
-		}
+		tell(tracks, keptTracks)
 	case own && unknown == "" && slices.ContainsFunc(records, hasTracks):
-		unknown = fmt.Sprintf("its version is made of %d originals, and its package's tracks don't say which original "+
-			"they were made from: what it carries of each original's tracks can't be told", len(made))
+		tell(fmt.Sprintf("its version is made of %d originals, and its package's tracks don't say which original "+
+			"they were made from: what it carries of each original's tracks can't be told", len(made)), keptTracks)
 	case !own && len(records) == 1:
 		// a master of another original: its track indexes are that file's,
 		// so their languages are counted; a path names a stream of the
@@ -514,63 +525,60 @@ func readGateWith(itemDir, versionID string, f GateFacts, sourceIDs ...string) (
 		if len(made) == 1 {
 			var err error
 			pkgSrc, err = readWritten(filepath.Join(SourceDir(itemDir, made[0]), "source.json"), false)
-			if why := unwrittenWhy(err); why != "" && unknown == "" {
-				unknown = "the source record of the original its version was made of can't be read: " + why
+			if why := unwrittenWhy(err); why != "" {
+				tell("the source record of the original its version was made of can't be read: "+why, keptRecords)
 			}
 		}
 		var counts string
 		lost, counts, labels = TrackCounts(lost, records[0], pkg, pkgSrc, nil)
-		if unknown == "" {
-			unknown = counts
-		}
+		tell(counts, keptTracks)
 	}
 	// what no read lets go of comes before the captions rule's why: what the
 	// record doesn't tell, a version record that doesn't name it, the copy
 	// rule
-	other := ""
-	for _, why := range []string{recordGap, versionUnread, copied} {
-		if why != "" && other == "" {
-			other = why
+	other, otherCode := "", ""
+	for _, o := range [][2]string{{recordGap, keptRecords}, {versionUnread, keptRecords}, {copied, keptCopied}} {
+		if o[0] != "" && other == "" {
+			other, otherCode = o[0], o[1]
 		}
 	}
-	if other != "" && unknown == "" {
-		unknown = other
-	}
+	tell(other, otherCode)
 	captions, captionsUnknown := "", ""
 	if !f.CaptionsNotAsked {
 		lost = slices.DeleteFunc(lost, func(n string) bool { return n == "closedCaptions" })
 		captions, captionsUnknown = captionsRule(records, probes, f)
-		if captionsUnknown == "" && framesUnknown != "" {
-			captionsUnknown = framesUnknown
+		as := keptCaptionsUnknown
+		if strings.HasPrefix(captionsUnknown, closedNotKnown) {
+			as = keptStreams // off the closed lists, or its cover's mark
 		}
-		switch {
-		case captions != "":
+		if captionsUnknown == "" && framesUnknown != "" {
+			captionsUnknown, as = framesUnknown, keptFieldsUnknown
+		}
+		if captions != "" {
 			lost = append(lost, "closedCaptions")
 			sort.Strings(lost)
-		case captionsUnknown != "" && unknown == "":
-			unknown = captionsUnknown
+		} else {
+			tell(captionsUnknown, as)
 		}
 	}
 	if captions != "" && other != "" && unknown == other {
 		// carried: kept for good, which its why says
-		unknown = ""
+		unknown, code = "", ""
 	}
 	if recordUnread != "" && captions == "" {
-		unknown = recordUnread
+		unknown, code = recordUnread, keptRecords
 	}
 	// the closing rule: what of the file the reads were not made for leaves
 	// its captions and its fields not known, whether the captions are read
 	// or not
-	if off := offListOf(records, probes, f.offListSaid()); len(off) > 0 && unknown == "" && captions == "" {
-		unknown = offListWhy(off)
+	if off := offListOf(records, probes, f.offListSaid()); len(off) > 0 && captions == "" {
+		tell(offListWhy(off), keptStreams)
 	}
 	// a record's attachedPic mark that the cover rule doesn't bear out (or
 	// the other way): which stream is its picture can't be told
-	if why := coverMarkWhy(records, probes); why != "" && unknown == "" && captions == "" {
-		unknown = why
-	}
-	if refused != "" && unknown == "" && captions == "" {
-		unknown = refused
+	if captions == "" {
+		tell(coverMarkWhy(records, probes), keptStreams)
+		tell(refused, keptRecords)
 	}
 	// the contract's deletion gate, beside the gate's own rules: what it
 	// keeps, the gate keeps (of closed captions only where the gate is asked
@@ -585,11 +593,12 @@ func readGateWith(itemDir, versionID string, f GateFacts, sourceIDs ...string) (
 		}
 	}
 	sort.Strings(lost)
-	if why := contractKept(held, !f.CaptionsNotAsked); why != "" && unknown == "" && captions == "" {
-		unknown = why
+	if captions == "" {
+		tell(contractKept(held, !f.CaptionsNotAsked), "") // its keys are their codes
 	}
-	return Gate{Lost: lost, Unknown: unknown, Labels: labels, Scan: scan, Captions: captions,
-		captionsUnknown: captionsUnknown, contract: held, sources: records, pkg: pkg, read: f.Captions}, nil
+	return Gate{Lost: lost, Unknown: unknown, unknownCode: code, Labels: labels, Scan: scan, Captions: captions,
+		captionsUnknown: captionsUnknown, probeUnread: len(unreadable) > 0, contract: held, sources: records, pkg: pkg,
+		read: f.Captions}, nil
 }
 
 // askContract is contractAsked, which tests of the gate's own rules, whose

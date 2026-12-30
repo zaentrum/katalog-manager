@@ -811,6 +811,9 @@ type retirement struct {
 	// numbers says that the hold of it is for missing numbers alone
 	// (heldForNumbers), so that a change of a package asks it again
 	numbers bool
+	// codes are why the gate keeps the original (Gate.keepsFor), which its hold
+	// or its failure notes with it; nil where it isn't the gate that does
+	codes []string
 	// report is the catalog's read of the original as the gate of a hold was
 	// asked with it, nil for none
 	report []byte
@@ -1148,6 +1151,7 @@ func (r *Retirer) prepare(ctx context.Context, p Paths, set Settings, now time.T
 		}
 	}
 	if lacks {
+		rt.codes = []string{keptSurround}
 		if err := r.hold(ctx, rt, SurroundHeld); err != nil {
 			return err
 		}
@@ -1168,7 +1172,10 @@ func (r *Retirer) prepare(ctx context.Context, p Paths, set Settings, now time.T
 	if g, err := ReadGateWith(rt.itemDir, ver.ID, facts, rt.src.ID); err == nil {
 		r.sayReasons(rt.src, map[string]Gate{ver.ID: g})
 		why := heldWhyOf(g)
-		rt.numbers = heldForNumbers(g)
+		rt.numbers, rt.codes = heldForNumbers(g), g.keepsFor()
+		if why == "" {
+			letGo(ctx, r.pool, "com_nalet_katalog_itemsources", rt.src.ID)
+		}
 		// whether its retirement waits on its captions alone, that the
 		// captions backfill reads them first: nothing else of the gate, nor
 		// its chapters and picture area, keeps it
@@ -1260,6 +1267,7 @@ func (r *Retirer) prepare(ctx context.Context, p Paths, set Settings, now time.T
 		return err
 	}
 	g, err := r.gateOf(ctx, rt.itemDir, rt.ver.ID, s)
+	rt.codes = g.keepsFor()
 	switch {
 	case err != nil:
 		return r.fail(ctx, rt, fmt.Sprintf("the deletion gate cannot be read: %v; the original is kept", err))
@@ -1425,8 +1433,8 @@ func (r *Retirer) hold(ctx context.Context, rt *retirement, why string) error {
 		}
 	}
 	if _, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_itemsources SET state = 'present', retireeventid = NULL,
-			retireeventat = NULL, trashpath = NULL, error = $2, modifiedat = now()
-		WHERE id = $1 AND state IN ('present', 'retiring')`, s.ID, clip(why, 500)); err != nil {
+			retireeventat = NULL, trashpath = NULL, error = $2, keptfor = COALESCE($3, keptfor), modifiedat = now()
+		WHERE id = $1 AND state IN ('present', 'retiring')`, s.ID, clip(why, 500), rt.codes); err != nil {
 		return err
 	}
 	reason := processing.CleanError(why)
@@ -1528,9 +1536,13 @@ func (r *Retirer) verify(ctx context.Context, set Settings, now time.Time, v *Ve
 	if level == VerifyFull {
 		clock.reads(bytesOf(dir))
 	}
+	began := time.Now()
 	c, err := verifyVersion(ctx, dir, level == VerifyFull)
 	clock.reads(0)
 	if err != nil {
+		if level == VerifyFull {
+			TellBroken(ctx, r.pool, v.ID, dir, deref(v.PackageID), began, err)
+		}
 		return level, err
 	}
 	if c.Pending {
@@ -2244,10 +2256,14 @@ func (r *Retirer) mayGo(ctx context.Context, set Settings, rt *retirement) error
 		return &kept{fmt.Sprintf("the original %s stays: the package record of its version can't be read: %v", original, err)}
 	}
 	rt.clock.reads(rt.src.SizeBytes + stood.bytes)
+	began := time.Now()
 	found := askDisk(ctx, rt.at, contractBytes(rt.itemDir, rt.src.ID, facts), dir, pkg)
 	rt.clock.reads(0)
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if found.chain != nil && stands != nil {
+		TellBroken(ctx, r.pool, stands.ID, deref(stands.Dir), deref(stands.PackageID), began, found.chain)
 	}
 	if unseen != nil {
 		found.pkg = append(found.pkg, fmt.Sprintf("the package can't be read: %v", unseen))
@@ -2287,6 +2303,7 @@ func (r *Retirer) judgedStill(ctx context.Context, set Settings, rt *retirement)
 			return "", err
 		}
 		j, err := r.judgeSuperseded(ctx, set, rt, master, recorded)
+		rt.codes = j.codes
 		if err != nil || j.why != "" {
 			return j.why, err
 		}
@@ -2298,6 +2315,7 @@ func (r *Retirer) judgedStill(ctx context.Context, set Settings, rt *retirement)
 		if g, err := r.gateOf(ctx, rt.itemDir, rt.ver.ID, rt.src); err != nil {
 			return fmt.Sprintf("the deletion gate cannot be read: %v", err), nil
 		} else if why := g.Keeps(); why != "" {
+			rt.codes = g.keepsFor()
 			return why, nil
 		} else {
 			accepted = g.Accepts()
@@ -2462,11 +2480,12 @@ func (r *Retirer) fail(ctx context.Context, rt *retirement, msg string) error {
 		recorded, begun = "not told", ""
 	}
 	if _, err := r.pool.Exec(bg, `UPDATE com_nalet_katalog_itemsources SET error = $2, modifiedat = now(),
+			keptfor = COALESCE($5, keptfor),
 			state = CASE WHEN state = 'retiring' AND NOT $3 THEN $4 ELSE state END,
 			retireeventid = CASE WHEN state = 'retiring' AND NOT $3 THEN NULL ELSE retireeventid END,
 			retireeventat = CASE WHEN state = 'retiring' AND NOT $3 THEN NULL ELSE retireeventat END,
 			trashpath = CASE WHEN state = 'retiring' AND NOT $3 THEN NULL ELSE trashpath END
-		WHERE id = $1 AND state IN ($4, 'retiring')`, s.ID, clip(msg, 500), recorded != "", rt.back()); err != nil {
+		WHERE id = $1 AND state IN ($4, 'retiring')`, s.ID, clip(msg, 500), recorded != "", rt.back(), rt.codes); err != nil {
 		log.Printf("library: the failure of the retirement of original %s could not be noted: %v", s.ID, err)
 	} else if recorded == "" && begun != "" {
 		_ = storage.RemoveAll(begun)

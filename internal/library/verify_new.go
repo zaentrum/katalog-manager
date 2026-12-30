@@ -249,6 +249,7 @@ func (v *Verifier) verify(ctx context.Context, q Querier, w waiting, rep *Verify
 	}
 	switch {
 	case err != nil:
+		TellBroken(ctx, q, w.id, w.dir, w.packageID, since, err)
 		leave("its chain does not hold: " + err.Error())
 		return nil
 	case c.Pending:

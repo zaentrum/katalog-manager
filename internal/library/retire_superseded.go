@@ -413,6 +413,7 @@ func (r *Retirer) prepareSuperseded(ctx context.Context, p Paths, set Settings, 
 		rt.src = nil
 		return errHeld
 	}
+	letGo(ctx, r.pool, "com_nalet_katalog_itemsources", s.ID)
 	if s.State == SourceSuperseded {
 		claimed, err := r.claimSuperseded(ctx, p, now, rt)
 		if err == nil && !claimed {
@@ -593,6 +594,7 @@ type supersededVerdict struct {
 	unknown bool     // what it gives up isn't known: looked at again, no hold for an admin
 	accepts []string // what its event accepts
 	numbers bool     // it is kept for missing numbers alone (heldForNumbers)
+	codes   []string // why it is kept, as a fact tells it; nil where a gate can't be read
 }
 
 // heldForAnAdmin says why the superseded original of rt is kept against its
@@ -605,6 +607,7 @@ func (r *Retirer) heldForAnAdmin(ctx context.Context, set Settings, rt *retireme
 	if err != nil {
 		return "", false, err
 	}
+	rt.codes = j.codes
 	if j.unknown {
 		rt.unknown = true
 		return "", false, r.fail(ctx, rt, j.why+"; nothing is deleted")
@@ -634,7 +637,7 @@ func (r *Retirer) judgeSuperseded(ctx context.Context, set Settings, rt *retirem
 	}
 	admin := deref(decision) == DecisionAccept
 	if !recorded {
-		return supersededVerdict{final: true, why: "no record of it tells what it carries, so what deleting it gives up against version " +
+		return supersededVerdict{final: true, codes: []string{keptNoRecord}, why: "no record of it tells what it carries, so what deleting it gives up against version " +
 			master.ID + " can't be told"}, nil
 	}
 	facts, err := FactsOf(ctx, r.pool, s)
@@ -663,7 +666,7 @@ func (r *Retirer) judgeSuperseded(ctx context.Context, set Settings, rt *retirem
 	case g.Unknown != "":
 		// no loss an admin or the setting accepts: kept until a master whose
 		// records tell
-		return supersededVerdict{unknown: true, why: fmt.Sprintf("what deleting it gives up against version %s is not known: %s",
+		return supersededVerdict{unknown: true, codes: g.keepsFor(), why: fmt.Sprintf("what deleting it gives up against version %s is not known: %s",
 			master.ID, g.Unknown)}, nil
 	}
 	losses := g.Lost
@@ -677,7 +680,7 @@ func (r *Retirer) judgeSuperseded(ctx context.Context, set Settings, rt *retirem
 		if notes := append(slices.Clone(g.Labels), g.Scan, g.Captions); len(notes) > 2 || g.Scan != "" || g.Captions != "" {
 			detail = " (" + strings.Join(slices.DeleteFunc(notes, func(n string) bool { return n == "" }), "; ") + ")"
 		}
-		return supersededVerdict{final: true, why: fmt.Sprintf("deleting it gives up, against version %s: %s%s; %s is more than the "+
+		return supersededVerdict{final: true, codes: g.keepsFor(), why: fmt.Sprintf("deleting it gives up, against version %s: %s%s; %s is more than the "+
 			"master spec drops by design%s", master.ID, gives, detail, LossesWords(beyond), specNote(beyond))}, nil
 	}
 	// the setting narrows what the spec drops, and an admin's word what the
@@ -699,7 +702,7 @@ func (r *Retirer) judgeSuperseded(ctx context.Context, set Settings, rt *retirem
 		return out
 	}
 	if not := over(losses, g.Dropped()); len(not) > 0 {
-		return supersededVerdict{why: fmt.Sprintf("deleting it gives up, against version %s: %s; %s is not within "+
+		return supersededVerdict{codes: keptCodesOf(not...), why: fmt.Sprintf("deleting it gives up, against version %s: %s; %s is not within "+
 			"library.superseded.accept (%s)", master.ID, gives, LossesWords(not), orNone(set.SupersededAccept))}, nil
 	}
 	accepts := slices.Clone(losses)
@@ -712,11 +715,11 @@ func (r *Retirer) judgeSuperseded(ctx context.Context, set Settings, rt *retirem
 		if err == nil {
 			asked[vid] = old
 		}
-		why := old.Keeps()
+		why, codes := old.Keeps(), old.keepsFor()
 		if err != nil {
 			why = fmt.Sprintf("the deletion gate cannot be read: %v", err)
 		} else if not := over(old.Accepts(), old.Dropped()); why == "" && len(not) > 0 {
-			why = "deleting it gives up " + LossesWords(not) + ", not within library.superseded.accept"
+			why, codes = "deleting it gives up "+LossesWords(not)+", not within library.superseded.accept", keptCodesOf(not...)
 		}
 		if why != "" {
 			why = fmt.Sprintf("against version %s, made of it and there still: %s", vid, why)
@@ -727,9 +730,9 @@ func (r *Retirer) judgeSuperseded(ctx context.Context, set Settings, rt *retirem
 			// are looked at again as before
 			if err == nil && !admin && heldForNumbers(old) && !slices.ContainsFunc(over(old.Accepts(), old.Dropped()),
 				func(n string) bool { return !lacking(n, old.Contract()[n]) }) {
-				return supersededVerdict{final: true, numbers: true, why: why}, nil
+				return supersededVerdict{final: true, numbers: true, why: why, codes: codes}, nil
 			}
-			return supersededVerdict{unknown: true, why: why}, nil
+			return supersededVerdict{unknown: true, why: why, codes: codes}, nil
 		}
 		accepts = old.Accepts()
 	}
@@ -806,8 +809,8 @@ func (r *Retirer) holdSuperseded(ctx context.Context, rt *retirement, why string
 	if _, err := r.pool.Exec(ctx, `UPDATE com_nalet_katalog_itemsources SET supersededhold = left($2, 1000), supersededholdfor = $3,
 			supersededholdcheck = $5, supersededlosses = $4, supersededdecision = CASE WHEN supersededdecision = 'accept' THEN NULL ELSE supersededdecision END,
 			supersededaccepted = CASE WHEN supersededdecision = 'accept' THEN NULL ELSE supersededaccepted END,
-			error = NULL, modifiedat = now()
-		WHERE id = $1 AND state = 'superseded'`, s.ID, why, rt.ver.ID, losses, RecordLogic); err != nil {
+			keptfor = COALESCE($6, keptfor), error = NULL, modifiedat = now()
+		WHERE id = $1 AND state = 'superseded'`, s.ID, why, rt.ver.ID, losses, RecordLogic, rt.codes); err != nil {
 		return err
 	}
 	if err := r.noteHeld(ctx, s.ID, rt.holdMark()); err != nil {

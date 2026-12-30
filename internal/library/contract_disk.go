@@ -38,6 +38,9 @@ type diskProblems struct {
 	original, pkg []string
 	// seen is the original as it was read, nil where it couldn't be opened
 	seen os.FileInfo
+	// chain is what the full check of the package's chain answered, nil where
+	// it holds or was not come to
+	chain error
 }
 
 func (d diskProblems) none() bool { return len(d.original) == 0 && len(d.pkg) == 0 && d.seen != nil }
@@ -121,6 +124,7 @@ func contractDeletionProblems(ctx context.Context, original, sha, folder string,
 	// chain_problems does, and takes no original the version keeps in its
 	// folder and its checksums list for a file of it, which keeps the original
 	if chain, err := VerifyVersionContext(ctx, folder, true); err != nil {
+		out.chain = err
 		add("%v", err)
 	} else if chain.Pending {
 		add("%v", ErrChecksumsPending)
