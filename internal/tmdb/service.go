@@ -998,7 +998,8 @@ type dbtx interface {
 }
 
 // addGenre links the item to the genre named name, creating the genre when
-// the catalog has none of that name, unless the item has it.
+// the catalog has none of that name, unless the item has one of it: two servers
+// that create it at once leave two.
 func addGenre(ctx context.Context, q dbtx, itemID, name string) error {
 	var genreID string
 	err := q.QueryRow(ctx, `SELECT id FROM com_nalet_katalog_genres WHERE name = $1`, name).Scan(&genreID)
@@ -1012,8 +1013,9 @@ func addGenre(ctx context.Context, q dbtx, itemID, name string) error {
 	}
 	_, err = q.Exec(ctx, `INSERT INTO com_nalet_katalog_itemgenres (id, item_id, genre_id)
 		SELECT gen_random_uuid()::varchar, $1::varchar, $2::varchar
-		WHERE NOT EXISTS (SELECT 1 FROM com_nalet_katalog_itemgenres WHERE item_id = $1::varchar AND genre_id = $2::varchar)`,
-		itemID, genreID)
+		WHERE NOT EXISTS (SELECT 1 FROM com_nalet_katalog_itemgenres ig JOIN com_nalet_katalog_genres g ON g.id = ig.genre_id
+			WHERE ig.item_id = $1::varchar AND g.name = $3)`,
+		itemID, genreID, name)
 	return err
 }
 

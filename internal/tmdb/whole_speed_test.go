@@ -90,6 +90,8 @@ func TestKC49Speed(t *testing.T) {
 	titles := times(t, "KATALOG_TEST_TITLES", 20_000)
 	for _, whole := range []bool{false, true} {
 		w := newWholeWorld(t)
+		// In no series of films: one of 20,000 films there is not.
+		w.f.details("movie/9202", map[string]any{"overview": "Newmark words", "release_date": "2012-03-01", "belongs_to_collection": nil})
 		storetest.Exec(t, w.st, `INSERT INTO com_nalet_katalog_items (id, createdat, modifiedat, type, title, sorttitle, namedby)
 			SELECT 'c4920000-0000-4000-8000-' || lpad(n::text, 12, '0'), now(), now(), 'movie', 'Newmark Harbour', 'newmark harbour', 'file'
 			FROM generate_series(1, $1::int) n`, titles)
