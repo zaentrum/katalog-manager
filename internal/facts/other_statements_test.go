@@ -34,11 +34,11 @@ var otherStatements = map[string]string{
 	"internal/library/superseded.go DecideSuperseded": "itemsources.keptfor itemsources.supersededdecision: held, or released where it was kept; an accept forgets what was told",
 
 	// a check of a version
-	"internal/library/retire.go verify":      "itemversions.verifiedat: whole, where it was a full one",
-	"internal/library/verify_new.go verify":  "itemversions.verifiedat: whole",
-	"internal/library/filled.go noteFilled":  "itemversions.verifiedat: whole, where the fill read every file",
-	"internal/moves/switch.go switchTo":      "itemversions.verifiedat: whole, where the move read every file",
-	"internal/library/checks.go KeepFailure": "itemversions.failedat itemversions.verifiedat: broken, by the trigger of migration 091, where the check found the files broken",
+	"internal/library/retire.go verify":       "itemversions.verifiedat: whole, where it was a full one",
+	"internal/library/verify_new.go verifyAs": "itemversions.verifiedat: whole",
+	"internal/library/filled.go noteFilled":   "itemversions.verifiedat: whole, where the fill read every file",
+	"internal/moves/switch.go switchTo":       "itemversions.verifiedat: whole, where the move read every file",
+	"internal/library/checks.go KeepFailure":  "itemversions.failedat itemversions.verifiedat: broken, by the trigger of migration 091, where the check found the files broken",
 
 	// a scan's end
 	"internal/store/scans.go EndScan":                "scanjobs.status: done or failed",
