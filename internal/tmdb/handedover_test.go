@@ -719,12 +719,12 @@ func TestAnEpisodeMovedWhileItsSeriesIsLookedUpIsWhatItIs(t *testing.T) {
 			move()
 			release()
 			<-done
-			if name == "before it is written" { // its own event has it looked up
-				if got := textsOf(t, st, ep) + idsBy(t, st, ep); got != "Show|-" {
-					t.Errorf("the sweep wrote it: %s", got)
-				}
-				s.EnrichOne(context.Background(), ep)
+			// An episode is written at once, its picture had: none of it stands
+			// here, and its own event has it looked up.
+			if got := textsOf(t, st, ep) + idsBy(t, st, ep); got != "Show|-" {
+				t.Errorf("the sweep wrote it: %s", got)
 			}
+			s.EnrichOne(context.Background(), ep)
 			if got := textsOf(t, st, ep) + ", " + idsBy(t, st, ep) + ", " + artworkOf(t, st, f, ep); got != "Of Two|About Of Two, tmdb-episode 305,  || " {
 				t.Errorf("it is %s", got)
 			}

@@ -173,6 +173,8 @@ func TestKC49WhatTheOldSeriesBroughtGoesWithIt(t *testing.T) {
 	for _, film := range []int64{newFilm, bareFilm} {
 		ids := w.series(t)
 		series, first, third := ids[0], ids[2], ids[4]
+		storetest.Exec(t, w.st, `UPDATE com_nalet_katalog_items SET description = 'Held' WHERE id = $1`, ids[3])
+		storetest.Exec(t, w.st, `INSERT INTO com_nalet_katalog_handfields (item_id, field) VALUES ($1, 'description')`, ids[3])
 		pick := func(ofNew, ofBare string) string {
 			if film == newFilm {
 				return ofNew
@@ -206,6 +208,7 @@ func TestKC49WhatTheOldSeriesBroughtGoesWithIt(t *testing.T) {
 			{"the look-up of an episode's marks", first, looks, "done", "pending new match", "pending new match"},
 			{"an episode by hand and by its file", third, item(`concat_ws('|', title, description)`), "Of The Details|By hand",
 				"Of The Details|By hand", "Of The Details|By hand"},
+			{"a field a person holds, its source not noted", ids[3], item("description"), "Held", "Held", "Held"},
 			{"what that one is called apart from its file", third, `SELECT concat_ws('|', title, sorttitle, year) FROM com_nalet_katalog_beforefiles WHERE item_id = $1`,
 				"Oldmark Part 3|oldmark part 3|2021", "Filed 3|filed 3", pick("Newmark Part 3|newmark part 3|2021", "Filed 3|filed 3")},
 		}
