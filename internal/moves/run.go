@@ -315,6 +315,10 @@ type run struct {
 	have []map[string]file
 	dirs []map[string]bool
 	sums map[string]string // what the record says of a file's hash, by its path
+	// originals are those the move carries and can hold against something, by
+	// their path, and carried the hash of each that was copied as it should be.
+	originals map[string]*library.Source
+	carried   map[string]string
 	// done is how many bytes of whole files are copied, and all says that this run
 	// read each file: what was copied by one before it is not read again.
 	done int64
@@ -335,6 +339,7 @@ type run struct {
 // not run, is the error.
 func (s *Service) begin(ctx context.Context, m store.StorageMove, set library.Settings) (*run, error) {
 	r := &run{s: s, m: m, set: set, from: s.set.ByID(m.From), to: s.set.ByID(m.To), sums: map[string]string{}, all: true,
+		originals: map[string]*library.Source{}, carried: map[string]string{},
 		reading: portion{firstPortion}, writing: portion{firstPortion}, checking: portion{firstPortion}}
 	if r.to == nil && m.ToName == "" {
 		return nil, &over{"there is no such storage any more"}
@@ -679,6 +684,17 @@ func (r *run) recorded(ctx context.Context, now []tree) error {
 	if outside != "" {
 		return &stays{store.StaysFileGone, outside + " lies outside its folder", outside}
 	}
+	// the field moves no title a check of which failed: an admin's order goes
+	// the ordinary way, which reads every file again
+	if r.m.By == store.ByField {
+		why, file, err := library.Failing(ctx, q, r.pl.ID)
+		if err != nil {
+			return err
+		}
+		if why != "" {
+			return &stays{store.StaysDamaged, why, file}
+		}
+	}
 	began := time.Now()
 	for i, t := range now {
 		for rel := range t.files {
@@ -740,7 +756,7 @@ func (r *run) recorded(ctx context.Context, now []tree) error {
 			return err
 		}
 		for _, s := range sources {
-			if err := r.original(s, now); err != nil {
+			if err := r.original(ctx, s, now); err != nil {
 				return err
 			}
 		}
@@ -748,9 +764,10 @@ func (r *run) recorded(ctx context.Context, now []tree) error {
 	return nil
 }
 
-// original reads what the record says of the original s: its hash, or where it has
-// none its size and its quick hash, which are compared now.
-func (r *run) original(s *library.Source, now []tree) error {
+// original reads what is on record of the original s: its hash, or the one that
+// was kept when it was read, or where there is neither its size and its quick
+// hash, which are compared now.
+func (r *run) original(ctx context.Context, s *library.Source, now []tree) error {
 	if s.ArrivalPath == nil || s.State != library.SourcePresent && s.State != library.SourceSuperseded {
 		return nil
 	}
@@ -765,14 +782,19 @@ func (r *run) original(s *library.Source, now []tree) error {
 	if !there {
 		return &stays{store.StaysFileGone, path + " is not there", path}
 	}
-	if sum, err := library.RecordedSum(library.SourceDir(r.src[0], s.ID)); err != nil {
+	sum, err := library.RecordedSum(library.SourceDir(r.src[0], s.ID))
+	if err != nil {
 		return err
-	} else if sum != "" {
-		r.sums[path] = sum
+	}
+	if sum == "" && s.KeptSHA256 != nil {
+		sum = *s.KeptSHA256
+	}
+	if sum != "" {
+		r.sums[path], r.originals[path] = sum, s
 		return nil
 	}
 	if s.QH1 == nil {
-		return nil
+		return nil // nothing to hold it against: nothing is noted of it
 	}
 	size, qh1, err := library.QH1(path)
 	if library.NotThere(err) {
@@ -781,8 +803,10 @@ func (r *run) original(s *library.Source, now []tree) error {
 		return err
 	}
 	if size != s.SizeBytes || qh1 != *s.QH1 {
+		library.KeepOriginalFailure(ctx, r.s.st.Pool(), s, r.s.now(), "is not the file its record names")
 		return &stays{store.StaysDamaged, path + " is not the file its record names", path}
 	}
+	r.originals[path] = s
 	return nil
 }
 
@@ -810,6 +834,7 @@ func (r *run) takeUp(ctx context.Context, i int, t tree) error {
 				r.done += was.size
 				r.m.Copied, r.m.ReadBack = r.done, r.done
 				r.all = false
+				r.carries(filepath.Join(r.src[i], rel), is)
 				continue
 			}
 			r.m.ReadBack = r.done

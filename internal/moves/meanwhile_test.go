@@ -1032,10 +1032,10 @@ func TestL_C27_TheRate(t *testing.T) {
 	}
 	w.whole("moved")
 	var m meter
-	if m.takes(1<<20, 1<<20); time.Until(m.free) <= 0 {
+	if m.Takes(1<<20, 1<<20); m.Until() <= 0 {
 		t.Error("the next bytes need not wait")
 	}
-	if m.takes(1<<40, 0); !m.free.IsZero() {
+	if m.Takes(1<<40, 0); m.Until() != 0 {
 		t.Error("without a limit the next bytes wait")
 	}
 }

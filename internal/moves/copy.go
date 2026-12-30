@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/zaentrum/katalog-manager/internal/library"
+	"github.com/zaentrum/katalog-manager/internal/pace"
 	"github.com/zaentrum/katalog-manager/internal/storage"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
@@ -160,37 +161,10 @@ func (p *portion) took(n int64, d time.Duration) {
 }
 
 // meter holds what is read to the rate, and so what is written: a copy writes what it
-// just read.
-type meter struct{ free time.Time }
+// just read. The second reading of a title's files holds itself the same way.
+type meter = pace.Meter
 
-// takes notes n bytes at rate bytes a second, 0 for no limit.
-func (m *meter) takes(n int64, rate int64) {
-	if rate <= 0 {
-		m.free = time.Time{}
-		return
-	}
-	if now := time.Now(); m.free.Before(now) {
-		m.free = now
-	}
-	m.free = m.free.Add(time.Duration(float64(n) / float64(rate) * float64(time.Second)))
-}
-
-// wait waits until the next bytes may go.
-func (m *meter) wait(ctx context.Context) error { return sleep(ctx, time.Until(m.free)) }
-
-func sleep(ctx context.Context, d time.Duration) error {
-	if d <= 0 {
-		return ctx.Err()
-	}
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-t.C:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
+func sleep(ctx context.Context, d time.Duration) error { return pace.Sleep(ctx, d) }
 
 // fixed reports whether the file rel of a title's folder is written once and never
 // again: what lies in a version's folder, the original and its package, but the
@@ -231,6 +205,9 @@ func (r *run) copyFile(ctx context.Context, i int, rel string, was file) error {
 				continue
 			}
 			r.tellBroken(ctx, i, rel, began)
+			if s := r.originals[from]; s != nil {
+				library.KeepOriginalFailure(ctx, r.s.st.Pool(), s, r.s.now(), "has the hash %s, and its record says %s", sum, want)
+			}
 			return &stays{store.StaysDamaged, fmt.Sprintf("it has the hash %s, and its record says %s", sum, want), from}
 		}
 		r.s.at("written")
@@ -239,6 +216,7 @@ func (r *run) copyFile(ctx context.Context, i int, rel string, was file) error {
 			return err
 		}
 		if back == sum {
+			r.carries(from, sum)
 			break
 		}
 		if try >= readBacks {
@@ -251,6 +229,14 @@ func (r *run) copyFile(ctx context.Context, i int, rel string, was file) error {
 	r.done += was.size
 	r.m.Copied, r.m.ReadBack = r.done, r.done
 	return nil
+}
+
+// carries keeps the hash of the file at from, where it is an original: sum is
+// what its copy was read back as.
+func (r *run) carries(from, sum string) {
+	if r.originals[from] != nil {
+		r.carried[from] = sum
+	}
 }
 
 // tellBroken says that the file rel of the title's i-th folder is not what its
@@ -381,7 +367,7 @@ func (r *run) each(ctx context.Context, f *storage.File, p *portion, m *meter, s
 		if err := r.goesOn(ctx); err != nil {
 			return err
 		}
-		if err := m.wait(ctx); err != nil {
+		if err := m.Wait(ctx); err != nil {
 			return err
 		}
 		most := min(p.size, mostRead)
@@ -392,7 +378,7 @@ func (r *run) each(ctx context.Context, f *storage.File, p *portion, m *meter, s
 		n, err := f.Read(buf[:most])
 		p.took(int64(n), time.Since(began))
 		if n > 0 {
-			m.takes(int64(n), r.rate())
+			m.Takes(int64(n), r.rate())
 			sum.Write(buf[:n])
 			if err := do(buf[:n]); err != nil {
 				return err

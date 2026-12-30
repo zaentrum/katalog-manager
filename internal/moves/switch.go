@@ -115,6 +115,12 @@ func (r *run) switchTo(ctx context.Context, now []tree, print string) error {
 			return err
 		}
 	}
+	// every original the move carried was read, and was what is on record
+	for from, sum := range r.carried {
+		if err := library.NoteOriginalCarried(ctx, tx, r.originals[from].ID, r.since, sum); err != nil {
+			return err
+		}
+	}
 	if err := store.MoveRoomOver(ctx, tx, r.pl.ID); err != nil {
 		return err
 	}
