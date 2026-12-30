@@ -232,8 +232,8 @@ func (w *wholeWorld) projected(t testing.TB) {
 }
 
 // rows is every row of the catalog that hangs off the title, in any table, with
-// the names of what it links to, but for the name and year it was searched by,
-// which are its file's.
+// the names of what it links to, but for the name and year it was searched by and
+// what its details file gave, which are its files'.
 func (w *wholeWorld) rows(t testing.TB, id string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -264,7 +264,7 @@ func (w *wholeWorld) rows(t testing.TB, id string) string {
 			return nil
 		}
 		for _, x := range all {
-			row := `to_jsonb(t) - 'searchname' - 'searchyear'`
+			row := `to_jsonb(t) - 'searchname' - 'searchyear' - 'gave'`
 			if x.bytes {
 				row = `(to_jsonb(t) - 'bytes') || jsonb_build_object('bytes', encode(t.bytes, 'escape'))`
 			}

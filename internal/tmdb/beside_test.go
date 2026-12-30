@@ -40,7 +40,7 @@ func besideCatalog(t *testing.T) (*store.Store, *fakeTMDB, *Service) {
 }
 
 // gives keeps a record of the item's details file that gave g.
-func gives(t *testing.T, st *store.Store, id string, g details.Gave) {
+func gives(t testing.TB, st *store.Store, id string, g details.Gave) {
 	t.Helper()
 	if _, err := st.PutDetails(context.Background(), id, []store.SidecarFile{{ItemID: id, Role: store.SidecarDetails,
 		Path: "/films/" + id + ".nfo", Readable: true, Gave: g}}, nil); err != nil {

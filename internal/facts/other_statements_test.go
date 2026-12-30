@@ -59,6 +59,7 @@ var otherStatements = map[string]string{
 	"internal/store/scans.go insertScan":                    "scanjobs.status: nothing, a scan that begins",
 	"internal/tmdb/texts.go putTexts":                       "items.retirehold: nothing, a title's texts, whose columns are put together there",
 	"internal/tmdb/whole.go emptyFields":                    "items.retirehold: nothing, the texts a match gave, whose columns are put together there",
+	"internal/tmdb/wholeseries.go emptyUnder":               "items.retirehold: nothing, the texts a match gave the episodes, whose columns are put together there",
 	"internal/tmdb/whole.go putMatchIn":                     "items.retirehold: nothing, that a title is matched, whose columns are put together there",
 }
 

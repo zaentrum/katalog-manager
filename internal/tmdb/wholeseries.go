@@ -166,6 +166,12 @@ func emptyUnder(ctx context.Context, tx pgx.Tx, all []under, files bool) error {
 				THEN e.rating END,
 			durationms = NULL, originallanguage = NULL, rematch = false, modifiedat = clock_timestamp()
 		FROM unnest($1::text[], $2::text[]) n(id, name) WHERE e.id = n.id`, ids, names, files)
+	if err != nil {
+		return err
+	}
+	// So is one that a details file names, once none does.
+	_, err = tx.Exec(ctx, `UPDATE com_nalet_katalog_beforefiles b SET title = n.name, sorttitle = lower(n.name), year = NULL
+		FROM unnest($1::text[], $2::text[]) n(id, name) WHERE b.item_id = n.id AND n.name <> ''`, ids, names)
 	return err
 }
 
@@ -307,8 +313,14 @@ func (s *Service) putEpisode(ctx context.Context, m *newMatch, u under, epd *tmd
 				}
 			}
 			if epd != nil {
-				if err := putTexts(ctx, tx, u.id, keep, episodeTexts(epd, whole)); err != nil {
+				t := episodeTexts(epd, whole)
+				if err := putTexts(ctx, tx, u.id, keep, t); err != nil {
 					return err
+				}
+				if whole && keep.names {
+					if err := store.KeepWholeMatchName(ctx, tx, u.id, *t.title, *t.sorttitle, t.year); err != nil {
+						return err
+					}
 				}
 			}
 			// An episode's match has no genres: those a file gave go with it.
