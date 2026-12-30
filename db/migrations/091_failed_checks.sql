@@ -53,8 +53,9 @@ BEGIN
     NEW.failedfact := false;
     NEW.retryat := NULL;
     NEW.checktries := 0;
-    RETURN NEW;
   END IF;
+  -- when it was found whole is noted of one that stands for no title too: a
+  -- row written so was verified all the same
   IF NEW.verifiedat IS NULL THEN
     RETURN NEW;
   END IF;
