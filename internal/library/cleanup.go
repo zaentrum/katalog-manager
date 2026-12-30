@@ -185,7 +185,7 @@ func (r *Retirer) removeVersions(ctx context.Context, p Paths, set Settings, now
 			return nil, r.removeVersion(ctx, p, now, v)
 		})
 		r.stayed(v.ID, err != nil)
-		if errors.Is(err, errHoldsOriginal) || errors.Is(err, errHoldsOthers) || errors.Is(err, errHoldsTrash) {
+		if errors.Is(err, errHoldsOriginal) || errors.Is(err, errHoldsOthers) || errors.Is(err, errHoldsTrash) || errors.Is(err, errFailedCheck) {
 			r.say("version:"+v.ID, fmt.Sprintf("superseded version %s of item %s is kept: %v", v.ID, v.ItemID, err))
 			continue
 		} else if away := r.versionAway(ctx, p, began, v); err != nil && away != nil {
@@ -305,6 +305,9 @@ func (r *Retirer) removeVersion(ctx context.Context, p Paths, now time.Time, v *
 	if err := holds(dir); err != nil {
 		return err
 	}
+	if err := r.keptVersion(ctx, v.ItemID); err != nil {
+		return err
+	}
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -338,6 +341,10 @@ func (r *Retirer) removeVersion(ctx context.Context, p Paths, now time.Time, v *
 	if err := holds(dir); err != nil {
 		return err
 	}
+	// and so is the title: a new package may be made of the old one
+	if err := r.keptVersion(ctx, v.ItemID); err != nil {
+		return err
+	}
 	if err := storage.RemoveAll(dir); err != nil {
 		return fmt.Errorf("its folder %s cannot be deleted: %v", dir, err)
 	}
@@ -345,6 +352,23 @@ func (r *Retirer) removeVersion(ctx context.Context, p Paths, now time.Time, v *
 	_, err = r.pool.Exec(ctx, `UPDATE com_nalet_katalog_itemversions SET state = 'removed', modifiedat = now()
 		WHERE id = $1 AND state = 'superseded'`, v.ID)
 	return err
+}
+
+// errFailedCheck is why a superseded version stays while a check of its title
+// failed (KeptForCheck).
+var errFailedCheck = errors.New("a check of its title failed")
+
+// keptVersion is errFailedCheck, saying why, where the title item keeps what is
+// its (KeptForCheck), or why that can't be asked.
+func (r *Retirer) keptVersion(ctx context.Context, item string) error {
+	why, err := KeptForCheck(ctx, r.pool, item)
+	if err != nil {
+		return err
+	}
+	if why != "" {
+		return fmt.Errorf("%w: %s", errFailedCheck, why)
+	}
+	return nil
 }
 
 // LegacyPackageDir is the folder of the item's package in the package store
@@ -465,6 +489,14 @@ func (r *Retirer) legacyPackage(ctx context.Context, p Paths, root string, now t
 		return false, false, nil
 	}
 	if back, why := putBackByARevert(p, s.item); back {
+		r.say("legacy:"+s.item, fmt.Sprintf("the package folder %s in the store before the library is left where it is: %s", dir, why))
+		return false, true, nil
+	}
+	// a title whose check failed keeps the package it had before: it stays,
+	// and is looked at again
+	if why, err := KeptForCheck(ctx, tx, s.item); err != nil {
+		return false, true, err
+	} else if why != "" {
 		r.say("legacy:"+s.item, fmt.Sprintf("the package folder %s in the store before the library is left where it is: %s", dir, why))
 		return false, true, nil
 	}
@@ -598,14 +630,79 @@ func (r *Retirer) purge(ctx context.Context, p Paths, set Settings, now time.Tim
 				errs = append(errs, err)
 				continue
 			}
-			if err := storage.RemoveAll(filepath.Join(w.dir, e.Name())); err != nil {
-				errs = append(errs, fmt.Errorf("%s cannot be deleted: %w", filepath.Join(w.dir, e.Name()), err))
-				continue
+			gone, err := r.purgeLegacy(ctx, filepath.Join(w.dir, e.Name()))
+			if gone {
+				purged++
 			}
-			purged++
+			errs = append(errs, err)
 		}
 	}
 	return purged, errors.Join(errs...)
+}
+
+// purgeLegacy deletes the day folder dir of the legacy folder, but for the
+// package folders of the titles that keep what is theirs (KeptForCheck): each
+// lies under packages/, in its category and shard, and each is asked right
+// before anything of the day goes. It reports whether the day is gone.
+func (r *Retirer) purgeLegacy(ctx context.Context, dir string) (bool, error) {
+	folders, err := storage.Glob(filepath.Join(dir, "packages", "*", "*", "*"))
+	if err != nil {
+		return false, err
+	}
+	moveStep(stepPurging, dir)
+	kept := map[string]bool{}
+	for _, folder := range folders {
+		// the folder is named by its title, a second one of a day with a tail
+		name := filepath.Base(folder)
+		ids := []string{name}
+		if at := len(name) - 9; at > 0 && name[at] == '-' {
+			ids = append(ids, name[:at])
+		}
+		for _, id := range ids {
+			why, err := KeptForCheck(ctx, r.pool, id)
+			if err != nil {
+				return false, err
+			}
+			if why != "" {
+				kept[folder] = true
+				r.say("legacy-day:"+folder, "the legacy folder keeps "+folder+": "+why)
+			}
+		}
+	}
+	if len(kept) == 0 {
+		if err := storage.RemoveAll(dir); err != nil {
+			return false, fmt.Errorf("%s cannot be deleted: %w", dir, err)
+		}
+		return true, nil
+	}
+	return false, removeAllBut(dir, kept)
+}
+
+// removeAllBut deletes what the folder dir holds but the folders kept, and
+// those on the way to them.
+func removeAllBut(dir string, kept map[string]bool) error {
+	entries, err := storage.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, e := range entries {
+		path := filepath.Join(dir, e.Name())
+		onTheWay := false
+		for k := range kept {
+			onTheWay = onTheWay || strings.HasPrefix(k, path+string(filepath.Separator))
+		}
+		switch {
+		case kept[path]:
+		case onTheWay:
+			errs = append(errs, removeAllBut(path, kept))
+		default:
+			if err := storage.RemoveAll(path); err != nil {
+				errs = append(errs, fmt.Errorf("%s cannot be deleted: %w", path, err))
+			}
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // standsElsewhere is nil and "" where the title id needs no other folder than
@@ -674,8 +771,16 @@ func (r *Retirer) purgeTrash(ctx context.Context, p Paths, dir string, before ti
 				errs = append(errs, err)
 			} else if why != "" {
 				keeps(why)
-			} else if err := storage.RemoveAll(folder); err != nil {
-				errs = append(errs, fmt.Errorf("%s cannot be deleted: %w", folder, err))
+			} else {
+				// it may be the only whole copy, while a check of the title failed
+				moveStep(stepPurging, folder)
+				if why, err := KeptForCheck(ctx, r.pool, id); err != nil {
+					errs = append(errs, err)
+				} else if why != "" {
+					keeps(why)
+				} else if err := storage.RemoveAll(folder); err != nil {
+					errs = append(errs, fmt.Errorf("%s cannot be deleted: %w", folder, err))
+				}
 			}
 			continue
 		}
@@ -734,6 +839,15 @@ func (r *Retirer) purgeTrash(ctx context.Context, p Paths, dir string, before ti
 				if d.mayBe(path) {
 					errs = append(errs, r.turnedUp(ctx, e.Name(), path))
 				}
+				continue
+			}
+			// asked with each file: nothing of the title goes while a check of it failed
+			moveStep(stepPurging, path)
+			if why, err := KeptForCheck(ctx, r.pool, d.item); err != nil {
+				errs = append(errs, err)
+				stay = append(stay, path+": "+err.Error())
+			} else if why != "" {
+				stay = append(stay, path+": "+why)
 			} else if err := storage.Remove(path); err != nil {
 				errs = append(errs, fmt.Errorf("%s cannot be deleted: %w", path, err))
 			}

@@ -268,8 +268,16 @@ func (r *Retirer) retireExtra(ctx context.Context, p Paths, set Settings, now ti
 	}
 	moveStep(stepNoted, x.path)
 	if at != "" && set.TrashGrace == 0 {
-		_ = storage.Remove(at)
-		a.clean()
+		// a check of its title that failed keeps the file in the trash, where
+		// the purge asks again
+		if why, err := KeptForCheck(context.WithoutCancel(ctx), r.pool, x.itemID); err != nil {
+			r.say("trash:"+x.id, fmt.Sprintf("the trash keeps %s: %v", at, err))
+		} else if why != "" {
+			r.say("trash:"+x.id, fmt.Sprintf("the trash keeps %s: %s", at, why))
+		} else {
+			_ = storage.Remove(at)
+			a.clean()
+		}
 	}
 	pruneEmpty(filepath.Dir(x.path), root)
 	r.say("aside:"+x.id, "")

@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/zaentrum/katalog-manager/internal/dblock"
 	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/storage"
@@ -261,6 +263,24 @@ func (o *old) still(ctx context.Context, q store.Querier) error {
 	if !still {
 		return errors.New("its title changed its place meanwhile")
 	}
+	return o.kept(ctx, q)
+}
+
+// kept is why the old folder stays though its title lies elsewhere: a check of
+// the title's files failed since, and this folder may be the only whole copy
+// (library.KeptForCheck). Nil where nothing keeps it.
+func (o *old) kept(ctx context.Context, q interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}) error {
+	for _, id := range o.ids {
+		why, err := library.KeptForCheck(ctx, q, id)
+		if err != nil {
+			return err
+		}
+		if why != "" {
+			return errors.New(why)
+		}
+	}
 	return nil
 }
 
@@ -459,6 +479,11 @@ func (o *old) delete(ctx context.Context, i int) error {
 			return err
 		} else if len(only) > 0 {
 			log.Printf("moves: %d files in %s are not at their new place as they are there, and go with their day: %s", len(only), dir, only[0])
+		}
+		// right before its files go, and in goesOn while they do
+		o.s.at("about to delete")
+		if err := o.kept(ctx, o.s.st.Pool()); err != nil {
+			return err
 		}
 		for _, rel := range slices.Sorted(maps.Keys(t.files)) {
 			if err := o.goesOn(ctx); err != nil {
