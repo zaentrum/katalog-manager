@@ -5685,17 +5685,24 @@ one verified goes first, then a failed one whose wait is over, then the
 longest unchecked. One file at a time, no quicker than `library.move.rate`,
 within `library.move.window`, and resting while a title moves, which it asks
 every ten seconds, in the middle of a file too; a file written while it
-rested is read from its start, and a restart begins anew. A version is read by
+rested is read from its start, and a restart begins anew. The setting at
+`0` ends a reading at the next such look, but not one of a failed version
+while `library.verify.new` is on. A version is read by
 the verifier's own check. An original is held against its size, its quick hash
 and the hash of its record, or where that has none the one the catalog kept at
 its first reading. It writes nothing in the library.
 
 A kept original that fails is kept as a failed version is: its retirement ends
 as a failed step, nothing of its title is deleted for good, and its state in
-`item.library` stays, the line under it saying the failure. A title with a
-failing version or original is not moved by itself: it stays, as `damaged`,
-until a check or a move finds it whole, and neither a new version nor the
-storages set anew have it read meanwhile. `titles(check: FAILED)`,
+`item.library` stays, the line under it saying the failure. One that can't be
+told, while its storage is there and holds titles, only waits, and holds up no
+other. A title with a failing version or original is not moved by itself: it
+stays, as `damaged`, until a check or a move finds it whole. While the failed
+check is made again by itself (a version's with `library.verify.new` on or
+`library.verify.again` above `0`, an original's with the latter), neither a new
+version nor the storages set anew have the title read for a move. Where nothing
+makes it again, each of these has the move read the title once: found whole it
+goes, else it stays. `titles(check: FAILED)`,
 `titles.csv` with `check=FAILED` and `zae catalog titles --check failed` list
 the titles.
 

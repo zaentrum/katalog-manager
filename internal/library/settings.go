@@ -307,6 +307,14 @@ func Defaults() Settings {
 // V2 reports whether the environment runs the v2 layout.
 func (s Settings) V2() bool { return s.Layout == LayoutV2 }
 
+// RetriesVersions reports whether something reads a version whose check failed
+// again by itself: the verifier, of new versions or of those checked a while ago.
+func (s Settings) RetriesVersions() bool { return s.V2() && (s.VerifyNew || s.VerifyAgain > 0) }
+
+// RetriesOriginals reports whether something reads a kept original whose check
+// failed again by itself: the reading of those checked a while ago.
+func (s Settings) RetriesOriginals() bool { return s.V2() && s.VerifyAgain > 0 }
+
 // DeleteOriginals reports whether the retire job deletes originals.
 func (s Settings) DeleteOriginals() bool { return s.Originals == OriginalsDelete }
 

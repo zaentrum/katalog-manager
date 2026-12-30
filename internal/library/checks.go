@@ -175,17 +175,35 @@ func KeptForCheck(ctx context.Context, q interface {
 func Failing(ctx context.Context, q interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }, item string) (why, file string, err error) {
+	return failing(ctx, q, item, true, true)
+}
+
+// FailingRetried is Failing of the failed checks alone that are made again by
+// themselves with the settings set: of a version by the verifier, of an original
+// by the reading of the titles' files again, or by its retirement under way.
+func FailingRetried(ctx context.Context, q interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}, item string, set Settings) (why, file string, err error) {
+	return failing(ctx, q, item, set.RetriesVersions(), set.RetriesOriginals())
+}
+
+// failing is Failing of its versions, where versions says so, and of its
+// originals, where originals does; one being retired counts either way.
+func failing(ctx context.Context, q interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}, item string, versions, originals bool) (why, file string, err error) {
 	var what, failure string
 	err = q.QueryRow(ctx, `WITH title AS (SELECT COALESCE(to_jsonb(i)->>'coveredby', i.id) AS id
 			FROM com_nalet_katalog_items i WHERE i.id = $1)
 		SELECT 'version ' || v.id, COALESCE(v.failure, ''), COALESCE(v.dir || '/' || v.failedfile, v.dir, '')
 			FROM title JOIN com_nalet_katalog_itemversions v ON v.item_id = title.id
-			WHERE v.state = 'complete' AND v.failedat IS NOT NULL
+			WHERE v.state = 'complete' AND v.failedat IS NOT NULL AND $2
 		UNION ALL
 		SELECT 'an original', COALESCE(s.failure, ''), COALESCE(s.arrivalpath, '')
 			FROM title JOIN com_nalet_katalog_itemsources s ON s.item_id = title.id
 			WHERE s.state IN ('present', 'superseded', 'retiring') AND s.failedat IS NOT NULL
-		LIMIT 1`, item).Scan(&what, &failure, &file)
+			  AND ($3 OR s.state = 'retiring')
+		LIMIT 1`, item, versions, originals).Scan(&what, &failure, &file)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return "", "", nil

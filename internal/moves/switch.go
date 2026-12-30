@@ -121,6 +121,15 @@ func (r *run) switchTo(ctx context.Context, now []tree, print string) error {
 			return err
 		}
 	}
+	// what this reading did not clear, kept before it or meanwhile, has the field
+	// leave the title where it is
+	if r.m.By == store.ByField {
+		if why, file, err := library.Failing(ctx, tx, r.pl.ID); err != nil {
+			return err
+		} else if why != "" {
+			return &stays{store.StaysDamaged, why, file}
+		}
+	}
 	if err := store.MoveRoomOver(ctx, tx, r.pl.ID); err != nil {
 		return err
 	}

@@ -30,13 +30,11 @@ const seasonNotHeld = "A season cannot be held: it has no original of its own. H
 
 // retriesFailed reports whether something reads a version whose check failed
 // again: the verifier, of new versions or of those checked a while ago.
-func retriesFailed(set library.Settings) bool {
-	return set.V2() && (set.VerifyNew || set.VerifyAgain > 0)
-}
+func retriesFailed(set library.Settings) bool { return set.RetriesVersions() }
 
 // retriesOriginals reports whether something reads an original whose check
 // failed again: the reading of those checked a while ago.
-func retriesOriginals(set library.Settings) bool { return set.V2() && set.VerifyAgain > 0 }
+func retriesOriginals(set library.Settings) bool { return set.RetriesOriginals() }
 
 // howWords says a failed check's kind of the file it names.
 var howWords = map[string]string{

@@ -2,6 +2,9 @@ package moves
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -43,17 +46,6 @@ func (w *world) verifiedWhole(id string) {
 	w.exec(`UPDATE com_nalet_katalog_itemversions SET verifiedat = $2, verifiedlevel = 'full' WHERE id = $1`, versionOf(id), time.Now())
 }
 
-// forgets takes the failed check of the title id's original away without telling
-// anyone, for a test of what else has the field try a title that stayed again: a
-// move keeps a failure of what it finds damaged, and the field reads no title
-// while one stands.
-func (w *world) forgets(id string) {
-	w.t.Helper()
-	w.exec(`ALTER TABLE com_nalet_katalog_itemsources DISABLE TRIGGER check_found_whole`)
-	w.exec(`UPDATE com_nalet_katalog_itemsources SET failedat = NULL, failure = NULL, retryat = NULL WHERE id = $1`, sourceOf(id))
-	w.exec(`ALTER TABLE com_nalet_katalog_itemsources ENABLE TRIGGER check_found_whole`)
-}
-
 // A move that carried an original by its hash notes it as a check of it, and
 // keeps the hash.
 func TestL_C33_AMoveKeepsTheHashOfTheOriginalItCarried(t *testing.T) {
@@ -84,11 +76,16 @@ func TestL_C33_AMoveKeepsTheFailureOfTheOriginalItFinds(t *testing.T) {
 
 // A title whose version or original failed its check is not moved by itself: it
 // is counted and listed as staying, as damaged, with the file, until a check
-// finds it whole. An admin's order goes as ever.
+// finds it whole; while that check is made again by itself, no move reads it. An
+// admin's order goes as ever.
 func TestL_C33_TheFieldDoesNotMoveATitleThatFails(t *testing.T) {
 	for _, of := range []string{"its version", "its original"} {
 		t.Run(of, func(t *testing.T) {
 			w := newWorld(t)
+			w.set(library.SettingLayout, library.LayoutV2)
+			if of == "its original" {
+				w.set(library.SettingVerifyAgain, "30") // a version's is made with library.verify.new too
+			}
 			w.movie(film)
 			w.movie(other)
 			w.finished(film, 9)
@@ -137,4 +134,93 @@ func TestL_C33_TheFieldDoesNotMoveATitleThatFails(t *testing.T) {
 			t.Fatalf("it lies on %s: %q", w.lies(film), w.move(film))
 		}
 	})
+}
+
+// Where nothing makes the failed check of a title again by itself, each try of the
+// field reads the title once: damaged still it stays, and put right it goes, its
+// failure cleared.
+func TestL_C33_TheFieldReadsATitleNothingElseReadsAgain(t *testing.T) {
+	for _, of := range []string{"its version", "its original"} {
+		t.Run(of, func(t *testing.T) {
+			w := newWorld(t)
+			w.set(library.SettingLayout, library.LayoutV2)
+			w.set(library.SettingVerifyAgain, "0")
+			rel := folder(film, "")
+			path := filepath.Join(w.movie(film), "versions", versionOf(film), "original.mkv")
+			if of == "its version" {
+				w.set(library.SettingVerifyNew, library.VerifyNewOff)
+				path = filepath.Join(filepath.Dir(path), "hls/v0/seg0.m4s")
+			}
+			w.finished(film, 9)
+			good, err := os.ReadFile(path)
+			must(t, err)
+			bad := slices.Clone(good)
+			bad[0] ^= 1
+			w.write(path, string(bad))
+			w.keep(rel)
+			failed := func() bool {
+				return w.count(`SELECT (SELECT count(*) FROM com_nalet_katalog_itemversions WHERE failedat IS NOT NULL)
+					+ (SELECT count(*) FROM com_nalet_katalog_itemsources WHERE failedat IS NOT NULL)`) != 0
+			}
+			read := w.begins()
+			for try := 1; try <= 3; try++ {
+				w.field("media", "fast")
+				w.later(2 * restLeast)
+				w.pass()
+				w.pass()
+				if is := w.move(film); is != "stays damaged" || *read != try || w.lies(film) != w.two.Media || !failed() {
+					t.Fatalf("try %d: %q, read %d times, on %s, failed %t", try, is, *read, w.lies(film), failed())
+				}
+			}
+			w.write(path, string(good))
+			w.keep(rel)
+			w.field("media", "fast")
+			w.later(2 * restLeast)
+			w.pass()
+			if *read != 4 || w.lies(film) != w.two.Fast || failed() {
+				t.Fatalf("put right: %q, read %d times, on %s, failed %t", w.move(film), *read, w.lies(film), failed())
+			}
+			w.whole("put right")
+		})
+	}
+}
+
+// A check of the title that failed while a move read it is newer than what the
+// move read, and is not cleared by it: the field leaves the title where it is, and
+// an admin's move takes the failure along.
+func TestL_C33_AFailureNewerThanTheMovesReadingStands(t *testing.T) {
+	for _, by := range []string{"the field", "an admin"} {
+		t.Run(by, func(t *testing.T) {
+			w := newWorld(t)
+			w.set(library.SettingLayout, library.LayoutV2)
+			w.movie(film)
+			w.finished(film, 9)
+			came := false
+			w.s.at = func(step string) {
+				if step != "copied" || came {
+					return
+				}
+				came = true
+				s, err := library.SourceByID(context.Background(), w.st.Pool(), sourceOf(film))
+				must(t, err)
+				library.KeepOriginalFailure(context.Background(), w.st.Pool(), s, w.s.now(), "is another")
+			}
+			to := w.two.Media
+			if by == "the field" {
+				w.field("media", "fast")
+			} else {
+				w.order(film, "fast")
+				to = w.two.Fast
+			}
+			w.pass()
+			_, _, failed, sentence := w.keptOf(film)
+			if !came || failed == nil || w.lies(film) != to {
+				t.Fatalf("came %t; failed %v %q; on %s, %q", came, failed, sentence, w.lies(film), w.move(film))
+			}
+			if is := w.move(film); by == "the field" && is != "stays damaged" {
+				t.Errorf("its move: %q", is)
+			}
+			w.whole(by)
+		})
+	}
 }

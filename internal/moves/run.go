@@ -684,10 +684,12 @@ func (r *run) recorded(ctx context.Context, now []tree) error {
 	if outside != "" {
 		return &stays{store.StaysFileGone, outside + " lies outside its folder", outside}
 	}
-	// the field moves no title a check of which failed: an admin's order goes
-	// the ordinary way, which reads every file again
+	// the field reads no title a check of which failed while that check is made
+	// again by itself; where nothing makes it, the move does, and moves the title
+	// only once it found it whole (switchTo). An admin's order goes the ordinary
+	// way, which reads every file again.
 	if r.m.By == store.ByField {
-		why, file, err := library.Failing(ctx, q, r.pl.ID)
+		why, file, err := library.FailingRetried(ctx, q, r.pl.ID, r.set)
 		if err != nil {
 			return err
 		}

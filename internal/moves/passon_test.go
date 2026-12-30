@@ -537,9 +537,6 @@ func TestL_C31_ATitleThatStays(t *testing.T) {
 			if n := w.passing("media"); n != (store.Passing{Stay: 1}) {
 				t.Errorf("%+v", n)
 			}
-			if what != "an admin's order" {
-				w.forgets(film) // its failed check would keep it from being read (L.C33)
-			}
 			again(w)
 			w.pass()
 			if *tried != 2 {
