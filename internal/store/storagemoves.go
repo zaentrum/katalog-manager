@@ -51,7 +51,7 @@ const (
 	MoveForTurn       = "turn"
 	MoveForRetry      = "retry" // another try, after something that was not foreseen
 
-	StaysDamaged  = "damaged" // a file's hash is not the one on record
+	StaysDamaged  = "damaged" // a file's hash is not the one on record, or a check of one failed
 	StaysFileGone = "file-gone"
 	StaysNotAFile = "not-a-file" // a link, or whatever is no file and no folder
 	StaysFailed   = "failed"     // no try came to its end

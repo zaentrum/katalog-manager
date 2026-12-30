@@ -5694,8 +5694,10 @@ A kept original that fails is kept as a failed version is: its retirement ends
 as a failed step, nothing of its title is deleted for good, and its state in
 `item.library` stays, the line under it saying the failure. A title with a
 failing version or original is not moved by itself: it stays, as `damaged`,
-until a check or a move finds it whole. `titles(check: FAILED)`, `titles.csv`
-with `check=FAILED` and `zae catalog titles --check failed` list the titles.
+until a check or a move finds it whole, and neither a new version nor the
+storages set anew have it read meanwhile. `titles(check: FAILED)`,
+`titles.csv` with `check=FAILED` and `zae catalog titles --check failed` list
+the titles.
 
 Once a title's original is retired, nothing reads it any more: reencodeItem
 says so, naming the event (a better version is a new arrival:
