@@ -48,9 +48,9 @@ func FoundBroken(err error) bool {
 
 // FailureOf is what err, of a check of the files of the version in the folder
 // dir, begun at since, says of the version: a failure, or nil where it says
-// nothing of it, its checksums pending or a file it missed there again. away
-// says why the check counts for nothing at all, its storage being away, or
-// ctx having ended.
+// nothing of it, its checksums pending. away says why the check counts for
+// nothing at all: its storage being away, which a file it missed and that is
+// there again says too, or ctx having ended.
 //
 // The storage is asked of its mark, then of the library's folder of the
 // storage dir lies on, which holds movies/ or series/ where its volume is
@@ -80,7 +80,9 @@ func FailureOf(ctx context.Context, p Paths, dir string, since time.Time, err er
 	}
 	if b.Cause != nil && NotThere(b.Cause) {
 		if _, again := storage.Stat(b.File); !NotThere(again) {
-			return nil, "" // there now: the volume came back in between
+			// there now: the volume came back in between, and no second title
+			// is tried
+			return nil, b.File + " is there again: its volume was away"
 		}
 	}
 	file := b.File
