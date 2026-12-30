@@ -500,7 +500,11 @@ func TestL_C33_AMoveGoesFirst(t *testing.T) {
 	if rep := verifyPass(t, v); rep.Originals != 1 {
 		t.Fatalf("%+v", rep)
 	}
+	ended := time.Now()
 	back.Wait()
+	if ended.Before(to) {
+		t.Fatalf("the reading did not rest while a title moved")
+	}
 	for _, at := range read.at {
 		if at.After(from.Add(50*time.Millisecond)) && at.Before(to) {
 			t.Fatalf("a part read while a title moved")
@@ -528,6 +532,10 @@ func TestL_C33_AFileWrittenWhileItRestedIsReadAnew(t *testing.T) {
 	back.Wait()
 	if n := read.of(f.original); n != 1<<20+64<<10 {
 		t.Errorf("%d bytes read", n)
+	}
+	// and the sum is the file's: nothing of the part read before is in it
+	if k := originalOf(t, f, rtSource); k.sum != sumOf(t, f.original) || k.failed != nil {
+		t.Errorf("the original: %+v", k)
 	}
 }
 

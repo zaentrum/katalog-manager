@@ -113,6 +113,12 @@ func TestL_C31_ATitleThatMovedBeforeIsCountedOnce(t *testing.T) {
 	if total != 1 || len(out) != 1 {
 		t.Fatalf("%d titles to go: %+v", total, out)
 	}
+	// the field takes it: a move carried out before stands for nothing
+	next, err := w.st.NextToGo(context.Background(), w.two.Set.ByID(storagetest.MediaID).Key(), nil, 10)
+	must(t, err)
+	if !slices.Equal(next, []string{film}) {
+		t.Fatalf("next to go: %v", next)
+	}
 }
 
 // The titles the field takes next are those with no step under way; a step of
