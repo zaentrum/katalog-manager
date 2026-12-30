@@ -105,7 +105,7 @@ func TestAScanCorrectsTheSizeRecordedOfALink(t *testing.T) {
 // more than without it: a second storage has every access to the disk seen.
 func TestALinkCostsNoListingAndAPlainFileNoRead(t *testing.T) {
 	v := newV2(t)
-	two := storagetest.New(t, v.st, &v.cfg, t.TempDir()+"/fast")
+	two := storagetest.NewWithin(t, v.st, &v.cfg, t.TempDir()+"/fast", storagetest.Patience)
 	f := &legacy{st: v.st, root: v.cfg.ArrivalsRoot, s: New(v.st, v.cfg, processing.New(v.st.Pool()), nil)}
 	firstOf(t, f)
 	plain := writeTo(t, f.root, "films/Sintel (2010).mkv")
@@ -135,9 +135,14 @@ func TestALinkCostsNoListingAndAPlainFileNoRead(t *testing.T) {
 
 	f.scanned(t, "movies")
 	listed, ofPlain := asked()
-	linkTo(t, v.share, filepath.Join(f.root, "films/Spring (2019).mkv"))
+	link := filepath.Join(f.root, "films/Spring (2019).mkv")
+	linkTo(t, v.share, link)
 	f.scanned(t, "movies")
 	listedWith, ofPlainWith := asked()
+
+	if ofSize(t, f, link, linkedSize) != 1 {
+		t.Errorf("the added link is not recorded with the %d bytes of its file", linkedSize)
+	}
 
 	if len(listed) == 0 || !slices.Equal(listedWith, listed) {
 		t.Errorf("with a link the scan lists\n%s\nwant\n%s", strings.Join(listedWith, "\n"), strings.Join(listed, "\n"))
