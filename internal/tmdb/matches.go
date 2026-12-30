@@ -89,13 +89,11 @@ type searchedOf struct {
 }
 
 // searchedFor is ctx with the name and year the movie or series id is searched
-// by, as far as its file gave them, read before anything of a match is written
-// to it. A title whose name is settled is not read again.
+// by, as far as its file gave them: the sources of its fields are noted before a
+// match by hand or a look-up writes to it (settleSources), and are what tells. A
+// title whose name is settled is not read again.
 func (s *Service) searchedFor(ctx context.Context, id, typ string) context.Context {
 	if typ != "movie" && typ != "series" || !s.matchesReady(ctx) {
-		return ctx
-	}
-	if have, ok := ctx.Value(searchedKey{}).(*searchedOf); ok && have.item == id {
 		return ctx
 	}
 	settled, err := s.matches.NameSettled(ctx, id)

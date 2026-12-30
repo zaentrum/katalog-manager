@@ -238,9 +238,7 @@ func (s *Service) IdentifyOne(ctx context.Context, id, titleOverride string, tmd
 		title = typed
 	}
 	s.settleSources(ctx, id)
-	// What the title was searched by is read before the match by hand touches it.
-	ctx = s.searchedFor(calledBy(ctx), id, typ)
-	if ctx, err = s.identifying(ctx, id, tmdbID); err != nil {
+	if ctx, err = s.identifying(calledBy(ctx), id, tmdbID); err != nil {
 		return "", "", fmt.Errorf("match item %s: %w", id, err)
 	}
 	// A person's match: the ids of its details file have no say in it.

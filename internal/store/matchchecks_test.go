@@ -283,8 +283,10 @@ func TestKC48ARowThatLagsBehindSaysNothing(t *testing.T) {
 	if got := kcSigns(t, st, "lag"); got != "year 2005/2000" {
 		t.Fatalf("before: %q", got)
 	}
-	for name, id := range map[string]string{"of another id": "8", "of an id the title lost": "7"} {
-		storetest.Exec(t, st, `UPDATE com_nalet_katalog_matches SET tmdbid = $1 WHERE item_id = 'lag'`, id)
+	// Another id first: the title has to have one still.
+	for _, c := range []struct{ name, id string }{{"of another id", "8"}, {"of an id the title lost", "7"}} {
+		name := c.name
+		storetest.Exec(t, st, `UPDATE com_nalet_katalog_matches SET tmdbid = $1 WHERE item_id = 'lag'`, c.id)
 		if name == "of an id the title lost" {
 			storetest.Exec(t, st, `ALTER TABLE com_nalet_katalog_itemexternalids DISABLE TRIGGER katalog_match_gone`)
 			storetest.Exec(t, st, `DELETE FROM com_nalet_katalog_itemexternalids WHERE item_id = 'lag'`)
