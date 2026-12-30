@@ -29,8 +29,14 @@ const (
 const seasonNotHeld = "A season cannot be held: it has no original of its own. Hold its series, or its episodes one by one."
 
 // retriesFailed reports whether something reads a version whose check failed
-// again: the verifier.
-func retriesFailed(set library.Settings) bool { return set.V2() && set.VerifyNew }
+// again: the verifier, of new versions or of those checked a while ago.
+func retriesFailed(set library.Settings) bool {
+	return set.V2() && (set.VerifyNew || set.VerifyAgain > 0)
+}
+
+// retriesOriginals reports whether something reads an original whose check
+// failed again: the reading of those checked a while ago.
+func retriesOriginals(set library.Settings) bool { return set.V2() && set.VerifyAgain > 0 }
 
 // howWords says a failed check's kind of the file it names.
 var howWords = map[string]string{
@@ -89,8 +95,26 @@ func (r *itemLibraryResolver) Note() *string {
 	return &s
 }
 
-// shown is the original's state, and the line under it ("" for none).
+// shown is the original's state, and the line under it ("" for none): of one
+// whose last check failed, what did not hold.
 func (r *librarySourceResolver) shown() (state, line string) {
+	state, line = r.told()
+	switch r.m.State {
+	case library.SourcePresent, library.SourceSuperseded, library.SourceRetiring:
+		if r.m.FailedAt != nil {
+			var again *time.Time
+			if r.retries {
+				again = r.m.RetryAt
+			}
+			line = failureLine(r.m.ArrivalPath, r.m.FailedHow, r.m.Failure, again, time.Now())
+		}
+	}
+	return state, line
+}
+
+// told is the original's state, and the line under it as long as no check of it
+// failed.
+func (r *librarySourceResolver) told() (state, line string) {
 	switch r.m.State {
 	case library.SourceRetiring:
 		return "being deleted", ""

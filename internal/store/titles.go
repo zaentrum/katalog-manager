@@ -78,7 +78,19 @@ type TitleFilter struct {
 	// Gaps picks series by their missing episodes (GapsSome, GapsNone,
 	// GapsUnknown). With ViewSeries alone.
 	Gaps string `json:"gp,omitempty"`
+	// Check picks titles by the last check of their files: CheckFailed, those
+	// with a failed check of a version or of an original that is kept.
+	Check string `json:"ck,omitempty"`
 }
+
+// CheckFailed picks the titles of which the last check of a file failed.
+const CheckFailed = "FAILED"
+
+// failedTitles are the titles with a failed check: of a complete version, or of
+// an original that is kept.
+const failedTitles = `SELECT item_id FROM com_nalet_katalog_itemversions WHERE state = 'complete' AND failedat IS NOT NULL
+	UNION ALL SELECT item_id FROM com_nalet_katalog_itemsources
+	WHERE state IN ('present', 'superseded', 'retiring') AND failedat IS NOT NULL`
 
 // TitleOrder is the list's order. Sort "" is TitlesByAdded. Without
 // Descending the newest, the largest and A come first.
@@ -398,6 +410,17 @@ func (s *Store) titleQueryOf(ctx context.Context, f TitleFilter, o TitleOrder) (
 		q.where = append(q.where, "false") // K.C8
 	default:
 		return nil, refusedTitles("match is %q: MATCHED, NOT_MATCHED or BY_HAND", f.Match)
+	}
+	switch f.Check {
+	case "":
+	case CheckFailed:
+		title := "i.id"
+		if q.covers { // an episode another's file covers has that one's files
+			title = "COALESCE(i.coveredby, i.id)"
+		}
+		q.where = append(q.where, title+" IN ("+failedTitles+")")
+	default:
+		return nil, refusedTitles("check is %q: FAILED", f.Check)
 	}
 	if f.Gaps != "" {
 		if _, ok := gapsPicked[f.Gaps]; !ok {

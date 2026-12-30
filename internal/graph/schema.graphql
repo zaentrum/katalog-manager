@@ -308,6 +308,15 @@ type LibrarySource {
   acceptedLosses: [String!]
   decidedBy: String
   decidedAt: Time
+  # the last check of its file that failed, while no check begun since found it
+  # whole: when it ended, what did not hold, and when it is read again (null
+  # where nothing reads it again by itself: library.verify.again is 0); its
+  # state stays, and the line under it says the failure
+  failedAt: Time
+  failure: String
+  retryAt: Time
+  # when a check of its file last found it whole
+  lastWholeAt: Time
 }
 
 # An original another file took the place of as its title's, superseded
@@ -1512,8 +1521,8 @@ type Query {
   # they were added in. first: 1 to 200 rows, else 50. after: the nextCursor
   # of a page of the same filters and order; any other is refused.
   titles(search: String, type: String, genre: String, year: Int, hasOriginal: Boolean, missing: Boolean, library: ID,
-    match: TitleMatch, view: TitleView, gaps: GapsFilter, sort: TitleSort, descending: Boolean, first: Int,
-    after: String): TitlePage!
+    match: TitleMatch, view: TitleView, gaps: GapsFilter, check: TitleCheck, sort: TitleSort, descending: Boolean,
+    first: Int, after: String): TitlePage!
   # The matches to check: the movies and series whose match something speaks
   # against (Item.matchCheck.signs), those with the most signs first, then the
   # match made last, those without a time at the end. first: 1 to 200 rows,
@@ -2759,6 +2768,12 @@ enum TitleSort {
   GONE_EPISODES
   EPISODES_SIZE
   GAPS
+}
+
+# The titles by the last check of their files: FAILED, those with a failed check
+# of a version or of an original that is kept.
+enum TitleCheck {
+  FAILED
 }
 
 # The series by their missing episodes.

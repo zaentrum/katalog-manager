@@ -70,7 +70,7 @@ func libraryOf(ctx context.Context, s *store.Store, lib library.Paths, id string
 	if err != nil {
 		return nil, err
 	}
-	out.retries = retriesFailed(set)
+	out.retries, out.retriesOriginals = retriesFailed(set), retriesOriginals(set)
 	if out.sources, err = library.SourcesOf(ctx, s.Pool(), id); err != nil {
 		return nil, err
 	}
@@ -106,8 +106,9 @@ type itemLibraryResolver struct {
 	sources    []*library.Source
 	superseded map[string]*library.Superseded
 	events     []library.Doc
-	// retries is that the verifier reads a version whose check failed again.
-	retries bool
+	// retries is that the verifier reads a version whose check failed again, and
+	// retriesOriginals that it reads such an original again.
+	retries, retriesOriginals bool
 }
 
 func (r *itemLibraryResolver) Recorded() *graphql.Time { return utcTime(r.recorded) }
@@ -128,7 +129,8 @@ func (r *itemLibraryResolver) Versions() []*libraryVersionResolver {
 func (r *itemLibraryResolver) Sources() []*librarySourceResolver {
 	out := make([]*librarySourceResolver, 0, len(r.sources))
 	for _, s := range r.sources {
-		out = append(out, &librarySourceResolver{m: s, x: r.superseded[s.ID], held: r.hold, cfg: r.cfg})
+		out = append(out, &librarySourceResolver{m: s, x: r.superseded[s.ID], held: r.hold, cfg: r.cfg,
+			retries: r.retriesOriginals})
 	}
 	return out
 }
@@ -194,7 +196,21 @@ type librarySourceResolver struct {
 	held bool
 	// cfg writes the files its lines name
 	cfg config.Config
+	// retries is that it is read again while its last check failed
+	retries bool
 }
+
+func (r *librarySourceResolver) FailedAt() *graphql.Time { return utcTime(r.m.FailedAt) }
+func (r *librarySourceResolver) Failure() *string        { return sentenceOf(r.cfg, r.m.Failure) }
+
+func (r *librarySourceResolver) RetryAt() *graphql.Time {
+	if r.m.FailedAt == nil || !r.retries {
+		return nil
+	}
+	return utcTime(r.m.RetryAt)
+}
+
+func (r *librarySourceResolver) LastWholeAt() *graphql.Time { return utcTime(r.m.WholeAt) }
 
 func (r *librarySourceResolver) SupersededBy() *graphql.ID {
 	if r.x == nil || r.x.By == "" {
@@ -255,13 +271,17 @@ func (r *librarySourceResolver) DecidedAt() *graphql.Time {
 type supersededOriginalResolver struct {
 	m   *library.SupersededOriginal
 	cfg config.Config
+	// retries is that it is read again while its last check failed
+	retries bool
 }
 
 func (r *supersededOriginalResolver) ItemID() graphql.ID { return gid(r.m.ItemID) }
 func (r *supersededOriginalResolver) Title() string      { return r.m.Title }
 func (r *supersededOriginalResolver) Source() *librarySourceResolver {
 	return &librarySourceResolver{m: &library.Source{ID: r.m.SourceID, ItemID: r.m.ItemID, Filename: r.m.Filename,
-		ArrivalPath: r.m.Path, State: r.m.State, SizeBytes: r.m.SizeBytes}, x: &r.m.Superseded, cfg: r.cfg}
+		ArrivalPath: r.m.Path, State: r.m.State, SizeBytes: r.m.SizeBytes, FailedAt: r.m.FailedAt,
+		Failure: r.m.Failure, FailedHow: r.m.FailedHow, RetryAt: r.m.RetryAt, WholeAt: r.m.WholeAt},
+		x: &r.m.Superseded, cfg: r.cfg, retries: r.retries}
 }
 
 // SupersededOriginals lists the superseded originals, those waiting for an
@@ -284,11 +304,21 @@ func (r *Resolver) SupersededOriginals(ctx context.Context, args struct {
 	if err != nil {
 		return nil, err
 	}
+	retries, err := r.retriesOriginals(ctx)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]*supersededOriginalResolver, 0, len(list))
 	for _, x := range list {
-		out = append(out, &supersededOriginalResolver{x, r.cfg})
+		out = append(out, &supersededOriginalResolver{x, r.cfg, retries})
 	}
 	return out, nil
+}
+
+// retriesOriginals reads whether an original whose check failed is read again.
+func (r *Resolver) retriesOriginals(ctx context.Context) (bool, error) {
+	set, err := library.ReadSettings(ctx, r.store.Pool())
+	return retriesOriginals(set), err
 }
 
 // DecideSupersededOriginal notes an admin's decision of a superseded
@@ -324,12 +354,16 @@ func (r *Resolver) DecideSupersededOriginal(ctx context.Context, args struct {
 	if err != nil {
 		return nil, err
 	}
+	retries, err := r.retriesOriginals(ctx)
+	if err != nil {
+		return nil, err
+	}
 	for _, o := range list {
 		if o.SourceID == x.SourceID {
-			return &supersededOriginalResolver{o, r.cfg}, nil
+			return &supersededOriginalResolver{o, r.cfg, retries}, nil
 		}
 	}
-	return &supersededOriginalResolver{&library.SupersededOriginal{Superseded: *x}, r.cfg}, nil
+	return &supersededOriginalResolver{&library.SupersededOriginal{Superseded: *x}, r.cfg, retries}, nil
 }
 
 // orNothing writes names for a log: "nothing", or the names; "what no record

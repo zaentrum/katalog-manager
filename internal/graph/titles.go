@@ -24,6 +24,7 @@ type titlesArgs struct {
 	Match       *string
 	View        *string
 	Gaps        *string
+	Check       *string
 	Sort        *string
 	Descending  *bool
 	First       *int32
@@ -47,6 +48,7 @@ func (r *Resolver) Titles(ctx context.Context, args titlesArgs) (*titlePageResol
 		Search: strDeref(args.Search), Type: strDeref(args.Type), Genre: strDeref(args.Genre), Year: args.Year,
 		HasOriginal: args.HasOriginal, Missing: args.Missing, Library: strDeref(idStr(args.Library)),
 		Match: strDeref(args.Match), View: strDeref(args.View), Gaps: strDeref(args.Gaps),
+		Check: strDeref(args.Check),
 	}, store.TitleOrder{Sort: strDeref(args.Sort), Descending: args.Descending},
 		deref32(args.First), strDeref(args.After))
 	if err != nil {

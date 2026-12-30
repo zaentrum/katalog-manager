@@ -41,7 +41,7 @@
       "path": "/query",
       "role": "admin",
       "body": {
-        "query": "query Catalog($search: String, $type: String, $genre: String, $year: Int, $hasOriginal: Boolean, $missing: Boolean, $library: ID, $match: TitleMatch, $view: TitleView, $sort: TitleSort, $descending: Boolean, $first: Int, $after: String) { titles(search: $search, type: $type, genre: $genre, year: $year, hasOriginal: $hasOriginal, missing: $missing, library: $library, match: $match, view: $view, sort: $sort, descending: $descending, first: $first, after: $after) { rows { id type title year isPackaged catalogStatus originalBytes packageBytes } total nextCursor } }",
+        "query": "query Catalog($search: String, $type: String, $genre: String, $year: Int, $hasOriginal: Boolean, $missing: Boolean, $library: ID, $match: TitleMatch, $check: TitleCheck, $view: TitleView, $sort: TitleSort, $descending: Boolean, $first: Int, $after: String) { titles(search: $search, type: $type, genre: $genre, year: $year, hasOriginal: $hasOriginal, missing: $missing, library: $library, match: $match, check: $check, view: $view, sort: $sort, descending: $descending, first: $first, after: $after) { rows { id type title year isPackaged catalogStatus originalBytes packageBytes } total nextCursor } }",
         "variables": {
           "search": "{search}",
           "type": "{type}",
@@ -51,6 +51,7 @@
           "missing": "{missing}",
           "library": "{library}",
           "match": "{match}",
+          "check": "{check}",
           "view": "{view}",
           "sort": "{sort}",
           "descending": "{descending}",
@@ -117,6 +118,15 @@
             "matched": "MATCHED",
             "not-matched": "NOT_MATCHED",
             "by-hand": "BY_HAND"
+          }
+        },
+        {
+          "name": "check",
+          "in": "body",
+          "type": "string",
+          "summary": "titles with a failed check of their files",
+          "values": {
+            "failed": "FAILED"
           }
         },
         {
@@ -301,6 +311,15 @@
             "matched": "MATCHED",
             "not-matched": "NOT_MATCHED",
             "by-hand": "BY_HAND"
+          }
+        },
+        {
+          "name": "check",
+          "in": "query",
+          "type": "string",
+          "summary": "titles with a failed check of their files",
+          "values": {
+            "failed": "FAILED"
           }
         },
         {
