@@ -5638,14 +5638,31 @@ lies outside the library or whose `package.json` is another package's, one
 whose folder or package the catalog changed while it was read, and one whose
 note could not be written, is left as it is, said in the log, and tried
 again six hours later, twice as long each time after, a week at most (the
-waits are the process's: a restart tries each again); one that went, or
-that another verified, while it was read waits for no one. A value of
-`library.verify.new` it cannot read is `on`, said in the log. A list of
+wait is kept in the catalog; that of a note that could not be written is the
+process's); one that went, or that another verified, while it was read waits
+for no one. A value of `library.verify.new` it cannot read is `on`, said in
+the log.
+
+A check of every file that failed, the verifier's or another's, is kept beside
+the version (`db/migrations/091_failed_checks.sql`, without which the service
+does not start): when, what did not hold, and when it is read again. A file
+that is missing, another or not listed is a failure, so is one that can't be
+read while its storage is there, a folder outside the library and another
+package's `package.json`; pending checksums and a version that changed while
+it was read only make it wait, and a storage that is away leaves nothing. A
+version that failed counts as verified nowhere until a check of every file
+begun after that one finds it whole, and while it stands nothing of its title
+is deleted for good: no original in the trash, no folder a move left, no
+superseded version, no package folder from before the library. A title an
+admin removed goes as ever. `item.library` says of the version `failedAt`,
+`failure`, `retryAt` and `lastWholeAt`.
+
+A list of
 originals to retire takes a version verified once at least, so it takes a
 title processed again once the verifier has verified its new version. The
 retire job checks the version again before it retires an original: its
 chain alone within `library.verify.maxAge` of a full verification, every
-file's hash after. A verification looks at four of the package's files at
+file's hash after, and where the last check failed. A verification looks at four of the package's files at
 once (in full it hashes them; of the chain alone it hashes the record and
 reads the others' sizes): a package's files are many and most of them
 small, and on a network share a file's open and first read cost more than
