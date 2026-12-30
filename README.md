@@ -3466,6 +3466,52 @@ as a whole is that step's one fact. A transcode reported `skipped` with
 `not-video` ends the package step the same way, and the title is not taken
 in.
 
+## Facts of originals, versions and scans
+
+Three more topics say what became of an original, how a full check of a
+version ended and how a scan did, written and sent as the step facts are
+(`db/migrations/089_other_facts.sql`, without which the service does not start).
+Each topic is sent by itself: one that is missing or slow holds up no other.
+
+`<KAFKA_TOPIC_PREFIX>catalog.original.settled`, keyed by the title, or by the
+extra whose original it is:
+
+| `outcome` | when | names |
+|---|---|---|
+| `retired` | an original was deleted | `sourceId`, `versionId` of the version whose package stands for it, `by`: `policy`, or `admin` for an admin's list |
+| `held`, `released` | a hold was set or let go, where that changes anything | `by`: `admin` or `automation`; `sourceId` where an admin decided on a superseded original alone. A hold of a series is one fact, not one for each episode |
+| `kept` | the deletion gate keeps an original a run was to delete, once for each change of why | `sourceId`, `reasons`: the gate's codes |
+
+A dry run, and a page that shows what the gate says, tell nothing. Once the gate
+lets an original go, or its file is another (its hash, or its size where a hash
+is missing), the same reason after that is told again. An extra's fact names
+`extraId` and `parentId`. A title taken over into the library, or a takeover
+that is reverted, tells nothing.
+
+The codes of `reasons` are the gate's names of what a package lacks (`hdr`,
+`subtitleLanguages:de`, `audioTrack:2`, …), the contract's of what no person's
+word lets go (`package`, `records`, `duration`, `copiedPicture`, `sources`,
+`soundStart`, `pictures`, `interlaced`, `closedCaptions`), and of what is not
+known: `closedCaptionsUnknown`, `fieldsUnknown`, `subtitlesUnknown`,
+`tracksUnknown`, `streamsUnknown`, `noRecord`, `gateFailed`. `surround` is also
+an original with surround sound whose package has none. All are in
+`internal/library/kept_codes.go`; a new name of the gate needs a line there.
+
+`<KAFKA_TOPIC_PREFIX>catalog.version.verified`, keyed by the title, names the
+`versionId` and is `whole` wherever a full check is noted, and `broken` where one
+found a file missing, changed or too many. A check that could not be made, and a
+quick one, tell nothing.
+
+`<KAFKA_TOPIC_PREFIX>catalog.scan.finished`, keyed by the scan, is `done` or
+`failed`, once for a scan, also for one whose process ended. `scanId` is the
+job's id, `added` the files it added and `known` the files whose title the
+catalog had. A scan that failed says what was written by then: `known` is
+counted at a scan's end alone.
+
+The fact of a deletion is the one that never undoes what it tells: the file has
+left its place by then. Where it can't be written it is left out, and the log says
+so.
+
 ## Extras
 
 An extra is bonus material of a movie or a series: a trailer or a teaser

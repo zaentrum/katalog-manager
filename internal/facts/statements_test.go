@@ -146,6 +146,39 @@ var (
 // as no end.
 func writers(t *testing.T, root string) map[string]bool {
 	t.Helper()
+	out := map[string]bool{}
+	for name, d := range declared(t, root) {
+		for _, s := range d.texts {
+			if !statement.MatchString(s.own) || !writes.MatchString(s.whole) || !writesEnd(s.whole) {
+				continue
+			}
+			out[name] = out[name] || slices.ContainsFunc(d.texts, func(o text) bool { return strings.Contains(o.whole, "factquiet") })
+		}
+		if d.noEnd {
+			out[name] = true
+		}
+	}
+	return out
+}
+
+// statement is a word a statement that writes begins with.
+var statement = regexp.MustCompile(`(?i)\b(INSERT\s+INTO|UPDATE)\b`)
+
+// text is a string a declaration writes: its own literals, and with what it
+// joins of others put in (flatten).
+type text struct{ own, whole string }
+
+// declaration is the strings a function, a constant or a variable writes, and
+// whether it makes a report that is no end.
+type declaration struct {
+	texts []text
+	noEnd bool
+}
+
+// declared answers every declaration of the service under root, by its file
+// and name.
+func declared(t *testing.T, root string) map[string]declaration {
+	t.Helper()
 	fset := token.NewFileSet()
 	type decl struct {
 		name string
@@ -197,29 +230,21 @@ func writers(t *testing.T, root string) map[string]bool {
 		t.Fatal(err)
 	}
 
-	out := map[string]bool{}
+	out := map[string]declaration{}
 	for _, decls := range packages {
 		named := maps.Clone(exported)
 		for _, d := range decls {
 			named[d.name[strings.LastIndex(d.name, " ")+1:]] = d.node
 		}
 		for _, d := range decls {
-			all := append(expressions(d.node), appended(d.node)...)
-			for _, e := range all {
+			// two methods of one name in a file are read as one
+			of := out[d.name]
+			of.noEnd = of.noEnd || saysNoEnd(d.node)
+			for _, e := range append(expressions(d.node), appended(d.node)...) {
 				own, whole := flatten(e, named, 0)
-				if !regexp.MustCompile(`(?i)\b(INSERT\s+INTO|UPDATE)\b`).MatchString(own) || !writes.MatchString(whole) || !writesEnd(whole) {
-					continue
-				}
-				quiet := false
-				for _, other := range all {
-					_, text := flatten(other, named, 0)
-					quiet = quiet || strings.Contains(text, "factquiet")
-				}
-				out[d.name] = out[d.name] || quiet
+				of.texts = append(of.texts, text{own, whole})
 			}
-			if saysNoEnd(d.node) {
-				out[d.name] = true
-			}
+			out[d.name] = of
 		}
 	}
 	return out
