@@ -643,15 +643,18 @@ func (r *Retirer) purge(ctx context.Context, p Paths, set Settings, now time.Tim
 // purgeLegacy deletes the day folder dir of the legacy folder, but for the
 // package folders of the titles that keep what is theirs (KeptForCheck): each
 // lies under packages/, in its category and shard, and each is asked right
-// before anything of the day goes. It reports whether the day is gone.
+// before it goes, so that a check that failed while others went keeps its
+// title's. What else the day holds goes last. It reports whether the day is
+// gone.
 func (r *Retirer) purgeLegacy(ctx context.Context, dir string) (bool, error) {
 	folders, err := storage.Glob(filepath.Join(dir, "packages", "*", "*", "*"))
 	if err != nil {
 		return false, err
 	}
-	moveStep(stepPurging, dir)
-	kept := map[string]bool{}
+	var errs []error
+	kept := map[string]bool{} // and those that could not be deleted
 	for _, folder := range folders {
+		moveStep(stepPurging, folder)
 		// the folder is named by its title, a second one of a day with a tail
 		name := filepath.Base(folder)
 		ids := []string{name}
@@ -661,12 +664,19 @@ func (r *Retirer) purgeLegacy(ctx context.Context, dir string) (bool, error) {
 		for _, id := range ids {
 			why, err := KeptForCheck(ctx, r.pool, id)
 			if err != nil {
-				return false, err
+				return false, errors.Join(append(errs, err)...)
 			}
 			if why != "" {
 				kept[folder] = true
 				r.say("legacy-day:"+folder, "the legacy folder keeps "+folder+": "+why)
 			}
+		}
+		if kept[folder] {
+			continue
+		}
+		if err := storage.RemoveAll(folder); err != nil {
+			kept[folder] = true
+			errs = append(errs, fmt.Errorf("%s cannot be deleted: %w", folder, err))
 		}
 	}
 	if len(kept) == 0 {
@@ -675,7 +685,7 @@ func (r *Retirer) purgeLegacy(ctx context.Context, dir string) (bool, error) {
 		}
 		return true, nil
 	}
-	return false, removeAllBut(dir, kept)
+	return false, errors.Join(append(errs, removeAllBut(dir, kept))...)
 }
 
 // removeAllBut deletes what the folder dir holds but the folders kept, and
