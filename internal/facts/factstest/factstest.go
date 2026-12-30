@@ -1,12 +1,11 @@
 // Package factstest holds the facts a test's catalog wrote to the schemas of
-// the facts (facts/v1 of zaentrum/schemas, copied under schemas), through the
-// sender and a bus that stands in.
+// the facts (facts/v1 of zaentrum/schemas, copied in package facts/schema),
+// through the sender and a bus that stands in.
 package factstest
 
 import (
 	"bytes"
 	"context"
-	"embed"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -18,12 +17,10 @@ import (
 
 	"github.com/zaentrum/katalog-manager/internal/events"
 	"github.com/zaentrum/katalog-manager/internal/facts"
+	"github.com/zaentrum/katalog-manager/internal/facts/schema"
 	"github.com/zaentrum/katalog-manager/internal/store"
 	"github.com/zaentrum/katalog-manager/internal/store/storetest"
 )
-
-//go:embed schemas/*.json
-var schemas embed.FS
 
 const base = "https://zaentrum.github.io/schemas/facts/v1/"
 
@@ -41,54 +38,78 @@ func nameOf(topic string) string {
 		events.TopicVersionVerified: VersionVerified, events.TopicScanFinished: ScanFinished}[topic]
 }
 
-// compiled are the schemas of the topics, by name.
-var compiled = sync.OnceValues(func() (map[string]*jsonschema.Schema, error) {
-	c := jsonschema.NewCompiler()
-	c.DefaultDraft(jsonschema.Draft2020)
-	c.AssertFormat()
+// compiled are the two schemas of each topic, by name: as the schemas'
+// repository has it, and in one piece, as the service serves it.
+var compiled = sync.OnceValues(func() (map[string][]*jsonschema.Schema, error) {
+	compiler := func() *jsonschema.Compiler {
+		c := jsonschema.NewCompiler()
+		c.DefaultDraft(jsonschema.Draft2020)
+		c.AssertFormat()
+		return c
+	}
+	add := func(c *jsonschema.Compiler, url string, b []byte) error {
+		doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(b))
+		if err != nil {
+			return err
+		}
+		return c.AddResource(url, doc)
+	}
+	split := compiler()
 	topics := []string{StepEnded, OriginalSettled, VersionVerified, ScanFinished}
 	for _, topic := range append([]string{"envelope"}, topics...) {
 		name := topic + ".schema.json"
-		b, err := schemas.ReadFile("schemas/" + name)
+		b, err := schema.Copies.ReadFile("schemas/" + name)
 		if err != nil {
 			return nil, err
 		}
-		doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(b))
-		if err != nil {
-			return nil, err
-		}
-		if err := c.AddResource(base+name, doc); err != nil {
+		if err := add(split, base+name, b); err != nil {
 			return nil, err
 		}
 	}
-	out := map[string]*jsonschema.Schema{}
+	out := map[string][]*jsonschema.Schema{}
 	for _, topic := range topics {
-		schema, err := c.Compile(base + topic + ".schema.json")
-		if err != nil {
+		served, ok := schema.Whole(topic)
+		if !ok {
+			return nil, fmt.Errorf("no schema of %s is served", topic)
+		}
+		whole := compiler()
+		if err := add(whole, "served:///"+topic, served); err != nil {
 			return nil, err
 		}
-		out[topic] = schema
+		for _, of := range []struct {
+			c   *jsonschema.Compiler
+			url string
+		}{{split, base + topic + ".schema.json"}, {whole, "served:///" + topic}} {
+			s, err := of.c.Compile(of.url)
+			if err != nil {
+				return nil, err
+			}
+			out[topic] = append(out[topic], s)
+		}
 	}
 	return out, nil
 })
 
-// Check fails t unless message is a fact of the topic name, by its schema.
+// Check fails t unless message is a fact of the topic name, by its schema and by
+// the one served in its place.
 func Check(t testing.TB, name string, message []byte) {
 	t.Helper()
 	all, err := compiled()
 	if err != nil {
 		t.Fatalf("the schemas of the facts: %v", err)
 	}
-	schema := all[name]
-	if schema == nil {
+	schemas := all[name]
+	if schemas == nil {
 		t.Fatalf("no schema of a topic %q: %s", name, message)
 	}
 	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(message))
 	if err != nil {
 		t.Fatalf("a fact that is no JSON: %v: %s", err, message)
 	}
-	if err := schema.Validate(doc); err != nil {
-		t.Errorf("a fact that does not fit its schema: %s\n%v", message, err)
+	for _, s := range schemas {
+		if err := s.Validate(doc); err != nil {
+			t.Errorf("a fact that does not fit its schema: %s\n%v", message, err)
+		}
 	}
 }
 
@@ -225,14 +246,11 @@ func Same(t testing.TB, example string, got Fact) {
 	}
 }
 
-//go:embed examples/*.json
-var examples embed.FS
-
-// Example is the example of facts/v1 the file name holds, copied under
-// examples: its fields by name.
+// Example is the example of facts/v1 the file name holds, copied in package
+// facts/schema: its fields by name.
 func Example(t testing.TB, name string) map[string]any {
 	t.Helper()
-	b, err := examples.ReadFile("examples/" + name)
+	b, err := schema.Copies.ReadFile("examples/" + name)
 	if err != nil {
 		t.Fatal(err)
 	}

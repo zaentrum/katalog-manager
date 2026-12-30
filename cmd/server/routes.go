@@ -23,6 +23,7 @@ import (
 func routes(r chi.Router, authn func(http.Handler) http.Handler, pol auth.Policy, schema *graphql.Schema,
 	stream http.HandlerFunc, api *rest.Handlers) {
 	r.Get(capability.Path, capability.Handler)
+	r.Get(capability.FactPath, capability.FactSchema)
 	// A title as one file: an admin's by the bearer, or by a ticket, which a
 	// browser follows without one, so the route sees to both itself.
 	r.Get(export.Path+"{itemId}", api.Export(func(next http.Handler) http.Handler {
