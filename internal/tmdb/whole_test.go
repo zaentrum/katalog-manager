@@ -580,6 +580,11 @@ func TestKC49WhatIsNotTheMatchsStays(t *testing.T) {
 				t.Errorf("to %d, %s: %q, was %q", film, name, got, before[name])
 			}
 		}
+		// What it is called once no file names it any more is the match's.
+		apart := map[int64]string{newFilm: "Newmark Harbour|newmark harbour|2012", bareFilm: "Barefilm|barefilm"}[film]
+		if got := columnOf(t, w.st, `SELECT concat_ws('|', title, sorttitle, year) FROM com_nalet_katalog_beforefiles WHERE item_id = $1`, id); got != apart {
+			t.Errorf("to %d, apart from its file it is called %q, want %q", film, got, apart)
+		}
 	}
 	if got := columnOf(t, w.st, `SELECT title FROM com_nalet_katalog_itemchapters WHERE item_id = $1`, id); got != "Of nobody knows | Of the file" {
 		t.Errorf("beside the file's own chapters: %q", got)

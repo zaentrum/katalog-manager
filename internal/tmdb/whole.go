@@ -791,6 +791,11 @@ func (s *Service) putFields(ctx context.Context, tx pgx.Tx, m *newMatch, keep ke
 	if err := putTexts(ctx, tx, m.id, keep, t); err != nil {
 		return err
 	}
+	if whole && keep.names && t.title != nil {
+		if err := store.KeepWholeMatchName(ctx, tx, m.id, *t.title, *t.sorttitle, t.year); err != nil {
+			return err
+		}
+	}
 	replaced, err := putGenres(ctx, tx, m.id, keep, genres, whole || keep.genresBack)
 	if err != nil {
 		return err

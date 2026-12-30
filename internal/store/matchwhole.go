@@ -279,6 +279,22 @@ func (s *Store) MatchNotFetched(ctx context.Context, itemID string, revision int
 	return tries, next, err
 }
 
+// ---- the name ----
+
+// KeepWholeMatchName keeps, in tx, the name and year of a match that takes
+// another's place as what the title is called apart from its files
+// (KeepMatchName), and has it back from once no file names it: a year the match
+// does not have is none, and a lock keeps no name of the old one.
+func KeepWholeMatchName(ctx context.Context, tx pgx.Tx, itemID, title, sortTitle string, year *int) error {
+	_, err := tx.Exec(ctx, `INSERT INTO `+beforeFilesTable+` AS b (item_id, title, sorttitle, year)
+		SELECT i.id, $2::text, $3::text, $4::int FROM com_nalet_katalog_items i
+		WHERE i.id = $1 AND (i.type = 'series' AND NOT COALESCE(i.metadatalocked, false)
+			OR EXISTS (SELECT 1 FROM `+beforeFilesTable+` h WHERE h.item_id = i.id))
+		ON CONFLICT (item_id) DO UPDATE SET title = excluded.title, sorttitle = excluded.sorttitle, year = excluded.year`,
+		itemID, title, sortTitle, year)
+	return err
+}
+
 // ---- the file's own picture ----
 
 // KeepFrame keeps in tx, which holds the title's row, the frame of its own file
