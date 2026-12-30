@@ -75,14 +75,14 @@ func atPurge(t *testing.T, step string, do func()) (came func() bool) {
 	return func() bool { return did }
 }
 
-const segment = "hls/v0/seg0.m4s"
+const aSegment = "hls/v0/seg0.m4s"
 
 // A check that found a version's files broken is kept beside it: what did not
 // hold, when it is read again, how often it failed. The version counts as not
 // verified, the fact is told once for each check, and a check that finds it
 // whole clears it all.
 func TestK_C12_AFailedCheckIsKeptBesideTheVersion(t *testing.T) {
-	listed := librarytest.DefaultFiles[segment]
+	listed := librarytest.DefaultFiles[aSegment]
 	for _, c := range []struct {
 		name      string
 		damage    func(t *testing.T, dir string)
@@ -91,16 +91,16 @@ func TestK_C12_AFailedCheckIsKeptBesideTheVersion(t *testing.T) {
 		says      string
 	}{
 		{"a byte changed", func(t *testing.T, dir string) {
-			librarytest.Write(t, filepath.Join(dir, segment), []byte("X"+listed[1:]))
-		}, nil, segment, HowHash, "its hash is sha256:"},
+			librarytest.Write(t, filepath.Join(dir, aSegment), []byte("X"+listed[1:]))
+		}, nil, aSegment, HowHash, "its hash is sha256:"},
 		{"a file cut", func(t *testing.T, dir string) {
-			librarytest.Write(t, filepath.Join(dir, segment), []byte(listed[:len(listed)-3]))
-		}, nil, segment, HowHash, "its hash is sha256:"},
+			librarytest.Write(t, filepath.Join(dir, aSegment), []byte(listed[:len(listed)-3]))
+		}, nil, aSegment, HowHash, "its hash is sha256:"},
 		{"a file gone", func(t *testing.T, dir string) {
-			if err := os.Remove(filepath.Join(dir, segment)); err != nil {
+			if err := os.Remove(filepath.Join(dir, aSegment)); err != nil {
 				t.Fatal(err)
 			}
-		}, nil, segment, HowMissing, "it is not there"},
+		}, nil, aSegment, HowMissing, "it is not there"},
 		{"a file too many", func(t *testing.T, dir string) {
 			librarytest.Write(t, filepath.Join(dir, "hls/v0/seg9.m4s"), []byte("one more"))
 		}, func(t *testing.T, dir string) {
@@ -141,7 +141,7 @@ func TestK_C12_AFailedCheckIsKeptBesideTheVersion(t *testing.T) {
 			if c.mend != nil {
 				c.mend(t, f.versionDir)
 			} else {
-				librarytest.Write(t, filepath.Join(f.versionDir, segment), []byte(listed))
+				librarytest.Write(t, filepath.Join(f.versionDir, aSegment), []byte(listed))
 			}
 			now = now.Add(2*VerifyNewBackoff + time.Minute)
 			if rep := verifyPass(t, v); rep.Verified != 1 {
@@ -161,7 +161,7 @@ func TestK_C12_AFailedCheckIsKeptBesideTheVersion(t *testing.T) {
 // reads no version before it is over.
 func TestK_C12_TheWaitAfterAFailedCheckSurvivesARestart(t *testing.T) {
 	f := newRetireFixture(t)
-	librarytest.Write(t, filepath.Join(f.versionDir, segment), []byte("another"))
+	librarytest.Write(t, filepath.Join(f.versionDir, aSegment), []byte("another"))
 	now := verifyClock
 	verifyPass(t, verifierOf(f, &now))
 	reads := 0
@@ -351,7 +351,7 @@ func TestK_C12_ARetirementReadsAFailedVersionWhole(t *testing.T) {
 			f.set(t, SettingVerify, VerifyChain)
 			f.set(t, SettingVerifyNew, "false")
 			if !mended {
-				librarytest.Write(t, filepath.Join(f.versionDir, segment), []byte("another"))
+				librarytest.Write(t, filepath.Join(f.versionDir, aSegment), []byte("another"))
 			}
 			failNow(t, f, rtVersion)
 			read := 0
@@ -424,7 +424,7 @@ func TestK_C12_ARetirementGoneOnWithReadsAFailedVersion(t *testing.T) {
 			}
 			atMove = nil
 			if !mended {
-				librarytest.Write(t, filepath.Join(f.versionDir, segment), []byte("another"))
+				librarytest.Write(t, filepath.Join(f.versionDir, aSegment), []byte("another"))
 			}
 			failNow(t, f, rtVersion)
 			rep, err := f.r.Pass(context.Background())

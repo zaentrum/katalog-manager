@@ -52,7 +52,7 @@ func TestK_C12_AVersionShowsItsFailedCheck(t *testing.T) {
 	}
 
 	// nothing reads it again by itself
-	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_settings (id, key, valuetext) VALUES ('s2', 'library.verify.new', 'false')`)
+	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_settings (id, key, valuetext) VALUES ('s2', 'library.verify.new', 'off')`)
 	for _, c := range []struct {
 		file, how any
 		line      string
