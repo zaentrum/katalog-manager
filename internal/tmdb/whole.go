@@ -464,7 +464,7 @@ func (s *Service) find(ctx context.Context, m *newMatch, title string, year *int
 		if by.file {
 			m.maker = store.ByDetails
 		}
-	case m.was.files != "":
+	case m.files && m.was.files != "":
 		// Its details file gives an id it was not given, for the one it has (of
 		// OMDb's match by hand, or of no known maker): no name is searched either.
 		return "", nil

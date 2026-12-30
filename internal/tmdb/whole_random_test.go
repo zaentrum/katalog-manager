@@ -82,7 +82,7 @@ func (w *wholeWorld) wanted(film int64, words string) string {
 		if words == "" {
 			words = "-"
 		}
-		return "Barefilm; " + words + "; -; -; -; -; -; -; -; -; tmdb 9303; ; ; ; backdrop frame backdrop,poster frame poster; "
+		return "Barefilm; " + words + "; -; -; -; -; -; -; und; -; tmdb 9303; ; ; ; backdrop frame backdrop,poster frame poster; "
 	}
 	if words == "" {
 		words = name + " words"

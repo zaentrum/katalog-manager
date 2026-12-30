@@ -69,6 +69,7 @@ var statements = map[string]string{
 	"internal/retry/takein.go takeInDue":                 waits,
 	"internal/store/fileids.go lookUpByIDs":              waits,
 	"internal/tmdb/service.go RetryNotFound":             waits,
+	"internal/tmdb/whole.go lookMarksUp":                 waits,
 }
 
 // The reader of the statements sees them also where a statement is made by

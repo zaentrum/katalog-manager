@@ -57,7 +57,9 @@ var otherStatements = map[string]string{
 	"internal/library/superseded.go Supersede":              "itemsources.state: nothing, an original whose place another took",
 	"internal/store/jobs.go StartScanJob":                   "scanjobs.status: nothing, a scan that begins",
 	"internal/store/scans.go insertScan":                    "scanjobs.status: nothing, a scan that begins",
-	"internal/tmdb/texts.go writeTexts":                     "items.retirehold: nothing, a title's texts, whose columns are put together there",
+	"internal/tmdb/texts.go putTexts":                       "items.retirehold: nothing, a title's texts, whose columns are put together there",
+	"internal/tmdb/whole.go emptyFields":                    "items.retirehold: nothing, the texts a match gave, whose columns are put together there",
+	"internal/tmdb/whole.go putMatchIn":                     "items.retirehold: nothing, that a title is matched, whose columns are put together there",
 }
 
 // toldBy are the columns that say what is told, by table.

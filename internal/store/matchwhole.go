@@ -355,7 +355,12 @@ func FrameStandsIn(ctx context.Context, tx pgx.Tx, itemID string, kinds ...strin
 }
 
 // DropFrames forgets the frames of the title's file, in tx: it has another file.
+// Without migration 092 there are none.
 func DropFrames(ctx context.Context, tx pgx.Tx, itemID string) error {
+	var kept bool
+	if err := tx.QueryRow(ctx, `SELECT to_regclass($1) IS NOT NULL`, framesTable).Scan(&kept); err != nil || !kept {
+		return err
+	}
 	_, err := tx.Exec(ctx, `DELETE FROM `+framesTable+` WHERE item_id = $1`, itemID)
 	return err
 }
