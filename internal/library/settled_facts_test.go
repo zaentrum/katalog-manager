@@ -114,6 +114,16 @@ func TestWhatBecomesOfAnOriginalIsTold(t *testing.T) {
 		{name: "kept for its surround", of: func(t *testing.T) *retireFixture { return newRetireFixtureOf(t, fiveOne, stereo) },
 			does: pass, want: []string{keptOld + "surround"}},
 		{name: "kept, its place taken", of: superseded(oneSubtitle), does: pass, want: []string{keptOld + "subtitleLanguages:de"}},
+		{name: "kept, its place taken, its captions not known", of: func(t *testing.T) *retireFixture {
+			f := superseded(withFiveOne)(t)
+			f.execSQL(t, `DELETE FROM com_nalet_katalog_sourcecaptions`)
+			return f
+		}, does: pass, want: []string{keptOld + "closedCaptionsUnknown"}},
+		{name: "kept for the version made of it", of: func(t *testing.T) *retireFixture {
+			f := superseded(withFiveOne)(t)
+			f.madeOfIt(t, packageRecord(oneSubtitle))
+			return f
+		}, does: pass, want: []string{keptOld + "subtitleLanguages:de"}},
 		{name: "kept, no record of it", of: func(t *testing.T) *retireFixture {
 			f := superseded(withFiveOne)(t)
 			if err := os.RemoveAll(f.sourceDir); err != nil {
@@ -314,6 +324,14 @@ func TestWhyAnExtrasOriginalIsKeptIsToldOnce(t *testing.T) {
 	f.pass(t)
 	tells(t, f.st, "let go, then kept", kept+"noRecord")
 
+	// an extra whose record leaves the library has nothing told of it
+	const told = `SELECT count(*) FROM com_nalet_katalog_itemextras WHERE keptfor IS NOT NULL`
+	f.execSQL(t, `UPDATE com_nalet_katalog_itemextras SET recordpath = 'recorded'`)
+	f.execSQL(t, `UPDATE com_nalet_katalog_itemextras SET recordpath = NULL`)
+	if n := countOf(t, f, told); n != 0 {
+		t.Errorf("an extra whose record left is noted as told: %d", n)
+	}
+
 	// two at once, neither knowing of the other
 	f.execSQL(t, `UPDATE com_nalet_katalog_itemextras SET keptfor = NULL`)
 	hold := storetest.OneConn(t, f.st)
@@ -367,6 +385,12 @@ func TestAnOlderServersStatementsGoOn(t *testing.T) {
 		{"checked by its chain", `UPDATE com_nalet_katalog_itemversions SET verifiedat = now(), verifiedlevel = 'chain'`, nil},
 		{"checked in full", `UPDATE com_nalet_katalog_itemversions SET verifiedat = now() + interval '1 second', verifiedlevel = 'full'`,
 			[]string{wholeV1}},
+		// what no retirement claimed is none
+		{"marked deleted", `UPDATE com_nalet_katalog_itemsources SET state = 'deleted'`, nil},
+		{"marked present", `UPDATE com_nalet_katalog_itemsources SET state = 'present'`, nil},
+		// a version that stands for nothing, first of the title's by its id
+		{"another version", `INSERT INTO com_nalet_katalog_itemversions (id, item_id, state)
+			SELECT '00000000-0000-4000-8000-000000000000', item_id, 'superseded' FROM com_nalet_katalog_itemversions`, nil},
 		{"claimed", `UPDATE com_nalet_katalog_itemsources SET state = 'retiring', retireeventid = 'ev-1', retireeventat = now()`, nil},
 		{"deleted", `UPDATE com_nalet_katalog_itemsources SET state = 'deleted', deletedat = now(), deletedby = '` + RetiredBy + `',
 			arrivalpath = NULL WHERE retireeventid = 'ev-1' AND state = 'retiring'`,
@@ -561,6 +585,38 @@ func TestAStorageThatIsAwayMakesNoVersionBroken(t *testing.T) {
 	})
 }
 
+// What the read right before a deletion finds of the package is told.
+func TestWhatTheLastReadFindsBrokenIsTold(t *testing.T) {
+	f := newRetireFixture(t)
+	factstest.On(t, f.st)
+	disk := askDisk
+	t.Cleanup(func() { askDisk = disk })
+	askDisk = func(_ context.Context, original, _, folder string, _ Doc) diskProblems {
+		fi, _ := os.Lstat(original)
+		b := &Broken{File: filepath.Join(folder, "hls/v0/seg0.m4s"), Reason: "its hash is another"}
+		return diskProblems{seen: fi, pkg: []string{b.Error()}, chain: b}
+	}
+	_, _ = f.r.Pass(context.Background())
+	f.kept(t)
+	tells(t, f.st, "the last read", wholeV1, "version.verified broken item=film version=v1")
+}
+
+// Why the gate keeps an original when it is asked last, right before the file
+// goes, is told too.
+func TestWhyTheLastQuestionKeepsAnOriginalIsTold(t *testing.T) {
+	f := newRetireFixtureOf(t, sevenOne, withFiveOne)
+	factstest.On(t, f.st)
+	was := recording
+	t.Cleanup(func() { recording = was })
+	recording = func() {
+		recording = was
+		f.madeOfIt(t, packageRecord(oneSubtitle))
+	}
+	_, _ = f.r.Pass(context.Background())
+	f.kept(t)
+	tells(t, f.st, "the last question", wholeV1, keptOld+"subtitleLanguages:de")
+}
+
 // An accept says released, so what the gate answers next is told, also where it
 // keeps the original for the same as before; and of a superseded one it lets go
 // nothing stays noted.
@@ -600,6 +656,35 @@ func TestWhatTheGateSaysAfterAnAcceptIsTold(t *testing.T) {
 	if n := countOf(t, f, `SELECT count(*) FROM com_nalet_katalog_itemsources WHERE keptfor IS NOT NULL`); n != 0 {
 		t.Errorf("of one the gate let go, %d stay noted as told", n)
 	}
+}
+
+// What the gate said stays said where something that is not the gate's answer
+// keeps the original next: a failure, or a hold, which say no codes.
+func TestWhatWasToldStaysWhereSomethingElseKeepsAnOriginal(t *testing.T) {
+	ctx := context.Background()
+	f := newRetireFixtureOf(t, sevenOne, oneSubtitle)
+	factstest.On(t, f.st)
+	const noted = `SELECT count(*) FROM com_nalet_katalog_itemsources WHERE keptfor IS NOT NULL`
+	f.pass(t)
+	tells(t, f.st, "kept", keptOld+"subtitleLanguages:de")
+
+	librarytest.Write(t, filepath.Join(f.versionDir, PackageFile), []byte("no record"))
+	f.again(t)
+	_, _ = f.r.Pass(ctx)
+	if step := f.step(t, rtFilm); !strings.Contains(step, "cannot be read") || countOf(t, f, noted) != 1 {
+		t.Errorf("after a failure: the step %s, %d noted as told", step, countOf(t, f, noted))
+	}
+	none := &retirement{src: f.source(t, rtSource), itemDir: f.itemDir, ver: &Version{ID: rtVersion}}
+	if err := f.r.hold(ctx, none, SurroundHeld); err != nil {
+		t.Fatal(err)
+	}
+	if n := countOf(t, f, noted); n != 1 {
+		t.Errorf("after a hold that says no codes: %d noted as told", n)
+	}
+	f.madeOfIt(t, packageRecord(oneSubtitle))
+	f.again(t)
+	f.pass(t)
+	tells(t, f.st, "kept for the same after both")
 }
 
 // A full check is noted, and the deletion it lets go goes on, where that it was

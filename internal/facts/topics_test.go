@@ -22,6 +22,7 @@ type slow struct {
 	mu      sync.Mutex
 	writing map[string]int // the writes a topic has under way
 	most    int            // the most one topic had
+	lingers time.Duration  // how long a write given up takes to end
 }
 
 func (b *slow) Write(ctx context.Context, topic string, records []events.Record) []error {
@@ -38,6 +39,7 @@ func (b *slow) Write(ctx context.Context, topic string, records []events.Record)
 		select {
 		case <-b.letGo:
 		case <-ctx.Done():
+			time.Sleep(b.lingers)
 			errs := make([]error, len(records))
 			for i := range errs {
 				errs[i] = ctx.Err()
@@ -90,7 +92,7 @@ func TestASlowTopicHoldsUpNoOther(t *testing.T) {
 	}
 	stop()
 
-	b.letGo = make(chan struct{})
+	b.letGo, b.lingers = make(chan struct{}), 200*time.Millisecond
 	stop = run(quick(st, b))
 	ends(t, st, "m1", "subtitle")
 	until(t, "a write is under way", func() bool { return b.underWay() == 1 })
@@ -165,6 +167,19 @@ func TestEveryFactSaysWhenWithSixDigits(t *testing.T) {
 				t.Errorf("%s at %s: %s, %v; want %s", of.name, c.at, raw, err, c.want)
 			}
 		}
+	}
+}
+
+// A scan's fact, which is of no title, goes by the scan's id.
+func TestAScansFactGoesByTheScan(t *testing.T) {
+	st := catalog(t)
+	b := &bus{}
+	storetest.Exec(t, st, `SELECT fact_write('catalog.scan.finished', NULL, NULL, '{"scanId": "scan-1", "outcome": "done"}')`)
+	if _, err := quick(st, b).Pass(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := b.taken(); !slices.Equal(got, []string{"scan-1 "}) {
+		t.Errorf("sent %q, want the scan's by its id", got)
 	}
 }
 

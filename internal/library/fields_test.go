@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -132,6 +133,9 @@ func TestAnUnreadablePackageOrProbeKeeps(t *testing.T) {
 	}
 	if !strings.Contains(g.Scan, "its stored probe can't be read") {
 		t.Errorf("a stored probe that can't be read: scan %q; want it kept", g.Scan)
+	}
+	if !slices.Contains(g.keepsFor(), keptRecords) {
+		t.Errorf("a stored probe that can't be read: codes %q; want records among them", g.keepsFor())
 	}
 }
 

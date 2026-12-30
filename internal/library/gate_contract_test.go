@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -162,6 +163,9 @@ func TestARecordsOwnOffListHolds(t *testing.T) {
 		if err != nil || !strings.Contains(g.Unknown, c.want) || (c.want == "") != (g.Unknown == "") ||
 			(c.want != "" && !strings.HasPrefix(g.Unknown, closedNotKnown)) {
 			t.Errorf("a record's offList %s: %+v, %v; want %q held", c.off, g, err, c.want)
+		}
+		if c.want != "" && !slices.Contains(g.keepsFor(), keptStreams) {
+			t.Errorf("a record's offList %s: codes %q; want streams not known", c.off, g.keepsFor())
 		}
 	}
 }
