@@ -14,11 +14,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"unicode"
 
 	"github.com/jackc/pgx/v5"
-	"golang.org/x/text/cases"
-	"golang.org/x/text/unicode/norm"
 
 	"github.com/zaentrum/katalog-manager/internal/auth"
 	"github.com/zaentrum/katalog-manager/internal/store"
@@ -44,8 +41,20 @@ func (s *Service) matchesReady(ctx context.Context) bool {
 	return ready
 }
 
-// matchCaller marks a context a title is matched in by hand, with who does.
+// matchCaller marks a context a title is matched in by hand, with the call.
 type matchCaller struct{}
+
+// handCall is a match by hand under way: who matches, and whether the call has
+// written the title's TMDB id, which counts its match.
+type handCall struct {
+	by      string
+	counted bool
+}
+
+func handCallOf(ctx context.Context) *handCall {
+	call, _ := ctx.Value(matchCaller{}).(*handCall)
+	return call
+}
 
 // calledBy is ctx for a match by hand of whoever asks in it.
 func calledBy(ctx context.Context) context.Context {
@@ -53,19 +62,46 @@ func calledBy(ctx context.Context) context.Context {
 	if p, _ := auth.PrincipalFrom(ctx); p != nil && p.Automation != nil {
 		by = store.MatchedByAutomation
 	}
-	return context.WithValue(ctx, matchCaller{}, by)
+	return context.WithValue(ctx, matchCaller{}, &handCall{by: by})
 }
 
 // markCall tells the trigger that counts matches, for the transaction tx alone,
 // who matches by hand: an id the call clears stands until the call is through,
 // and an admin's counts also when it is the one the title had.
 func markCall(ctx context.Context, tx pgx.Tx) error {
-	by, ok := ctx.Value(matchCaller{}).(string)
-	if !ok {
+	call := handCallOf(ctx)
+	if call == nil {
 		return nil
 	}
-	_, err := tx.Exec(ctx, `SELECT set_config('katalog.match_call', $1, true)`, by)
+	_, err := tx.Exec(ctx, `SELECT set_config('katalog.match_call', $1, true)`, call.by)
 	return err
+}
+
+// counted notes that the call in ctx wrote the title's TMDB id.
+func counted(ctx context.Context) {
+	if call := handCallOf(ctx); call != nil {
+		call.counted = true
+	}
+}
+
+// landed counts an admin's match of the TMDB id the call goes on with and did
+// not write itself: one the title was handed over with a moment before is the
+// admin's match all the same. The id is written over itself, which the trigger
+// counts.
+func (s *Service) landed(ctx context.Context, id string, tmdbID int64) {
+	call := handCallOf(ctx)
+	if call == nil || call.by != store.MatchedByAdmin || call.counted || !s.matchesReady(ctx) {
+		return
+	}
+	if err := s.inTxOf(ctx, id, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_itemexternalids SET externalid = externalid
+			WHERE item_id = $1 AND source = 'tmdb' AND btrim(externalid) = $2`, id, strconv.FormatInt(tmdbID, 10))
+		return err
+	}); err != nil {
+		log.Printf("tmdb: that %s is matched by hand could not be kept: %v", id, err)
+		return
+	}
+	call.counted = true
 }
 
 // settleMatch leaves a title that a call by hand left without an id without a
@@ -118,7 +154,17 @@ func (s *Service) noteMatch(ctx context.Context, id string, tmdbID int64, minute
 	if !s.matchesReady(ctx) {
 		return
 	}
-	facts := store.MatchFacts{Year: parseYear(date), Differs: func(name string) bool { return nameDiffers(name, titles...) }}
+	year := parseYear(date)
+	facts := store.MatchFacts{Year: year, Differs: func(name string, searched *int32) bool {
+		var years []int
+		if searched != nil {
+			years = append(years, int(*searched))
+		}
+		if year != nil {
+			years = append(years, *year)
+		}
+		return nameDiffers(name, years, titles...)
+	}}
 	if minutes > 0 {
 		facts.Minutes = &minutes
 	}
@@ -132,13 +178,14 @@ func (s *Service) noteMatch(ctx context.Context, id string, tmdbID int64, minute
 
 // releaseWords are words of a release's description: those the two cleaners of
 // titles take out and what else hangs on a release's end. A name that still
-// holds one is not kept.
+// holds one is not kept (ordinaryWords are the others).
 var releaseWords = regexp.MustCompile(`(?i)` + strings.Join([]string{
 	`\b(remux|(web|bd|br|dvd|hd|tv|vod|cam)[ .-]?rip|web[ .-]?dl|blu[ .-]?ray|dvdscr|hdcam|hdts|telesync|ts)\b`,
 	`\b([xh][ .]?26[45]|xvid|divx|av1|vp9|hevc|avc|mpeg[24]?|(8|10|12)[ .-]?bit)\b`,
 	`\b(e?ac3|dts|truehd|atmos|aac|flac|opus|ddp?[ .]?[257][ .]?[01]|[257]\.[01]|[57] 1)\b`,
 	`\b(sdr|hdr|uhd|4k|imax|proper|repack|rerip|internal|limited|remastered|extended|unrated|uncut|hybrid)\b`,
 	`\b(multi|multisubs?|dubbed|subbed|vostfr|german|english|french|italian|spanish|japanese|chinese|korean|dl|ml)\b`,
+	`\b(truefrench|dovi|h[ .-]?sbs|ntsc)\b`,
 	`\b(nf|amzn|dsnp|hmax|atvp|yify|yts|rarbg|sample|cd[0-9]|s[0-9]{1,2}[ .]?e[0-9]{1,3}|mkv|mp4|avi|m4v)\b`,
 	// A group after a dash, and one in brackets.
 	`(^|\s)-[\p{L}\p{N}]+`,
@@ -165,8 +212,10 @@ func keptSearch(read store.SearchedName) store.SearchedName {
 		name = cleanTitle(name)
 	}
 	name = strings.TrimSpace(name)
-	spaced := strings.NewReplacer(".", " ", "_", " ").Replace(name)
-	if name == "" || strings.ContainsAny(raw, "[]{}") || releaseWord(name) || releaseWord(spaced) {
+	spaced := strings.NewReplacer(".", " ", "_", " ")
+	if name == "" || strings.ContainsAny(raw, "[]{}") || releaseWord(name) || releaseWord(spaced.Replace(name)) ||
+		// The word beside an ordinary one may be one the cleaning took.
+		besideRelease(raw) || besideRelease(spaced.Replace(raw)) {
 		return out
 	}
 	out.Name = &name
@@ -185,45 +234,28 @@ func releaseWord(name string) bool {
 	return false
 }
 
-// leadingArticles are those of English and of the interface's other languages
-// that has them.
-var leadingArticles = map[string]bool{"the": true, "a": true, "an": true, "der": true, "die": true, "das": true,
-	"ein": true, "eine": true}
+// ordinaryWords are words of a release's description that are words of titles
+// too: one counts only where another word of a release stands beside it.
+var ordinaryWords = regexp.MustCompile(`(?i)\b(complete|criterion|theatrical|3d|pal|nordic|russian|hindi|arabic|` +
+	`bengali|bulgarian|cantonese|castellano|croatian|czech|danish|dutch|estonian|finnish|flemish|greek|hebrew|` +
+	`hungarian|icelandic|indonesian|kannada|latino|latvian|lithuanian|malay|malayalam|mandarin|marathi|norwegian|` +
+	`persian|polish|portuguese|punjabi|romanian|serbian|slovak|slovenian|swedish|swiss|tamil|telugu|thai|turkish|` +
+	`ukrainian|urdu|vietnamese)\b`)
 
-// plainName is a name as two names are compared: without case, accents,
-// punctuation, spaces and a leading article. A mark that is not an accent of
-// these scripts is part of its letter and stays.
-func plainName(name string) string {
-	name = norm.NFKD.String(cases.Fold().String(name))
-	name = strings.Map(func(r rune) rune {
-		if r >= 0x0300 && r <= 0x036f {
-			return -1
-		}
-		return r
-	}, name)
-	words := strings.FieldsFunc(name, func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsNumber(r) && !unicode.IsMark(r)
-	})
-	if len(words) > 1 && leadingArticles[words[0]] {
-		words = words[1:]
+// besideRelease reports whether raw holds one of the ordinary words with
+// another word of a release beside it.
+func besideRelease(raw string) bool {
+	var release [][]int
+	for _, re := range append([]*regexp.Regexp{releaseWords, resolutionRE}, tokenPatterns...) {
+		release = append(release, re.FindAllStringIndex(raw, -1)...)
 	}
-	return strings.Join(words, "")
-}
-
-// nameDiffers reports whether name is none of the match's titles. Where one of
-// the two says nothing as it is compared, nothing differs.
-func nameDiffers(name string, titles ...string) bool {
-	plain, compared := plainName(name), false
-	if plain == "" {
-		return false
-	}
-	for _, title := range titles {
-		if other := plainName(title); other != "" {
-			if other == plain {
-				return false
+	beside := func(from, to int) bool { return from <= to && strings.Trim(raw[from:to], " ._-+") == "" }
+	for _, word := range ordinaryWords.FindAllStringIndex(raw, -1) {
+		for _, r := range release {
+			if beside(r[1], word[0]) || beside(word[1], r[0]) {
+				return true
 			}
-			compared = true
 		}
 	}
-	return compared
+	return false
 }

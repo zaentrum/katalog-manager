@@ -1068,8 +1068,9 @@ A row is kept of each movie's and series' match (migration 090), gone with the
 title: a `revision`, who made it (`ADMIN`, `AUTOMATION`, `ENRICHMENT`) and
 when, the match's own length and year, and the name and year the title was
 searched by. A new match is the first TMDB id a title gets, another one, and
-every identify by an admin that leaves it with one; a refresh that finds the
-same id renews what is known of it and no more. `Item.matchCheck` says what
+every identify by an admin that leaves it with one, also with one the title was
+handed over with while it ran; a refresh that finds the same id renews what is
+known of it and no more. `Item.matchCheck` says what
 speaks against it, and `matchChecks(first, after)` lists the titles something
 speaks against (`zae catalog checks`), the most signs first:
 
@@ -1077,15 +1078,21 @@ speaks against (`zae catalog checks`), the most signs first:
   and more than a tenth of the match's length;
 - `YEAR`: the year searched and the match's are more than one apart;
 - `NAME`: the name searched is neither the match's title nor its original title,
-  compared without case, accents, punctuation, spaces and a leading article.
-  An admin's match is not listed for its name alone.
+  compared without case, accents, punctuation, spaces and a leading article,
+  one behind a comma too. A year after a name that is the one searched for or
+  the match's own counts for nothing, ø, æ, đ, ł, ß and the like are the
+  letters they are written with where they are not at hand, German umlauts may
+  be spelled out, and `&` stands for "and", "und" and "et". An admin's match is
+  not listed for its name alone.
 
 The name searched came from a file and is in no answer, log line or record:
 `nameDiffers` says that it does not match. It is read before a match first
 writes the title, cleaned as for a search, and not kept where it still holds a
-word of a release's description. A title matched before the table has revision
-1 and no name. A title given another file keeps its match and forgets the name
-and year searched.
+word of a release's description; a word that titles have too, a language's for
+one, counts only where another word of a release stands beside it. A title
+matched before the table has revision 1 and no name; its row is made as the
+service starts, at every start for any title that has an id and none. A title
+given another file keeps its match and forgets the name and year searched.
 
 ## Replacing a title's file
 

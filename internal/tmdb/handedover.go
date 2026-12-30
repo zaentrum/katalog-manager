@@ -256,7 +256,7 @@ func (s *Service) claim(ctx context.Context, id string, tmdbID int64, byName boo
 		}
 		by = &from
 	}
-	ok := false
+	ok, wrote := false, false
 	// No name finds a title whose file gave an id, also one read while the
 	// name was searched.
 	gives := ""
@@ -286,13 +286,16 @@ func (s *Service) claim(ctx context.Context, id string, tmdbID int64, byName boo
 		if byName && (others || gives != "") {
 			return nil
 		}
-		ok = true
+		ok, wrote = true, true
 		_, err := tx.Exec(ctx, `INSERT INTO com_nalet_katalog_itemexternalids (id, item_id, source, externalid, setby)
 			VALUES (gen_random_uuid()::varchar, $1, 'tmdb', $2, $3)`, id, ext, by)
 		return err
 	}); err != nil {
 		log.Printf("tmdb: the match of %s could not be kept: %v", id, err)
 		return true // as before: the title's texts are its match's
+	}
+	if wrote {
+		counted(ctx)
 	}
 	return ok
 }
@@ -573,7 +576,7 @@ func (s *Service) identifying(ctx context.Context, id string, tmdbID *int64) (co
 		}
 		return searched, nil
 	}
-	return searched, s.inTxOf(ctx, id, func(tx pgx.Tx) error {
+	err := s.inTxOf(ctx, id, func(tx pgx.Tx) error {
 		for _, sql := range []string{
 			`UPDATE com_nalet_katalog_items SET namedby = 'person', rematch = false WHERE id = $1`,
 			`UPDATE com_nalet_katalog_itemexternalids SET setby = NULL WHERE item_id = $1 AND setby IS NOT NULL`,
@@ -590,6 +593,10 @@ func (s *Service) identifying(ctx context.Context, id string, tmdbID *int64) (co
 			VALUES (gen_random_uuid()::varchar, $1, 'tmdb', $2, 'person')`, id, strconv.FormatInt(*tmdbID, 10))
 		return err
 	})
+	if err == nil && tmdbID != nil {
+		counted(ctx)
+	}
+	return searched, err
 }
 
 // identified notes that the title's TMDB id is the one a person matched it to,

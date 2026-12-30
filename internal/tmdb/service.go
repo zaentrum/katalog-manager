@@ -502,6 +502,7 @@ func (s *Service) enrichMovie(ctx context.Context, id, title string, year *int, 
 	if st != "" {
 		return st, msg
 	}
+	s.landed(ctx, id, tmdbID)
 
 	m, err := s.tmdb.movie(ctx, tmdbID)
 	// The match of the files' ids in place of another was answered for: no
@@ -566,6 +567,7 @@ func (s *Service) enrichSeries(ctx context.Context, id, title string, year *int,
 	if st != "" {
 		return st, msg
 	}
+	s.landed(ctx, id, tmdbID)
 
 	t, credits, err := s.tmdb.tv(ctx, tmdbID) // its credits and creators come with it
 	if isNotFound(err) && swapOf(ctx) == nil && s.fileIDUnknown(ctx, id) {

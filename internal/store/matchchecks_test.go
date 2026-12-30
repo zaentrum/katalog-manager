@@ -32,7 +32,7 @@ func kcTitle(t *testing.T, st *store.Store, id, typ string) {
 // year (0: none), the year searched (0: none) and whether the name differs.
 func kcKeep(t *testing.T, st *store.Store, id string, minutes, year, searched int, differs bool) {
 	t.Helper()
-	facts := store.MatchFacts{Searched: &store.SearchedName{}, Differs: func(string) bool { return differs }}
+	facts := store.MatchFacts{Searched: &store.SearchedName{}, Differs: func(string, *int32) bool { return differs }}
 	if minutes != 0 {
 		facts.Minutes = &minutes
 	}
@@ -319,7 +319,7 @@ func TestKC48TheRowIsTheLastLock(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() {
-		done <- st.KeepMatch(ctx, "held", "7", store.MatchFacts{Differs: func(string) bool { return false }})
+		done <- st.KeepMatch(ctx, "held", "7", store.MatchFacts{Differs: func(string, *int32) bool { return false }})
 	}()
 	waiting := func() bool {
 		return storetest.Count(t, st, `SELECT count(*) FROM pg_stat_activity
@@ -434,7 +434,7 @@ func TestKC48ASettledNameStays(t *testing.T) {
 	keep := func(id string) {
 		t.Helper()
 		if err := st.KeepMatch(ctx, id, "7", store.MatchFacts{Searched: &store.SearchedName{Name: &other},
-			Differs: func(string) bool { return false }}); err != nil {
+			Differs: func(string, *int32) bool { return false }}); err != nil {
 			t.Fatal(err)
 		}
 	}

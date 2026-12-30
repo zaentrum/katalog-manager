@@ -162,11 +162,11 @@ func (s *Store) NameSettled(ctx context.Context, itemID string) (settled bool, e
 
 // MatchFacts is what the service knows of a match: the match's own length, of a
 // movie, and year, what the title was searched by (nil: it was not read), and
-// whether a name differs from the match's.
+// whether a name, searched with a year (nil: none), differs from the match's.
 type MatchFacts struct {
 	Minutes, Year *int
 	Searched      *SearchedName
-	Differs       func(name string) bool
+	Differs       func(name string, year *int32) bool
 }
 
 // KeepMatch adds to the item's match of the TMDB id what the service knows of
@@ -190,7 +190,7 @@ func (s *Store) KeepMatch(ctx context.Context, itemID, tmdbID string, m MatchFac
 			if !settled && m.Searched != nil {
 				settled, name, year = true, m.Searched.Name, m.Searched.Year
 			}
-			differs := name != nil && m.Differs(*name)
+			differs := name != nil && m.Differs(*name, year)
 			_, err = tx.Exec(ctx, `UPDATE `+matchesTable+` SET matchminutes = $2, matchyear = $3, searchname = $4,
 				searchyear = $5, searched = $6, namediffers = $7 WHERE item_id = $1`,
 				itemID, m.Minutes, m.Year, name, year, settled, differs)

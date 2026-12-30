@@ -2,6 +2,7 @@ package tmdb
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -105,6 +106,18 @@ func TestKC48AMatchByTheNameIsKeptWhole(t *testing.T) {
 	wantRow(t, st, kcSeries, "20 1 ENRICHMENT at - 2021 A Show/- settled same")
 }
 
+// K.C48: a series named by its original title is named as its match is.
+func TestKC48ASeriesOriginalTitleIsItsNameToo(t *testing.T) {
+	st, f, s := films(t)
+	f.details("tv/20", map[string]any{"original_name": "Een Show"})
+	aScanned(t, st, kcSeries, "series", "Een Show", "")
+	id := int64(20)
+	if status, msg, err := s.IdentifyOne(anAutomation(), kcSeries, "", &id); err != nil || status != statusDone {
+		t.Fatalf("the identify ends %s %s %v", status, msg, err)
+	}
+	wantRow(t, st, kcSeries, "20 1 AUTOMATION at - 2021 Een Show/- settled same")
+}
+
 // K.C48: an admin's words find the match; the name searched stays the file's,
 // and every identify that lands counts, on the title's own match too.
 func TestKC48AnAdminsWordsMatchATitle(t *testing.T) {
@@ -161,6 +174,55 @@ func TestKC48AHandedOverIDMatchesATitle(t *testing.T) {
 	wantRow(t, st, kcFilm, "10 1 ENRICHMENT at - - -/- open same")
 	enrichOne(t, s, context.Background(), kcFilm)
 	wantRow(t, st, kcFilm, "10 1 ENRICHMENT at 100 2020 Handed Over/- settled differs")
+}
+
+// K.C48: an admin's identify is an ADMIN's match also where the id it lands on
+// was handed over a moment before: while the words were searched, with the id
+// they find or, where they find none, with another. An automation's is none.
+func TestKC48AnIdentifyOnAnIDJustHandedOverIsAnAdminsMatch(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		ctx    context.Context
+		before bool // the title was matched to 10 already
+		words  string
+		handed string
+		want   string
+	}{
+		{"on the title's own match", context.Background(), true, "A Film", "10", "10 2 ADMIN"},
+		{"on a first match", context.Background(), false, "A Film", "10", "10 2 ADMIN"},
+		{"words that find nothing", context.Background(), false, "No Such Film", "11", "11 2 ADMIN"},
+		{"an automation's", anAutomation(), true, "A Film", "10", "10 1 ENRICHMENT"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			st, f, s := films(t)
+			aFilm(t, st, "A Film", 0)
+			if c.before {
+				enrichOne(t, s, context.Background(), kcFilm)
+			}
+			arrived, release := f.hold("/3/search/movie")
+			defer release()
+			done := make(chan error, 1)
+			go func() {
+				status, msg, err := s.IdentifyOne(c.ctx, kcFilm, c.words, nil)
+				if err == nil && status != statusDone {
+					err = fmt.Errorf("the identify ends %s %s", status, msg)
+				}
+				done <- err
+			}()
+			<-arrived
+			handOver(t, st, kcFilm, "tmdb", c.handed)
+			// The hand-over's own match is the enrichment's.
+			release()
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			got := column(t, st, `SELECT concat_ws(' ', tmdbid, revision, matchedby) FROM com_nalet_katalog_matches
+				WHERE item_id = $1`, kcFilm)
+			if got != c.want {
+				t.Errorf("%q, want %q", got, c.want)
+			}
+		})
+	}
 }
 
 // K.C48: an id a details file gives.
@@ -396,7 +458,7 @@ func TestKC48ANameDiffers(t *testing.T) {
 		{"Quorvex", "", "", false},
 		{"Quorvex", "???", "", false},
 	} {
-		if got := nameDiffers(c.name, c.title, c.original); got != c.differs {
+		if got := nameDiffers(c.name, nil, c.title, c.original); got != c.differs {
 			t.Errorf("%q against %q and %q differs: %v, want %v", c.name, c.title, c.original, got, c.differs)
 		}
 	}
