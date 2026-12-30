@@ -144,7 +144,7 @@ func TestAPassOpensTheOpenCommandsAndNoOther(t *testing.T) {
 		"files": `{"id":"m1"}`, "extras": `{"id":"m1"}`, "leftovers": `{}`,
 		"retry": `{"id":"m1","step":"transcode"}`, "retry all": `{}`, "reencode": `{"id":"m1"}`, "rework": `{"items":["m1"]}`,
 		"rework matching": `{"expected":99,"fingerprint":"x"}`, "hold": `{"id":"m1"}`, "unhold": `{"id":"m1"}`,
-		"storages move": `{"id":"m1","storage":"media"}`, "storages moves": `{}`,
+		"storages move": `{"id":"m1","storage":"media"}`, "storages moves": `{}`, "checks": `{}`,
 	}
 	all := declaredCalls(t)
 	for name := range open {

@@ -661,6 +661,7 @@ var operations = []struct{ doc, calls string }{
 	{`{ storageMoves(itemId: "m1", state: WAITING) { total nextCursor rows { id title from to state reason since } } }`, ""},
 	{`mutation { moveTitle(itemId: "m1", storage: "media") { id state } }`, ""},
 	{`mutation { endMove(itemId: "m1") }`, ""},
+	{`{ matchChecks(first: 1) { total nextCursor rows { item { id } matchCheck { revision nameDiffers } } } }`, ""},
 }
 
 // answered is the code an operation that is done for its caller comes to here,

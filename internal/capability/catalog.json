@@ -2460,6 +2460,98 @@
       }
     },
     {
+      "name": "checks",
+      "automation": true,
+      "data": ["title", "file"],
+      "letsGo": false,
+      "secrets": [],
+      "summary": "the matches to check: the titles whose match something speaks against",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "query MatchChecks($first: Int, $after: String) { matchChecks(first: $first, after: $after) { rows { item { id title year } matchCheck { fileMinutes matchMinutes searchedYear nameDiffers } } total nextCursor } }",
+        "variables": {
+          "first": "{first}",
+          "after": "{after}"
+        },
+        "result": "matchChecks"
+      },
+      "params": [
+        {
+          "name": "first",
+          "in": "body",
+          "type": "int"
+        },
+        {
+          "name": "after",
+          "in": "body",
+          "type": "string"
+        }
+      ],
+      "page": {
+        "size": "first",
+        "default": 50,
+        "max": 200,
+        "cursor": "after",
+        "next": "nextCursor"
+      },
+      "output": {
+        "sections": [
+          {
+            "fields": [
+              {
+                "label": "to check",
+                "path": "total",
+                "format": "count"
+              }
+            ]
+          },
+          {
+            "when": {
+              "path": "rows",
+              "set": true
+            },
+            "items": "rows",
+            "columns": [
+              {
+                "heading": "id",
+                "path": "item.id"
+              },
+              {
+                "heading": "title",
+                "path": "item.title"
+              },
+              {
+                "heading": "year",
+                "path": "item.year"
+              },
+              {
+                "heading": "length",
+                "path": "matchCheck.fileMinutes"
+              },
+              {
+                "heading": "movie length",
+                "path": "matchCheck.matchMinutes"
+              },
+              {
+                "heading": "year searched",
+                "path": "matchCheck.searchedYear"
+              },
+              {
+                "heading": "name",
+                "path": "matchCheck.nameDiffers",
+                "values": {
+                  "true": "differs",
+                  "false": ""
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
       "name": "package",
       "summary": "have a title packaged, a series its episodes",
       "method": "POST",

@@ -14,6 +14,7 @@ import (
 var openCommands = map[string]declaration{
 	// Read.
 	"titles":         {data: "title file"},
+	"checks":         {data: "title file"},
 	"series":         {data: "title file"},
 	"episodes":       {data: "title"},
 	"title":          {data: "title file"},

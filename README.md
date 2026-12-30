@@ -174,6 +174,7 @@ the admin's sign-in, each one a GraphQL operation or a route of this service:
 | `zae catalog track-language <id> <kind> <ordinal> <language>` | `setTrackLanguage` |
 | `zae catalog check <id>`, `package <id>` | `validateItem`, `packageItem` |
 | `zae catalog reencode <id>` | `reencodeItem`; its plan `item` |
+| `zae catalog checks` | `matchChecks` |
 | `zae catalog rules`, `rules check` | `libraryCompliance`, `refreshCompliance` |
 | `zae catalog rules csv` | `GET /api/manage/compliance.csv` |
 | `zae catalog rework <id>…`, `rework matching` | `queueRework`, `queueReworkMatching` |
@@ -227,7 +228,7 @@ series' episodes as the query `episodes` answers them, the newest first, 200 at
 a time from `--offset`, with how many the series has.
 
 `scan` starts a full scan and asks nothing; a library being scanned answers
-with its running scan. `titles`, `series`, `collections`, `scans` and `scans files` are
+with its running scan. `titles`, `series`, `checks`, `collections`, `scans` and `scans files` are
 read 50 at a time after a cursor and say how many there are in all, in a line of their own
 and not as the page's total: beside one, `zae` v0.6.9 reads no cursor and would
 stop after the first page. `ScanJob.took`
@@ -1060,6 +1061,31 @@ lists) adds genres, keeps the trailers when TMDB cannot be asked, and
 replaces TMDB's trailers with the list TMDB answers, an empty one too.
 A title sent as a details file gave it is not searched for
 ([details beside the files](#details-beside-the-files)).
+
+### Matches to check
+
+A row is kept of each movie's and series' match (migration 090), gone with the
+title: a `revision`, who made it (`ADMIN`, `AUTOMATION`, `ENRICHMENT`) and
+when, the match's own length and year, and the name and year the title was
+searched by. A new match is the first TMDB id a title gets, another one, and
+every identify by an admin that leaves it with one; a refresh that finds the
+same id renews what is known of it and no more. `Item.matchCheck` says what
+speaks against it, and `matchChecks(first, after)` lists the titles something
+speaks against (`zae catalog checks`), the most signs first:
+
+- `LENGTH`, of a movie: its file and the match are more than five minutes apart
+  and more than a tenth of the match's length;
+- `YEAR`: the year searched and the match's are more than one apart;
+- `NAME`: the name searched is neither the match's title nor its original title,
+  compared without case, accents, punctuation, spaces and a leading article.
+  An admin's match is not listed for its name alone.
+
+The name searched came from a file and is in no answer, log line or record:
+`nameDiffers` says that it does not match. It is read before a match first
+writes the title, cleaned as for a search, and not kept where it still holds a
+word of a release's description. A title matched before the table has revision
+1 and no name. A title given another file keeps its match and forgets the name
+and year searched.
 
 ## Replacing a title's file
 

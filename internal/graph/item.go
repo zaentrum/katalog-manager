@@ -81,6 +81,11 @@ type itemSizes struct {
 	matches     map[string]string
 	matchesErr  error
 
+	// the match checks of the page's titles, read once (matchCheckOf)
+	checksOnce sync.Once
+	checks     map[string]*store.MatchCheck
+	checksErr  error
+
 	// the collections the page's titles are in, read once (collectionsOf)
 	collectionsOnce sync.Once
 	collections     map[string][]*store.Collection

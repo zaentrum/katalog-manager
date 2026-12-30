@@ -30,6 +30,9 @@ type Item {
   # where the value of each of its fields comes from (see ItemFieldSources);
   # null on a catalog older than migration 076
   fieldSources: ItemFieldSources
+  # what its match was made by and what speaks against it; null for a title
+  # without a match, and on a catalog older than migration 090
+  matchCheck: MatchCheck
   # true after a manual metadata edit: the enricher then leaves title / year /
   # description / tagline untouched (unlock to let enrichment refresh them).
   # A locked title's title, sortTitle, year, tagline and description are
@@ -1502,6 +1505,11 @@ type Query {
   titles(search: String, type: String, genre: String, year: Int, hasOriginal: Boolean, missing: Boolean, library: ID,
     match: TitleMatch, view: TitleView, gaps: GapsFilter, sort: TitleSort, descending: Boolean, first: Int,
     after: String): TitlePage!
+  # The matches to check: the movies and series whose match something speaks
+  # against (Item.matchCheck.signs), those with the most signs first, then the
+  # match made last, those without a time at the end. first: 1 to 200 rows,
+  # else 50. after: the nextCursor of a page; any other is refused.
+  matchChecks(first: Int, after: String): MatchCheckPage!
   # Every missing episode of the library: the listed episodes of season 1 or
   # more of the series whose number is known, their day past, that are not
   # there (Item.gapCount). search is held by the series' title, sort title or
@@ -2837,6 +2845,62 @@ type EpisodeGap {
 # as after for the next page; null on the last.
 type TitlePage {
   rows: [Item!]!
+  total: Int!
+  nextCursor: String
+}
+
+# Who made a match.
+enum MatchedBy {
+  ADMIN
+  AUTOMATION
+  ENRICHMENT
+}
+
+# What speaks against a match. LENGTH, of a movie: its file and the match are
+# more than five minutes apart and more than a tenth of the match's length.
+# YEAR: the year searched and the match's are more than one apart. NAME: the
+# name searched is neither the match's title nor its original title.
+enum MatchSignKind {
+  LENGTH
+  YEAR
+  NAME
+}
+
+# A sign. file and match: the two minutes, or the two years; null of NAME.
+type MatchSign {
+  kind: MatchSignKind!
+  file: Int
+  match: Int
+}
+
+# The match of a movie or a series. revision: 1 for the first, one more for each
+# new match. by and at: who made it and when; null of a match made before both
+# were kept. signs: LENGTH, YEAR, NAME, those that speak. nameDiffers: NAME is
+# among them; the name searched itself is in no answer. An admin's match has no
+# NAME sign unless another speaks too. fileMinutes and matchMinutes: of a movie,
+# its file's length and the match's own. searchedYear: the year the title was
+# searched by. A value that is not known is null.
+type MatchCheck {
+  revision: Int!
+  by: MatchedBy
+  at: Time
+  signs: [MatchSign!]!
+  nameDiffers: Boolean!
+  fileMinutes: Int
+  matchMinutes: Int
+  searchedYear: Int
+}
+
+# A title to check, with its match.
+type MatchCheckRow {
+  item: Item!
+  matchCheck: MatchCheck!
+}
+
+# A page of the matches to check. total: how many there are. nextCursor: what to
+# pass as after for the next page; null on the last.
+type MatchCheckPage {
+  rows: [MatchCheckRow!]!
   total: Int!
   nextCursor: String
 }
