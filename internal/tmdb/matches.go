@@ -159,7 +159,7 @@ func keptSearch(read store.SearchedName) store.SearchedName {
 	raw := *read.Name
 	name := cleanTitle(raw)
 	if m := titleYearRE.FindStringSubmatch(raw); m != nil {
-		if y, err := strconv.Atoi(m[1]); err == nil && out.Year == nil && !read.YearByHand {
+		if y, err := strconv.ParseInt(m[1], 10, 32); err == nil && out.Year == nil && !read.YearByHand {
 			year := int32(y)
 			out.Year = &year
 		}
