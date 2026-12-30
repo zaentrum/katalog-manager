@@ -483,6 +483,8 @@ func TestK_C12_NothingGoesForGoodWhileACheckFailed(t *testing.T) {
 		old := time.Now().Add(-96 * time.Hour)
 		dir := f.p.MovedDir(old, rtFilm, NewID())
 		librarytest.Write(t, filepath.Join(dir, "file"), []byte("the only whole copy"))
+		// a folder a move left goes once its title stands elsewhere, its record there
+		librarytest.Write(t, filepath.Join(f.itemDir, ItemFile), []byte("{}\n"))
 		came := atPurge(t, stepPurging, func() { failNow(t, f, rtVersion) })
 		if f.pass(t); !came() || !exists(dir) {
 			t.Fatalf("asked: %v; the folder is there: %v", came(), exists(dir))

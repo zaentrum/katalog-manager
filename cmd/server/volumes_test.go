@@ -247,6 +247,7 @@ var notRecordPaths = map[string]string{
 	"com_nalet_katalog_itemsources.folder_id":         "an id",
 	"com_nalet_katalog_itemsources.librarypath":       "the path in its library's folder",
 	"com_nalet_katalog_itemtrailerlinks.url":          "an address on the web",
+	"com_nalet_katalog_itemversions.failedfile":       "the path under the version's folder",
 	"com_nalet_katalog_libraryfolders.path":           "the path on its volume, which has a column of its own",
 	"com_nalet_katalog_personartwork.sourcepath":      "TMDB's path of a picture",
 	"com_nalet_katalog_scanfiles.folder":              "a library's folder by its volume, archive:/films",
