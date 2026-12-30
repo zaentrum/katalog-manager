@@ -491,14 +491,19 @@ func (s *Service) fileIDKnown(ctx context.Context, id string) {
 // a scan that changes them while the title is looked up has it looked up
 // again.
 func (s *Service) filesIDs(ctx context.Context, id string) (string, error) {
+	return s.filesIDsIn(ctx, s.pool, id)
+}
+
+// filesIDsIn is filesIDs read through q.
+func (s *Service) filesIDsIn(ctx context.Context, q store.Querier, id string) (string, error) {
 	if s.sidecars == nil {
 		return "", nil
 	}
-	ready, err := s.sidecars.SidecarFilesReady(ctx, s.pool)
+	ready, err := s.sidecars.SidecarFilesReady(ctx, q)
 	if err != nil || !ready {
 		return "", err
 	}
-	records, err := s.sidecars.SidecarFilesOf(ctx, s.pool, id)
+	records, err := s.sidecars.SidecarFilesOf(ctx, q, id)
 	if err != nil {
 		return "", err
 	}

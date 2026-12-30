@@ -50,6 +50,7 @@ type fakeTMDB struct {
 	maxPage  int                                 // the highest page TMDB serves (0: any)
 	requests []string                            // path?query of every request, in order
 	searches bool                                // a search answers the titles named as asked, not nothing
+	wrongly  map[string]string                   // path → what it answers instead (200)
 }
 
 // fakePerson is what TMDB knows about a person.
@@ -109,6 +110,7 @@ func newTestServiceWith(t testing.TB, st *store.Store, f *fakeTMDB, cfg config.C
 	s := New(st, cfg, processing.New(st.Pool()), nil, nil)
 	s.tmdb.apiBase, s.tmdb.imageBase = f.srv.URL+"/3", f.srv.URL+"/t/p"
 	s.tmdb.retryUnit = time.Millisecond
+	s.runBehind = func(do func()) { do() }
 	guarded := &http.Client{Transport: loopbackOnly{}, Timeout: 10 * time.Second}
 	s.tmdb.http, s.fanart.http, s.omdb.http = guarded, guarded, guarded
 	return s
@@ -458,6 +460,10 @@ func (f *fakeTMDB) serve(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"status_message":"injected"}`, status)
 		return
 	}
+	if body := f.wrongly[path]; body != "" {
+		fmt.Fprint(w, body)
+		return
+	}
 	if f.failIf != nil {
 		if status := f.failIf(path, r.URL.Query()); status != 0 {
 			http.Error(w, `{"status_message":"injected"}`, status)
@@ -531,7 +537,7 @@ func (f *fakeTMDB) serve(w http.ResponseWriter, r *http.Request) {
 		f.episodes["tv/"+seg[1]+"/"+seg[3]+"/"+seg[5]] != nil:
 		answer(f.episodes["tv/"+seg[1]+"/"+seg[3]+"/"+seg[5]])
 	case len(seg) == 3 && seg[2] == "credits" && f.credits[seg[0]+"/"+seg[1]] != nil:
-		var cast, crew []map[string]any
+		cast, crew := []map[string]any{}, []map[string]any{} // TMDB answers an empty list, never none
 		for _, e := range f.credits[seg[0]+"/"+seg[1]] {
 			if e["job"] != nil {
 				crew = append(crew, e)

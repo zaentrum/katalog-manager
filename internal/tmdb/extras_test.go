@@ -50,7 +50,7 @@ func TestIdentifyLeavesTheExtrasAlone(t *testing.T) {
 	}
 
 	identify(t, s, rematchFilm, 200)
-	if got := trailersOf(t, st, rematchFilm); got != "manual mine | tmdb k1 local" {
+	if got := trailersOf(t, st, rematchFilm); got != "manual mine" {
 		t.Fatalf("the identify did not re-match: trailers %q", got)
 	}
 	identify(t, s, rematchSeries, 400)

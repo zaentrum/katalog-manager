@@ -3,6 +3,7 @@ package rest
 import (
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"strings"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/zaentrum/katalog-manager/internal/auth"
+	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
 // How long a client may keep an image it was served: a person's portrait is
@@ -28,8 +30,10 @@ const maxArtworkBytes = 25 << 20 // 25 MiB
 
 // putArtwork stores uploaded artwork bytes for an item/kind (poster|backdrop) —
 // used by the analyzer to submit a self-extracted keyframe for items TMDB and
-// fanart.tv had no image for. Upserts the bytes into itemartworkdata and a marker
-// url row into itemartwork. Body = raw image; Content-Type sets the stored type.
+// fanart.tv had no image for. The frame is the item's own file's and is kept as
+// such (store.KeepFrame); among the item's pictures it stands, with a marker url
+// row, while no match gives one of the kind. Body = raw image; Content-Type sets
+// the stored type.
 // 400 for a bad kind / empty body, 404 for an unknown item, 204 on success.
 func (h *Handlers) putArtwork(w http.ResponseWriter, r *http.Request) {
 	itemID := chi.URLParam(r, "itemId")
@@ -49,44 +53,36 @@ func (h *Handlers) putArtwork(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx := reqCtx(r)
-	pool := h.d.Store.Pool()
-
-	var exists bool
-	if err := pool.QueryRow(ctx,
-		`SELECT EXISTS(SELECT 1 FROM com_nalet_katalog_items WHERE id = $1)`, itemID).Scan(&exists); err != nil || !exists {
-		http.NotFound(w, r)
-		return
-	}
-
-	// Upsert the bytes (one row per item+kind).
-	tag, err := pool.Exec(ctx,
-		`UPDATE com_nalet_katalog_itemartworkdata SET contenttype = $1, bytes = $2, fetchedat = now()
-		 WHERE item_id = $3 AND kind = $4`, ct, body, itemID, kind)
-	if err != nil {
+	found := false
+	err = store.Again(func() error {
+		return pgx.BeginFunc(ctx, h.d.Store.Pool(), func(tx pgx.Tx) (err error) {
+			if found, err = store.LockMarks(ctx, tx, itemID); err != nil || !found {
+				return err
+			}
+			if err := store.KeepFrame(ctx, tx, itemID, kind, ct, body); err != nil {
+				return err
+			}
+			// A picture without the keyframe's marker is a match's, which one that
+			// came since the analyzer asked may have.
+			var ofMatch bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM com_nalet_katalog_itemartworkdata
+					WHERE item_id = $1 AND kind = $2 AND octet_length(bytes) > 0)
+				AND NOT EXISTS (SELECT 1 FROM com_nalet_katalog_itemartwork WHERE item_id = $1 AND kind = $2 AND url = $3)`,
+				itemID, kind, store.KeyframeMarker).Scan(&ofMatch); err != nil || ofMatch {
+				return err
+			}
+			return store.PutPicture(ctx, tx, itemID, kind, ct, body, store.KeyframeMarker)
+		})
+	})
+	switch {
+	case err != nil:
+		log.Printf("putArtwork: the %s of %s: %v", kind, itemID, err)
 		http.Error(w, "artwork store failed", http.StatusInternalServerError)
-		return
+	case !found:
+		http.NotFound(w, r)
+	default:
+		w.WriteHeader(http.StatusNoContent)
 	}
-	if tag.RowsAffected() == 0 {
-		if _, err := pool.Exec(ctx,
-			`INSERT INTO com_nalet_katalog_itemartworkdata (id, item_id, kind, contenttype, bytes, fetchedat)
-			 VALUES (gen_random_uuid()::varchar, $1, $2, $3, $4, now())`, itemID, kind, ct, body); err != nil {
-			http.Error(w, "artwork store failed", http.StatusInternalServerError)
-			return
-		}
-	}
-	// Marker url row for provenance / url-based "has artwork" checks
-	// (idempotent): the image of the kind is a frame of the item's own file,
-	// whatever URL rows a match left beside it (one whose image could not be
-	// fetched), so a re-match keeps it (tmdb's applyArtwork).
-	var n int
-	if err := pool.QueryRow(ctx,
-		`SELECT count(*) FROM com_nalet_katalog_itemartwork WHERE item_id = $1 AND kind = $2 AND url = 'extracted:keyframe'`,
-		itemID, kind).Scan(&n); err == nil && n == 0 {
-		pool.Exec(ctx,
-			`INSERT INTO com_nalet_katalog_itemartwork (id, item_id, kind, url)
-			 VALUES (gen_random_uuid()::varchar, $1, $2, 'extracted:keyframe')`, itemID, kind)
-	}
-	w.WriteHeader(http.StatusNoContent)
 }
 
 // getArtwork serves cached artwork bytes from com_nalet_katalog_itemartworkdata.

@@ -3,6 +3,7 @@ package graph
 import (
 	"context"
 	"errors"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -595,6 +596,10 @@ func (r *Resolver) Identify(ctx context.Context, args struct {
 		tmdbID = &v
 	}
 	status, msg, err := r.svc.Enricher.IdentifyOne(ctx, string(args.ID), strDeref(args.Title), tmdbID)
+	if errors.Is(err, store.ErrEnrichmentUnavailable) {
+		log.Printf("graph: %s could not be matched: %v", args.ID, err)
+		return nil, enrichmentUnavailable()
+	}
 	if err != nil {
 		return nil, err
 	}

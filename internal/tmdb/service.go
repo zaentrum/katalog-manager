@@ -16,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -68,6 +69,12 @@ type Service struct {
 	// matches keeps what each match of a title was made by (matches.go); nil:
 	// none is kept.
 	matches matchStore
+	// whole puts a match in place whole (whole.go); nil: it is written piece by
+	// piece.
+	whole wholeStore
+	// runBehind runs what comes after an answer; nil: beside it. A test runs it
+	// at once.
+	runBehind func(func())
 	// filmsAgain is when a pass looks for films to ask about again, as Unix
 	// nanoseconds (FilmSeriesPass).
 	filmsAgain atomic.Int64
@@ -141,6 +148,9 @@ func New(st storePool, cfg config.Config, steps *processing.Steps, ch *chaptersd
 	}
 	if ms, ok := st.(matchStore); ok {
 		s.matches = ms
+	}
+	if ws, ok := st.(wholeStore); ok {
+		s.whole = ws
 	}
 	roles := cfg.CreditRoles
 	if len(roles) == 0 {
@@ -219,7 +229,7 @@ func (s *Service) EnrichOne(ctx context.Context, id string) (string, string, err
 // An identify is a re-match: the item's genres, trailers and artwork are the
 // ones of the match it lands on, and what its old match left goes (see
 // rematch), also when the match is the one it had. One that finds no match
-// changes none of them.
+// changes none of them. A movie's is put in place whole (whole.go).
 func (s *Service) IdentifyOne(ctx context.Context, id, titleOverride string, tmdbID *int64) (string, string, error) {
 	typ, title, year, found, err := s.loadItem(ctx, id)
 	if err != nil {
@@ -236,6 +246,9 @@ func (s *Service) IdentifyOne(ctx context.Context, id, titleOverride string, tmd
 	}
 	if typed != "" {
 		title = typed
+	}
+	if typ == "movie" && s.wholeReady(ctx) {
+		return s.identifyWhole(calledBy(ctx), id, title, year, tmdbID)
 	}
 	s.settleSources(ctx, id)
 	if ctx, err = s.identifying(calledBy(ctx), id, tmdbID); err != nil {
@@ -540,7 +553,7 @@ func (s *Service) enrichMovie(ctx context.Context, id, title string, year *int, 
 	backdropURL := s.tmdb.imageURL(m.BackdropPath, "w1280")
 	// fanart.tv fallback: fill only the kind(s) TMDB left blank (keyed by TMDB id).
 	if s.fanart.enabled() && (posterURL == "" || backdropURL == "") {
-		fp, fb := s.fanart.movieArtwork(ctx, strconv.FormatInt(tmdbID, 10))
+		fp, fb, _ := s.fanart.movieArtwork(ctx, strconv.FormatInt(tmdbID, 10))
 		if posterURL == "" {
 			posterURL = fp
 		}
@@ -604,7 +617,7 @@ func (s *Service) enrichSeries(ctx context.Context, id, title string, year *int,
 	}
 	// fanart.tv fallback: keyed by TheTVDB id.
 	if needFanart && tvdbID != "" {
-		fp, fb := s.fanart.tvArtwork(ctx, tvdbID)
+		fp, fb, _ := s.fanart.tvArtwork(ctx, tvdbID)
 		if posterURL == "" {
 			posterURL = fp
 		}
@@ -715,6 +728,19 @@ func (s *Service) omdbGapFill(ctx context.Context, id, imdbID string, haveDesc, 
 // left untouched. OMDb's genres add to the item's, and replace them when OMDb is
 // the match of a re-match (replace).
 func (s *Service) applyOMDb(ctx context.Context, itemID string, res *omdbResult, fillOnly, replace bool) {
+	s.writeBeside(ctx, itemID, func(q writer, keep keeps) bool {
+		t := omdbTexts(res, fillOnly)
+		// OMDb names no original title: a re-match to it leaves none.
+		t.retitles = replace && !fillOnly
+		writeTexts(ctx, q, itemID, keep, t)
+		keepMatchName(ctx, q, itemID, keep, t.title, t.sorttitle, t.year)
+		return matchGenres(ctx, q, itemID, keep, res.Genres, !fillOnly && (replace || keep.genresBack))
+	})
+}
+
+// omdbTexts are the texts OMDb gives: the description, the rating and the year
+// where the title has none, and, unless it only fills them, its title.
+func omdbTexts(res *omdbResult, fillOnly bool) matchTexts {
 	var desc *string
 	if res.Plot != "" {
 		p := res.Plot
@@ -736,13 +762,7 @@ func (s *Service) applyOMDb(ctx context.Context, itemID string, res *omdbResult,
 		l := strings.ToLower(t)
 		title, sort = &t, &l
 	}
-	s.writeBeside(ctx, itemID, func(q writer, keep keeps) bool {
-		// OMDb names no original title: a re-match to it leaves none.
-		writeTexts(ctx, q, itemID, keep, matchTexts{title: title, sorttitle: sort, description: desc, rating: rating, year: year,
-			fill: true, retitles: replace && !fillOnly})
-		keepMatchName(ctx, q, itemID, keep, title, sort, year)
-		return matchGenres(ctx, q, itemID, keep, res.Genres, !fillOnly && (replace || keep.genresBack))
-	})
+	return matchTexts{title: title, sorttitle: sort, description: desc, rating: rating, year: year, fill: true}
 }
 
 // applyMovie writes TMDB's movie to the title. Where it is the match of the
@@ -750,29 +770,12 @@ func (s *Service) applyOMDb(ctx context.Context, itemID string, res *omdbResult,
 // series of films change in the transaction that writes its texts; false says
 // that they could not, and nothing of it is written.
 func (s *Service) applyMovie(ctx context.Context, itemID string, m *tmdbMovie, replace bool) bool {
-	year := parseYear(m.ReleaseDate)
-	var dur *int64
-	if m.Runtime > 0 {
-		d := int64(m.Runtime) * 60_000
-		dur = &d
-	}
-	var rating *float64
-	if m.VoteAverage > 0 {
-		rating = &m.VoteAverage
-	}
-	var title, sort *string
-	if strings.TrimSpace(m.Title) != "" {
-		t := m.Title
-		l := strings.ToLower(t)
-		title, sort = &t, &l
-	}
 	sw := swapOf(ctx)
 	wrote := s.writeBeside(ctx, itemID, func(q writer, keep keeps) bool {
 		if sw != nil && !s.putSwap(ctx, q, itemID, "movie", sw, keep.locked) {
 			return false
 		}
-		writeTexts(ctx, q, itemID, keep, matchTexts{title: title, sorttitle: sort, description: nullStr(m.Overview), rating: rating,
-			duration: dur, year: year, taglines: true, tagline: nullStr(m.Tagline), retitles: true, original: m.OriginalTitle})
+		writeTexts(ctx, q, itemID, keep, movieTexts(m))
 		return matchGenres(ctx, q, itemID, keep, m.Genres, replace || keep.genresBack)
 	})
 	if sw != nil {
@@ -788,6 +791,24 @@ func (s *Service) applyMovie(ctx context.Context, itemID string, m *tmdbMovie, r
 		s.upsertExternalID(ctx, itemID, "imdb", m.ImdbID)
 	}
 	return true
+}
+
+// movieTexts are the texts TMDB gives of a movie.
+func movieTexts(m *tmdbMovie) matchTexts {
+	t := matchTexts{description: nullStr(m.Overview), year: parseYear(m.ReleaseDate), taglines: true, tagline: nullStr(m.Tagline),
+		retitles: true, original: m.OriginalTitle}
+	if m.Runtime > 0 {
+		d := int64(m.Runtime) * 60_000
+		t.duration = &d
+	}
+	if m.VoteAverage > 0 {
+		t.rating = &m.VoteAverage
+	}
+	if strings.TrimSpace(m.Title) != "" {
+		title, sort := m.Title, strings.ToLower(m.Title)
+		t.title, t.sorttitle = &title, &sort
+	}
+	return t
 }
 
 // applyTv is applyMovie of a series.
@@ -1007,32 +1028,29 @@ func (s *Service) applyTrailerLinks(ctx context.Context, itemID string, videos [
 	if !answered && !replace {
 		return
 	}
-	err := func() error {
-		tx, err := s.pool.Begin(ctx)
-		if err != nil {
-			return err
-		}
-		defer tx.Rollback(ctx)
-		if _, err := tx.Exec(ctx, `DELETE FROM com_nalet_katalog_itemtrailerlinks
-			WHERE item_id = $1 AND source = 'tmdb' AND downloadedat IS NULL AND localpath IS NULL`, itemID); err != nil {
-			return err
-		}
-		for _, v := range videos {
-			if _, err := tx.Exec(ctx, `INSERT INTO com_nalet_katalog_itemtrailerlinks
-				(id, createdat, modifiedat, item_id, source, site, externalid, url, title, publishedat)
-				SELECT gen_random_uuid()::varchar, now(), now(), $1::varchar, 'tmdb', $2::varchar, $3::varchar, $4::varchar,
-				       $5::varchar, $6::timestamp
-				WHERE NOT EXISTS (SELECT 1 FROM com_nalet_katalog_itemtrailerlinks
-					WHERE item_id = $1::varchar AND source = 'tmdb' AND externalid = $3::varchar AND COALESCE(site, '') = $2::varchar)`,
-				itemID, v.Site, v.ExternalID, v.URL, v.Name, parseTmdbTs(v.PublishedAt)); err != nil {
-				return err
-			}
-		}
-		return tx.Commit(ctx)
-	}()
-	if err != nil {
+	if err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error { return trailersIn(ctx, tx, itemID, videos) }); err != nil {
 		log.Printf("tmdb: the trailers of %s could not be replaced with its match's: %v", itemID, err)
 	}
+}
+
+// trailersIn is applyTrailerLinks' transaction, of an answer.
+func trailersIn(ctx context.Context, tx pgx.Tx, itemID string, videos []tmdbVideo) error {
+	if _, err := tx.Exec(ctx, `DELETE FROM com_nalet_katalog_itemtrailerlinks
+		WHERE item_id = $1 AND source = 'tmdb' AND downloadedat IS NULL AND localpath IS NULL`, itemID); err != nil {
+		return err
+	}
+	for _, v := range videos {
+		if _, err := tx.Exec(ctx, `INSERT INTO com_nalet_katalog_itemtrailerlinks
+			(id, createdat, modifiedat, item_id, source, site, externalid, url, title, publishedat)
+			SELECT gen_random_uuid()::varchar, now(), now(), $1::varchar, 'tmdb', $2::varchar, $3::varchar, $4::varchar,
+			       $5::varchar, $6::timestamp
+			WHERE NOT EXISTS (SELECT 1 FROM com_nalet_katalog_itemtrailerlinks
+				WHERE item_id = $1::varchar AND source = 'tmdb' AND externalid = $3::varchar AND COALESCE(site, '') = $2::varchar)`,
+			itemID, v.Site, v.ExternalID, v.URL, v.Name, parseTmdbTs(v.PublishedAt)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // keyframeMarker is the URL of the row the analyzer's keyframe upload leaves
@@ -1140,12 +1158,12 @@ func (s *Service) applyChaptersDb(ctx context.Context, itemID, title string, yea
 	if s.ch == nil || !s.ch.Enabled() {
 		return
 	}
-	show, ok := s.ch.FindShow(ctx, "movie", year, title)
-	if !ok || show == nil {
+	show, err := s.ch.FindShow(ctx, "movie", year, title)
+	if err != nil || show == nil {
 		return
 	}
-	entries := s.ch.GetMovieChapters(ctx, show.ID)
-	if len(entries) == 0 {
+	entries, err := s.ch.GetMovieChapters(ctx, show.ID)
+	if err != nil || len(entries) == 0 {
 		return
 	}
 
@@ -1155,39 +1173,96 @@ func (s *Service) applyChaptersDb(ctx context.Context, itemID, title string, yea
 	// original's until a read of it agrees (migration 055)
 	_ = store.ChaptersOfNoRead(ctx, s.pool, itemID)
 
-	for i := range entries {
-		startMs := entries[i].StartMs
-		var endMs int64
-		if i+1 < len(entries) {
-			endMs = entries[i+1].StartMs
-		} else if durationMs != nil && *durationMs > startMs {
-			endMs = *durationMs
-		} else {
-			endMs = startMs + 1000
-		}
-		if endMs <= startMs {
-			continue
-		}
-
-		kind := classifyChapterName(entries[i].Name)
-		label := entries[i].Name
-		if len(label) > 120 {
-			label = label[:120]
-		}
-		var labelArg *string
-		if entries[i].Name != "" {
-			labelArg = &label
-		}
-		if kind != "" {
-			_ = s.addChapterMark(ctx, itemID, kind, startMs, endMs, labelArg)
+	for _, c := range foundChapters(entries, durationMs) {
+		if c.kind != "" {
+			_ = s.addChapterMark(ctx, itemID, c.kind, c.start, c.end, c.label)
 		} else {
 			s.pool.Exec(ctx,
 				`INSERT INTO com_nalet_katalog_itemchapters
 				 (id, createdat, modifiedat, item_id, startms, endms, title, ordinal)
 				 VALUES (gen_random_uuid()::varchar, now(), now(), $1, $2, $3, $4, $5)`,
-				itemID, startMs, endMs, labelArg, i+1)
+				itemID, c.start, c.end, c.label, c.ordinal)
 		}
 	}
+}
+
+// foundChapter is a chapter of the chapters database: a mark where its name
+// says so (kind), a chapter otherwise.
+type foundChapter struct {
+	kind       string
+	start, end int64
+	label      *string
+	ordinal    int
+}
+
+func foundChapters(entries []chaptersdb.ChapterEntry, durationMs *int64) (out []foundChapter) {
+	for i, e := range entries {
+		c := foundChapter{kind: classifyChapterName(e.Name), start: e.StartMs, ordinal: i + 1}
+		if i+1 < len(entries) {
+			c.end = entries[i+1].StartMs
+		} else if durationMs != nil && *durationMs > c.start {
+			c.end = *durationMs
+		} else {
+			c.end = c.start + 1000
+		}
+		if c.end <= c.start {
+			continue
+		}
+		if label := e.Name; label != "" {
+			for len(label) > 120 {
+				_, size := utf8.DecodeLastRuneInString(label)
+				label = label[:len(label)-size]
+			}
+			c.label = &label
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+// chaptersIn gives the title, in tx, which holds its row, the chapters and marks
+// the chapters database has of its match, in place of those it found before. One
+// that has chapters of its own file, or some nobody can tell the origin of,
+// keeps them alone.
+func chaptersIn(ctx context.Context, tx pgx.Tx, itemID string, entries []chaptersdb.ChapterEntry, durationMs *int64) error {
+	if _, err := tx.Exec(ctx, `DELETE FROM com_nalet_katalog_mediasegments WHERE item_id = $1 AND source = 'chaptersdb'`,
+		itemID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM com_nalet_katalog_itemchapters WHERE item_id = $1 AND source = $2`,
+		itemID, store.ChaptersOfLookup); err != nil {
+		return err
+	}
+	var own bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM com_nalet_katalog_itemchapters WHERE item_id = $1)`, itemID).
+		Scan(&own); err != nil {
+		return err
+	}
+	wrote := false
+	for _, c := range foundChapters(entries, durationMs) {
+		if c.kind != "" {
+			if err := markIn(ctx, tx, itemID, c.kind, c.start, c.end, c.label); err != nil {
+				return err
+			}
+			continue
+		}
+		if own {
+			continue
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO com_nalet_katalog_itemchapters
+				(id, createdat, modifiedat, item_id, startms, endms, title, ordinal, source)
+			VALUES (gen_random_uuid()::varchar, now(), now(), $1, $2, $3, $4, $5, $6)`,
+			itemID, c.start, c.end, c.label, c.ordinal, store.ChaptersOfLookup); err != nil {
+			return err
+		}
+		wrote = true
+	}
+	if !wrote {
+		return nil
+	}
+	// They are of no original: the title misses its original's until a read of
+	// it agrees (migration 055).
+	return store.ChaptersOfNoRead(ctx, tx, itemID)
 }
 
 // addChapterMark adds the chapters database's mark of a kind, unless a person
@@ -1202,20 +1277,26 @@ func (s *Service) addChapterMark(ctx context.Context, itemID, kind string, start
 	if found, err := store.LockMarks(ctx, tx, itemID); err != nil || !found {
 		return err
 	}
+	if err := markIn(ctx, tx, itemID, kind, startMs, endMs, label); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// markIn is addChapterMark in tx, which holds the title's row.
+func markIn(ctx context.Context, tx pgx.Tx, itemID, kind string, startMs, endMs int64, label *string) error {
 	removed, _, err := store.RemovedMarkKinds(ctx, tx, itemID)
 	if err != nil || removed[kind] {
 		return err
 	}
-	if _, err := tx.Exec(ctx,
+	_, err = tx.Exec(ctx,
 		`INSERT INTO com_nalet_katalog_mediasegments
 		 (id, createdat, modifiedat, item_id, kind, startms, endms, source, confidence, label)
 		 SELECT gen_random_uuid()::varchar, now(), now(), $1::varchar, $2::varchar, $3, $4, 'chaptersdb', $5, $6
 		 WHERE NOT EXISTS (SELECT 1 FROM com_nalet_katalog_mediasegments
 		   WHERE item_id = $1::varchar AND kind = $2::varchar AND source = 'manual')`,
-		itemID, kind, startMs, endMs, 0.95, label); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+		itemID, kind, startMs, endMs, 0.95, label)
+	return err
 }
 
 // ===================== status + parsing helpers =====================

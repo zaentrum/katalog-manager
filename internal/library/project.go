@@ -296,8 +296,12 @@ func (p *Projector) items(ctx context.Context) (int, error) {
 // notes the state it reflects. An item whose folder holds no record is left
 // alone (false), said once.
 func (p *Projector) ProjectItem(ctx context.Context, id string) (bool, error) {
-	pr, err := p.projectItem(ctx, p.pool, id)
-	if err != nil || pr == nil {
+	r, err := p.snapshot(ctx, id, Timestamp(p.now()), "katalog-manager")
+	if err != nil || r == nil {
+		return false, err
+	}
+	pr, err := r.write()
+	if err != nil {
 		return false, err
 	}
 	// Not where the title went to another storage meanwhile: what was written lies
@@ -331,6 +335,38 @@ func (p *Projector) projectItem(ctx context.Context, q Querier, id string) (*pro
 	if err != nil || r == nil {
 		return nil, err
 	}
+	return r.write()
+}
+
+// snapshot is render of the catalog as it was at one moment: a match put right
+// while a title is read is wholly in its record or not at all. The images the
+// title's folder does not hold are read with it, and nothing is written while
+// the catalog is held.
+func (p *Projector) snapshot(ctx context.Context, id, asOf, by string) (r *rendered, err error) {
+	err = pgx.BeginTxFunc(ctx, p.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		if r, err = p.render(ctx, tx, id, asOf, by); err != nil || r == nil {
+			return err
+		}
+		for i, f := range r.files {
+			if f.Bytes == nil || statOK(filepath.Join(r.dir, "metadata", f.Name)) {
+				continue
+			}
+			b, err := f.Bytes()
+			if err != nil {
+				return err
+			}
+			r.files[i].Bytes = func() ([]byte, error) { return b, nil }
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return r, nil
+}
+
+// write writes the projection into its folder.
+func (r *rendered) write() (*projected, error) {
 	projecting(r.dir)
 	metadata := filepath.Join(r.dir, "metadata")
 	if len(r.files) > 0 {
@@ -986,7 +1022,7 @@ func (p *Projector) refresh(ctx context.Context, id string) RefreshResult {
 	// for its moment and its writer, which are the file's.
 	same := false
 	if disk != nil && asOf != "" && by != "" {
-		r, err := p.render(ctx, p.pool, id, asOf, by)
+		r, err := p.snapshot(ctx, id, asOf, by)
 		if err != nil {
 			return fail(err.Error())
 		}

@@ -11,7 +11,7 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/store/storetest"
 )
 
-// The chapters database's chapters, written in place of a title's, are of no
+// The chapters database's chapters, written for a title without its own, are of no
 // original (migration 055): the read that had settled them of its original
 // no longer says so, and the title misses its original's chapters until a
 // read of it agrees.
@@ -39,9 +39,16 @@ func TestTheChaptersDatabasesChaptersAreOfNoOriginal(t *testing.T) {
 		VALUES ($1, 'read', 'header', 's1', 's1')`, film1)
 
 	enrich(t, s, film1)
+	// The file's own chapters are never replaced by looked-up ones (K.C49), and
+	// one nobody can tell the origin of is taken for the file's.
+	if got := column(t, st, `SELECT title FROM com_nalet_katalog_itemchapters WHERE item_id = $1`, film1); got != "Read" {
+		t.Fatalf("beside the file's chapters: %s", got)
+	}
+	storetest.Exec(t, st, `DELETE FROM com_nalet_katalog_itemchapters WHERE item_id = $1`, film1)
+	enrich(t, s, film1)
 
 	if n := storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_itemchapters WHERE item_id = $1
-		AND title IN ('Start', 'Middle')`, film1); n != 2 {
+		AND title IN ('Start', 'Middle') AND source = 'lookup'`, film1); n != 2 {
 		t.Fatalf("%d of the chapters database's chapters written, want 2", n)
 	}
 	if n := storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_chapterreads WHERE item_id = $1

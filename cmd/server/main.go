@@ -405,6 +405,12 @@ func run() error {
 	if err := st.EnsureFailedChecks(bgCtx); err != nil {
 		return fmt.Errorf("migration db/migrations/091_failed_checks.sql is missing and could not be applied: %w", err)
 	}
+	// What is still to be fetched for a title's match, where a chapter came from,
+	// and the fact of a match (migration 092, after 040, 089 and 090). Enrichment
+	// writes with its columns, so the service does not start without it.
+	if err := st.EnsureMatchWhole(bgCtx); err != nil {
+		return fmt.Errorf("migration db/migrations/092_match_whole.sql is missing and could not be applied: %w", err)
+	}
 	go func() {
 		if n, err := library.PathsOf(cfg).KnownFolders(bgCtx, st.Pool()); err != nil {
 			log.Printf("catalog: the folders the originals came from could not all be kept, the next start goes on: %v", err)
@@ -720,6 +726,9 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store) (*service, er
 		// films matched before the catalog kept their series are asked for it,
 		// a few a minute.
 		go enricher.RunFilmSeries(ctx)
+		// What a match still has to fetch (pictures, credits, trailers and
+		// chapters) is fetched, tried until it is there.
+		go enricher.RunDueMatches(ctx)
 		// The episode lists of the matched series are read, and read again as
 		// they age, one series after another in one instance at a time; not at
 		// all with TMDB_REFRESH_INTERVAL 0.

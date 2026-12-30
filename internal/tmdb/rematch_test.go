@@ -103,8 +103,8 @@ func identify(t *testing.T, s *Service, id string, tmdbID int64) {
 
 // Identified with another match, a film's genres, trailers and artwork are
 // the new match's: the old match's genres go, its trailers go although the
-// new match has none, but a trailer with a local copy and one added by hand
-// stay; its poster is the new match's, alone, and its backdrop, which the new
+// new match has none, one with a local copy too, but one added by hand
+// stays; its poster is the new match's, alone, and its backdrop, which the new
 // match has none of, goes.
 func TestIdentifyReplacesWhatTheOldMatchLeft(t *testing.T) {
 	st := storetest.Open(t)
@@ -116,7 +116,7 @@ func TestIdentifyReplacesWhatTheOldMatchLeft(t *testing.T) {
 	if got, want := genresOf(t, st, rematchFilm), "Animation | Fantasy"; got != want {
 		t.Errorf("genres %q, want the new match's %q", got, want)
 	}
-	if got, want := trailersOf(t, st, rematchFilm), "manual mine | tmdb k1 local"; got != want {
+	if got, want := trailersOf(t, st, rematchFilm), "manual mine"; got != want {
 		t.Errorf("trailers %q, want %q: the new match has none", got, want)
 	}
 	if got, want := artworkOf(t, st, f, rematchFilm), "poster /w780/spring-poster.jpg || poster=Spring poster"; got != want {
@@ -146,7 +146,7 @@ func TestIdentifyWithTheSameMatchCleansUp(t *testing.T) {
 	if got, want := genresOf(t, st, rematchFilm), "Animation | Fantasy"; got != want {
 		t.Errorf("genres %q, want %q", got, want)
 	}
-	if got, want := trailersOf(t, st, rematchFilm), "manual mine | tmdb k1 local | tmdb s1"; got != want {
+	if got, want := trailersOf(t, st, rematchFilm), "manual mine | tmdb s1"; got != want {
 		t.Errorf("trailers %q, want %q", got, want)
 	}
 	if got, want := artworkOf(t, st, f, rematchFilm), "poster /w780/spring-poster.jpg || poster=Spring poster"; got != want {
@@ -202,7 +202,7 @@ func TestIdentifyDropsTheOldTrailersWhenTMDBCannotSayTheNewOnes(t *testing.T) {
 	springBreakers(t, st, f, s)
 	f.failing("/3/movie/200/videos", http.StatusBadGateway)
 	identify(t, s, rematchFilm, 200)
-	if got, want := trailersOf(t, st, rematchFilm), "manual mine | tmdb k1 local"; got != want {
+	if got, want := trailersOf(t, st, rematchFilm), "manual mine"; got != want {
 		t.Errorf("trailers %q, want %q", got, want)
 	}
 }
@@ -346,7 +346,7 @@ func TestIdentifyToAnOMDbMatchReplacesWhatTheOldMatchLeft(t *testing.T) {
 	if got, want := genresOf(t, st, rematchFilm), "Animation | Short"; got != want {
 		t.Errorf("genres %q, want %q", got, want)
 	}
-	if got, want := trailersOf(t, st, rematchFilm), "manual mine | tmdb k1 local"; got != want {
+	if got, want := trailersOf(t, st, rematchFilm), "manual mine"; got != want {
 		t.Errorf("trailers %q, want %q", got, want)
 	}
 	if got, want := artworkOf(t, st, f, rematchFilm), "poster /original/omdb-poster.jpg || poster=OMDb poster"; got != want {

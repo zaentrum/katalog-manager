@@ -156,17 +156,21 @@ func (c *client) searchMovie(ctx context.Context, title string, year *int) (id i
 	return id, ok, answered
 }
 
-func (c *client) searchTv(ctx context.Context, title string, year *int) (int64, bool) {
+// searchTv is searchMovie of a series.
+func (c *client) searchTv(ctx context.Context, title string, year *int) (id int64, ok, answered bool) {
 	if !c.enabled() || strings.TrimSpace(title) == "" {
-		return 0, false
+		return 0, false, false
 	}
 	base := c.apiBase + "/search/tv?language=" + url.QueryEscape(c.language) +
 		"&query=" + url.QueryEscape(title)
 	cands := c.searchCandidates(ctx, base, false)
+	answered = cands != nil
 	if year != nil {
-		cands = mergeCandidates(cands, c.searchCandidates(ctx, base+"&first_air_date_year="+strconv.Itoa(*year), false))
+		of := c.searchCandidates(ctx, base+"&first_air_date_year="+strconv.Itoa(*year), false)
+		cands, answered = mergeCandidates(cands, of), answered && of != nil
 	}
-	return pickBest(cands, title, year)
+	id, ok = pickBest(cands, title, year)
+	return id, ok, answered
 }
 
 // mergeCandidates appends b's candidates that a doesn't already contain (by id),
@@ -536,18 +540,27 @@ func (c *client) tvEpisode(ctx context.Context, tvID int64, season, episode int)
 
 // getCredits reads a film's credits (movieCreditsJSON.credits).
 func (c *client) getCredits(ctx context.Context, id int64) (*tmdbCredits, bool) {
+	credits, err := c.movieCredits(ctx, id)
+	return credits, err == nil
+}
+
+// movieCredits is getCredits saying why it has none, as movie does.
+func (c *client) movieCredits(ctx context.Context, id int64) (*tmdbCredits, error) {
 	if !c.enabled() {
-		return nil, false
+		return nil, errNoKey
 	}
-	body, ok := c.getJSON(ctx, c.apiBase+"/movie/"+strconv.FormatInt(id, 10)+"/credits?language="+url.QueryEscape(c.language))
-	if !ok {
-		return nil, false
+	body, err := c.get(ctx, c.apiBase+"/movie/"+strconv.FormatInt(id, 10)+"/credits?language="+url.QueryEscape(c.language))
+	if err != nil {
+		return nil, err
 	}
 	var n movieCreditsJSON
 	if err := json.Unmarshal(body, &n); err != nil {
-		return nil, false
+		return nil, err
 	}
-	return n.credits(), true
+	if n.Cast == nil && n.Crew == nil {
+		return nil, fmt.Errorf("tmdb: the credits of movie %d name neither cast nor crew", id)
+	}
+	return n.credits(), nil
 }
 
 // --- people ---
@@ -677,12 +690,27 @@ func (c *client) getTvVideos(ctx context.Context, id int64) (videos []tmdbVideo,
 }
 
 func (c *client) getVideos(ctx context.Context, pathSuffix string) ([]tmdbVideo, bool) {
-	if !c.enabled() {
-		return nil, false
+	videos, err := c.videos(ctx, pathSuffix)
+	return videos, err == nil
+}
+
+// videosOf reads the trailers and teasers of the movie or series (kind) id,
+// saying why it has none, as movie does.
+func (c *client) videosOf(ctx context.Context, kind string, id int64) ([]tmdbVideo, error) {
+	of := "/movie/"
+	if kind == "series" {
+		of = "/tv/"
 	}
-	body, ok := c.getJSON(ctx, c.apiBase+pathSuffix+"?language="+url.QueryEscape(c.language))
-	if !ok {
-		return nil, false
+	return c.videos(ctx, of+strconv.FormatInt(id, 10)+"/videos")
+}
+
+func (c *client) videos(ctx context.Context, pathSuffix string) ([]tmdbVideo, error) {
+	if !c.enabled() {
+		return nil, errNoKey
+	}
+	body, err := c.get(ctx, c.apiBase+pathSuffix+"?language="+url.QueryEscape(c.language))
+	if err != nil {
+		return nil, err
 	}
 	var n struct {
 		Results []struct {
@@ -694,7 +722,7 @@ func (c *client) getVideos(ctx context.Context, pathSuffix string) ([]tmdbVideo,
 		} `json:"results"`
 	}
 	if err := json.Unmarshal(body, &n); err != nil {
-		return nil, false
+		return nil, err
 	}
 	out := []tmdbVideo{}
 	for _, v := range n.Results {
@@ -721,7 +749,7 @@ func (c *client) getVideos(ctx context.Context, pathSuffix string) ([]tmdbVideo,
 			PublishedAt: v.PublishedAt,
 		})
 	}
-	return out, true
+	return out, nil
 }
 
 // --- images ---

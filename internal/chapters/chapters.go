@@ -118,7 +118,9 @@ func CleanTitle(t *string) *string {
 }
 
 // Replace makes chs the chapters of the item itemID, in tx: its chapters are
-// deleted, and chs written, each title as CleanTitle keeps it.
+// deleted, and chs written, each title as CleanTitle keeps it. They are noted as
+// the file's (store.ChaptersOfFile): the title keeps them whatever it is matched
+// to.
 func Replace(ctx context.Context, tx pgx.Tx, itemID string, chs []Chapter) error {
 	if _, err := tx.Exec(ctx, `DELETE FROM com_nalet_katalog_itemchapters WHERE item_id = $1`, itemID); err != nil {
 		return err
@@ -129,9 +131,9 @@ func Replace(ctx context.Context, tx pgx.Tx, itemID string, chs []Chapter) error
 	batch := &pgx.Batch{}
 	for _, c := range chs {
 		batch.Queue(`INSERT INTO com_nalet_katalog_itemchapters
-			(id, createdat, modifiedat, item_id, startms, endms, title, ordinal)
-			VALUES (gen_random_uuid()::varchar, now(), now(), $1, $2, $3, $4, $5)`,
-			itemID, c.StartMs, c.EndMs, CleanTitle(c.Title), c.Ordinal)
+			(id, createdat, modifiedat, item_id, startms, endms, title, ordinal, source)
+			VALUES (gen_random_uuid()::varchar, now(), now(), $1, $2, $3, $4, $5, $6)`,
+			itemID, c.StartMs, c.EndMs, CleanTitle(c.Title), c.Ordinal, store.ChaptersOfFile)
 	}
 	br := tx.SendBatch(ctx, batch)
 	for range chs {
@@ -554,6 +556,13 @@ func Record(ctx context.Context, st *store.Store, p library.Paths, itemID string
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	// The title's row first, as whoever matches it holds it: a match takes away
+	// the chapters a look-up found, and their read.
+	if found, err := store.LockMarks(ctx, tx, itemID); err != nil {
+		return nil, err
+	} else if !found {
+		return nil, ErrNoTitle
+	}
 	if _, err := tx.Exec(ctx, `INSERT INTO `+store.ChapterReadsTable+` (item_id, state, createdat, modifiedat)
 		VALUES ($1, 'pending', $2, $2) ON CONFLICT (item_id) DO NOTHING`, itemID, now); err != nil {
 		return nil, err

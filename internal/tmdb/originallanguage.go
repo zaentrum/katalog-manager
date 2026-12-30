@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/zaentrum/katalog-manager/internal/languages"
 )
 
@@ -107,9 +109,16 @@ func (s *Service) backfillOriginalLanguages(ctx context.Context) (read, failed i
 		}
 		language, err := s.tmdb.originalLanguage(ctx, t.typ, t.tmdbID)
 		if err == nil {
-			// Not over what an enrichment wrote meanwhile.
-			_, err = s.pool.Exec(ctx, `UPDATE com_nalet_katalog_items SET originallanguage = $2
-				WHERE id = $1 AND originallanguage IS NULL AND NOT metadatalocked`, t.id, language)
+			// Not over what an enrichment wrote meanwhile, nor to a title that has
+			// another match by now.
+			err = s.inTxOf(ctx, t.id, func(tx pgx.Tx) error {
+				_, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_items SET originallanguage = $2
+					WHERE id = $1 AND originallanguage IS NULL AND NOT metadatalocked AND EXISTS (
+						SELECT 1 FROM com_nalet_katalog_itemexternalids e
+						WHERE e.item_id = $1 AND e.source = 'tmdb' AND btrim(e.externalid) = $3)`,
+					t.id, language, strconv.FormatInt(t.tmdbID, 10))
+				return err
+			})
 		}
 		if err != nil {
 			failed++

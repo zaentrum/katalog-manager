@@ -68,6 +68,46 @@ func TestTheSweepSendsWhatAResetLeftUnsent(t *testing.T) {
 	}
 }
 
+// K.C49: the marks of a title that got another match are looked up again: the
+// next sweep sends the step, once, a movie's too, and none of a title the
+// analyzer can't read.
+func TestKC49TheSweepSendsTheLookUpOfAnotherMatchsMarks(t *testing.T) {
+	st := storetest.Open(t)
+	const again = "details = 'new match'"
+	storetest.AddItem(t, st, "s1", "series", "A Series", "")
+	episodeWithFile(t, st, "episode", "/media/episode.mkv")
+	for _, id := range []string{"film", "waits", "nofile", "disc"} {
+		storetest.AddItem(t, st, id, "movie", "A Film", "")
+	}
+	for id, path := range map[string]string{"film": "/media/film.mkv", "waits": "/media/waits.mkv", "disc": "/media/disc.iso"} {
+		storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_playbackassets (id, item_id, path, isprimary)
+			VALUES ('a-' || $1::varchar, $1::varchar, $2, true)`, id, path)
+	}
+	for _, id := range []string{"episode", "film", "nofile", "disc"} {
+		put(t, st, id, "tidb", "pending", again)
+	}
+	put(t, st, "waits", "tidb", "pending", "")
+	put(t, st, "waits", "silence", "pending", again)
+
+	b := &bus{}
+	s := newService(t, st, b)
+	for pass := 1; pass <= 2; pass++ {
+		if _, _, err := s.Sweep(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		got := b.take()
+		slices.Sort(got)
+		var want []string
+		if pass == 1 {
+			want = []string{events.TopicEnriched + " episode analyze retry retry episode",
+				events.TopicEnriched + " film analyze retry retry movie"}
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("pass %d sent %q, want %q", pass, got, want)
+		}
+	}
+}
+
 // A step is noted as sent only when its event went; and a sent event that
 // is lost is sent again, once the reaper takes it for failed.
 func TestAResetStepIsNotedOnlyWhenSentAndALostOneGoesAgain(t *testing.T) {

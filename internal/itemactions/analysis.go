@@ -97,6 +97,9 @@ func forgetTheAnalysis(ctx context.Context, tx pgx.Tx, itemID string, retries bo
 	if err := store.ChaptersOfNoRead(ctx, tx, itemID); err != nil {
 		return err
 	}
+	if err := store.DropFrames(ctx, tx, itemID); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(ctx, `INSERT INTO com_nalet_katalog_itemprocessingsteps
 		(id, createdat, modifiedat, item_id, step, status, attempts)
 		SELECT gen_random_uuid()::varchar, now(), now(), $1, st, 'pending', 0 FROM unnest($2::text[]) AS st

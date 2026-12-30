@@ -154,6 +154,18 @@ func (s *Service) noteMatch(ctx context.Context, id string, tmdbID int64, minute
 	if !s.matchesReady(ctx) {
 		return
 	}
+	facts := matchFacts(minutes, date, titles...)
+	if have, ok := ctx.Value(searchedKey{}).(*searchedOf); ok && have.item == id {
+		facts.Searched = &have.name
+	}
+	if err := s.matches.KeepMatch(ctx, id, strconv.FormatInt(tmdbID, 10), facts); err != nil {
+		log.Printf("tmdb: what the match of %s is could not be kept: %v", id, err)
+	}
+}
+
+// matchFacts are what TMDB says of a match: its length in minutes (0: none), the
+// date it came out and its titles.
+func matchFacts(minutes int, date string, titles ...string) store.MatchFacts {
 	year := parseYear(date)
 	facts := store.MatchFacts{Year: year, Differs: func(name string, searched *int32) bool {
 		var years []int
@@ -168,12 +180,7 @@ func (s *Service) noteMatch(ctx context.Context, id string, tmdbID int64, minute
 	if minutes > 0 {
 		facts.Minutes = &minutes
 	}
-	if have, ok := ctx.Value(searchedKey{}).(*searchedOf); ok && have.item == id {
-		facts.Searched = &have.name
-	}
-	if err := s.matches.KeepMatch(ctx, id, strconv.FormatInt(tmdbID, 10), facts); err != nil {
-		log.Printf("tmdb: what the match of %s is could not be kept: %v", id, err)
-	}
+	return facts
 }
 
 // releaseWords are words of a release's description: those the two cleaners of

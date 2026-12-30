@@ -94,9 +94,31 @@ type credited struct {
 // 032 keeps the credits' roles alone.
 func (s *Service) replaceCredits(ctx context.Context, itemID string, c *tmdbCredits) (creditChange, error) {
 	var out creditChange
-	detailed := s.creditDetailsReady(ctx)
-	err := s.inTx(ctx, func(tx pgx.Tx) error {
+	how := crediting{detailed: s.creditDetailsReady(ctx)}
+	err := s.inTx(ctx, func(tx pgx.Tx) (err error) {
 		out = creditChange{}
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM com_nalet_katalog_items WHERE id = $1 FOR UPDATE`, itemID); err != nil {
+			return err
+		}
+		if err := stillMarked(ctx, tx, itemID); err != nil {
+			return err
+		}
+		out, err = s.creditsIn(ctx, tx, itemID, c, how)
+		return err
+	})
+	return out, err
+}
+
+// crediting is how creditsIn replaces a title's credits: detailed, with
+// migration 032 in place; overLock, also of a title whose metadata is locked;
+// keepPeople, leaving the people no title credits any more.
+type crediting struct{ detailed, overLock, keepPeople bool }
+
+// creditsIn is replaceCredits in tx.
+func (s *Service) creditsIn(ctx context.Context, tx pgx.Tx, itemID string, c *tmdbCredits, how crediting) (creditChange, error) {
+	var out creditChange
+	detailed := how.detailed
+	err := func() error {
 		var title string
 		var lk locks
 		var lockedRaw []byte
@@ -108,6 +130,7 @@ func (s *Service) replaceCredits(ctx context.Context, itemID string, c *tmdbCred
 		if err != nil {
 			return err
 		}
+		lk.all = lk.all && !how.overLock
 		lk.fields = jsonStrings(lockedRaw)
 		if lk.has(fieldCredits) || lk.has(fieldPeople) {
 			out.locked = true
@@ -243,12 +266,15 @@ func (s *Service) replaceCredits(ctx context.Context, itemID string, c *tmdbCred
 				return err
 			}
 		}
+		if how.keepPeople {
+			return nil
+		}
 		out.deleted, err = store.DeleteUncreditedPeople(ctx, tx, uncredited, store.Deletion{
 			By:     by,
 			Reason: fmt.Sprintf("no title credits them any more: TMDB's credits of %q no longer list them", title),
 		})
 		return err
-	})
+	}()
 	return out, err
 }
 

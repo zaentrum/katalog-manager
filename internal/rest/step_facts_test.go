@@ -402,6 +402,9 @@ func TestTheFailureOfAnAnalysisNamesItsReason(t *testing.T) {
 		}
 		var got []string
 		for _, fact := range factstest.Send(t, f.st) {
+			if fact.Step == "" {
+				continue // of the film's match, not of a step
+			}
 			got = append(got, describe(fact))
 		}
 		if !slices.Equal(got, []string{want}) {

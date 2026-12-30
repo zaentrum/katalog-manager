@@ -44,7 +44,13 @@ func (s *Service) RefreshPeople(ctx context.Context, all bool) (graph.PeopleRefr
 	}
 	for _, t := range titles {
 		var c *tmdbCredits
-		var ok bool
+		ctx, ok, err := s.markedAs(ctx, t.id, t.tmdbID)
+		if err != nil {
+			return res, err
+		}
+		if !ok {
+			continue // matched to another meanwhile, whose credits come with it
+		}
 		if t.typ == "movie" {
 			c, ok = s.tmdb.getCredits(ctx, t.tmdbID)
 		} else {
@@ -57,6 +63,9 @@ func (s *Service) RefreshPeople(ctx context.Context, all bool) (graph.PeopleRefr
 			continue
 		}
 		ch, err := s.replaceCredits(ctx, t.id, c)
+		if errors.Is(err, errAnotherMatch) {
+			continue
+		}
 		if err != nil {
 			res.TitlesFailed++
 			log.Printf("tmdb: people refresh: the credits of %s %s (TMDB %d) could not be stored: %v", t.typ, t.id, t.tmdbID, err)

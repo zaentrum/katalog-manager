@@ -49,7 +49,8 @@ func handOver(t *testing.T, st *store.Store, id string, ids ...string) {
 			return err
 		}
 		_, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_items SET title = 'Handed Over', description = 'Its own', namedby = 'handover',
-			handedover = true, rematch = true WHERE id = $1`, id)
+			handedover = true, rematch = true, fieldsources = COALESCE(fieldsources, '{}') || '{"title": "FILE_NAME", "description": "FILE_NAME"}'
+			WHERE id = $1`, id)
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -421,7 +422,8 @@ func TestATitleIsLookedUpByTheIDItWasHandedOverWith(t *testing.T) {
 }
 
 // A match does not write over an id the title was handed over with, and what a
-// person writes of a title while it is looked up stays.
+// person writes of a title while it is looked up stays; the other texts are the
+// match's.
 func TestAMatchLeavesWhatOthersSaid(t *testing.T) {
 	const id = "f1000000-0000-4000-8000-000000000001"
 	st := storetest.Open(t)
@@ -443,7 +445,7 @@ func TestAMatchLeavesWhatOthersSaid(t *testing.T) {
 	}
 	release()
 	if status := <-done; status != statusDone || idsBy(t, st, id) != "imdb tt7777777 handover | tmdb 12 handover" ||
-		textsOf(t, st, id) != "My Film|Its own" {
+		textsOf(t, st, id) != "My Film|About The Film" {
 		t.Errorf("%s: %s, %s", status, idsBy(t, st, id), textsOf(t, st, id))
 	}
 }
@@ -503,7 +505,7 @@ func TestAPersonsMatchIsAPersons(t *testing.T) {
 // A hand-over that comes while a person matches the title takes nothing from the
 // match: one that is written as the person's is waits and gives way; one that
 // comes while the person's words are searched for gives way to what they find,
-// and is what the title is when they find nothing.
+// and stands when they find nothing.
 func TestAPersonsMatchWinsOverAHandOverMeanwhile(t *testing.T) {
 	const id = "f1000000-0000-4000-8000-000000000001"
 	ctx := context.Background()
@@ -571,7 +573,7 @@ func TestAPersonsMatchWinsOverAHandOverMeanwhile(t *testing.T) {
 		"by its TMDB id":                   {map[string]string{"tmdb": "12", "imdb": "tt0000012"}, "A Film", "imdb tt0000099 | tmdb 99 person", "By Its Name"},
 		"by its IMDb id":                   {map[string]string{"imdb": "tt0000012"}, "A Film", "imdb tt0000099 | tmdb 99 person", "By Its Name"},
 		"as what they find":                {map[string]string{"tmdb": "99"}, "A Film", "imdb tt0000099 | tmdb 99 person", "By Its Name"},
-		"by its TMDB id, nothing is found": {map[string]string{"tmdb": "12"}, "Nothing Like It", "imdb tt0000012 | tmdb 12 handover", "The Film"},
+		"by its TMDB id, nothing is found": {map[string]string{"tmdb": "12"}, "Nothing Like It", "tmdb 12 handover", "A Film|-"},
 	} {
 		t.Run("while its words are searched, "+name, func(t *testing.T) {
 			st, f, s := setup(t)
@@ -585,6 +587,12 @@ func TestAPersonsMatchWinsOverAHandOverMeanwhile(t *testing.T) {
 			<-arrived
 			handed(t, st.Pool(), c.handed)
 			release()
+			if c.title != "A Film" { // it changes nothing: the hand-over's own look-up comes
+				if status, got := <-done, idsBy(t, st, id); status != statusNotFound || got != c.ids || textsOf(t, st, id) != c.isNow {
+					t.Errorf("%s, its ids %s, it is %s", status, got, textsOf(t, st, id))
+				}
+				return
+			}
 			is(t, st, <-done, c.ids, c.isNow)
 		})
 	}

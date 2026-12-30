@@ -25,7 +25,7 @@ func (s *Service) SendReset(ctx context.Context, ids []string) (int, error) {
 	if len(ids) == 0 || s.unavailable(ctx) != "" {
 		return 0, nil
 	}
-	return s.sendUnsent(ctx, ` AND s.item_id = ANY($2::text[])`, ids)
+	return s.sendUnsent(ctx, ` AND i.type = 'episode' AND s.item_id = ANY($2::text[])`, ids)
 }
 
 // sendLost sends the analyzer's steps that ran before (attempts), wait again
@@ -33,12 +33,19 @@ func (s *Service) SendReset(ctx context.Context, ids []string) (int, error) {
 // reset leaves a step so: a step enqueued has run none, the analyzer reports
 // none as waiting, and a claimed one is noted as sent.
 func (s *Service) sendLost(ctx context.Context) (int, error) {
-	return s.sendUnsent(ctx, ` AND s.attempts > 0 AND `+heard+` < localtimestamp - make_interval(secs => $2::float8)
+	return s.sendUnsent(ctx, ` AND i.type = 'episode' AND s.attempts > 0 AND `+heard+` < localtimestamp - make_interval(secs => $2::float8)
 		ORDER BY s.item_id, s.step LIMIT `+fmt.Sprint(batch), unsentAfter.Seconds())
 }
 
+// sendMatched sends the steps that look a title's marks up again by the match it
+// got in place of another, a batch of them.
+func (s *Service) sendMatched(ctx context.Context) (int, error) {
+	return s.sendUnsent(ctx, ` AND s.step = 'tidb' AND s.details = $2
+		ORDER BY s.item_id LIMIT `+fmt.Sprint(batch), processing.NewMatchNote)
+}
+
 // sendUnsent sends the trigger of the analyzer's waiting, never sent steps
-// that which picks (its argument $2), of an episode that can run them: with a
+// that which picks (its argument $2), of a title that can run them: with a
 // file of its own, which is no disc image, and its original. The steps are
 // locked while their events go, so no other send takes them; the events that
 // went are noted, and the steps of those that did not are put back failed, as
@@ -56,10 +63,10 @@ func (s *Service) sendUnsent(ctx context.Context, which string, arg any) (int, e
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	rows, err := tx.Query(ctx, `SELECT s.id, s.item_id, s.step, s.status, 'episode' FROM `+tbl+` s
+	rows, err := tx.Query(ctx, `SELECT s.id, s.item_id, s.step, s.status, i.type FROM `+tbl+` s
+		JOIN com_nalet_katalog_items i ON i.id = s.item_id AND i.type IN ('movie', 'episode')
 		WHERE s.status = 'pending' AND s.dispatchedat IS NULL AND s.step = ANY($1::text[])
-		  AND EXISTS (SELECT 1 FROM com_nalet_katalog_items i WHERE i.id = s.item_id AND i.type = 'episode'
-			AND to_jsonb(i)->>'coveredby' IS NULL)
+		  AND to_jsonb(i)->>'coveredby' IS NULL
 		  AND EXISTS (SELECT 1 FROM com_nalet_katalog_playbackassets p WHERE p.item_id = s.item_id AND p.isprimary = true)
 		  AND NOT `+processing.DiscImageOf("s.item_id")+gone+which+`
 		FOR UPDATE OF s SKIP LOCKED`, processing.AnalyzerSteps, arg)

@@ -106,7 +106,7 @@ next:
 }
 
 // graphViews gives a test schema the views an item and its files are read by.
-func graphViews(t *testing.T, st *store.Store) {
+func graphViews(t testing.TB, st *store.Store) {
 	t.Helper()
 	storetest.Exec(t, st, `CREATE VIEW katalogservice_items AS SELECT id, createdat, createdby, modifiedat,
 		modifiedby, type, title, sorttitle, year, description, rating, durationms, parent_id, seasonnumber,

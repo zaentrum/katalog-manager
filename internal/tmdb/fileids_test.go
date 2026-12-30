@@ -484,7 +484,7 @@ func TestLC11AMatchByHandWinsOverTheFilesID(t *testing.T) {
 			}
 		})
 	}
-	// Words that find nothing are not answered by the file's id.
+	// Words that find nothing are not answered by the file's id, and change nothing (K.C49).
 	h := newHousehold(t, config.Config{})
 	h.put(t, cellarMKV, "video")
 	h.put(t, cellarNFO, nfo(tmdbID("11")))
@@ -492,7 +492,7 @@ func TestLC11AMatchByHandWinsOverTheFilesID(t *testing.T) {
 	id := h.item(t, cellarMKV)
 	h.enrich(t, id)
 	status, _, err := h.s.IdentifyOne(context.Background(), id, "No Such Film", nil)
-	if err != nil || status != statusNotFound || idsBy(t, h.st, id) != "" {
+	if err != nil || status != statusNotFound || idsBy(t, h.st, id) != "tmdb 11 details" {
 		t.Errorf("words that find nothing: %q %v, ids %q", status, err, idsBy(t, h.st, id))
 	}
 }

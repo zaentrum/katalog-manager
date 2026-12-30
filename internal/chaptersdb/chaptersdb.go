@@ -7,6 +7,7 @@ package chaptersdb
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -79,19 +80,20 @@ type rawChapterEntry struct {
 
 // FindShow returns the chaptersdb show best matching title+year for the given
 // type ("movie"/"tv"). Same-titled shows are disambiguated by year; otherwise
-// the first type match wins. Disabled client / blank title => no result.
-func (c *Client) FindShow(ctx context.Context, typ string, year *int, title string) (*Show, bool) {
+// the first type match wins. Disabled client / blank title / none known => nil;
+// an error is no answer.
+func (c *Client) FindShow(ctx context.Context, typ string, year *int, title string) (*Show, error) {
 	if !c.enabled || strings.TrimSpace(title) == "" {
-		return nil, false
+		return nil, nil
 	}
 	u := c.baseURL + "/api/shows/search?q=" + url.QueryEscape(title)
-	body, ok := c.getJSON(ctx, u, 15*time.Second)
-	if !ok {
-		return nil, false
+	body, err := c.getJSON(ctx, u, 15*time.Second)
+	if err != nil || body == nil {
+		return nil, err
 	}
 	var arr []rawShow
-	if err := json.Unmarshal(body, &arr); err != nil || len(arr) == 0 {
-		return nil, false
+	if err := json.Unmarshal(body, &arr); err != nil {
+		return nil, err
 	}
 	var yearMatch, typeMatch *Show
 	for i := range arr {
@@ -111,28 +113,26 @@ func (c *Client) FindShow(ctx context.Context, typ string, year *int, title stri
 		}
 	}
 	if yearMatch != nil {
-		return yearMatch, true
+		return yearMatch, nil
 	}
-	if typeMatch != nil {
-		return typeMatch, true
-	}
-	return nil, false
+	return typeMatch, nil
 }
 
 // GetMovieChapters returns the first chapter set's entries (sorted by start)
-// for a show id. Disabled client / blank id / non-200 => empty slice.
-func (c *Client) GetMovieChapters(ctx context.Context, showID string) []ChapterEntry {
+// for a show id. Disabled client / blank id / none known => empty slice; an
+// error is no answer.
+func (c *Client) GetMovieChapters(ctx context.Context, showID string) ([]ChapterEntry, error) {
 	if !c.enabled || showID == "" {
-		return nil
+		return nil, nil
 	}
 	u := c.baseURL + "/api/chapters/by-show/" + showID
-	body, ok := c.getJSON(ctx, u, 15*time.Second)
-	if !ok {
-		return nil
+	body, err := c.getJSON(ctx, u, 15*time.Second)
+	if err != nil || body == nil {
+		return nil, err
 	}
 	var sets []rawChapterSet
 	if err := json.Unmarshal(body, &sets); err != nil || len(sets) == 0 {
-		return nil
+		return nil, err
 	}
 	out := make([]ChapterEntry, 0, len(sets[0].Entries))
 	for _, e := range sets[0].Entries {
@@ -148,32 +148,32 @@ func (c *Client) GetMovieChapters(ctx context.Context, showID string) []ChapterE
 			out[j-1], out[j] = out[j], out[j-1]
 		}
 	}
-	return out
+	return out, nil
 }
 
-// getJSON performs an HTTP GET, returning the raw body only on HTTP 200.
-func (c *Client) getJSON(ctx context.Context, rawURL string, timeout time.Duration) ([]byte, bool) {
+// getJSON performs an HTTP GET, returning the raw body only on HTTP 200, and
+// none on 404: there is nothing of what was asked for.
+func (c *Client) getJSON(ctx context.Context, rawURL string, timeout time.Duration) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return nil, false
+		return nil, err
 	}
 	req.Header.Set("Accept", "application/json")
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, false
+		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		io.Copy(io.Discard, resp.Body)
-		return nil, false
+		if resp.StatusCode == http.StatusNotFound {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("chaptersdb: HTTP %d", resp.StatusCode)
 	}
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, false
-	}
-	return body, true
+	return io.ReadAll(resp.Body)
 }
 
 // asShow maps a raw show record; returns nil when id is absent.

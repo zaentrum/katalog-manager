@@ -142,7 +142,8 @@ func TestAPoolOfOneAnswersWhileEveryJobIsAtWork(t *testing.T) {
 			_, err := enricher.SyncChanges(ctx, time.Now())
 			return err
 		},
-		"the series of films": func(ctx context.Context) error { return enricher.FilmSeriesPass(ctx) },
+		"the series of films":     func(ctx context.Context) error { return enricher.FilmSeriesPass(ctx) },
+		"what matches still lack": func(ctx context.Context) error { return enricher.DueMatchesPass(ctx) },
 		"the re-encode queue": func(ctx context.Context) error {
 			_, err := queue.DrainQueue(ctx)
 			return err

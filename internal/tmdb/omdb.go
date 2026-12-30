@@ -66,6 +66,10 @@ func (o *omdbClient) byTitle(ctx context.Context, title string, year *int, kind 
 	if strings.TrimSpace(title) == "" {
 		return nil, false
 	}
+	return o.fetch(ctx, titleQuery(title, year, kind))
+}
+
+func titleQuery(title string, year *int, kind string) url.Values {
 	q := url.Values{"t": {strings.TrimSpace(title)}, "plot": {"full"}}
 	if year != nil && *year > 0 {
 		q.Set("y", strconv.Itoa(*year))
@@ -73,7 +77,7 @@ func (o *omdbClient) byTitle(ctx context.Context, title string, year *int, kind 
 	if kind == "movie" || kind == "series" {
 		q.Set("type", kind)
 	}
-	return o.fetch(ctx, q)
+	return q
 }
 
 func (o *omdbClient) fetch(ctx context.Context, q url.Values) (*omdbResult, bool) {
@@ -95,6 +99,16 @@ func (o *omdbClient) fetchURL(ctx context.Context, rawURL string) (*omdbResult, 
 // one that gave no answer (err).
 func (o *omdbClient) askIMDb(ctx context.Context, imdbID string) (*omdbResult, error) {
 	q := url.Values{"i": {strings.TrimSpace(imdbID)}, "plot": {"full"}, "apikey": {strings.TrimSpace(o.key())}}
+	return o.answerOf(ctx, o.base+"?"+q.Encode())
+}
+
+// askTitle is byTitle telling them apart, as askIMDb does.
+func (o *omdbClient) askTitle(ctx context.Context, title string, year *int, kind string) (*omdbResult, error) {
+	if strings.TrimSpace(title) == "" {
+		return nil, nil
+	}
+	q := titleQuery(title, year, kind)
+	q.Set("apikey", strings.TrimSpace(o.key()))
 	return o.answerOf(ctx, o.base+"?"+q.Encode())
 }
 

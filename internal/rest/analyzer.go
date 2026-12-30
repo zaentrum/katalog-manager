@@ -54,6 +54,10 @@ type claimItem struct {
 	// what the run works on; left out otherwise, and the workers keep their
 	// legacy ways.
 	Library *itemLibrary
+	// Which match the TMDB ids are of, an episode's its series': the analyzer
+	// gives it back with the marks it looked up by them (putSegments). Left out
+	// of a title without a match.
+	MatchRevision *int32
 }
 
 // trackLanguage is an admin's language of a track of the item's source: kind
@@ -115,6 +119,10 @@ func (c claimItem) MarshalJSON() ([]byte, error) {
 	_ = w("movieTmdbId", c.MovieTmdbID, true)
 	_ = w("hasOwnPoster", c.HasOwnPoster, true)
 	_ = w("hasOwnBackdrop", c.HasOwnBackdrop, false)
+	if c.MatchRevision != nil {
+		b = append(b, ',')
+		_ = w("matchRevision", *c.MatchRevision, false)
+	}
 	if len(c.TrackLanguages) > 0 {
 		b = append(b, ',')
 		if err := w("trackLanguages", c.TrackLanguages, false); err != nil {
@@ -153,7 +161,16 @@ func (c claimItem) MarshalJSON() ([]byte, error) {
 func (h *Handlers) getAnalyzeItem(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	it := claimItem{includeSeries: true}
-	err := h.d.Store.Pool().QueryRow(reqCtx(r), `
+	// Before the ids: a match made between the two has the marks looked up by
+	// them refused, and looked up again.
+	revision, _, err := h.d.Store.MatchLookedUpBy(reqCtx(r), h.d.Store.Pool(), id)
+	if err != nil {
+		log.Printf("getAnalyzeItem: the match of %s: %v", id, err)
+		http.Error(w, "item lookup failed", http.StatusInternalServerError)
+		return
+	}
+	it.MatchRevision = revision
+	err = h.d.Store.Pool().QueryRow(reqCtx(r), `
 		SELECT i.id, i.type, i.title, i.year, i.durationms, p.path,
 		       i.seasonnumber, i.episodenumber,
 		       series_item.title     AS series_title,

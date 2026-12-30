@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/zaentrum/katalog-manager/internal/auth"
+	"github.com/zaentrum/katalog-manager/internal/processing"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
@@ -55,7 +56,9 @@ func handSetKinds(ctx context.Context, tx pgx.Tx, itemID string) (map[string]boo
 // putSegments ports SegmentsController#replaceForItem: atomic DELETE + batch
 // INSERT of TIDB-aligned segments, keeping the marks set by hand when the
 // workers' service account sends a set that holds none, and writing none of a
-// kind removed by hand (putRemovedMark). Validates
+// kind removed by hand (putRemovedMark), and none looked up by another match
+// than the title has ("matchRevision", ofItsMatch): the answer counts those as
+// "ofAnotherMatch". Validates
 // 0 <= start < end; does NOT touch processing steps. 404 unknown item, 400 on
 // validation failure.
 func (h *Handlers) putSegments(w http.ResponseWriter, r *http.Request) {
@@ -160,6 +163,23 @@ func (h *Handlers) putSegments(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	rows = slices.DeleteFunc(rows, func(s segRow) bool { return removed[s.kind] })
+	refused := 0
+	if service && slices.ContainsFunc(rows, ofLookup) {
+		var read *int64
+		if n, ok := asLong(body["matchRevision"]); ok {
+			read = &n
+		}
+		ok, err := h.ofItsMatch(ctx, tx, itemID, read)
+		if err != nil {
+			http.Error(w, "segments lookup failed", http.StatusInternalServerError)
+			return
+		}
+		if !ok {
+			all := len(rows)
+			rows = slices.DeleteFunc(rows, ofLookup)
+			refused = all - len(rows)
+		}
+	}
 	if service &&
 		!slices.ContainsFunc(rows, func(s segRow) bool { return s.source == sourceManual }) {
 		kept, err := handSetKinds(ctx, tx, itemID)
@@ -199,7 +219,36 @@ func (h *Handlers) putSegments(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "segments commit failed", http.StatusInternalServerError)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"itemId": itemID, "written": len(rows)})
+	answer := map[string]any{"itemId": itemID, "written": len(rows)}
+	if refused > 0 {
+		answer["ofAnotherMatch"] = refused
+	}
+	writeJSON(w, http.StatusOK, answer)
+}
+
+// ofLookup reports whether a mark was looked up by the title's match.
+func ofLookup(s segRow) bool { return s.source == "tidb" }
+
+// ofItsMatch reports whether marks looked up for the item, whose row tx holds,
+// are of the match it has: read is the revision the worker looked them up under
+// (matchRevision of its item's record), nil from a worker that names none, whose
+// step then has to have begun after the match was made.
+func (h *Handlers) ofItsMatch(ctx context.Context, tx pgx.Tx, itemID string, read *int64) (bool, error) {
+	revision, at, err := h.d.Store.MatchLookedUpBy(ctx, tx, itemID)
+	if err != nil {
+		return false, err
+	}
+	if read != nil {
+		return revision != nil && int64(*revision) == *read, nil
+	}
+	if revision == nil || at == nil {
+		return true, nil
+	}
+	var before bool
+	err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM com_nalet_katalog_itemprocessingsteps
+		WHERE item_id = $1 AND step = 'tidb' AND (startedat::timestamptz < $2 OR status = 'pending' AND details = $3))`,
+		itemID, *at, processing.NewMatchNote).Scan(&before)
+	return !before, err
 }
 
 // putRemovedMark serves PUT /api/segments/items/{itemId}/byhand/{kind}: an

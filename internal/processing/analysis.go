@@ -9,3 +9,8 @@ var EveryAnalysisSteps = []string{"tidb", "chapter", "blackframe", "silence", "s
 // the analyzer gives up on the title, never skipped. A worker's report of the
 // step writes its own details over it.
 const NewFileNote = "new file"
+
+// NewMatchNote is what the details of the tidb step say while a title's marks
+// wait to be looked up again, by the match it got in place of another. The
+// retries send such a step at their next sweep (retry.Sweep).
+const NewMatchNote = "new match"

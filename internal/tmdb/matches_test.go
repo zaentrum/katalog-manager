@@ -177,8 +177,8 @@ func TestKC48AHandedOverIDMatchesATitle(t *testing.T) {
 }
 
 // K.C48: an admin's identify is an ADMIN's match also where the id it lands on
-// was handed over a moment before: while the words were searched, with the id
-// they find or, where they find none, with another. An automation's is none.
+// was handed over a moment before, while the words were searched. An
+// automation's is none, and words that find nothing leave the hand-over's.
 func TestKC48AnIdentifyOnAnIDJustHandedOverIsAnAdminsMatch(t *testing.T) {
 	for _, c := range []struct {
 		name   string
@@ -190,7 +190,7 @@ func TestKC48AnIdentifyOnAnIDJustHandedOverIsAnAdminsMatch(t *testing.T) {
 	}{
 		{"on the title's own match", context.Background(), true, "A Film", "10", "10 2 ADMIN"},
 		{"on a first match", context.Background(), false, "A Film", "10", "10 2 ADMIN"},
-		{"words that find nothing", context.Background(), false, "No Such Film", "11", "11 2 ADMIN"},
+		{"words that find nothing", context.Background(), false, "No Such Film", "11", "11 1 ENRICHMENT"},
 		{"an automation's", anAutomation(), true, "A Film", "10", "10 1 ENRICHMENT"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -204,7 +204,7 @@ func TestKC48AnIdentifyOnAnIDJustHandedOverIsAnAdminsMatch(t *testing.T) {
 			done := make(chan error, 1)
 			go func() {
 				status, msg, err := s.IdentifyOne(c.ctx, kcFilm, c.words, nil)
-				if err == nil && status != statusDone {
+				if err == nil && status != statusDone && c.words != "No Such Film" {
 					err = fmt.Errorf("the identify ends %s %s", status, msg)
 				}
 				done <- err
@@ -308,9 +308,13 @@ func TestKC48AMatchLostAndFoundAgain(t *testing.T) {
 	aFilm(t, st, "A Film", 0)
 	enrichOne(t, s, context.Background(), kcFilm)
 
+	// Words that find nothing take no match away (K.C49).
 	if status := kcIdentify(t, s, context.Background(), "No Such Film", 0); status != statusNotFound {
 		t.Fatalf("the identify ends %s", status)
 	}
+	wantRow(t, st, kcFilm, "10 1 ENRICHMENT at 100 2020 A Film/- settled same")
+
+	storetest.Exec(t, st, `DELETE FROM com_nalet_katalog_itemexternalids WHERE item_id = $1`, kcFilm)
 	wantRow(t, st, kcFilm, "- 1 ENRICHMENT at - - A Film/- settled same")
 	if c, err := st.MatchChecksOf(context.Background(), []string{kcFilm}); err != nil || c[kcFilm] != nil {
 		t.Errorf("a title without a match has a check: %v %v", c[kcFilm], err)
@@ -325,7 +329,7 @@ func TestKC48AMatchLostAndFoundAgain(t *testing.T) {
 }
 
 // K.C48: two matches of one title at once are two matches, and the row is of the
-// one that stands.
+// one that stands, the last to be put in place (K.C49).
 func TestKC48TwoMatchesOfATitleAtOnce(t *testing.T) {
 	st, f, s := films(t)
 	aFilm(t, st, "Quorvex", 0)
@@ -341,7 +345,7 @@ func TestKC48TwoMatchesOfATitleAtOnce(t *testing.T) {
 	kcIdentify(t, s, context.Background(), "", 11)
 	release()
 	<-done
-	wantRow(t, st, kcFilm, "11 2 ADMIN at 110 2022 Quorvex/- settled differs")
+	wantRow(t, st, kcFilm, "10 2 ADMIN at 100 2020 Quorvex/- settled differs")
 }
 
 // K.C48: the name and year each for themselves; one an admin wrote is not the

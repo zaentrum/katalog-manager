@@ -152,57 +152,13 @@ func (s *Service) writeBeside(ctx context.Context, itemID string, write func(q w
 			return err
 		}
 		defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-		var locked bool
-		err = tx.QueryRow(ctx, `SELECT COALESCE(metadatalocked, false) FROM com_nalet_katalog_items WHERE id = $1 FOR UPDATE`,
-			itemID).Scan(&locked)
-		if errors.Is(err, pgx.ErrNoRows) {
+		keep, gone, found, err := s.keepsIn(ctx, tx, itemID, on)
+		if err != nil {
+			return err
+		}
+		if !found {
 			return nil // the title went meanwhile
 		}
-		if err != nil {
-			return err
-		}
-		gone, err := s.sidecars.GenresGone(ctx, tx, itemID)
-		if err != nil {
-			return err
-		}
-		hand, err := s.sidecars.HandFieldsOf(ctx, tx, itemID)
-		if err != nil {
-			return err
-		}
-		files, err := s.sidecars.SidecarFilesOf(ctx, tx, itemID)
-		if err != nil {
-			return err
-		}
-		has := store.DetailsGive(files).Fields()
-		keep := keeps{title: hand[details.Title], year: hand[details.Year], description: hand[details.Description],
-			rating: hand[details.Rating], genres: hand[details.Genres], tagline: hand[store.FieldTagline],
-			original: hand[details.OriginalTitle] || on && has[details.OriginalTitle], locked: locked}
-		if keep.fields, err = s.sidecars.TitleFieldsReady(ctx, tx); err != nil {
-			return err
-		}
-		if err := s.sidecars.SettleFieldSources(ctx, tx, itemID); err != nil {
-			return err
-		}
-		if on {
-			keep.title = keep.title || has[details.Title]
-			keep.year = keep.year || has[details.Year]
-			keep.description = keep.description || has[details.Description]
-			keep.rating = keep.rating || has[details.Rating]
-			keep.genres = keep.genres || has[details.Genres]
-		}
-		back := map[string]bool{details.Genres: !locked}
-		if locked && keep.fields {
-			if back, err = s.sidecars.BackOfLocked(ctx, tx, itemID); err != nil {
-				return err
-			}
-		}
-		keep.genresBack = back[details.Genres] && (gone || !on && has[details.Genres])
-		keep.sorttitle = keep.title || hand[store.HandSortTitle]
-		since, err := handedSince(ctx, tx, itemID)
-		if err != nil {
-			return err
-		}
-		keep.names = !since
 		if write(tx, keep) && gone {
 			if err := s.sidecars.ForgetGenresGone(ctx, tx, itemID); err != nil {
 				return err
@@ -214,6 +170,65 @@ func (s *Service) writeBeside(ctx context.Context, itemID string, write func(q w
 		log.Printf("tmdb: the texts of %s could not be written beside what an admin set and its details file gives: %v", itemID, err)
 	}
 	return err == nil
+}
+
+// keepsIn holds the item's row in tx and tells what a match may not write of it
+// (on: the files beside titles are read), and whether its genres are those of a
+// file that gives them no more. It notes the source of each field as it stands.
+// found false: there is no such item any more.
+func (s *Service) keepsIn(ctx context.Context, tx pgx.Tx, itemID string, on bool) (keep keeps, gone, found bool, err error) {
+	var locked bool
+	err = tx.QueryRow(ctx, `SELECT COALESCE(metadatalocked, false) FROM com_nalet_katalog_items WHERE id = $1 FOR UPDATE`,
+		itemID).Scan(&locked)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return keep, false, false, nil
+	}
+	if err != nil {
+		return keep, false, false, err
+	}
+	fail := func(err error) (keeps, bool, bool, error) { return keeps{}, false, true, err }
+	if gone, err = s.sidecars.GenresGone(ctx, tx, itemID); err != nil {
+		return fail(err)
+	}
+	hand, err := s.sidecars.HandFieldsOf(ctx, tx, itemID)
+	if err != nil {
+		return fail(err)
+	}
+	files, err := s.sidecars.SidecarFilesOf(ctx, tx, itemID)
+	if err != nil {
+		return fail(err)
+	}
+	has := store.DetailsGive(files).Fields()
+	keep = keeps{title: hand[details.Title], year: hand[details.Year], description: hand[details.Description],
+		rating: hand[details.Rating], genres: hand[details.Genres], tagline: hand[store.FieldTagline],
+		original: hand[details.OriginalTitle] || on && has[details.OriginalTitle], locked: locked}
+	if keep.fields, err = s.sidecars.TitleFieldsReady(ctx, tx); err != nil {
+		return fail(err)
+	}
+	if err := s.sidecars.SettleFieldSources(ctx, tx, itemID); err != nil {
+		return fail(err)
+	}
+	if on {
+		keep.title = keep.title || has[details.Title]
+		keep.year = keep.year || has[details.Year]
+		keep.description = keep.description || has[details.Description]
+		keep.rating = keep.rating || has[details.Rating]
+		keep.genres = keep.genres || has[details.Genres]
+	}
+	back := map[string]bool{details.Genres: !locked}
+	if locked && keep.fields {
+		if back, err = s.sidecars.BackOfLocked(ctx, tx, itemID); err != nil {
+			return fail(err)
+		}
+	}
+	keep.genresBack = back[details.Genres] && (gone || !on && has[details.Genres])
+	keep.sorttitle = keep.title || hand[store.HandSortTitle]
+	since, err := handedSince(ctx, tx, itemID)
+	if err != nil {
+		return fail(err)
+	}
+	keep.names = !since
+	return keep, gone, true, nil
 }
 
 // keepMatchName keeps a series' match's name and year, through q, as what it

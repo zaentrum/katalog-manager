@@ -211,6 +211,10 @@ func (h *Handlers) replaceChapters(w http.ResponseWriter, r *http.Request, itemI
 		return
 	}
 	defer tx.Rollback(context.WithoutCancel(ctx))
+	if _, err := store.LockMarks(ctx, tx, itemID); err != nil { // before a match's writes, or after them
+		http.Error(w, "chapters write failed", http.StatusInternalServerError)
+		return
+	}
 	if err := chapters.Replace(ctx, tx, itemID, rows); err != nil {
 		http.Error(w, "chapters write failed", http.StatusInternalServerError)
 		return

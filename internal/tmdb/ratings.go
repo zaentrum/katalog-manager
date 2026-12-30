@@ -11,7 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/zaentrum/katalog-manager/internal/auth"
 	"github.com/zaentrum/katalog-manager/internal/graph"
 	"github.com/zaentrum/katalog-manager/internal/ratings"
 )
@@ -149,29 +148,18 @@ func (s *Service) rateTitle(ctx context.Context, itemID, typ string, tmdbID int6
 	if err != nil {
 		return false, err
 	}
-	r, rated := ratings.Choose(countries, certs)
-	var cert, country *string
-	var age *int32
-	if rated {
-		a := int32(r.MinAge)
-		cert, country, age = &r.Certification, &r.Country, &a
-	}
-	by := clip(auth.Actor(ctx, "katalog-manager/tmdb"), 255)
+	_, rates := ratings.Choose(countries, certs)
 	err = s.inTxOf(ctx, itemID, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_items i SET
-				certification = $2::varchar, certification_country = $3::varchar, min_age = $4::smallint,
-				certification_fetched_at = now(),
-				modifiedat = CASE WHEN (certification, certification_country, min_age)
-					IS DISTINCT FROM ($2::varchar, $3::varchar, $4::smallint) THEN now() ELSE modifiedat END,
-				modifiedby = CASE WHEN (certification, certification_country, min_age)
-					IS DISTINCT FROM ($2::varchar, $3::varchar, $4::smallint) THEN $5 ELSE modifiedby END
-			WHERE i.id = $1 AND EXISTS (SELECT 1 FROM com_nalet_katalog_itemexternalids e
-				WHERE e.item_id = i.id AND e.source = 'tmdb' AND btrim(e.externalid) = $6)`, itemID, cert, country, age, by,
-			strconv.FormatInt(tmdbID, 10))
-		rated = rated && tag.RowsAffected() > 0
-		return err
+		var is bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM com_nalet_katalog_itemexternalids e
+			WHERE e.item_id = $1 AND e.source = 'tmdb' AND btrim(e.externalid) = $2)`, itemID, strconv.FormatInt(tmdbID, 10)).
+			Scan(&is); err != nil || !is {
+			return err
+		}
+		rated = rates
+		return rateIn(ctx, tx, itemID, countries, certs)
 	})
-	return rated, err
+	return rated && err == nil, err
 }
 
 // errRatingsMissing says the catalog has no migration 036 to keep ratings in.

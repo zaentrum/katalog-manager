@@ -3,6 +3,7 @@ package tmdb
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -190,7 +191,7 @@ func withOMDb(t *testing.T, st *store.Store, f *fakeTMDB) *Service {
 }
 
 // OMDb's match keeps a film's series where its IMDb id says that it is the film
-// it was, and where the film is only refreshed, not matched anew.
+// it was, and takes it out where it is another one (K.C49).
 func TestOMDbsMatchKeepsTheSeries_L_C13(t *testing.T) {
 	st := storetest.Open(t)
 	f := newFakeTMDB(t)
@@ -212,14 +213,7 @@ func TestOMDbsMatchKeepsTheSeries_L_C13(t *testing.T) {
 	pass(t, s)
 	wantSets(t, st, "matched anew, the same IMDb id", seriesNine)
 
-	imdb("tt0000009")
-	if status, message, err := s.EnrichOne(context.Background(), "b"); err != nil || message != "matched via OMDb" {
-		t.Fatal(status, message, err)
-	}
-	pass(t, s)
-	wantSets(t, st, "refreshed, another IMDb id", seriesNine)
-
-	// Nor is one that was never read taken for one matched to another film.
+	// One that was never read is not taken for one matched to another film.
 	storetest.Exec(t, st, `DELETE FROM com_nalet_katalog_filmseriesreads WHERE item_id = 'b'`)
 	for _, again := range []func() (string, string, error){
 		func() (string, string, error) { return s.EnrichOne(context.Background(), "b") },
@@ -233,11 +227,18 @@ func TestOMDbsMatchKeepsTheSeries_L_C13(t *testing.T) {
 		pass(t, s)
 		wantSets(t, st, "never read", seriesNine)
 	}
+
+	imdb("tt0000009")
+	if status, message, err := s.EnrichOne(context.Background(), "b"); err != nil || message != "matched via OMDb" {
+		t.Fatal(status, message, err)
+	}
+	pass(t, s)
+	wantSets(t, st, "another IMDb id", "")
 }
 
-// A film OMDb matched to another one while TMDB was down leaves its series as
-// TMDB is back and knows no such film: enriched again or matched again, also
-// where it was never read before. A film TMDB then knows has the series TMDB says.
+// While TMDB is down a film stays what it is, whatever is asked of it, and
+// matched to one OMDb alone knows once TMDB is back it leaves its series, also
+// where it was never read before (K.C49).
 func TestAFilmMatchedAnewWhileTMDBWasDown_L_C13(t *testing.T) {
 	ctx := context.Background()
 	enriched := func(s *Service) (string, string, error) { return s.EnrichOne(ctx, "b") }
@@ -248,10 +249,10 @@ func TestAFilmMatchedAnewWhileTMDBWasDown_L_C13(t *testing.T) {
 		again        func(s *Service) (string, string, error)
 		want         string
 	}{
-		{what: "enriched again", again: enriched},
+		{what: "enriched again", again: enriched, want: seriesNine},
 		{what: "matched again", again: matched},
-		{what: "never read, enriched again", unread: true, again: enriched},
-		{what: "TMDB knows it by now", back: true, again: enriched, want: seriesNine},
+		{what: "never read, matched again", unread: true, again: matched},
+		{what: "TMDB knows it by now", back: true, again: matched, want: seriesNine},
 	} {
 		t.Run(c.what, func(t *testing.T) {
 			st := storetest.Open(t)
@@ -269,7 +270,7 @@ func TestAFilmMatchedAnewWhileTMDBWasDown_L_C13(t *testing.T) {
 			}
 			f.failWhen(func(string, url.Values) int { return http.StatusServiceUnavailable })
 			for _, do := range []func(s *Service) (string, string, error){matched, enriched, matched} {
-				if status, message, err := do(s); err != nil || message != "matched via OMDb" {
+				if status, message, err := do(s); status != statusFailed && !errors.Is(err, store.ErrEnrichmentUnavailable) {
 					t.Fatal(status, message, err)
 				}
 				pass(t, s)
@@ -387,20 +388,19 @@ func TestAFilmMatchedAnewLeavesItsSeries_L_C13(t *testing.T) {
 	identify(t, s, "b", 12)
 	wantSets(t, st, "the first film again", seriesNine)
 
-	// TMDB is down as it is matched anew: it stays where it is until TMDB says
-	// what the new one belongs to, which can be the same series.
+	// TMDB is down as it is matched anew: it stays what it is (K.C49).
 	f.failing("/3/movie/50", http.StatusInternalServerError)
 	fifty := int64(50)
-	if status, _, err := s.IdentifyOne(context.Background(), "b", "", &fifty); err != nil || status != statusFailed {
+	if status, _, err := s.IdentifyOne(context.Background(), "b", "", &fifty); !errors.Is(err, store.ErrEnrichmentUnavailable) {
 		t.Fatal(status, err)
 	}
 	wantSets(t, st, "TMDB is down", seriesNine)
-	pass(t, s)
-	wantSets(t, st, "TMDB is down, a pass later", seriesNine)
 	f.failing("/3/movie/50", 0)
 	later(t, st, "2 hours")
 	pass(t, s)
-	wantSets(t, st, "TMDB is back", "")
+	wantSets(t, st, "TMDB is back", seriesNine)
+	identify(t, s, "b", 50)
+	wantSets(t, st, "matched as it is back", "")
 	later(t, st, "2 hours")
 	identify(t, s, "b", 12)
 	wantSets(t, st, "the first film once more", seriesNine)
@@ -413,7 +413,7 @@ func TestAFilmMatchedAnewLeavesItsSeries_L_C13(t *testing.T) {
 	pass(t, s)
 	wantSets(t, st, "no match", seriesNine)
 	f.failWhen(func(string, url.Values) int { return http.StatusServiceUnavailable })
-	if status, _, err := s.IdentifyOne(context.Background(), "b", "Only There", nil); err != nil || status != statusDone {
+	if status, _, err := s.IdentifyOne(context.Background(), "b", "Only There", nil); !errors.Is(err, store.ErrEnrichmentUnavailable) {
 		t.Fatal(status, err)
 	}
 	pass(t, s)
@@ -496,7 +496,9 @@ func TestTMDBDownLosesNothing_L_C13(t *testing.T) {
 	// One about another film, to an enrichment and to a pass.
 	f.changeMovie(12, "belongs_to_collection", nil)
 	f.changeMovie(12, "id", 999)
-	enrich(t, s, "b")
+	if status, _, err := s.EnrichOne(context.Background(), "b"); err != nil || status != statusFailed {
+		t.Fatal("an answer about another film: ", status, err)
+	}
 	wantSets(t, st, "an answer about another film", seriesNine)
 	storetest.Exec(t, st, `DELETE FROM com_nalet_katalog_filmseriesreads WHERE item_id = 'b'`)
 	pass(t, s)

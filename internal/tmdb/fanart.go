@@ -3,6 +3,7 @@ package tmdb
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -47,29 +48,30 @@ type fanartImage struct {
 }
 
 // movieArtwork returns the best (poster, background) URLs for a movie by TMDB id
-// (fanart.tv also accepts an imdb id here). Empty strings when unavailable.
-func (f *fanartClient) movieArtwork(ctx context.Context, id string) (poster, background string) {
+// (fanart.tv also accepts an imdb id here). Empty strings when it has none; an
+// error when it gave no answer.
+func (f *fanartClient) movieArtwork(ctx context.Context, id string) (poster, background string, err error) {
 	var r struct {
 		MoviePoster     []fanartImage `json:"movieposter"`
 		MovieBackground []fanartImage `json:"moviebackground"`
 	}
-	if !f.get(ctx, "/movies/"+url.PathEscape(id), &r) {
-		return "", ""
+	if err := f.get(ctx, "/movies/"+url.PathEscape(id), &r); err != nil {
+		return "", "", err
 	}
-	return bestFanart(r.MoviePoster), bestFanart(r.MovieBackground)
+	return bestFanart(r.MoviePoster), bestFanart(r.MovieBackground), nil
 }
 
 // tvArtwork returns the best (poster, background) URLs for a series by TheTVDB id
 // (fanart.tv keys TV on TheTVDB, not TMDB — resolve it via TMDB external_ids).
-func (f *fanartClient) tvArtwork(ctx context.Context, tvdbID string) (poster, background string) {
+func (f *fanartClient) tvArtwork(ctx context.Context, tvdbID string) (poster, background string, err error) {
 	var r struct {
 		TVPoster       []fanartImage `json:"tvposter"`
 		ShowBackground []fanartImage `json:"showbackground"`
 	}
-	if !f.get(ctx, "/tv/"+url.PathEscape(tvdbID), &r) {
-		return "", ""
+	if err := f.get(ctx, "/tv/"+url.PathEscape(tvdbID), &r); err != nil {
+		return "", "", err
 	}
-	return bestFanart(r.TVPoster), bestFanart(r.ShowBackground)
+	return bestFanart(r.TVPoster), bestFanart(r.ShowBackground), nil
 }
 
 // bestFanart picks the highest-ranked image: prefer an English (or textless)
@@ -100,11 +102,16 @@ func bestFanart(imgs []fanartImage) string {
 	return best
 }
 
-// get performs an authorized fanart.tv GET into out; false on any non-200/parse
-// error (fanart.tv returns 404 for an unknown id — a normal "no artwork" miss).
-func (f *fanartClient) get(ctx context.Context, path string, out any) bool {
+// errFanartAnswer is a fanart.tv that did not answer; the error of its request
+// would carry the key in the address.
+var errFanartAnswer = errors.New("fanart.tv: no answer")
+
+// get performs an authorized fanart.tv GET into out. fanart.tv returns 404 for
+// an unknown id, a normal "no artwork" miss: out stays empty then, as without a
+// key.
+func (f *fanartClient) get(ctx context.Context, path string, out any) error {
 	if !f.enabled() {
-		return false
+		return nil
 	}
 	u := fanartBase + path + "?api_key=" + url.QueryEscape(strings.TrimSpace(f.apiKey()))
 	if ck := strings.TrimSpace(f.clientKey()); ck != "" {
@@ -114,16 +121,23 @@ func (f *fanartClient) get(ctx context.Context, path string, out any) bool {
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, u, nil)
 	if err != nil {
-		return false
+		return errFanartAnswer
 	}
 	req.Header.Set("Accept", "application/json")
 	resp, err := f.http.Do(req)
 	if err != nil {
-		return false
+		return errFanartAnswer
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return false
+	switch resp.StatusCode {
+	case http.StatusOK:
+	case http.StatusNotFound:
+		return nil
+	default:
+		return errFanartAnswer
 	}
-	return json.NewDecoder(resp.Body).Decode(out) == nil
+	if json.NewDecoder(resp.Body).Decode(out) != nil {
+		return errFanartAnswer
+	}
+	return nil
 }

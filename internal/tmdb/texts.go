@@ -29,6 +29,8 @@ type matchTexts struct {
 	// fill: the description, the rating and the year go only where the title
 	// has none.
 	fill bool
+	// whole: they are another match's, whose rating and runtime a lock keeps not.
+	whole bool
 }
 
 // writeTexts gives the item, through q, what the match says (t) and the title
@@ -37,6 +39,13 @@ type matchTexts struct {
 // lock keeps the rating and the runtime, and the texts as fields set by hand;
 // without migration 076 it keeps all of them, and no original title is written.
 func writeTexts(ctx context.Context, q writer, itemID string, keep keeps, t matchTexts) {
+	if err := putTexts(ctx, q, itemID, keep, t); err != nil {
+		log.Printf("tmdb: the texts of %s's match could not be written: %v", itemID, err)
+	}
+}
+
+// putTexts is writeTexts answering why they could not be written.
+func putTexts(ctx context.Context, q dbtx, itemID string, keep keeps, t matchTexts) error {
 	args := []any{itemID}
 	var sets, was, now []string
 	source := `COALESCE(fieldsources, '{}')`
@@ -53,7 +62,7 @@ func writeTexts(ctx context.Context, q writer, itemID string, keep keeps, t matc
 		source += fmt.Sprintf(` || CASE WHEN %s THEN jsonb_build_object($%d::text, $%d::text) ELSE '{}'::jsonb END`,
 			when, len(args)-1, len(args))
 	}
-	keepsLocked := keep.fields && keep.locked
+	keepsLocked := keep.fields && keep.locked && !t.whole
 	if t.title != nil && !keep.title {
 		put("title", "%s", "text", *t.title)
 		note(details.Title, "true")
@@ -106,7 +115,7 @@ func writeTexts(ctx context.Context, q writer, itemID string, keep keeps, t matc
 		note(details.OriginalTitle, "true")
 	}
 	if len(sets) == 0 {
-		return
+		return nil
 	}
 	where := asNamed(ctx)
 	switch {
@@ -119,10 +128,31 @@ func writeTexts(ctx context.Context, q writer, itemID string, keep keeps, t matc
 	if keep.fields {
 		sets = append(sets, "fieldsources = "+source)
 	}
-	if _, err := q.Exec(ctx, `UPDATE com_nalet_katalog_items SET `+strings.Join(sets, ", ")+`, modifiedat = now()
-		WHERE id = $1`+where, args...); err != nil {
-		log.Printf("tmdb: the texts of %s's match could not be written: %v", itemID, err)
+	_, err := q.Exec(ctx, `UPDATE com_nalet_katalog_items SET `+strings.Join(sets, ", ")+`, modifiedat = now()
+		WHERE id = $1`+where, args...)
+	return err
+}
+
+// putGenres is matchGenres in tx, all of them or an error.
+func putGenres(ctx context.Context, tx pgx.Tx, itemID string, keep keeps, genres []string, replace bool) (replaced bool, err error) {
+	if keep.genres {
+		return false, nil
 	}
+	if replace {
+		if _, err := tx.Exec(ctx, `DELETE FROM com_nalet_katalog_itemgenres WHERE item_id = $1`, itemID); err != nil {
+			return false, err
+		}
+	}
+	names := uniqueGenres(genres)
+	for _, name := range names {
+		if err := addGenre(ctx, tx, itemID, name); err != nil {
+			return false, err
+		}
+	}
+	if keep.fields && len(names) > 0 {
+		err = store.NoteFieldSources(ctx, tx, itemID, map[string]store.FieldSource{details.Genres: store.SourceEnrichment})
+	}
+	return replace, err
 }
 
 // matchGenres gives the item, through q, its match's genres (setGenres), unless

@@ -79,8 +79,13 @@ func handedSince(ctx context.Context, q dbtx, id string) (since bool, err error)
 func renamed(was, now string) bool { return was != now && now != store.ByPerson }
 
 func (s *Service) standingOf(ctx context.Context, id string) (standing, error) {
+	return s.standingIn(ctx, s.pool, id)
+}
+
+// standingIn is standingOf read through q.
+func (s *Service) standingIn(ctx context.Context, q store.Querier, id string) (standing, error) {
 	var st standing
-	err := s.pool.QueryRow(ctx, `SELECT `+standingSQL+`, COALESCE((to_jsonb(i)->>'rematch')::boolean, false),
+	err := q.QueryRow(ctx, `SELECT `+standingSQL+`, COALESCE((to_jsonb(i)->>'rematch')::boolean, false),
 			COALESCE(to_jsonb(i)->>'namedby', '')
 		FROM com_nalet_katalog_items i WHERE i.id = $1`, id).Scan(&st.identity, &st.rematch, &st.namedBy)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -89,7 +94,7 @@ func (s *Service) standingOf(ctx context.Context, id string) (standing, error) {
 	if err != nil {
 		return st, err
 	}
-	st.files, err = s.filesIDs(ctx, id)
+	st.files, err = s.filesIDsIn(ctx, q, id)
 	return st, err
 }
 
@@ -112,9 +117,13 @@ const statusAgain = "again"
 
 // enrich is enrichRow, a refresh or a re-match (replace). A title that has
 // another identity once it is through than when it began is looked up again, by
-// that one, and what the first lookup wrote of it is replaced.
+// that one, and what the first lookup wrote of it is replaced. A movie's match is
+// written once it stands, all of it (whole.go).
 func (s *Service) enrich(ctx context.Context, id, typ, title string, year *int, replace bool) (status, message string) {
 	s.settleSources(ctx, id)
+	if typ == "movie" && s.wholeReady(ctx) {
+		return s.lookUpWhole(ctx, id, title, year)
+	}
 	ctx = s.searchedFor(ctx, id, typ)
 	made := &claimedBy{}
 	status, message, note := s.lookUp(context.WithValue(ctx, claimedKey{}, made), id, typ, title, year, replace)
@@ -191,12 +200,21 @@ func (s *Service) named(ctx context.Context, by string) context.Context {
 // it was handed over with, and those of an episode that has another place than
 // its file's name gave it. A film stays in its series of films until TMDB says
 // what it belongs to now.
+//
+// The title's row is held first, and its ids are read in a statement after: one
+// that waits for an id's row goes on with the title's other ids as they were
+// when it began, and would drop, or leave, one by ids it has no more.
 func (s *Service) dropNameIDs(ctx context.Context, id string) {
-	if _, err := s.pool.Exec(ctx, `DELETE FROM com_nalet_katalog_itemexternalids d WHERE d.item_id = $1
-		AND to_jsonb(d)->>'setby' = 'file' AND d.source <> '`+store.FilmSeriesSource+`'
-		AND (EXISTS (SELECT 1 FROM com_nalet_katalog_itemexternalids e WHERE e.item_id = $1 AND `+setByOthers+`)
-			OR EXISTS (SELECT 1 FROM com_nalet_katalog_items i WHERE i.id = $1 AND i.type = 'episode' AND to_jsonb(i)->>'namedby' <> 'file'))`,
-		id); err != nil {
+	if err := store.Again(func() error {
+		return s.inTxOf(ctx, id, func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `DELETE FROM com_nalet_katalog_itemexternalids d WHERE d.item_id = $1
+				AND to_jsonb(d)->>'setby' = 'file' AND d.source <> '`+store.FilmSeriesSource+`'
+				AND (EXISTS (SELECT 1 FROM com_nalet_katalog_itemexternalids e WHERE e.item_id = $1 AND `+setByOthers+`)
+					OR EXISTS (SELECT 1 FROM com_nalet_katalog_items i WHERE i.id = $1 AND i.type = 'episode' AND to_jsonb(i)->>'namedby' <> 'file'))`,
+				id)
+			return err
+		})
+	}); err != nil {
 		log.Printf("tmdb: the ids %s was matched to by its name could not be dropped: %v", id, err)
 	}
 }
@@ -323,31 +341,38 @@ func overrule(ctx context.Context, tx pgx.Tx, id, ext string) error {
 // look-up by that name that the title was named during (dropNameIDs).
 func (s *Service) keepExternalID(ctx context.Context, id, source, ext string) {
 	began, _ := ctx.Value(namedKey{}).(string)
+	files := s.filesOn(ctx)
+	if err := s.inTxOf(ctx, id, func(tx pgx.Tx) error {
+		return keepExternalIDIn(ctx, tx, id, source, ext, began, files)
+	}); err != nil {
+		log.Printf("tmdb: the %s id of %s could not be kept: %v", source, id, err)
+	}
+}
+
+// keepExternalIDIn is keepExternalID in tx, which holds the title's row. began is
+// where the title's name came from as the look-up began, files says that the
+// files beside titles are read.
+func keepExternalIDIn(ctx context.Context, tx pgx.Tx, id, source, ext, began string, files bool) error {
 	const of = `CASE
 		WHEN $4 = 'file' AND i.namedby IS DISTINCT FROM 'file' THEN 'file'
 		WHEN i.type = 'episode' THEN CASE WHEN i.namedby = 'file' THEN 'file' END
 		WHEN NOT EXISTS (SELECT 1 FROM com_nalet_katalog_itemexternalids e WHERE e.item_id = i.id
 			AND (` + setByOthers + ` OR e.source = 'tmdb' AND e.setby IS NULL)) THEN 'file' END`
-	files := s.filesOn(ctx)
 	const kept = setByOthers + ` OR $5 AND COALESCE(e.setby, '') IN ('details', 'details-unknown')`
-	if err := s.inTxOf(ctx, id, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_itemexternalids e SET
-				externalid = CASE WHEN `+kept+` THEN e.externalid ELSE $3 END,
-				setby = CASE WHEN e.setby = 'file'
-					OR NOT $5 AND e.setby IN ('details', 'details-unknown') AND btrim(e.externalid) <> $3::text THEN `+of+`
-					ELSE e.setby END
-			FROM com_nalet_katalog_items i
-			WHERE i.id = e.item_id AND e.item_id = $1 AND e.source = $2`, id, source, ext, began, files)
-		if err != nil || tag.RowsAffected() > 0 {
-			return err
-		}
-		_, err = tx.Exec(ctx, `INSERT INTO com_nalet_katalog_itemexternalids (id, item_id, source, externalid, setby)
-			SELECT gen_random_uuid()::varchar, i.id, $2::varchar, $3::varchar, `+of+`
-			FROM com_nalet_katalog_items i WHERE i.id = $1`, id, source, ext, began)
+	tag, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_itemexternalids e SET
+			externalid = CASE WHEN `+kept+` THEN e.externalid ELSE $3 END,
+			setby = CASE WHEN e.setby = 'file'
+				OR NOT $5 AND e.setby IN ('details', 'details-unknown') AND btrim(e.externalid) <> $3::text THEN `+of+`
+				ELSE e.setby END
+		FROM com_nalet_katalog_items i
+		WHERE i.id = e.item_id AND e.item_id = $1 AND e.source = $2`, id, source, ext, began, files)
+	if err != nil || tag.RowsAffected() > 0 {
 		return err
-	}); err != nil {
-		log.Printf("tmdb: the %s id of %s could not be kept: %v", source, id, err)
 	}
+	_, err = tx.Exec(ctx, `INSERT INTO com_nalet_katalog_itemexternalids (id, item_id, source, externalid, setby)
+		SELECT gen_random_uuid()::varchar, i.id, $2::varchar, $3::varchar, `+of+`
+		FROM com_nalet_katalog_items i WHERE i.id = $1`, id, source, ext, began)
+	return err
 }
 
 // handedMatch is what a title that was handed over without a TMDB id is matched to
@@ -462,7 +487,7 @@ func (s *Service) matchOf(ctx context.Context, id, kind, title string, year *int
 	search := s.tmdb.searchMovie
 	if kind != "movie" {
 		search = func(ctx context.Context, title string, year *int) (id int64, ok, answered bool) {
-			id, ok = s.tmdb.searchTv(ctx, title, year)
+			id, ok, _ = s.tmdb.searchTv(ctx, title, year)
 			return id, ok, false // a film alone leaves a series of films
 		}
 	}
