@@ -3445,14 +3445,15 @@ or a person, and it starts nothing.
 
 ```json
 {"eventId": "92c4…", "itemId": "3c9d1f6e-…", "type": "movie", "externalIds": {"tmdb": "100004"},
- "occurredAt": "2027-01-05T11:30:00Z", "source": "katalog-manager",
+ "occurredAt": "2027-01-05T11:30:00.123456Z", "source": "katalog-manager",
  "step": "package", "outcome": "done", "reason": "complete", "attempt": 1, "versionId": "b7f2c9a4-…"}
 ```
 
 The database writes each fact in the transaction that ends the step
 (`db/migrations/088_step_facts.sql`, without which the service does not
 start), and one instance sends them, those of a title in their order. A fact
-is sent at least once, each time with the same `eventId`. While the bus or
+is sent at least once, each time with the same `eventId`. Every fact's
+`occurredAt` is in UTC with six digits of the second. While the bus or
 the topic is away its facts wait, at most 7 days; the log says how many were
 dropped after that. Without `KAFKA_BROKERS` none is written. Facts that were
 waiting when a backup was taken are sent again after it is restored.
@@ -3479,14 +3480,18 @@ extra whose original it is:
 | `outcome` | when | names |
 |---|---|---|
 | `retired` | an original was deleted | `sourceId`, `versionId` of the version whose package stands for it, `by`: `policy`, or `admin` for an admin's list |
-| `held`, `released` | a hold was set or let go, where that changes anything | `by`: `admin` or `automation`; `sourceId` where an admin decided on a superseded original alone. A hold of a series is one fact, not one for each episode |
+| `held`, `released` | a hold was set or let go, where that changes anything | `by`: `admin` or `automation`; `sourceId` where an admin decided on a superseded original alone. A hold of a series is one fact, not one for each episode. Where an automation lets go of a series of which somebody else holds an episode still, each episode let go has a fact of its own, and none names the series |
 | `kept` | the deletion gate keeps an original a run was to delete, once for each change of why | `sourceId`, `reasons`: the gate's codes |
 
 A dry run, and a page that shows what the gate says, tell nothing. Once the gate
-lets an original go, or its file is another (its hash, or its size where a hash
-is missing), the same reason after that is told again. An extra's fact names
-`extraId` and `parentId`. A title taken over into the library, or a takeover
-that is reverted, tells nothing.
+lets an original go, its file is another (its hash, or its size where a hash
+is missing), or an admin accepts a superseded one, the same reason after that is
+told again. `released` takes back a `held` and nothing else: what the gate said
+last of an original (`kept`) still stands after it. An original the gate kept
+before the service was updated to tell these facts is not asked again until
+something changes, and is told then. An extra's fact names `extraId` and
+`parentId`. A title taken over into the library, or a takeover that is reverted,
+tells nothing.
 
 The codes of `reasons` are the gate's names of what a package lacks (`hdr`,
 `subtitleLanguages:de`, `audioTrack:2`, …), the contract's of what no person's
@@ -3500,7 +3505,10 @@ an original with surround sound whose package has none. All are in
 `<KAFKA_TOPIC_PREFIX>catalog.version.verified`, keyed by the title, names the
 `versionId` and is `whole` wherever a full check is noted, and `broken` where one
 found a file missing, changed or too many. A check that could not be made, and a
-quick one, tell nothing.
+quick one, tell nothing. Nor does one that ran while the library's volume was
+away: its storage's mark says so, or the library's folder holds neither
+`movies/` nor `series/`, or a file the check missed is there when it is looked
+for once more.
 
 `<KAFKA_TOPIC_PREFIX>catalog.scan.finished`, keyed by the scan, is `done` or
 `failed`, once for a scan, also for one whose process ended. `scanId` is the
@@ -3508,9 +3516,16 @@ job's id, `added` the files it added and `known` the files whose title the
 catalog had. A scan that failed says what was written by then: `known` is
 counted at a scan's end alone.
 
-The fact of a deletion is the one that never undoes what it tells: the file has
-left its place by then. Where it can't be written it is left out, and the log says
-so.
+Three facts are left out where they can't be written, and the log says so, once in
+ten minutes at most: a deleted original's (`retired`), a version's `whole` and a
+scan's end. What they tell stays written. Each waits 2 seconds at most for a lock
+on the facts' table. A `kept`, a `held` and a `released` are written with their
+change or not at all, and a `broken` one is left out with a line in the log.
+
+That does not keep every deletion from being undone by what goes with it, and
+the file is then put back: for a title's own original the end of its `retire`
+step, a step fact written at the same commit, which stays as it is; and for any
+original a statement that is cancelled or a connection that is cut.
 
 ## Extras
 
