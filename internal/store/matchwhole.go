@@ -157,6 +157,9 @@ const (
 	DueCredits  = "credits"
 	DueTrailers = "trailers"
 	DueChapters = "chapters"
+	// DueEpisodes is what a series' match says of its episodes, and its list of
+	// them.
+	DueEpisodes = "episodes"
 )
 
 const (
@@ -279,6 +282,30 @@ func (s *Store) MatchNotFetched(ctx context.Context, itemID string, revision int
 	return tries, next, err
 }
 
+// MatchStillFetched says that the match of the revision is being fetched still:
+// no other server takes it for left meanwhile.
+func (s *Store) MatchStillFetched(ctx context.Context, itemID string, revision int32) error {
+	_, err := s.pool.Exec(ctx, `UPDATE `+matchesTable+` SET duenext = now() + `+matchDueLease+`
+		WHERE item_id = $1 AND revision = $2 AND due IS NOT NULL`, itemID, revision)
+	return err
+}
+
+// ---- a series ----
+
+// DropEpisodeList takes the list of episodes of the series' match away, in tx,
+// which holds the series' row: it is due to be read then (DueEpisodeLists).
+func (s *Store) DropEpisodeList(ctx context.Context, tx pgx.Tx, series string) error {
+	if ok, err := episodeListsReady(ctx, tx); err != nil || !ok {
+		return err
+	}
+	for _, table := range []string{listedEpisodesTable, episodeListsTable} {
+		if _, err := tx.Exec(ctx, `DELETE FROM `+table+` WHERE series_id = $1`, series); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // ---- the name ----
 
 // KeepWholeMatchName keeps, in tx, the name and year of a match that takes
@@ -346,24 +373,24 @@ func LinkPicture(ctx context.Context, tx pgx.Tx, itemID, kind, url string) error
 	return err
 }
 
-// FrameStandsIn takes a match's pictures of the kinds from the title, in tx,
-// which holds its row, and puts the frame of its own file there, where it has
-// one.
-func FrameStandsIn(ctx context.Context, tx pgx.Tx, itemID string, kinds ...string) error {
+// FrameStandsIn takes a match's pictures of the kinds from the titles, in tx,
+// which holds their rows, and puts the frame of its own file there, where one
+// has it.
+func FrameStandsIn(ctx context.Context, tx pgx.Tx, itemIDs []string, kinds ...string) error {
 	for _, sql := range []string{
-		`DELETE FROM com_nalet_katalog_itemartwork WHERE item_id = $1 AND kind = ANY($2::text[]) AND url <> $3`,
-		`DELETE FROM com_nalet_katalog_itemartworkdata d WHERE d.item_id = $1 AND d.kind = ANY($2::text[]) AND NOT EXISTS (
-			SELECT 1 FROM com_nalet_katalog_itemartwork a WHERE a.item_id = $1 AND a.kind = d.kind AND a.url = $3)`,
+		`DELETE FROM com_nalet_katalog_itemartwork WHERE item_id = ANY($1) AND kind = ANY($2::text[]) AND url <> $3`,
+		`DELETE FROM com_nalet_katalog_itemartworkdata d WHERE d.item_id = ANY($1) AND d.kind = ANY($2::text[]) AND NOT EXISTS (
+			SELECT 1 FROM com_nalet_katalog_itemartwork a WHERE a.item_id = d.item_id AND a.kind = d.kind AND a.url = $3)`,
 		`INSERT INTO com_nalet_katalog_itemartworkdata (id, item_id, kind, contenttype, bytes, fetchedat)
 			SELECT gen_random_uuid()::varchar, f.item_id, f.kind, COALESCE(f.contenttype, 'image/jpeg'), f.bytes, now()
-			FROM ` + framesTable + ` f WHERE f.item_id = $1 AND f.kind = ANY($2::text[]) AND NOT EXISTS (
-				SELECT 1 FROM com_nalet_katalog_itemartworkdata d WHERE d.item_id = $1 AND d.kind = f.kind) AND $3::text <> ''`,
+			FROM ` + framesTable + ` f WHERE f.item_id = ANY($1) AND f.kind = ANY($2::text[]) AND NOT EXISTS (
+				SELECT 1 FROM com_nalet_katalog_itemartworkdata d WHERE d.item_id = f.item_id AND d.kind = f.kind) AND $3::text <> ''`,
 		`INSERT INTO com_nalet_katalog_itemartwork (id, item_id, kind, url)
 			SELECT gen_random_uuid()::varchar, f.item_id, f.kind, $3::varchar FROM ` + framesTable + ` f
-			WHERE f.item_id = $1 AND f.kind = ANY($2::text[]) AND NOT EXISTS (
-				SELECT 1 FROM com_nalet_katalog_itemartwork a WHERE a.item_id = $1 AND a.kind = f.kind AND a.url = $3::varchar)`,
+			WHERE f.item_id = ANY($1) AND f.kind = ANY($2::text[]) AND NOT EXISTS (
+				SELECT 1 FROM com_nalet_katalog_itemartwork a WHERE a.item_id = f.item_id AND a.kind = f.kind AND a.url = $3::varchar)`,
 	} {
-		if _, err := tx.Exec(ctx, sql, itemID, kinds, KeyframeMarker); err != nil {
+		if _, err := tx.Exec(ctx, sql, itemIDs, kinds, KeyframeMarker); err != nil {
 			return err
 		}
 	}

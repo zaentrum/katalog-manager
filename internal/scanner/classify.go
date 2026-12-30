@@ -223,6 +223,21 @@ func showTitle(raw string) string {
 
 // extractTitle reproduces NfsScanner.extractTitle(filename, type).
 func extractTitle(filename, typ string) string {
+	name := plainName(filename)
+	if typ == "episode" {
+		return episodeTitle(name)
+	}
+	name = collapseWS(name)
+	return cleanTitle(name)
+}
+
+// EpisodeName is the title an episode's file names it by, as a scan gives it; ""
+// where the file's name says nothing after the token that numbers it.
+func EpisodeName(filename string) string { return ownEpisodeTitle(plainName(filename)) }
+
+// plainName is a file's name without its ending, the words of a release's
+// encoding, its year and its brackets.
+func plainName(filename string) string {
 	name := filename
 	if dot := strings.LastIndex(name, "."); dot > 0 {
 		name = name[:dot]
@@ -234,12 +249,7 @@ func extractTitle(filename, typ string) string {
 		name = trailingBareYear.ReplaceAllString(name, "$1")
 	}
 	replacer := strings.NewReplacer("(", " ", ")", " ", "[", " ", "]", " ")
-	name = replacer.Replace(name)
-	if typ == "episode" {
-		return episodeTitle(name)
-	}
-	name = collapseWS(name)
-	return cleanTitle(name)
+	return replacer.Replace(name)
 }
 
 // episodeTitle is the title an episode has until the reference database
@@ -248,14 +258,20 @@ func extractTitle(filename, typ string) string {
 // words of a release after it. A name that says nothing after the token
 // gives what it always gave, the name without its numbers.
 func episodeTitle(name string) string {
-	toks := episodeTokens(name)
-	if len(toks) > 0 {
-		own := strings.Trim(cleanTitleOrNone(name[toks[len(toks)-1].end:]), " -–—:+")
-		if own != "" {
-			return collapseWS(own)
-		}
+	if own := ownEpisodeTitle(name); own != "" {
+		return own
 	}
 	return cleanTitle(collapseWS(withoutEpisodeTokens(name)))
+}
+
+// ownEpisodeTitle is what the name says after the token that numbers the
+// episode, "" for nothing.
+func ownEpisodeTitle(name string) string {
+	toks := episodeTokens(name)
+	if len(toks) == 0 {
+		return ""
+	}
+	return collapseWS(strings.Trim(cleanTitleOrNone(name[toks[len(toks)-1].end:]), " -–—:+"))
 }
 
 // cleanTitleOrNone is cleanTitle, but "" when nothing is left of raw.

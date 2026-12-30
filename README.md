@@ -1059,8 +1059,8 @@ not always rightly: a film without dialogue tagged `und`, English tagged
 search with a corrected title. A title sent as a details file gave it is not
 searched for ([details beside the files](#details-beside-the-files)).
 
-A movie matched to another one is wholly the one or wholly the other, whoever
-reads it and whenever the service stops:
+A movie or a series matched to another one is wholly the one or wholly the
+other, whoever reads it and whenever the service stops:
 
 - **Asked first.** TMDB is asked for the match's details and its age rating
   before anything is written, and while it is asked no title is held. Without
@@ -1084,6 +1084,15 @@ reads it and whenever the service stops:
   up: the next sweep of the retries sends the title's `tidb` step. It sends none
   of a title without its original, of a disc image, or without a file: there the
   step ends `skipped`, and says why, and the title is as finished as before.
+- **A series' seasons and episodes** lose in the same transaction what the old
+  match gave them: texts, ids, pictures, credits, and the marks looked up by
+  it, and the list of its episodes goes too. An episode is called what its
+  file's name says of it until the new match's name is there, or by its
+  numbers (`S01E04`) where the file's name says nothing. The episodes are asked
+  for after the series, one by one, are due with it until all are there, and
+  are read on where a stop broke them off; the list is read after them. The
+  transaction holds the series and then its seasons and episodes, by their ids,
+  as a removal does; whoever writes one of them waits for it.
 - **What stays**, whatever the match: what an admin set (fields, an age, marks,
   trailers, tags, a collection), what a file beside the title gives, the
   title's own file with its tracks, packages, subtitles, frames, and the
@@ -1116,12 +1125,10 @@ asked, and replaces TMDB's trailers with the list TMDB answers, an empty one
 too.
 
 Without migration 092 (`db/migrations/092_match_whole.sql`, applied at startup
-after 090 as soon as it gets its locks) a movie is matched as a series is.
-
-A series is matched part by part: its genres, trailers and artwork are replaced
-one after the other, those of the episodes the new match knows alike; TMDB's
-trailers with a local copy stay; and an identify that finds no match changes
-none of them.
+after 090 as soon as it gets its locks) a title is matched part by part: its
+genres, trailers and artwork are replaced one after the other, those of the
+episodes the new match knows alike; TMDB's trailers with a local copy stay; and
+an identify that finds no match changes none of them.
 
 ### Matches to check
 
@@ -2952,9 +2959,8 @@ format, and gives the title what it says. The catalog writes, moves and deletes 
   the match stays. An episode's ids are written by the scan, an episode's TMDB id under
   `tmdb-episode`.
 - **A match gives way only to an answer.** Another id than the match's replaces it once TMDB
-  has answered for it and for its title. A movie's is put in place whole
-  ([Identify](#identify)); of a series ids, texts and age rating change together, and the old
-  match's genres, credits, trailers and pictures are replaced after. Until then nothing of the old match goes, and a look-up without an answer (a 404 of the
+  has answered for it and for its title, and is put in place whole ([Identify](#identify)).
+  Until then nothing of the old match goes, and a look-up without an answer (a 404 of the
   look-up by id included) leaves the step `failed`, which is retried. A match by an IMDb id
   alone that gets a TMDB id is looked up anew.
 - **Where an id changes nothing**, the title's tmdb step says which id of which file: one

@@ -1,8 +1,9 @@
 package tmdb
 
-// A movie's match is put in place whole (change K.C49): everything of it that
-// says what the movie is changes in one transaction, its age rating first, and
-// everything the match before it left goes with it. What is needed for that is
+// A movie's or a series' match is put in place whole (change K.C49): everything
+// of it that says what the title is changes in one transaction, its age rating
+// first, and everything the match before it left goes with it, also from the
+// seasons and episodes of a series (wholeseries.go). What is needed for that is
 // asked before, so that no title is held while the reference database answers,
 // and no answer leaves the title as it was. What belongs to the match beside it
 // (its pictures, credits, trailers and chapters) is fetched after, and noted as
@@ -41,6 +42,8 @@ type wholeStore interface {
 	TakeDueMatches(ctx context.Context, limit int) ([]store.DueMatch, error)
 	MatchNotFetched(ctx context.Context, itemID string, revision int32) (tries int, next time.Time, err error)
 	LookUpAgain(ctx context.Context) (int64, error)
+	MatchStillFetched(ctx context.Context, itemID string, revision int32) error
+	DropEpisodeList(ctx context.Context, tx pgx.Tx, series string) error
 }
 
 // wholeReady reports whether the catalog can put a match in place whole.
@@ -59,7 +62,7 @@ var (
 	// errAnotherMatch says that the title has another match, or another
 	// identity, than the one something was read for.
 	errAnotherMatch = errors.New("the title has another match by now")
-	// errNoTitle says that the title went, or is no movie any more.
+	// errNoTitle says that the title went, or is of its kind no more.
 	errNoTitle = errors.New("item not found")
 )
 
@@ -106,12 +109,17 @@ func stillMarked(ctx context.Context, tx pgx.Tx, id string) error {
 
 // ---- what is asked before anything is written ----
 
-// newMatch is a movie's match as it is put in place, with what was asked for it.
+// newMatch is a title's match as it is put in place, with what was asked for it.
 type newMatch struct {
-	id     string
-	hand   bool // by an admin or an automation
-	tmdbID int64
-	movie  *tmdbMovie
+	id, typ string // movie or series
+	hand    bool   // by an admin or an automation
+	tmdbID  int64
+	// movie is what TMDB says of the title, a series too (asTitle), credits and
+	// list what its details say of a series' credits, nil for nothing, and of its
+	// episodes.
+	movie   *tmdbMovie
+	credits *tmdbCredits
+	list    *tvList
 	// omdb is the match where OMDb alone knows the movie, fill what it says of
 	// one TMDB leaves something blank of.
 	omdb, fill *omdbResult
@@ -133,6 +141,9 @@ type newMatch struct {
 	kept  bool   // its own series of films is kept
 	due   []string
 	after store.MatchMark
+	// resumes says that what is due of it was begun before: episodes that have
+	// all of the match are left out.
+	resumes bool
 }
 
 // matchKind is what a match is beside the one the title had.
@@ -200,11 +211,17 @@ func noAnswer(what string, err error) string {
 	return store.NoAnswer + ": " + what + ": " + err.Error()
 }
 
-var errWrongAnswer = errors.New("tmdb: the answer does not say which film it is about")
+var errWrongAnswer = errors.New("tmdb: the answer does not say which title it is about")
 
-// askMovie asks TMDB for the match's details: not found is isNotFound's.
-func (s *Service) askMovie(ctx context.Context, m *newMatch) (err error) {
-	if m.movie, err = s.tmdb.movie(ctx, m.tmdbID); err != nil {
+// askDetails asks TMDB for the match's details: not found is isNotFound's.
+func (s *Service) askDetails(ctx context.Context, m *newMatch) (err error) {
+	if m.typ == "series" {
+		t, credits, err := s.tmdb.tv(ctx, m.tmdbID)
+		if err != nil {
+			return err
+		}
+		m.movie, m.credits, m.list = t.asTitle(), credits, &t.List
+	} else if m.movie, err = s.tmdb.movie(ctx, m.tmdbID); err != nil {
 		return err
 	}
 	if m.movie.ID != 0 && m.movie.ID != m.tmdbID || strings.TrimSpace(m.movie.Title) == "" {
@@ -219,7 +236,7 @@ func (s *Service) askRating(ctx context.Context, m *newMatch, refresh bool) erro
 	if m.tmdbID == 0 || !s.ratingsReady(ctx) {
 		return nil
 	}
-	certs, err := s.tmdb.getCertifications(ctx, "movie", m.tmdbID)
+	certs, err := s.tmdb.getCertifications(ctx, m.typ, m.tmdbID)
 	if err != nil && (refresh || !isNotFound(err)) {
 		return err
 	}
@@ -236,29 +253,41 @@ func (s *Service) askFill(ctx context.Context, m *newMatch) {
 	if m.movie == nil || m.movie.Overview != "" && m.movie.VoteAverage > 0 && m.movie.PosterPath != "" || !s.omdb.enabled() {
 		return
 	}
-	if imdb := m.imdbID(); imdb != "" {
+	imdb := m.imdbID()
+	if m.typ == "series" {
+		imdb, _, _ = s.tmdb.tvExternalIDs(ctx, m.tmdbID)
+	}
+	if imdb = strings.TrimSpace(imdb); imdb != "" {
 		m.fill, _ = s.omdb.byIMDb(ctx, imdb)
 	}
 }
 
+// searchFor searches TMDB for a title of the type; answered: it said what it knows.
+func (s *Service) searchFor(ctx context.Context, typ, title string, year *int) (id int64, ok, answered bool) {
+	if typ == "series" {
+		return s.tmdb.searchTv(ctx, title, year)
+	}
+	return s.tmdb.searchMovie(ctx, title, year)
+}
+
 // ---- a match by hand ----
 
-// identifyWhole matches the movie id by hand: to the TMDB id given, or to what
-// the title and year are found to be. Nothing of the title changes unless the
-// match is found and all that is needed for it was answered: an error that is
-// store.ErrEnrichmentUnavailable says that it was not. It answers once the match
-// is in place; what belongs to it beside is fetched after.
-func (s *Service) identifyWhole(ctx context.Context, id, title string, year *int, tmdbID *int64) (string, string, error) {
+// identifyWhole matches the title id, of the type typ, by hand: to the TMDB id
+// given, or to what the title and year are found to be. Nothing of the title
+// changes unless the match is found and all that is needed for it was answered:
+// an error that is store.ErrEnrichmentUnavailable says that it was not. It
+// answers once the match is in place; what belongs to it beside is fetched after.
+func (s *Service) identifyWhole(ctx context.Context, id, typ, title string, year *int, tmdbID *int64) (string, string, error) {
 	if !s.tmdb.enabled() {
 		return "", "", unavailable(errNoKey)
 	}
-	m := &newMatch{id: id, hand: true}
+	m := &newMatch{id: id, typ: typ, hand: true}
 	if tmdbID != nil {
 		m.tmdbID = *tmdbID
 	} else {
 		year = yearIn(title, year)
 		words := cleanTitle(title)
-		found, ok, answered := s.tmdb.searchMovie(ctx, words, year)
+		found, ok, answered := s.searchFor(ctx, typ, words, year)
 		switch {
 		case strings.TrimSpace(words) == "":
 			return statusNotFound, "", nil
@@ -269,7 +298,7 @@ func (s *Service) identifyWhole(ctx context.Context, id, title string, year *int
 		case !s.omdb.enabled():
 			return statusNotFound, "", nil
 		default:
-			res, err := s.omdb.askTitle(ctx, words, year, "movie")
+			res, err := s.omdb.askTitle(ctx, words, year, typ)
 			if err != nil {
 				return "", "", unavailable(err)
 			}
@@ -280,7 +309,7 @@ func (s *Service) identifyWhole(ctx context.Context, id, title string, year *int
 		}
 	}
 	if m.tmdbID != 0 {
-		if err := s.askMovie(ctx, m); isNotFound(err) {
+		if err := s.askDetails(ctx, m); isNotFound(err) {
 			return statusNotFound, "", nil
 		} else if err != nil {
 			return "", "", unavailable(err)
@@ -291,6 +320,7 @@ func (s *Service) identifyWhole(ctx context.Context, id, title string, year *int
 		s.askFill(ctx, m)
 	}
 	m.files = s.filesOn(ctx)
+	s.settleUnder(ctx, m)
 	if err := s.putMatch(ctx, m); errors.Is(err, errNoTitle) {
 		return statusFailed, err.Error(), nil
 	} else if err != nil {
@@ -326,26 +356,26 @@ func yearIn(title string, year *int) *int {
 
 // ---- a look-up ----
 
-// lookUpWhole looks the movie id up and puts what it finds in place, again where
-// the title was given another identity or match meanwhile.
-func (s *Service) lookUpWhole(ctx context.Context, id, title string, year *int) (status, message string) {
+// lookUpWhole looks the title id, of the type typ, up and puts what it finds in
+// place, again where the title was given another identity or match meanwhile.
+func (s *Service) lookUpWhole(ctx context.Context, id, typ, title string, year *int) (status, message string) {
 	for attempt := 0; ; attempt++ {
 		if attempt > 0 {
-			typ, name, dated, found, err := s.loadItem(ctx, id)
-			if err != nil || !found || typ != "movie" {
+			now, name, dated, found, err := s.loadItem(ctx, id)
+			if err != nil || !found || now != typ {
 				return statusFailed, errNoTitle.Error()
 			}
 			title, year = name, dated
 		}
 		// The ids of its details file, before anything else is asked of it.
-		files, status, message := s.followFiles(ctx, id, "movie")
+		files, status, message := s.followFiles(ctx, id, typ)
 		if status != "" {
 			return status, message
 		}
 		if !s.tmdb.enabled() {
 			return statusSkipped, noKey
 		}
-		status, message = s.lookOnce(files.ctx, id, title, yearIn(title, year))
+		status, message = s.lookOnce(files.ctx, id, typ, title, yearIn(title, year))
 		if status != statusAgain {
 			if files.note != "" {
 				s.noteStep(ctx, id, files.note)
@@ -364,12 +394,12 @@ func (s *Service) lookUpWhole(ctx context.Context, id, title string, year *int) 
 }
 
 // lookOnce is a round of lookUpWhole; statusAgain asks for another.
-func (s *Service) lookOnce(ctx context.Context, id, title string, year *int) (status, message string) {
+func (s *Service) lookOnce(ctx context.Context, id, typ, title string, year *int) (status, message string) {
 	fail := func(msg string) (string, string) {
 		s.markStatus(ctx, id, "failed", &msg)
 		return statusFailed, msg
 	}
-	m := &newMatch{id: id, swap: swapOf(ctx), files: s.filesOn(ctx)}
+	m := &newMatch{id: id, typ: typ, swap: swapOf(ctx), files: s.filesOn(ctx)}
 	var err error
 	if m.mark, err = store.MatchMarkOf(ctx, s.pool, id); err == nil {
 		m.was, err = s.standingOf(ctx, id)
@@ -386,15 +416,16 @@ func (s *Service) lookOnce(ctx context.Context, id, title string, year *int) (st
 		return s.foundNothing(ctx, m)
 	}
 	if m.tmdbID != 0 {
-		err := s.askMovie(ctx, m)
+		err := s.askDetails(ctx, m)
+		detail := map[string]string{"movie": "movie", "series": "tv"}[typ] + " detail fetch returned nothing"
 		switch {
 		case isNotFound(err) && m.swap == nil && s.fileIDUnknown(ctx, id):
 			s.markStatus(ctx, id, "not_found", nil)
 			return statusNotFound, ""
 		case isNotFound(err):
-			return fail("movie detail fetch returned nothing")
+			return fail(detail)
 		case err != nil:
-			return fail(noAnswer("movie detail fetch returned nothing", err))
+			return fail(noAnswer(detail, err))
 		}
 		kind, err := m.kindOf(ctx, s.pool)
 		if err != nil {
@@ -407,9 +438,12 @@ func (s *Service) lookOnce(ctx context.Context, id, title string, year *int) (st
 				// was, or with none where one is to come.
 				return fail(noAnswer("its age rating could not be asked for", err))
 			}
-			log.Printf("tmdb: the certifications of movie %s (TMDB %d) could not be read: %v", id, m.tmdbID, err)
+			log.Printf("tmdb: the certifications of %s %s (TMDB %d) could not be read: %v", typ, id, m.tmdbID, err)
 		}
 		s.askFill(ctx, m)
+		if kind.whole {
+			s.settleUnder(ctx, m)
+		}
 	}
 	switch err := s.putMatch(ctx, m); {
 	case errors.Is(err, errAnotherMatch):
@@ -431,7 +465,7 @@ func (s *Service) lookOnce(ctx context.Context, id, title string, year *int) (st
 	return statusDone, ""
 }
 
-// find finds the movie's match: the one the ids of its files put in place, the
+// find finds the title's match: the one the ids of its files put in place, the
 // one it has, the one of the ids it was given, or, where it was given none, the
 // one of its name. An error comes with what the title's step says.
 func (s *Service) find(ctx context.Context, m *newMatch, title string, year *int) (msg string, err error) {
@@ -452,7 +486,7 @@ func (s *Service) find(ctx context.Context, m *newMatch, title string, year *int
 			return "", nil
 		}
 	}
-	by := s.byHandedID(ctx, m.id, "movie")
+	by := s.byHandedID(ctx, m.id, m.typ)
 	if by.err != nil {
 		return "TMDB could not be asked for the title of its ids: " + by.err.Error(), by.err
 	}
@@ -470,7 +504,7 @@ func (s *Service) find(ctx context.Context, m *newMatch, title string, year *int
 		return "", nil
 	default:
 		var answered bool
-		m.tmdbID, _, answered = s.tmdb.searchMovie(ctx, title, year)
+		m.tmdbID, _, answered = s.searchFor(ctx, m.typ, title, year)
 		m.maker = store.ByFile
 		if m.tmdbID == 0 && !answered && strings.TrimSpace(title) != "" {
 			err := errors.New("tmdb: the search got no answer") // which is not that there is none
@@ -481,7 +515,7 @@ func (s *Service) find(ctx context.Context, m *newMatch, title string, year *int
 		return "", nil
 	}
 	if !given {
-		m.omdb, err = s.omdb.askTitle(ctx, title, year, "movie")
+		m.omdb, err = s.omdb.askTitle(ctx, title, year, m.typ)
 	} else if strings.TrimSpace(by.imdbID) != "" {
 		m.omdb, err = s.omdb.askIMDb(ctx, by.imdbID)
 	}
@@ -526,7 +560,7 @@ func (s *Service) putMatch(ctx context.Context, m *newMatch) error {
 	})
 }
 
-// heldAs holds the movie's row in tx and tells what a match does not write of
+// heldAs holds the title's row in tx and tells what a match does not write of
 // it; errAnotherMatch where a look-up finds the title another than it began
 // with.
 func (s *Service) heldAs(ctx context.Context, tx pgx.Tx, m *newMatch) (keep keeps, gone bool, err error) {
@@ -541,14 +575,14 @@ func (s *Service) heldAs(ctx context.Context, tx pgx.Tx, m *newMatch) (keep keep
 	if err != nil {
 		return keep, false, err
 	}
-	var movie bool
+	var is bool
 	if found {
-		if err := tx.QueryRow(ctx, `SELECT lower(btrim(type)) = 'movie' FROM com_nalet_katalog_items WHERE id = $1`, m.id).
-			Scan(&movie); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT lower(btrim(type)) = $2 FROM com_nalet_katalog_items WHERE id = $1`, m.id, m.typ).
+			Scan(&is); err != nil {
 			return keep, false, err
 		}
 	}
-	if !movie {
+	if !is {
 		return keep, false, errNoTitle
 	}
 	if !on {
@@ -588,7 +622,7 @@ func (s *Service) putMatchIn(ctx context.Context, tx pgx.Tx, m *newMatch) error 
 		return err
 	}
 	if m.swap != nil {
-		put, err := s.swapIn(ctx, tx, m.id, "movie", m.swap, keep.locked)
+		put, err := s.swapIn(ctx, tx, m.id, m.typ, m.swap, keep.locked)
 		if err != nil {
 			return err
 		}
@@ -605,11 +639,13 @@ func (s *Service) putMatchIn(ctx context.Context, tx pgx.Tx, m *newMatch) error 
 	if err := s.putFields(ctx, tx, m, keep, gone); err != nil {
 		return err
 	}
-	if err := s.putSeries(ctx, tx, m); err != nil {
-		return err
+	if m.typ == "movie" {
+		if err := s.putSeries(ctx, tx, m); err != nil {
+			return err
+		}
 	}
 	if m.kind.drops() {
-		if err := dropParts(ctx, tx, m.id); err != nil {
+		if err := s.dropFetched(ctx, tx, m); err != nil {
 			return err
 		}
 		if err := library.LookMarksUp(ctx, tx, s.steps.Legacy(), m.id); err != nil {
@@ -643,7 +679,11 @@ func (s *Service) putMatchIn(ctx context.Context, tx pgx.Tx, m *newMatch) error 
 			return err
 		}
 	} else {
-		facts := matchFacts(m.movie.Runtime, m.movie.ReleaseDate, m.movie.Title, m.movie.OriginalTitle)
+		minutes := m.movie.Runtime
+		if m.typ == "series" {
+			minutes = 0 // an episode's, and no length of the series
+		}
+		facts := matchFacts(minutes, m.movie.ReleaseDate, m.movie.Title, m.movie.OriginalTitle)
 		kept := keptSearch(searched)
 		facts.Searched = &kept
 		if err := s.whole.KeepMatchIn(ctx, tx, m.id, m.tmdbExt(), facts); err != nil {
@@ -653,7 +693,9 @@ func (s *Service) putMatchIn(ctx context.Context, tx pgx.Tx, m *newMatch) error 
 			return err
 		}
 		due = append(due, store.DueCredits, store.DueTrailers)
-		if s.ch != nil && s.ch.Enabled() && !(m.hand && m.kind.same) {
+		if m.typ == "series" {
+			due = append(due, store.DueEpisodes)
+		} else if s.ch != nil && s.ch.Enabled() && !(m.hand && m.kind.same) {
 			due = append(due, store.DueChapters)
 		}
 	}
@@ -791,8 +833,15 @@ func (s *Service) putFields(ctx context.Context, tx pgx.Tx, m *newMatch, keep ke
 	if err := putTexts(ctx, tx, m.id, keep, t); err != nil {
 		return err
 	}
-	if whole && keep.names && t.title != nil {
-		if err := store.KeepWholeMatchName(ctx, tx, m.id, *t.title, *t.sorttitle, t.year); err != nil {
+	if keep.names && t.title != nil {
+		// What it is called apart from its files.
+		var err error
+		if whole {
+			err = store.KeepWholeMatchName(ctx, tx, m.id, *t.title, *t.sorttitle, t.year)
+		} else { // of a series only
+			err = store.KeepMatchName(ctx, tx, m.id, *t.title, *t.sorttitle, t.year)
+		}
+		if err != nil {
 			return err
 		}
 	}
@@ -899,7 +948,7 @@ func (s *Service) dropMatch(ctx context.Context, tx pgx.Tx, m *newMatch) error {
 		}
 	}
 	// Its series of films it stays in until TMDB says what it belongs to.
-	if err := dropParts(ctx, tx, m.id); err != nil {
+	if err := s.dropFetched(ctx, tx, m); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_items SET rematch = false, modifiedat = clock_timestamp() WHERE id = $1`,
@@ -916,38 +965,65 @@ func (s *Service) dropMatch(ctx context.Context, tx pgx.Tx, m *newMatch) error {
 	return err
 }
 
-// dropParts takes from the title, in tx, what was fetched for its match: its
-// credits, unless they are locked, its trailers, those with a copy too, its
-// pictures, for which the frame of its own file stands in, and the marks and
-// chapters looked up by it. A trailer an addon gave, and what the title's own
-// file gave, stay.
-func dropParts(ctx context.Context, tx pgx.Tx, id string) error {
-	var lockedRaw []byte
-	if err := tx.QueryRow(ctx, `SELECT to_jsonb(i)->'lockedfields' FROM com_nalet_katalog_items i WHERE id = $1`, id).
-		Scan(&lockedRaw); err != nil {
+// dropFetched takes in tx what was fetched for the match before of the title, and
+// of a series all that match gave its seasons and episodes.
+func (s *Service) dropFetched(ctx context.Context, tx pgx.Tx, m *newMatch) error {
+	if err := dropParts(ctx, tx, m.id); err != nil || m.typ != "series" {
 		return err
 	}
-	lk := locks{fields: jsonStrings(lockedRaw)}
-	drop := []string{
-		`DELETE FROM com_nalet_katalog_itemtrailerlinks WHERE item_id = $1 AND source = 'tmdb'`,
-		`DELETE FROM com_nalet_katalog_mediasegments WHERE item_id = $1 AND source IN ('chaptersdb', 'tidb')`,
+	return s.dropUnder(ctx, tx, m)
+}
+
+// dropParts takes from the titles, in tx, which holds them, what was fetched for
+// their match: their credits, unless they are locked, their trailers, those with
+// a copy too, their pictures, for which the frame of a title's own file stands
+// in, and the marks and chapters looked up by it. A trailer an addon gave, and
+// what a title's own file gave, stay.
+func dropParts(ctx context.Context, tx pgx.Tx, ids ...string) error {
+	rows, err := tx.Query(ctx, `SELECT i.id, to_jsonb(i)->'lockedfields' FROM com_nalet_katalog_items i WHERE i.id = ANY($1)`, ids)
+	if err != nil {
+		return err
 	}
-	if !lk.has(fieldCredits) && !lk.has(fieldPeople) {
-		drop = append(drop, `DELETE FROM com_nalet_katalog_itempeople WHERE item_id = $1`)
+	var id string
+	var lockedRaw []byte
+	credited := []string{} // whose credits are not locked
+	if _, err := pgx.ForEachRow(rows, []any{&id, &lockedRaw}, func() error {
+		if lk := (locks{fields: jsonStrings(lockedRaw)}); !lk.has(fieldCredits) && !lk.has(fieldPeople) {
+			credited = append(credited, id)
+		}
+		return nil
+	}); err != nil {
+		return err
 	}
-	for _, sql := range drop {
-		if _, err := tx.Exec(ctx, sql, id); err != nil {
+	for _, drop := range []struct {
+		sql string
+		of  []string
+	}{
+		{`DELETE FROM com_nalet_katalog_itemtrailerlinks WHERE item_id = ANY($1) AND source = 'tmdb'`, ids},
+		{`DELETE FROM com_nalet_katalog_mediasegments WHERE item_id = ANY($1) AND source IN ('chaptersdb', 'tidb')`, ids},
+		{`DELETE FROM com_nalet_katalog_itempeople WHERE item_id = ANY($1)`, credited},
+	} {
+		if _, err := tx.Exec(ctx, drop.sql, drop.of); err != nil {
 			return err
 		}
 	}
-	if err := store.FrameStandsIn(ctx, tx, id, "poster", "backdrop", "logo"); err != nil {
+	if err := store.FrameStandsIn(ctx, tx, ids, "poster", "backdrop", "logo"); err != nil {
 		return err
 	}
-	tag, err := tx.Exec(ctx, `DELETE FROM com_nalet_katalog_itemchapters WHERE item_id = $1 AND source = $2`, id, store.ChaptersOfLookup)
-	if err != nil || tag.RowsAffected() == 0 {
+	if rows, err = tx.Query(ctx, `WITH gone AS (DELETE FROM com_nalet_katalog_itemchapters WHERE item_id = ANY($1) AND source = $2
+			RETURNING item_id) SELECT DISTINCT item_id FROM gone`, ids, store.ChaptersOfLookup); err != nil {
 		return err
 	}
-	return store.ChaptersOfNoRead(ctx, tx, id)
+	looked, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
+	for _, id := range looked {
+		if err := store.ChaptersOfNoRead(ctx, tx, id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ---- what is still to be fetched ----
@@ -1005,10 +1081,10 @@ func (s *Service) DueMatchesPass(ctx context.Context) error {
 
 // fetchDue asks for a match again and fetches the parts of it that are due.
 func (s *Service) fetchDue(ctx context.Context, d store.DueMatch) {
-	m := &newMatch{id: d.ItemID, hand: d.ByHand, after: d.Mark, kind: matchKind{whole: true}}
+	m := &newMatch{id: d.ItemID, typ: d.Type, hand: d.ByHand, after: d.Mark, kind: matchKind{whole: true}, resumes: true}
 	var err error
 	if m.tmdbID, err = strconv.ParseInt(d.Mark.TmdbID, 10, 64); err == nil {
-		if err = s.askMovie(ctx, m); err == nil {
+		if err = s.askDetails(ctx, m); err == nil {
 			s.askFill(ctx, m)
 		}
 	} else if err = nil; d.Mark.ImdbID != "" && s.omdb.enabled() {

@@ -229,7 +229,7 @@ func (s *Service) EnrichOne(ctx context.Context, id string) (string, string, err
 // An identify is a re-match: the item's genres, trailers and artwork are the
 // ones of the match it lands on, and what its old match left goes (see
 // rematch), also when the match is the one it had. One that finds no match
-// changes none of them. A movie's is put in place whole (whole.go).
+// changes none of them. A movie's or a series' is put in place whole (whole.go).
 func (s *Service) IdentifyOne(ctx context.Context, id, titleOverride string, tmdbID *int64) (string, string, error) {
 	typ, title, year, found, err := s.loadItem(ctx, id)
 	if err != nil {
@@ -247,8 +247,8 @@ func (s *Service) IdentifyOne(ctx context.Context, id, titleOverride string, tmd
 	if typed != "" {
 		title = typed
 	}
-	if typ == "movie" && s.wholeReady(ctx) {
-		return s.identifyWhole(calledBy(ctx), id, title, year, tmdbID)
+	if (typ == "movie" || typ == "series") && s.wholeReady(ctx) {
+		return s.identifyWhole(calledBy(ctx), id, typ, title, year, tmdbID)
 	}
 	s.settleSources(ctx, id)
 	if ctx, err = s.identifying(calledBy(ctx), id, tmdbID); err != nil {
@@ -489,6 +489,9 @@ func (s *Service) enrichEpisode(ctx context.Context, id string, replace bool) (s
 	}
 
 	s.markStatus(ctx, id, "in_progress", nil)
+	if s.wholeReady(ctx) {
+		return s.lookEpisodeUp(ctx, id, *seriesID, *season, *episode, replace)
+	}
 
 	tmdbTvID, ok := s.existingTmdbID(ctx, *seriesID)
 	if !ok {

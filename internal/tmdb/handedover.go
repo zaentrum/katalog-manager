@@ -117,12 +117,12 @@ const statusAgain = "again"
 
 // enrich is enrichRow, a refresh or a re-match (replace). A title that has
 // another identity once it is through than when it began is looked up again, by
-// that one, and what the first lookup wrote of it is replaced. A movie's match is
-// written once it stands, all of it (whole.go).
+// that one, and what the first lookup wrote of it is replaced. The match
+// of a movie or a series is written once it stands, all of it (whole.go).
 func (s *Service) enrich(ctx context.Context, id, typ, title string, year *int, replace bool) (status, message string) {
 	s.settleSources(ctx, id)
-	if typ == "movie" && s.wholeReady(ctx) {
-		return s.lookUpWhole(ctx, id, title, year)
+	if (typ == "movie" || typ == "series") && s.wholeReady(ctx) {
+		return s.lookUpWhole(ctx, id, typ, title, year)
 	}
 	ctx = s.searchedFor(ctx, id, typ)
 	made := &claimedBy{}

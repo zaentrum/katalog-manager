@@ -13,14 +13,15 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
-// What belongs to a movie's match beside what says which movie it is: its
-// pictures, credits, trailers and chapters. Each is asked for once the match is
+// What belongs to a title's match beside what says which movie or series it is:
+// its pictures, credits, trailers and chapters, and a series' episodes
+// (wholeseries.go). Each is asked for once the match is
 // in place and written in a transaction of its own, only while the title still
 // has that match, and is due until it is there: an answer that there is none is
 // one, no answer is not (change K.C49).
 
 // fetchMatch fetches all that belongs to the match m put in place. year is the
-// one the movie was searched by.
+// one the title was searched by.
 func (s *Service) fetchMatch(ctx context.Context, m *newMatch, year *int) {
 	s.settleSeriesOf(ctx, m)
 	s.sayDue(ctx, m, s.fetchParts(ctx, m, year, m.due))
@@ -59,6 +60,7 @@ func (s *Service) fetchParts(ctx context.Context, m *newMatch, year *int, parts 
 		{store.DueCredits, s.fetchCredits},
 		{store.DueTrailers, s.fetchTrailers},
 		{store.DueChapters, s.fetchChapters},
+		{store.DueEpisodes, s.fetchEpisodes},
 	} {
 		if !slices.Contains(parts, p.part) {
 			continue
@@ -138,9 +140,9 @@ func (s *Service) fetchPictures(ctx context.Context, m *newMatch, _ *int) error 
 	if m.movie != nil {
 		posterURL = s.tmdb.imageURL(m.movie.PosterPath, "w780")
 		backdropURL = s.tmdb.imageURL(m.movie.BackdropPath, "w1280")
-		// fanart.tv has what TMDB left blank, by the TMDB id.
+		// fanart.tv has what TMDB left blank.
 		if s.fanart.enabled() && (posterURL == "" || backdropURL == "") {
-			fp, fb, err := s.fanart.movieArtwork(ctx, strconv.FormatInt(m.tmdbID, 10))
+			fp, fb, err := s.fanartOf(ctx, m)
 			failed = err
 			if posterURL == "" {
 				posterURL = fp
@@ -199,6 +201,22 @@ func (s *Service) fetchPictures(ctx context.Context, m *newMatch, _ *int) error 
 	return failed
 }
 
+// fanartOf asks fanart.tv for the pictures of the match: a movie's by its TMDB
+// id, a series' by the TheTVDB id TMDB names; none where it names none.
+func (s *Service) fanartOf(ctx context.Context, m *newMatch) (poster, backdrop string, err error) {
+	if m.typ != "series" {
+		return s.fanart.movieArtwork(ctx, strconv.FormatInt(m.tmdbID, 10))
+	}
+	_, tvdb, err := s.tmdb.tvExternalIDs(ctx, m.tmdbID)
+	if isNotFound(err) || err == nil && tvdb == "" {
+		return "", "", nil
+	}
+	if err != nil {
+		return "", "", err
+	}
+	return s.fanart.tvArtwork(ctx, tvdb)
+}
+
 func putPicture(ctx context.Context, tx pgx.Tx, m *newMatch, p picture) error {
 	switch {
 	case p.bytes != nil:
@@ -210,7 +228,7 @@ func putPicture(ctx context.Context, tx pgx.Tx, m *newMatch, p picture) error {
 		}
 		return store.PutPicture(ctx, tx, m.id, p.kind, p.contentType, p.bytes, p.url)
 	case p.none && m.replaces():
-		if err := store.FrameStandsIn(ctx, tx, m.id, p.kind); err != nil {
+		if err := store.FrameStandsIn(ctx, tx, []string{m.id}, p.kind); err != nil {
 			return err
 		}
 	}
@@ -222,8 +240,15 @@ func putPicture(ctx context.Context, tx pgx.Tx, m *newMatch, p picture) error {
 
 // fetchCredits makes the title's credits the match's.
 func (s *Service) fetchCredits(ctx context.Context, m *newMatch, _ *int) error {
-	c, err := s.tmdb.movieCredits(ctx, m.tmdbID)
+	c, err := m.credits, error(nil) // a series' came with its details
+	if m.typ != "series" {
+		c, err = s.tmdb.movieCredits(ctx, m.tmdbID)
+	}
 	switch {
+	case m.typ == "series" && c == nil && !m.replaces():
+		return nil
+	case m.typ == "series" && c == nil:
+		return errors.New("tmdb: its details name no credits")
 	case isNotFound(err) && !m.replaces():
 		return nil // a refresh keeps what the title has
 	case isNotFound(err):
@@ -255,7 +280,7 @@ func (s *Service) fetchCredits(ctx context.Context, m *newMatch, _ *int) error {
 
 // fetchTrailers makes the title's trailers of TMDB those of the match.
 func (s *Service) fetchTrailers(ctx context.Context, m *newMatch, _ *int) error {
-	videos, err := s.tmdb.videosOf(ctx, "movie", m.tmdbID)
+	videos, err := s.tmdb.videosOf(ctx, m.typ, m.tmdbID)
 	if isNotFound(err) {
 		if !m.replaces() {
 			return nil
