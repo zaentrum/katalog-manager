@@ -41,9 +41,9 @@ func otherFactsReady(ctx context.Context, q querier) (ok bool, err error) {
 	return ok, err
 }
 
-// tellHold writes the fact that the hold of the title id was set or let go, by
-// an automation or an admin, in the transaction that did.
-func tellHold(ctx context.Context, tx pgx.Tx, id string, hold bool, automation string) error {
+// tellHold writes the fact that the hold of each of the titles ids was set or
+// let go, by an automation or an admin, in the transaction that did.
+func tellHold(ctx context.Context, tx pgx.Tx, hold bool, automation string, ids ...string) error {
 	outcome, by := "released", "admin"
 	if hold {
 		outcome = "held"
@@ -51,8 +51,8 @@ func tellHold(ctx context.Context, tx pgx.Tx, id string, hold bool, automation s
 	if automation != "" {
 		by = "automation"
 	}
-	_, err := tx.Exec(ctx, `SELECT fact_write('catalog.original.settled', $1, NULL,
-		jsonb_build_object('outcome', $2::text, 'by', $3::text))`, id, outcome, by)
+	_, err := tx.Exec(ctx, `SELECT fact_write('catalog.original.settled', t.id, NULL,
+		jsonb_build_object('outcome', $2::text, 'by', $3::text)) FROM unnest($1::text[]) AS t (id)`, ids, outcome, by)
 	return err
 }
 

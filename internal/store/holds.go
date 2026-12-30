@@ -93,14 +93,15 @@ func (s *Store) SetHold(ctx context.Context, id string, hold bool, by, automatio
 		if err != nil || !changes {
 			return err
 		}
-		return tellHold(ctx, tx, id, hold, automation)
+		return tellHold(ctx, tx, hold, automation, id)
 	})
 	return found, err
 }
 
 // holdChanges asks whether the hold $2 changes any of the titles $1, whose rows
 // the asker has locked. A hold that changes nothing is no fact, and one of a
-// series is one fact, whichever of its episodes it changes.
+// series is one fact, whichever of its episodes it changes (ReleaseOwnHold has
+// a release that leaves part of a series held).
 const holdChanges = `SELECT EXISTS (SELECT 1 FROM com_nalet_katalog_items WHERE id = ANY($1) AND retirehold <> $2)`
 
 // SetHoldOfNobody is SetHold on a catalog without migration 082, whose holds
@@ -124,7 +125,7 @@ func (s *Store) SetHoldOfNobody(ctx context.Context, id string, hold bool) (foun
 		if _, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_items SET retirehold = $2 WHERE id = ANY($1)`, ids, hold); err != nil {
 			return err
 		}
-		return tellHold(ctx, tx, id, hold, "")
+		return tellHold(ctx, tx, hold, "", id)
 	})
 	return found, err
 }
@@ -141,6 +142,10 @@ var ErrNoItem = errors.New("no such item")
 // else, whose hold covers the episode, and where nothing of it is the
 // automation's while something is held. Where nothing is held it does
 // nothing.
+//
+// Where nothing of the title stays held, one fact names the title. Where
+// somebody else holds an episode of it still, one fact for the series would say
+// too much: each episode let go has its own, and none names the series.
 func (s *Store) ReleaseOwnHold(ctx context.Context, id, automation string) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		covered, err := lockSeries(ctx, tx, id, automation)
@@ -194,6 +199,10 @@ func (s *Store) ReleaseOwnHold(ctx context.Context, id, automation string) error
 		if err != nil || len(own) == 0 {
 			return err
 		}
-		return tellHold(ctx, tx, id, false, automation)
+		told := []string{id}
+		if others {
+			told = slices.DeleteFunc(slices.Clone(own), func(item string) bool { return item == id })
+		}
+		return tellHold(ctx, tx, false, automation, told...)
 	})
 }

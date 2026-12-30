@@ -3,6 +3,7 @@ package store_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -79,6 +80,56 @@ func TestAHoldIsToldWhereItChanges(t *testing.T) {
 			t.Errorf("%s: told %q, want %q", c.name, got, c.want)
 		}
 	}
+}
+
+// Where an automation lets go of a series of which somebody else holds an
+// episode still, one fact for the series would say too much: each episode let
+// go has its own, and none names the series. Where nothing stays held, one fact
+// names the series.
+func TestASeriesLetGoWhileAnotherHoldsAnEpisodeNamesEachEpisode(t *testing.T) {
+	st := storetest.Open(t)
+	ctx := context.Background()
+	storetest.AddItem(t, st, "s1", "series", "A Series", "")
+	storetest.AddItem(t, st, "n1", "season", "A Season", "s1")
+	storetest.AddItem(t, st, "e1", "episode", "Pilot", "n1")
+	storetest.AddItem(t, st, "e2", "episode", "Second", "n1")
+	storetest.AddItem(t, st, "e3", "episode", "Third", "s1")
+	factstest.On(t, st)
+	const a = "ops.one"
+	hold := func(id, automation string) {
+		t.Helper()
+		if _, err := st.SetHold(ctx, id, true, "person-1", automation); err != nil {
+			t.Fatal(err)
+		}
+	}
+	letsGo := func(when string, want ...string) {
+		t.Helper()
+		told(t, st)
+		if err := st.ReleaseOwnHold(ctx, "s1", a); err != nil {
+			t.Fatal(err)
+		}
+		got := told(t, st)
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: told %q, want %q", when, got, want)
+		}
+	}
+	const released = "original.settled released item=%s by=automation"
+	of := func(id string) string { return fmt.Sprintf(released, id) }
+
+	hold("s1", a)
+	letsGo("nothing of another's", of("s1"))
+	hold("e1", "")
+	hold("s1", a)
+	letsGo("an admin's episode among them", of("e2"), of("e3"))
+	if n := storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_items WHERE retirehold`); n != 1 {
+		t.Errorf("%d are held, want the admin's episode alone", n)
+	}
+	// the series' own hold alone is the automation's: it lets go of no episode
+	hold("e2", "")
+	hold("e3", "")
+	hold("s1", a)
+	letsGo("every episode another's")
 }
 
 // The end of a scan is written also where its fact can't be: nobody ends a
