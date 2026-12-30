@@ -54,8 +54,11 @@ var keptCodes = map[string]bool{
 }
 
 // ofStream is what a code may name after its colon: a stream's index or a
-// language, after the original's id where the package is made of several.
-var ofStream = regexp.MustCompile(`^([0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}:)?([0-9]{1,6}|[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*)$`)
+// language, after the original's id where the package is made of several. A
+// language is two or three letters, then a script of four letters and a region
+// of two letters or three digits, each only if there: nothing longer, which a
+// name put in a record's language would be.
+var ofStream = regexp.MustCompile(`^([0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}:)?([0-9]{1,6}|[A-Za-z]{2,3}(-[A-Za-z]{4})?(-([A-Za-z]{2}|[0-9]{3}))?)$`)
 
 // keptCode is the code of the gate's name n. A name put together with a text of
 // a record that is neither an index nor a language is cut before its colon;
