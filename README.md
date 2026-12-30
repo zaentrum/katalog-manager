@@ -5648,9 +5648,10 @@ the version (`db/migrations/091_failed_checks.sql`, without which the service
 does not start): when, what did not hold, and when it is read again. A file
 that is missing, another or not listed is a failure, so is one that can't be
 read while its storage is there, a folder outside the library and another
-package's `package.json`; pending checksums and a version that changed while
-it was read only make it wait, and a storage that is away leaves nothing. A
-version that failed counts as verified nowhere until a check of every file
+package's `package.json`; pending checksums, a version that changed while
+it was read and a listed file that the check missed though something lies there
+(a folder in its place, a folder that is a link) only make it wait, and a storage
+that is away leaves nothing. A version that failed counts as verified nowhere until a check of every file
 begun after that one finds it whole, and while it stands nothing of its title
 is deleted for good: no original in the trash, no folder a move left, no
 superseded version, no package folder from before the library. A title an

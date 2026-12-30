@@ -49,40 +49,40 @@ func FoundBroken(err error) bool {
 // FailureOf is what err, of a check of the files of the version in the folder
 // dir, begun at since, says of the version: a failure, or nil where it says
 // nothing of it, its checksums pending. away says why the check counts for
-// nothing at all: its storage being away, which a file it missed and that is
-// there again says too, or ctx having ended.
+// nothing at all: its storage being away, or ctx having ended. there says that
+// a file the check missed is there while its storage is: the volume came back
+// in between, or what lies there is no file of the version (a folder in its
+// place, one reached by a link). The check says nothing of the version then,
+// and nothing of its storage: the version alone waits.
 //
 // The storage is asked of its mark, then of the library's folder of the
 // storage dir lies on, which holds movies/ or series/ where its volume is
-// there, and, where a file is missing, of that file once more: there now, the
-// volume came back in between. The mark alone says nothing where the catalog
-// has one storage.
-func FailureOf(ctx context.Context, p Paths, dir string, since time.Time, err error) (f *Failure, away string) {
+// there, and, where a file is missing, of that file once more. The mark alone
+// says nothing where the catalog has one storage.
+func FailureOf(ctx context.Context, p Paths, dir string, since time.Time, err error) (f *Failure, there, away string) {
 	if err == nil || errors.Is(err, ErrChecksumsPending) {
-		return nil, ""
+		return nil, "", ""
 	}
 	if ctx.Err() != nil {
-		return nil, ctx.Err().Error()
+		return nil, "", ctx.Err().Error()
 	}
 	if gone := storage.WasAway(ctx, since, dir); gone != nil {
-		return nil, gone.Error()
+		return nil, "", gone.Error()
 	}
 	root := p.Holding(dir).Root
 	if holds, unread := holdsTitles(root); unread != nil {
-		return nil, unread.Error()
+		return nil, "", unread.Error()
 	} else if !holds {
-		return nil, "the library's folder " + root + " holds no titles: its volume is away"
+		return nil, "", "the library's folder " + root + " holds no titles: its volume is away"
 	}
 	f = &Failure{Sentence: chainFailure + err.Error(), How: HowUnread}
 	var b *Broken
 	if !errors.As(err, &b) {
-		return f, ""
+		return f, "", ""
 	}
 	if b.Cause != nil && NotThere(b.Cause) {
 		if _, again := storage.Stat(b.File); !NotThere(again) {
-			// there now: the volume came back in between, and no second title
-			// is tried
-			return nil, b.File + " is there again: its volume was away"
+			return nil, b.File + " was missed, and something lies there", ""
 		}
 	}
 	file := b.File
@@ -95,7 +95,7 @@ func FailureOf(ctx context.Context, p Paths, dir string, since time.Time, err er
 	}
 	f.How = b.How()
 	f.Broken = FoundBroken(err)
-	return f, ""
+	return f, "", ""
 }
 
 // AnotherPackage is the failure of a version whose chain c holds, and whose
@@ -149,7 +149,7 @@ func KeepFailure(ctx context.Context, q Querier, id, dir, pkg string, at time.Ti
 // KeepCheck is KeepFailure of what err, of a check of every file of the version
 // id begun at since, says of it (FailureOf); nothing where it says nothing.
 func KeepCheck(ctx context.Context, q Querier, p Paths, id, dir, pkg string, since, at time.Time, err error) {
-	if f, _ := FailureOf(ctx, p, dir, since, err); f != nil {
+	if f, _, _ := FailureOf(ctx, p, dir, since, err); f != nil {
 		KeepFailure(ctx, q, id, dir, pkg, at, f)
 	}
 }

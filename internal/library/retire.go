@@ -957,8 +957,8 @@ func (r *Retirer) readFailed(ctx context.Context, set Settings, now time.Time, r
 	if master != nil && master.FailedAt != nil {
 		began := time.Now()
 		if _, err := r.verify(ctx, set, now, master, rt.clock); err != nil {
-			if _, away := FailureOf(ctx, PathsOf(r.cfg), deref(master.Dir), began, err); away != "" {
-				return &unanswered{msg: away}
+			if _, there, away := FailureOf(ctx, PathsOf(r.cfg), deref(master.Dir), began, err); there+away != "" {
+				return &unanswered{msg: there + away}
 			}
 			return &kept{fmt.Sprintf("the original stays: version %s does not verify: %v", master.ID, err)}
 		}

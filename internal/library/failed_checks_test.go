@@ -184,8 +184,8 @@ func TestK_C12_TheWaitAfterAFailedCheckSurvivesARestart(t *testing.T) {
 }
 
 // A storage that is away, before a check, in the middle of one or back right
-// after it failed, leaves nothing: nothing kept, nothing told, and no second
-// title read until it is back.
+// after it failed, leaves nothing: no failure kept, nothing told, and no second
+// title read until it is back. Back right after it, the title waits by itself.
 func TestK_C12_AStorageThatIsAwayKeepsNothingOfACheck(t *testing.T) {
 	for _, when := range []string{"before the check", "in the middle of it", "back right after it"} {
 		t.Run(when, func(t *testing.T) {
@@ -233,12 +233,16 @@ func TestK_C12_AStorageThatIsAwayKeepsNothingOfACheck(t *testing.T) {
 				take()
 			}
 			rep := verifyPass(t, v)
-			if reads != 1 || rep.Verified != 0 {
+			wantReads, tries := 1, 0
+			if when == "back right after it" {
+				wantReads, tries = 2, 1 // it is there: the next title is tried
+			}
+			if reads != wantReads || rep.Verified != 0 {
 				t.Fatalf("the pass: %+v, %d reads", rep, reads)
 			}
 			tells(t, f.st, when)
 			for _, id := range []string{rtVersion, "9e1f2a3b-4c5d-4e6f-9a1b-3c4d5e6f7a8b"} {
-				if k := checkOf(t, f, id); k.failed != nil || k.verified != "-" {
+				if k := checkOf(t, f, id); k.failed != nil || k.verified != "-" || k.tries != tries {
 					t.Errorf("%s: kept %+v", id, k)
 				}
 			}
@@ -270,6 +274,8 @@ func TestK_C12_AFailedVersionIsVerifiedByAFullCheckBegunAfter(t *testing.T) {
 			[]any{rtVersion, failed.Add(time.Hour)}},
 		{"a check begun before", `UPDATE com_nalet_katalog_itemversions SET verifiedat = $2, verifiedlevel = 'full' WHERE id = $1`,
 			[]any{rtVersion, failed.Add(-time.Second)}},
+		{"a check begun as it ended", `UPDATE com_nalet_katalog_itemversions SET verifiedat = $2, verifiedlevel = 'full' WHERE id = $1`,
+			[]any{rtVersion, failed}},
 		{"a server of the release before, by the records", `UPDATE com_nalet_katalog_itemversions SET verifiedat = $2::timestamptz,
 				verifiedlevel = $3::text, modifiedat = now()
 			WHERE id = $1 AND NOT ($3::text = 'chain' AND verifiedlevel = 'full'

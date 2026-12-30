@@ -33,8 +33,9 @@ import (
 // package its package.json names, and noted by no one meanwhile). A version
 // whose chain does not hold, whose folder lies outside the library or whose
 // package.json is another package's keeps that failure beside it (checks.go);
-// one whose checksums are pending, or whose folder or package the catalog
-// changed while it was read, keeps only a wait. Each is said in the log and
+// one whose checksums are pending, of which a file was missed though something
+// lies there, or whose folder or package the catalog changed while it was read,
+// keeps only a wait.Each is said in the log and
 // read again after VerifyNewBackoff, twice as long each time after, at most
 // VerifyNewBackoffMax, a restart between or not. One whose note could not be
 // written waits in the process's memory alone, and one that went or that
@@ -267,7 +268,7 @@ func (v *Verifier) verify(ctx context.Context, q Querier, w waiting, rep *Verify
 		return nil // stopped at a file: it waits for the next pass
 	}
 	if err != nil {
-		f, away := FailureOf(ctx, PathsOf(v.cfg), dir, since, err)
+		f, there, away := FailureOf(ctx, PathsOf(v.cfg), dir, since, err)
 		switch {
 		case away != "":
 			// it says nothing of the version, which waits for its storage alone
@@ -276,6 +277,9 @@ func (v *Verifier) verify(ctx context.Context, q Querier, w waiting, rep *Verify
 		case f != nil:
 			failed(f)
 			return nil
+		case there != "":
+			// it holds up no other
+			return wait(there)
 		}
 		return wait(chainFailure + err.Error())
 	}
