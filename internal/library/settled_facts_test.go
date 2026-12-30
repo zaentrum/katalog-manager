@@ -561,6 +561,47 @@ func TestAStorageThatIsAwayMakesNoVersionBroken(t *testing.T) {
 	})
 }
 
+// An accept says released, so what the gate answers next is told, also where it
+// keeps the original for the same as before; and of a superseded one it lets go
+// nothing stays noted.
+func TestWhatTheGateSaysAfterAnAcceptIsTold(t *testing.T) {
+	ctx := context.Background()
+	f := newRetireFixture(t)
+	f.supersede(t, true, oneSubtitle)
+	factstest.On(t, f.st)
+	pass := func(when string, want ...string) {
+		t.Helper()
+		f.again(t)
+		_, _ = f.r.Pass(ctx)
+		tells(t, f.st, when, want...)
+	}
+	decide := func(decision string, want ...string) {
+		t.Helper()
+		if _, err := DecideSuperseded(ctx, f.st.Pool(), rtSource, decision, "an-admin"); err != nil {
+			t.Fatal(err)
+		}
+		tells(t, f.st, decision, want...)
+	}
+	const held, released = "original.settled held item=film source=old by=admin", "original.settled released item=film source=old by=admin"
+	kept := keptOld + "subtitleLanguages:de"
+
+	pass("the gate keeps it", kept)
+	decide(DecisionKeep, held)
+	pass("kept by an admin")
+	decide(DecisionAccept, released)
+	pass("accepted, and kept all the same", kept)
+	decide(DecisionAccept)
+	pass("accepted once more", kept)
+	pass("kept for the same")
+
+	librarytest.WriteVersion(t, VersionDir(f.itemDir, rtNewVersion), librarytest.Version{VersionID: rtNewVersion, PackageID: rtNewPackage,
+		SourceIDs: []string{rtNewSource}, CreatedAt: "2026-11-04T10:00:00Z", Package: packageRecord(withFiveOne)})
+	pass("let go", wholeV2, "original.settled retired item=film source=old version=v2 by=policy")
+	if n := countOf(t, f, `SELECT count(*) FROM com_nalet_katalog_itemsources WHERE keptfor IS NOT NULL`); n != 0 {
+		t.Errorf("of one the gate let go, %d stay noted as told", n)
+	}
+}
+
 // A full check is noted, and the deletion it lets go goes on, where that it was
 // found whole can't be told.
 func TestACheckIsNotedWithoutItsFact(t *testing.T) {

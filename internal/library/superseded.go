@@ -285,13 +285,17 @@ func (e *ErrNotSuperseded) Error() string {
 // that gives up more, or whose record doesn't tell, stays); keep keeps it,
 // never retired by the job until an admin accepts it. A source that is not superseded is
 // ErrNotSuperseded. It answers the source as it is then.
+//
+// An accept empties what was told of why the gate keeps it (keptfor): the fact
+// of the accept says released, so the gate's next answer is told, also the same
+// one.
 func DecideSuperseded(ctx context.Context, q Querier, sourceID, decision, by string) (*Superseded, error) {
 	if decision != DecisionAccept && decision != DecisionKeep {
 		return nil, fmt.Errorf("a decision is %s or %s, not %q", DecisionAccept, DecisionKeep, decision)
 	}
 	x, err := scanSuperseded(q.QueryRow(ctx, `UPDATE com_nalet_katalog_itemsources SET supersededdecision = $2::text,
 			supersededaccepted = CASE WHEN $2::text = 'accept' THEN supersededlosses END, supersededdecidedby = left($3, 255),
-			supersededdecidedat = now(), modifiedat = now()
+			supersededdecidedat = now(), keptfor = CASE WHEN $2::text = 'accept' THEN NULL ELSE keptfor END, modifiedat = now()
 		WHERE id = $1 AND state = 'superseded'
 		RETURNING `+supersededCols, sourceID, decision, by))
 	if errors.Is(err, pgx.ErrNoRows) {

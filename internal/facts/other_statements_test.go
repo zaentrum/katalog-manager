@@ -31,7 +31,7 @@ var otherStatements = map[string]string{
 	"internal/store/holds.go SetHoldOfNobody":         "items.retirehold: held or released, by tellHold",
 	"internal/store/holds.go ReleaseOwnHold":          "items.retirehold: released, by tellHold",
 	"internal/store/otherfacts.go tellHold":           "fact_write: held or released",
-	"internal/library/superseded.go DecideSuperseded": "itemsources.supersededdecision: held, or released where it was kept",
+	"internal/library/superseded.go DecideSuperseded": "itemsources.keptfor itemsources.supersededdecision: held, or released where it was kept; an accept forgets what was told",
 
 	// a check of a version
 	"internal/library/retire.go verify":          "itemversions.verifiedat: whole, where it was a full one",
