@@ -234,8 +234,17 @@ type LibraryVersion {
   # full (every file's hash)
   verifiedAt: Time
   verifiedLevel: String
+  # the last check that failed, while no check of every file begun since found
+  # the version whole: when it ended, what did not hold, and when it is read
+  # again (null where nothing reads it again by itself)
+  failedAt: Time
+  failure: String
+  retryAt: Time
+  # when a check of every file last found it whole
+  lastWholeAt: Time
   # its state in the console's words (being made, original only, not verified
-  # yet, verified, replaced, removed), and the line under it, if any
+  # yet, verification failed, verified, replaced, removed), and the line under
+  # it, if any
   stateName: String!
   stateLine: String
   supersededBy: ID

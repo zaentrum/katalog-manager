@@ -260,11 +260,12 @@ func (r *playbackAssetResolver) Checked(ctx context.Context) (*string, error) {
 		return nil, nil
 	}
 	said, line := (&libraryVersionResolver{m: &library.Version{State: library.VersionComplete,
-		VerifiedAt: c.At, VerifiedLevel: c.Level}}).shown()
+		VerifiedAt: c.At, VerifiedLevel: c.Level, FailedAt: c.FailedAt, Failure: c.Failure,
+		FailedFile: c.FailedFile, FailedHow: c.FailedHow}}).shown()
 	if line != "" {
 		said = line
 	}
-	return &said, nil
+	return sentenceOf(r.cfg, &said), nil
 }
 
 // ---- FileVideo, FileAudio, FileSubtitle ----

@@ -2,6 +2,9 @@ package graph
 
 import (
 	"context"
+	"math"
+	"path"
+	"strconv"
 	"strings"
 	"time"
 
@@ -24,6 +27,44 @@ const (
 
 // seasonNotHeld refuses a season's hold. The unhold command's plan says it too.
 const seasonNotHeld = "A season cannot be held: it has no original of its own. Hold its series, or its episodes one by one."
+
+// retriesFailed reports whether something reads a version whose check failed
+// again: the verifier.
+func retriesFailed(set library.Settings) bool { return set.V2() && set.VerifyNew }
+
+// howWords says a failed check's kind of the file it names.
+var howWords = map[string]string{
+	library.HowHash:     "doesn't match its hash",
+	library.HowMissing:  "is missing",
+	library.HowUnlisted: "isn't in its list",
+	library.HowUnread:   "can't be read",
+}
+
+// failureLine is the line under a failed check: the file and what it is, or
+// the whole sentence where it names none, and, where it is read again, when.
+func failureLine(file, how, sentence *string, again *time.Time, now time.Time) string {
+	line := ""
+	switch {
+	case file != nil && how != nil && howWords[*how] != "":
+		line = path.Base(*file) + " " + howWords[*how]
+	case sentence != nil:
+		line = *sentence
+	}
+	if again == nil {
+		return line
+	}
+	left := again.Sub(now)
+	var in string
+	switch {
+	case left > 48*time.Hour:
+		in = strconv.Itoa(int(math.Ceil(left.Hours()/24))) + " d"
+	case left >= time.Hour:
+		in = strconv.Itoa(int(math.Ceil(left.Hours()))) + " h"
+	default:
+		in = strconv.Itoa(max(1, int(math.Ceil(left.Minutes())))) + " min"
+	}
+	return line + " · again in " + in
+}
 
 // shownDay is a moment's day as the console writes it, in UTC.
 func shownDay(t *time.Time) string {
@@ -102,6 +143,13 @@ func (r *libraryVersionResolver) shown() (state, line string) {
 	case library.VersionTaken:
 		return "original only", "No package. It plays from the original."
 	case library.VersionComplete:
+		if r.m.FailedAt != nil {
+			var again *time.Time
+			if r.retries {
+				again = r.m.RetryAt
+			}
+			return "verification failed", failureLine(r.m.FailedFile, r.m.FailedHow, r.m.Failure, again, time.Now())
+		}
 		if r.m.VerifiedAt == nil {
 			return "not verified yet", ""
 		}
@@ -125,7 +173,7 @@ func (r *libraryVersionResolver) StateName() string {
 
 func (r *libraryVersionResolver) StateLine() *string {
 	_, line := r.shown()
-	return nonEmpty(line)
+	return sentenceOf(r.cfg, nonEmpty(line))
 }
 
 func nonEmpty(s string) *string {

@@ -66,6 +66,11 @@ func libraryOf(ctx context.Context, s *store.Store, lib library.Paths, id string
 	if out.versions, err = library.VersionsOf(ctx, s.Pool(), id); err != nil {
 		return nil, err
 	}
+	set, err := library.ReadSettings(ctx, s.Pool())
+	if err != nil {
+		return nil, err
+	}
+	out.retries = retriesFailed(set)
 	if out.sources, err = library.SourcesOf(ctx, s.Pool(), id); err != nil {
 		return nil, err
 	}
@@ -101,6 +106,8 @@ type itemLibraryResolver struct {
 	sources    []*library.Source
 	superseded map[string]*library.Superseded
 	events     []library.Doc
+	// retries is that the verifier reads a version whose check failed again.
+	retries bool
 }
 
 func (r *itemLibraryResolver) Recorded() *graphql.Time { return utcTime(r.recorded) }
@@ -113,7 +120,7 @@ func (r *itemLibraryResolver) Dir(ctx context.Context) (*string, error) {
 func (r *itemLibraryResolver) Versions() []*libraryVersionResolver {
 	out := make([]*libraryVersionResolver, 0, len(r.versions))
 	for _, v := range r.versions {
-		out = append(out, &libraryVersionResolver{v})
+		out = append(out, &libraryVersionResolver{m: v, cfg: r.cfg, retries: r.retries})
 	}
 	return out
 }
@@ -134,7 +141,25 @@ func (r *itemLibraryResolver) Events() []*libraryEventResolver {
 	return out
 }
 
-type libraryVersionResolver struct{ m *library.Version }
+// libraryVersionResolver is a version; retries is that something reads a
+// version whose check failed again (retriesFailed).
+type libraryVersionResolver struct {
+	m       *library.Version
+	cfg     config.Config
+	retries bool
+}
+
+func (r *libraryVersionResolver) FailedAt() *graphql.Time { return utcTime(r.m.FailedAt) }
+func (r *libraryVersionResolver) Failure() *string        { return sentenceOf(r.cfg, r.m.Failure) }
+
+func (r *libraryVersionResolver) RetryAt() *graphql.Time {
+	if r.m.FailedAt == nil || !r.retries {
+		return nil
+	}
+	return utcTime(r.m.RetryAt)
+}
+
+func (r *libraryVersionResolver) LastWholeAt() *graphql.Time { return utcTime(r.m.WholeAt) }
 
 func (r *libraryVersionResolver) Dir(ctx context.Context) (*string, error) {
 	return filenames.PathOf(ctx, "LibraryVersion.dir", r.m.Dir)

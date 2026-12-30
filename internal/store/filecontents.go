@@ -41,10 +41,14 @@ func (r FileRecords) Corrected() string {
 	return r.MadeFrom
 }
 
-// Check is one verification of a version.
+// Check is one verification of a version, and what the last one that failed
+// found, while none since found it whole.
 type Check struct {
 	At    *time.Time
 	Level *string
+
+	FailedAt                        *time.Time
+	Failure, FailedFile, FailedHow *string
 }
 
 // FileRecordsOf reads them of the title itemID; a catalog without the library's
@@ -53,11 +57,13 @@ func (s *Store) FileRecordsOf(ctx context.Context, itemID string) (FileRecords, 
 	out := FileRecords{Source: map[string]string{}, Version: map[string]string{}, RecordDir: map[string]string{},
 		Checked: map[string]Check{}, Dir: map[string]string{}}
 	rows, err := s.pool.Query(ctx, `SELECT 'asset', id, sourceid, versionid, NULL::timestamptz,
-				CASE WHEN isprimary AND COALESCE(kind, 'primary') = 'primary' THEN 'primary' END
+				CASE WHEN isprimary AND COALESCE(kind, 'primary') = 'primary' THEN 'primary' END,
+				NULL::timestamptz, NULL::text, NULL::text, NULL::text
 			FROM com_nalet_katalog_playbackassets WHERE item_id = $1
-		UNION ALL SELECT 'source', id, recorddir, NULL, NULL, NULL FROM `+SourcesTable+` WHERE item_id = $1
-		UNION ALL SELECT 'version', id, state, dir, verifiedat, verifiedlevel FROM `+VersionsTable+` WHERE item_id = $1
-		UNION ALL (SELECT 'madefrom', s.id, NULL, NULL, NULL, NULL FROM `+VersionsTable+` v
+		UNION ALL SELECT 'source', id, recorddir, NULL, NULL, NULL, NULL, NULL, NULL, NULL FROM `+SourcesTable+` WHERE item_id = $1
+		UNION ALL SELECT 'version', id, state, dir, verifiedat, verifiedlevel, failedat, failure, failedfile, failedhow
+			FROM `+VersionsTable+` WHERE item_id = $1
+		UNION ALL (SELECT 'madefrom', s.id, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL FROM `+VersionsTable+` v
 			JOIN `+SourcesTable+` s ON s.item_id = v.item_id AND s.id = ANY(v.sourceids) AND s.state = 'deleted'
 			WHERE v.item_id = $1 AND v.state = 'complete' ORDER BY array_position(v.sourceids, s.id) LIMIT 1)`,
 		itemID)
@@ -65,9 +71,9 @@ func (s *Store) FileRecordsOf(ctx context.Context, itemID string) (FileRecords, 
 		return out, noRecords(err)
 	}
 	var kind, id string
-	var a, b, level *string
-	var at *time.Time
-	_, err = pgx.ForEachRow(rows, []any{&kind, &id, &a, &b, &at, &level}, func() error {
+	var a, b, level, failure, file, how *string
+	var at, failedAt *time.Time
+	_, err = pgx.ForEachRow(rows, []any{&kind, &id, &a, &b, &at, &level, &failedAt, &failure, &file, &how}, func() error {
 		switch kind {
 		case "asset":
 			if a != nil {
@@ -84,7 +90,8 @@ func (s *Store) FileRecordsOf(ctx context.Context, itemID string) (FileRecords, 
 				out.RecordDir[id] = *a
 			}
 		case "version":
-			out.Checked[id] = Check{At: utc(at), Level: level}
+			out.Checked[id] = Check{At: utc(at), Level: level, FailedAt: utc(failedAt), Failure: failure,
+				FailedFile: file, FailedHow: how}
 			if b != nil {
 				out.Dir[id] = *b
 			}
