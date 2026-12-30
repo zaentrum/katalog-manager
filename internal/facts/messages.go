@@ -57,6 +57,11 @@ func (w waiting) key() string {
 	return w.data.ScanID
 }
 
+// occurredAt is how a fact says when, in UTC: always six digits of the second,
+// as the database keeps it, so that whoever holds it against a moment of their
+// own can tell which came first.
+const occurredAt = "2006-01-02T15:04:05.000000Z07:00"
+
 // head is what every fact says: which it is, when, and what of. A scan's is of
 // nothing.
 type head struct {
@@ -74,7 +79,7 @@ func (w waiting) head(identity events.Identity) head {
 	return head{
 		EventID: w.eventID, ItemID: w.itemID, ExtraID: w.extraID, ParentID: w.data.ParentID,
 		Type: strings.ToLower(strings.TrimSpace(w.data.Type)), Identity: identity,
-		OccurredAt: w.occurredAt.UTC().Format(time.RFC3339), Source: "katalog-manager",
+		OccurredAt: w.occurredAt.UTC().Format(occurredAt), Source: "katalog-manager",
 	}
 }
 

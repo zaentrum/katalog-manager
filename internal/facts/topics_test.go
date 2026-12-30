@@ -2,6 +2,7 @@ package facts
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"strings"
 	"sync"
@@ -142,6 +143,28 @@ func TestAnIdleSenderAsksOnceForAllTopics(t *testing.T) {
 	}
 	if reads != 1 || b.on[events.TopicVersionVerified] != 1 {
 		t.Errorf("%d topics read for one with facts; sent %v", reads, b.on)
+	}
+}
+
+// Every fact says when with six digits of the second, a whole second too, in
+// UTC.
+func TestEveryFactSaysWhenWithSixDigits(t *testing.T) {
+	east := time.FixedZone("east", 3600)
+	for _, c := range []struct {
+		at   time.Time
+		want string
+	}{
+		{time.Date(2027, 1, 5, 12, 30, 0, 123456000, east), "2027-01-05T11:30:00.123456Z"},
+		{time.Date(2027, 1, 5, 11, 30, 0, 0, time.UTC), "2027-01-05T11:30:00.000000Z"},
+		{time.Date(2027, 1, 5, 11, 30, 0, 500000000, time.UTC), "2027-01-05T11:30:00.500000Z"},
+	} {
+		for _, of := range topics {
+			w := waiting{occurredAt: c.at}
+			raw, err := json.Marshal(of.message(w, w.head(events.Identity{})))
+			if err != nil || !strings.Contains(string(raw), `"occurredAt":"`+c.want+`"`) {
+				t.Errorf("%s at %s: %s, %v; want %s", of.name, c.at, raw, err, c.want)
+			}
+		}
 	}
 }
 
