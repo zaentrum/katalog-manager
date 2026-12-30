@@ -302,6 +302,7 @@ account, whose token carries the addon role. Everyone else signed in is a
 | `GET /api/manage/titles.csv` (and `/titles.csv`) | admin |
 | `GET /api/manage/gaps.csv` (and `/gaps.csv`) | admin |
 | `GET /.well-known/zaentrum-capability-v2.json` (what the service declares to the CLI) | anyone, without a sign-in |
+| `GET /.well-known/zaentrum-facts/<name>.json` (a fact's schema) | anyone, without a sign-in |
 | `GET /api/artwork/...`, `/api/manage/artwork/...` (also a person's portrait) | any signed-in caller, or a stream token; a capped viewer, or one limited to some libraries, is answered for a title it may not be served as for a title there is not |
 | `GET /api/play/...`, `GET /api/subtitles/...` | any signed-in caller; a capped or limited viewer as for the artwork |
 | `GET /api/library/subtitles/languages` (the languages every title is to have a subtitle in) | any signed-in caller |
@@ -3526,6 +3527,16 @@ That does not keep every deletion from being undone by what goes with it, and
 the file is then put back: for a title's own original the end of its `retire`
 step, a step fact written at the same commit, which stays as it is; and for any
 original a statement that is cancelled or a connection that is cut.
+
+## Facts declared
+
+The capability descriptor names these four topics under `facts[]`, each with its
+`label`, the kinds of data it holds and the path of its schema. The schema,
+`/.well-known/zaentrum-facts/<name>.json`, is the fact's JSON Schema in one
+piece: what the envelope's schema says stands where it was referred to, and
+`examples` holds the examples of `facts/v1`. The copies of `facts/v1` are in
+`internal/facts/schema`, kept by hand. The item topics
+(`<prefix>catalog.item.…`) are not declared: they start the workers too.
 
 ## Extras
 

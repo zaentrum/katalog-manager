@@ -3,6 +3,32 @@
   "service": "catalog",
   "kind": "platform",
   "base": "/api/manage",
+  "facts": [
+    {
+      "name": "catalog.step.ended",
+      "label": "step ended",
+      "data": ["title", "file"],
+      "schema": "/.well-known/zaentrum-facts/catalog.step.ended.json"
+    },
+    {
+      "name": "catalog.original.settled",
+      "label": "original deleted or kept",
+      "data": ["title", "file"],
+      "schema": "/.well-known/zaentrum-facts/catalog.original.settled.json"
+    },
+    {
+      "name": "catalog.version.verified",
+      "label": "version checked",
+      "data": ["title", "file"],
+      "schema": "/.well-known/zaentrum-facts/catalog.version.verified.json"
+    },
+    {
+      "name": "catalog.scan.finished",
+      "label": "scan ended",
+      "data": ["title", "file"],
+      "schema": "/.well-known/zaentrum-facts/catalog.scan.finished.json"
+    }
+  ],
   "commands": [
     {
       "name": "titles",
