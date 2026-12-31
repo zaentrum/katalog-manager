@@ -177,7 +177,9 @@ the admin's sign-in, each one a GraphQL operation or a route of this service:
 | `zae catalog missing`, `missing csv` | `episodeGaps`, `GET /api/manage/gaps.csv` |
 | `zae catalog episodes <series>` | `episodes`, and `item` for how many there are |
 | `zae catalog title <id>`, `person <id>` | `item`, `person` |
+| `zae catalog matches <id>` | `matchCandidates` |
 | `zae catalog match <id>`, `enrich <id>` | `identify`, `enrichOne` |
+| `zae catalog describe <id>` (`--on=false`) | `describeByHand`; its plan `item` |
 | `zae catalog edit <id>`, `unlock <id>` | `updateItem` |
 | `zae catalog remove <id>` (`--files`) | `deleteItem`, with the plan's number of episodes as `expectedEpisodes`; its plan `removalPreview` and `item` |
 | `zae catalog track-language <id> <kind> <ordinal> <language>` | `setTrackLanguage` |
@@ -278,8 +280,7 @@ set. The settings by name and `settings reset` come with `knownSettings`, which
 is not built.
 
 The other commands of a title's pages come with what they call, which is not
-built: `matches` and `describe` (`matchCandidates`, `describeByHand`), the
-`artwork` commands, the `subtitles` commands and `extras sources`; until the
+built: the `artwork` commands, the `subtitles` commands and `extras sources`; until the
 fields are kept by hand one by one, `edit` and `unlock` stay as they are.
 `files` prints the states and their lines as the answer says them
 (`stateName`, `stateLine`, `ItemLibrary.note`).
@@ -1133,6 +1134,44 @@ after 090 as soon as it gets its locks) a title is matched part by part: its
 genres, trailers and artwork are replaced one after the other, those of the
 episodes the new match knows alike; TMDB's trailers with a local copy stay; and
 an identify that finds no match changes none of them.
+
+### The titles to choose among
+
+`matchCandidates(id, title, year)` answers at most ten titles a movie or a
+series may be matched to, movies for a movie and series for a series, and
+changes nothing. The first are those the automatic match would take, in the
+order it takes them; then comes the one whose TMDB id was typed, then the
+others TMDB found, in its order. Without `title` it searches by the name and
+year kept of the title's file and by the title and year it has now, and puts
+the two together. The kept name is in no answer, no log line and no error.
+
+`minutes` is a movie's length. A search does not say it, so each is asked for by
+its id, five at a time and five seconds for all; one that has not come by then is
+null. `posterUrl` is TMDB's own address of the picture, 342 wide. `inLibrary` are
+the other titles of the catalog with that TMDB id. Without a key it is refused
+with `NO_KEY`, and with `ENRICHMENT_UNAVAILABLE` where TMDB does not answer a
+search; an item that is no movie and no series with `MOVIE_OR_SERIES_ONLY`.
+
+### Described by hand
+
+`describeByHand(id, on: true)` is for a title TMDB does not have. `Item.match` is
+`BY_HAND` then, an episode's with its series', and its `tmdb` step is
+`not_applicable`. The match the title had goes in the same transaction, with all
+it gave, as in an identify to one that has nothing; what an admin set, what a
+file beside the title gives and what the video holds stay. A title and a year the
+match gave become what the file's name says; a title no file names keeps its own.
+
+Nothing but a match by hand matches it from there on: not the sweep, `enrichOne`,
+`retryNotFound`, a change list, a retry, a hand-over or an id of a details file.
+A look-up that was under way writes nothing. `identify` still matches it, an
+admin's and an automation's, and the match it makes ends it, in the database:
+`described` on the title's match is emptied by the trigger that counts matches
+(`db/migrations/093_described_by_hand.sql`), so a server from before does it too.
+Such a server does not know the mark otherwise: one that still runs beside may
+match the title. It stays described by hand then, reads `BY_HAND`, and
+`describeByHand` off and on takes that match away.
+
+`describeByHand(id, on: false)` leaves the title not matched, for the sweep.
 
 ### Matches to check
 
@@ -4062,7 +4101,7 @@ sets out; `items`, the newest first from an offset, stays beside it.
   (the two lowercase sigmas of Greek are one), every character taken as it is;
   `type`, `genre`, `year`, `hasOriginal` and `missing` as `items` takes them;
   `library`, a library's id; `match`, `MATCHED` (the title has TMDB's id),
-  `NOT_MATCHED` or `BY_HAND` (nothing records that yet, so no title has it). An
+  `NOT_MATCHED` or `BY_HAND` ([described by hand](#described-by-hand)). An
   episode's match is its series'. `missing` reads a title's own file: a series
   and a season have none, so an episode whose file is gone is picked and its
   series is not (but see the view of the series).
