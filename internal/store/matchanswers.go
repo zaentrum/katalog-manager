@@ -165,8 +165,20 @@ func ReadMatch(ctx context.Context, q Querier, itemID string) (h HeldMatch, ok b
 	return h, true, err
 }
 
-// HoldMatch is ReadMatch in tx, which holds the title's row: the match stays what
-// it is until tx ends.
+// HoldSeries holds in tx the row of the series whose match is the episode's or the
+// season's itemID: before that one's own, as whoever matches the series does. Of
+// any other title it holds nothing.
+func HoldSeries(ctx context.Context, tx pgx.Tx, itemID string) error {
+	h, ok, err := ReadMatch(ctx, tx, itemID)
+	if err != nil || !ok || h.Owner == "" || h.Owner == itemID {
+		return err
+	}
+	_, err = tx.Exec(ctx, `SELECT 1 FROM com_nalet_katalog_items WHERE id = $1 FOR NO KEY UPDATE`, h.Owner)
+	return err
+}
+
+// HoldMatch is ReadMatch in tx, which holds the title's row, and its series'
+// (HoldSeries): the match stays what it is until tx ends.
 func HoldMatch(ctx context.Context, tx pgx.Tx, itemID string) (HeldMatch, error) {
 	h, ok, err := ReadMatch(ctx, tx, itemID)
 	if err != nil || !ok || h.Owner == "" {

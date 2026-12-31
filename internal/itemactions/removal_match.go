@@ -24,6 +24,15 @@ func (r *removal) refusesNow(ctx context.Context, id string) error {
 	return h.Refuses(r.ask)
 }
 
+// holdSeries has tx, which removes it, hold its series before it, where askedMatch
+// will look at that one's match.
+func (r *removal) holdSeries(ctx context.Context, tx pgx.Tx, it removedItem) error {
+	if r.ask.None() || r.res.ItemsRemoved > 0 {
+		return nil
+	}
+	return store.HoldSeries(ctx, tx, it.id)
+}
+
 // askedMatch looks at the match once more in tx, which removes the first item of
 // the removal and holds that one's row: the match stays what it is until the item
 // is gone. Right before its rows go, and so before its first file does. Of a

@@ -1058,6 +1058,9 @@ func (r *removal) takeOnce(ctx context.Context, it removedItem) (begun bool, err
 	if err := library.LockItem(ctx, tx, it.id); err != nil {
 		return false, err
 	}
+	if err := r.holdSeries(ctx, tx, it); err != nil {
+		return false, err
+	}
 	now := removedItem{id: it.id}
 	err = tx.QueryRow(ctx, `SELECT type, COALESCE(parent_id, '') FROM com_nalet_katalog_items WHERE id = $1 FOR UPDATE`, it.id).
 		Scan(&now.typ, &now.parent)
