@@ -1094,8 +1094,9 @@ other, whoever reads it and whenever the service stops:
   and are read on where a stop broke them off; the list is read after them. An
   episode looked up by itself that gets no answer fails and is retried, every
   hour once its runs are used up; that TMDB does not know it counts only for the
-  match the series has. The transaction holds the series and then its seasons and episodes, by their ids,
-  as a removal does; whoever writes one of them waits for it.
+  match the series has. The transaction holds the series and then its seasons
+  and episodes, by their ids, as a removal does; whoever writes one of them
+  waits for it.
 - **What stays**, whatever the match: what an admin set (fields, an age, marks,
   trailers, tags, a collection), what a file beside the title gives, the
   title's own file with its tracks, packages, subtitles, frames, and the
