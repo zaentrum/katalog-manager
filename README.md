@@ -1087,11 +1087,14 @@ other, whoever reads it and whenever the service stops:
 - **A series' seasons and episodes** lose in the same transaction what the old
   match gave them: texts, ids, pictures, credits, and the marks looked up by
   it, and the list of its episodes goes too. An episode is called what its
-  file's name says of it until the new match's name is there, or by its
-  numbers (`S01E04`) where the file's name says nothing. The episodes are asked
-  for after the series, one by one, are due with it until all are there, and
-  are read on where a stop broke them off; the list is read after them. The
-  transaction holds the series and then its seasons and episodes, by their ids,
+  file's name says of it until the new match's name is there, one whose file is
+  another episode's what that file's name says, or by its numbers (`S01E04`)
+  where the file's name says nothing. The episodes are asked for after the
+  series, one by one, are due with it until all are there, each with its still,
+  and are read on where a stop broke them off; the list is read after them. An
+  episode looked up by itself that gets no answer fails and is retried, every
+  hour once its runs are used up; that TMDB does not know it counts only for the
+  match the series has. The transaction holds the series and then its seasons and episodes, by their ids,
   as a removal does; whoever writes one of them waits for it.
 - **What stays**, whatever the match: what an admin set (fields, an age, marks,
   trailers, tags, a collection), what a file beside the title gives, the

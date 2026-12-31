@@ -68,8 +68,7 @@ func (s *Service) settleUnder(ctx context.Context, m *newMatch) {
 // holdUnder holds the rows of the seasons and episodes of the series in tx, which
 // holds the series', in the order a delete holds them.
 func holdUnder(ctx context.Context, tx pgx.Tx, series string) ([]under, error) {
-	rows, err := tx.Query(ctx, `SELECT e.id, lower(btrim(e.type)), e.seasonnumber, e.episodenumber, COALESCE((
-				SELECT a.path FROM com_nalet_katalog_playbackassets a WHERE a.item_id = e.id ORDER BY a.isprimary DESC, a.id LIMIT 1), ''),
+	rows, err := tx.Query(ctx, `SELECT e.id, lower(btrim(e.type)), e.seasonnumber, e.episodenumber, COALESCE(`+fileOfSQL("e")+`, ''),
 			COALESCE(e.fieldsources ? 'title', false)
 		FROM com_nalet_katalog_items e WHERE e.id IN (`+store.RemovedWithSQL("$1")+`)
 		ORDER BY CASE lower(btrim(e.type)) WHEN 'season' THEN 1 WHEN 'episode' THEN 2 ELSE 0 END, e.id FOR UPDATE OF e`, series)
@@ -98,6 +97,13 @@ func episodeName(file string, season, episode *int) string {
 		return ""
 	}
 	return fmt.Sprintf("S%02dE%02d", *season, *episode)
+}
+
+// fileOfSQL is the path of the file of the episode of the row at alias, NULL without
+// one: its own, or the one of the episode whose file covers it.
+func fileOfSQL(alias string) string {
+	return `(SELECT a.path FROM com_nalet_katalog_playbackassets a WHERE a.item_id IN (` + alias + `.id, to_jsonb(` + alias + `)->>'coveredby')
+		ORDER BY a.item_id = ` + alias + `.id DESC, a.isprimary DESC, a.id LIMIT 1)`
 }
 
 // dropUnder takes from the seasons and episodes of the match's series, in tx,
@@ -270,8 +276,9 @@ func (s *Service) putEpisode(ctx context.Context, m *newMatch, u under, epd *tmd
 			}
 		}
 	}
+	missing := false // its picture is still to come
 	err = store.Again(func() error {
-		wrote = false
+		wrote, missing = false, false
 		return s.steps.InTx(ctx, func(tx pgx.Tx) error {
 			on, err := library.ScanSidecars(ctx, tx)
 			if err != nil {
@@ -287,12 +294,12 @@ func (s *Service) putEpisode(ctx context.Context, m *newMatch, u under, epd *tmd
 				}
 			}
 			// Its place and its series' match, once its row is held.
-			var ours, rematch bool
+			var ours, rematch, due bool
 			var namedBy, file string
 			if err := tx.QueryRow(ctx, `SELECT COALESCE(i.id IN (`+store.EpisodesOfSQL("$2")+`) AND i.seasonnumber = $3 AND i.episodenumber = $4, false),
-					i.rematch, COALESCE(i.namedby, ''), COALESCE((SELECT a.path FROM com_nalet_katalog_playbackassets a
-						WHERE a.item_id = i.id ORDER BY a.isprimary DESC, a.id LIMIT 1), '')
-				FROM com_nalet_katalog_items i WHERE i.id = $1`, u.id, m.id, u.season, u.episode).Scan(&ours, &rematch, &namedBy, &file); err != nil {
+					i.rematch, COALESCE(i.namedby, ''), COALESCE(`+fileOfSQL("i")+`, ''),
+					EXISTS (SELECT 1 FROM com_nalet_katalog_matches x WHERE x.item_id = $2 AND '`+store.DueEpisodes+`' = ANY(x.due))
+				FROM com_nalet_katalog_items i WHERE i.id = $1`, u.id, m.id, u.season, u.episode).Scan(&ours, &rematch, &namedBy, &file, &due); err != nil {
 				return err
 			}
 			if !ours {
@@ -304,6 +311,10 @@ func (s *Service) putEpisode(ctx context.Context, m *newMatch, u under, epd *tmd
 			}
 			if !now.Same(m.after) {
 				return errAnotherMatch
+			}
+			if epd == nil && !m.replaces() {
+				wrote = true // it keeps what it has
+				return s.steps.UpsertIn(ctx, tx, u.id, "tmdb", processing.StatusSkipped, nil, nil)
 			}
 			whole := m.kind.whole || rematch
 			if whole {
@@ -357,8 +368,11 @@ func (s *Service) putEpisode(ctx context.Context, m *newMatch, u under, epd *tmd
 				return err
 			}
 			wrote = true
-			if failed != nil && m.replaces() {
+			if missing = failed != nil && (m.replaces() || due); missing {
 				return nil // its picture is still to come: its step ends with it
+			}
+			if retried, err := s.leftToItsRetry(ctx, tx, u.id); err != nil || retried {
+				return err
 			}
 			status := processing.StatusDone
 			if epd == nil {
@@ -367,10 +381,22 @@ func (s *Service) putEpisode(ctx context.Context, m *newMatch, u under, epd *tmd
 			return s.steps.UpsertIn(ctx, tx, u.id, "tmdb", status, nil, nil)
 		})
 	})
-	if err == nil && m.replaces() {
+	if err == nil && missing {
 		err = failed
 	}
 	return wrote, err
+}
+
+// leftToItsRetry leaves the step of an episode that was looked up by itself, and
+// got no answer, to its retry, due now: that sends the episode on to the
+// analyzer, which its series' look-up does not.
+func (s *Service) leftToItsRetry(ctx context.Context, tx pgx.Tx, id string) (bool, error) {
+	if s.steps.Legacy() {
+		return false, nil
+	}
+	tag, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_itemprocessingsteps SET nextretryat = now()
+		WHERE item_id = $1 AND step = 'tmdb' AND status = 'failed' AND starts_with(error, $2)`, id, store.NoAnswer)
+	return tag.RowsAffected() > 0, err
 }
 
 // episodeTexts are the texts TMDB gives of an episode.
@@ -390,33 +416,36 @@ func episodeTexts(ep *tmdbEpisode, whole bool) matchTexts {
 // lookEpisodeUp gives an episode by itself what its series' match says of it,
 // where the catalog puts matches in place whole.
 func (s *Service) lookEpisodeUp(ctx context.Context, id, series string, season, episode int, replace bool) (status, message string) {
-	notFound := func(msg string) (string, string) {
-		s.markStatus(ctx, id, "not_found", nil)
-		return statusNotFound, msg
+	failed := func(msg string) (string, string) {
+		s.markStatus(ctx, id, "failed", &msg)
+		return statusFailed, msg
 	}
 	m := &newMatch{id: series, typ: "series", kind: matchKind{whole: replace, had: true, rated: true}}
 	var err error
 	if m.after, err = store.MatchMarkOf(ctx, s.pool, series); err != nil {
-		msg := "its series' match could not be read"
-		s.markStatus(ctx, id, "failed", &msg)
-		return statusFailed, msg
+		return failed("its series' match could not be read")
 	}
+	var epd *tmdbEpisode
+	notFound := ""
 	if m.tmdbID, err = strconv.ParseInt(m.after.TmdbID, 10, 64); err != nil {
-		// Its series' match fills it once there is one.
-		return notFound("series parent not yet matched")
+		notFound = "series parent not yet matched" // whose match fills it once there is one
+	} else if epd, err = s.tmdb.tvEpisode(ctx, m.tmdbID, season, episode); err != nil && !isNotFound(err) {
+		return failed(noAnswer("its episode", err))
+	} else if err != nil || strings.TrimSpace(epd.Name) == "" {
+		epd = nil
 	}
-	epd, err := s.tmdb.tvEpisode(ctx, m.tmdbID, season, episode)
-	if err != nil || strings.TrimSpace(epd.Name) == "" {
-		return notFound("")
+	if epd == nil {
+		m.kind.whole = false // it keeps what it has
 	}
 	switch wrote, err := s.putEpisode(ctx, m, under{id: id, season: &season, episode: &episode}, epd); {
 	case errors.Is(err, errAnotherMatch) || err == nil && !wrote:
 		return statusAgain, ""
-	case err != nil && !wrote:
-		msg := "its match could not be written: " + err.Error()
-		s.markStatus(ctx, id, "failed", &msg)
-		return statusFailed, msg
+	case err != nil && wrote:
+		return failed(noAnswer("its picture", err))
+	case err != nil:
+		return failed("its match could not be written: " + err.Error())
+	case epd == nil:
+		return statusNotFound, notFound
 	}
-	_ = s.steps.Upsert(ctx, id, "tmdb", processing.StatusDone, nil, nil)
 	return statusDone, ""
 }

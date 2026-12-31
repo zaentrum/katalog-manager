@@ -81,17 +81,17 @@ const NoAnswer = "TMDB did not answer"
 
 // LookUpAgain has the retries take the movies and series again, an hour after
 // their last run, whose look-up failed as often as a step is run in a row and
-// that are without a match, or without all of it, for want of an answer. It
-// answers how many. A step reads so until it is run.
+// that are without a match, or without all of it, for want of an answer, and the
+// episodes that got none. It answers how many. A step reads so until it is run.
 func (s *Store) LookUpAgain(ctx context.Context) (int64, error) {
 	if ok, err := s.StepRetriesReady(ctx); err != nil || !ok {
 		return 0, err
 	}
 	tag, err := s.pool.Exec(ctx, `UPDATE com_nalet_katalog_itemprocessingsteps s SET nextretryat = now()
 		FROM com_nalet_katalog_items i
-		WHERE i.id = s.item_id AND i.type IN ('movie', 'series') AND s.step = 'tmdb' AND s.status = 'failed'
+		WHERE i.id = s.item_id AND i.type IN ('movie', 'series', 'episode') AND s.step = 'tmdb' AND s.status = 'failed'
 			AND s.nextretryat IS NULL AND s.finishedat < localtimestamp - interval '1 hour'
-			AND (starts_with(s.error, '`+NoAnswer+`') OR NOT EXISTS (SELECT 1 FROM com_nalet_katalog_itemexternalids e
+			AND (starts_with(s.error, '`+NoAnswer+`') OR i.type <> 'episode' AND NOT EXISTS (SELECT 1 FROM com_nalet_katalog_itemexternalids e
 				WHERE e.item_id = i.id AND e.source = 'tmdb'))`)
 	return tag.RowsAffected(), err
 }

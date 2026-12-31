@@ -455,7 +455,7 @@ func holdSeriesOf(ctx context.Context, tx pgx.Tx, ids []string) error {
 	return err
 }
 
-// DeleteItemsIn is DeleteItemsAndUnlink in tx,the caller's to commit: a
+// DeleteItemsIn is DeleteItemsAndUnlink in tx, the caller's to commit: a
 // removal deletes the items' files before it does. The items are locked first:
 // a step reported of one meanwhile (processing.Steps) either is written before,
 // and goes with it, or finds it gone after.
