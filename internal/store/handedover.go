@@ -118,8 +118,12 @@ func DropFileMatch(ctx context.Context, q Querier, id string) error {
 
 // HandExternalIDs makes the ids given (each source to its id, as the catalog
 // keeps them) the item's as handed over, in q: each takes the place of the one
-// the item holds of its source. It needs migration 073.
+// the item holds of its source. One an admin describes by hand gets none
+// (described.go). It needs migration 073.
 func HandExternalIDs(ctx context.Context, q Querier, id string, given map[string]string) error {
+	if described, err := DescribedByHand(ctx, q, id); err != nil || described {
+		return err
+	}
 	for src, ext := range given {
 		if ext == "" {
 			continue

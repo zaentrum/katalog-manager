@@ -37,9 +37,7 @@ const (
 const (
 	MatchMatched    = "MATCHED"     // it has the metadata service's id
 	MatchNotMatched = "NOT_MATCHED" // it has none
-	// MatchByHand is an admin's description of it, which nothing records yet
-	// (K.C8): no title has it, and the filter by it picks none.
-	MatchByHand = "BY_HAND"
+	MatchByHand     = "BY_HAND"     // an admin describes it by hand (described.go)
 )
 
 // The number of titles of a page: what is asked, 1 to 200, else 50.
@@ -193,11 +191,15 @@ const (
 	hasMetadataID = `EXISTS (SELECT 1 FROM com_nalet_katalog_itemexternalids x
 		WHERE x.item_id = ` + matchOwner + ` AND x.source = 'tmdb'
 		AND COALESCE(to_jsonb(x)->>'setby', '') <> '` + ByDetailsUnknown + `')`
-	// matchValue is the match of i, null where it has none. K.C8 answers
-	// MatchByHand here, after MATCHED and before NOT_MATCHED, and in the
-	// filter below.
-	matchValue = `CASE WHEN ` + matchOwner + ` IS NULL THEN NULL WHEN ` + hasMetadataID + ` THEN '` + MatchMatched +
-		`' ELSE '` + MatchNotMatched + `' END`
+)
+
+// matchValue is the match of i, null where it has none. A title described by
+// hand has no id of the metadata service, but for one a server of an older
+// release gave it: it is described all the same.
+var (
+	ownerDescribed = describedSQL(matchOwner)
+	matchValue     = `CASE WHEN ` + matchOwner + ` IS NULL THEN NULL WHEN ` + ownerDescribed + ` THEN '` + MatchByHand +
+		`' WHEN ` + hasMetadataID + ` THEN '` + MatchMatched + `' ELSE '` + MatchNotMatched + `' END`
 )
 
 // titleQuery is a filter and an order of the list as SQL over the item i.
@@ -402,12 +404,13 @@ func (s *Store) titleQueryOf(ctx context.Context, f TitleFilter, o TitleOrder) (
 	case "":
 	case MatchMatched:
 		q.from += titleMatchJoins
-		q.where = append(q.where, matchOwner+" IS NOT NULL", hasMetadataID)
+		q.where = append(q.where, matchOwner+" IS NOT NULL", hasMetadataID, "NOT "+ownerDescribed)
 	case MatchNotMatched:
 		q.from += titleMatchJoins
-		q.where = append(q.where, matchOwner+" IS NOT NULL", "NOT "+hasMetadataID)
+		q.where = append(q.where, matchOwner+" IS NOT NULL", "NOT "+hasMetadataID, "NOT "+ownerDescribed)
 	case MatchByHand:
-		q.where = append(q.where, "false") // K.C8
+		q.from += titleMatchJoins
+		q.where = append(q.where, ownerDescribed)
 	default:
 		return nil, refusedTitles("match is %q: MATCHED, NOT_MATCHED or BY_HAND", f.Match)
 	}

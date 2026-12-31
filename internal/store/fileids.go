@@ -20,7 +20,8 @@ import (
 // another title of the same type has is never written to a second one. Nothing
 // is moved that an admin matched by hand, nor, of a movie or a series, a TMDB
 // match of which the catalog does not know who made it, as one from before the
-// mark (migration 073). It needs that migration.
+// mark (migration 073). It needs that migration. A title an admin describes by
+// hand gets none (described.go).
 
 // AskIDs is what PutDetails names, beside the fields lost, where the ids of
 // the files ask for the title to be looked up again.
@@ -29,8 +30,8 @@ const AskIDs = "ids"
 // FileIDPlan says what the ids of a movie's or a series' details files ask of
 // it.
 type FileIDPlan struct {
-	// Held says that the title was matched by hand, or nobody knows by whom:
-	// the ids are left out.
+	// Held says that the title was matched or is described by hand, or nobody
+	// knows who matched it: the ids are left out.
 	Held bool
 	// Ask says that only TMDB can tell what the ids name, before anything of
 	// the title changes.
@@ -79,8 +80,12 @@ func PlanFileIDs(ctx context.Context, q Querier, itemID, typ string, gave map[st
 // IMDb or TheTVDB id of a title whose name nothing says the origin of, as of
 // every title nobody has changed since the mark: a person's words that found
 // nothing leave such an id behind and no match. An episode's TMDB id has
-// another source and is no match of its own: its series' is.
+// another source and is no match of its own: its series' is. A title described
+// by hand holds what it has.
 func heldIDs(ctx context.Context, q Querier, itemID string, have map[string]SetBy) (bool, error) {
+	if described, err := DescribedByHand(ctx, q, itemID); err != nil || described {
+		return described, err
+	}
 	for _, src := range []string{"tmdb", EpisodeSource("tmdb"), "imdb", "tvdb"} {
 		if have[src].By == ByPerson {
 			return true, nil

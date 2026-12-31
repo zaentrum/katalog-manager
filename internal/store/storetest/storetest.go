@@ -166,6 +166,9 @@ func OpenInTimeZone(t testing.TB, tz string) *store.Store {
 	if err := st.EnsureMatchWhole(context.Background()); err != nil {
 		t.Fatalf("apply the whole match migration: %v", err)
 	}
+	if err := st.EnsureDescribed(context.Background()); err != nil {
+		t.Fatalf("apply the described titles migration: %v", err)
+	}
 	return st
 }
 

@@ -32,9 +32,10 @@
 // store.EnsureMatchChecks, which applies 090 after 040, 071, 073 and 076,
 // store.EnsureStepFacts, which applies 088 after 043,
 // store.EnsureOtherFacts, which applies 089 after 088,
-// store.EnsureFailedChecks, which applies 091 after 089, and
-// store.EnsureMatchWhole, which applies 092 after 040 and 090; without any of
-// the last four the service does not start).
+// store.EnsureFailedChecks, which applies 091 after 089,
+// store.EnsureMatchWhole, which applies 092 after 040 and 090, and
+// store.EnsureDescribed, which applies 093 after 092; without any of the last
+// five the service does not start).
 // It applies 035, which drops what is left of a retired integration, at every
 // start when any of that is there (store.DropRetiredJobTables), and 049, the
 // catalog search, in the background after startup, one statement at a time:

@@ -22,10 +22,10 @@ const (
 // has the metadata service's id, and not one of its details file the service
 // knows no title of (hasMetadataID). A series an admin describes by hand is
 // none (MatchByHand).
-const matchedSeriesSQL = `SELECT i.id, min(btrim(x.externalid)) AS tmdbid FROM com_nalet_katalog_items i
+var matchedSeriesSQL = `SELECT i.id, min(btrim(x.externalid)) AS tmdbid FROM com_nalet_katalog_items i
 	JOIN com_nalet_katalog_itemexternalids x ON x.item_id = i.id AND x.source = 'tmdb'
 	WHERE i.type = 'series' AND btrim(x.externalid) <> ''
-	  AND COALESCE(to_jsonb(x)->>'setby', '') <> '` + ByDetailsUnknown + `'
+	  AND COALESCE(to_jsonb(x)->>'setby', '') <> '` + ByDetailsUnknown + `' AND NOT ` + describedSQL("i.id") + `
 	GROUP BY i.id`
 
 // EnsureEpisodeLists applies migration 084 when its tables are missing.
