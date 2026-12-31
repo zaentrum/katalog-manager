@@ -236,7 +236,8 @@ func (s *Service) fetchCredits(ctx context.Context, m *newMatch, _ *int) error {
 		s.applyCredits(ctx, m.id, c)
 		return s.ofMatch(ctx, m, parts, func(pgx.Tx) error { return nil })
 	}
-	how := crediting{detailed: s.creditDetailsReady(ctx), overLock: m.hand, keepPeople: m.kind.whole}
+	// The credits of the match before went from a locked title too.
+	how := crediting{detailed: s.creditDetailsReady(ctx), overLock: m.hand || m.kind.whole, keepPeople: m.kind.whole}
 	var ch creditChange
 	if err := s.ofMatch(ctx, m, parts, func(tx pgx.Tx) (err error) {
 		ch, err = s.creditsIn(ctx, tx, m.id, c, how)
