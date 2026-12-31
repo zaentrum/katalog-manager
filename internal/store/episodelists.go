@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -101,13 +102,20 @@ func (s *Store) DueEpisodeLists(ctx context.Context, now time.Time) ([]DueEpisod
 }
 
 // stillMatched reports whether the series is matched to tmdbID now, holding
-// its row to the end of tx so that it isn't removed under the list.
+// its row to the end of tx so that it isn't removed under the list. Its ids are
+// read in a statement after the one that may have waited for its row: that sees
+// the match it was put in place of another meanwhile.
 func stillMatched(ctx context.Context, tx pgx.Tx, series, tmdbID string) (bool, error) {
 	var ok bool
-	err := tx.QueryRow(ctx, `WITH held AS MATERIALIZED (SELECT id FROM com_nalet_katalog_items
-			WHERE id = $1 AND type = 'series' FOR KEY SHARE)
-		SELECT EXISTS (SELECT 1 FROM held JOIN com_nalet_katalog_itemexternalids x ON x.item_id = held.id
-			WHERE x.source = 'tmdb' AND btrim(x.externalid) = $2)`, series, tmdbID).Scan(&ok)
+	err := tx.QueryRow(ctx, `SELECT true FROM com_nalet_katalog_items WHERE id = $1 AND type = 'series' FOR KEY SHARE`, series).Scan(&ok)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM com_nalet_katalog_itemexternalids
+		WHERE item_id = $1 AND source = 'tmdb' AND btrim(externalid) = $2)`, series, tmdbID).Scan(&ok)
 	return ok, err
 }
 
