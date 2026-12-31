@@ -91,7 +91,7 @@ func examples(t *testing.T, name string) []string {
 }
 
 func TestEachSchemaIsInOnePieceAndHoldsItsExamples(t *testing.T) {
-	want := []string{"catalog.item.matched", "catalog.original.settled", "catalog.scan.finished", "catalog.step.ended", "catalog.version.verified"}
+	want := []string{"catalog.file.wrong", "catalog.item.matched", "catalog.original.settled", "catalog.scan.finished", "catalog.step.ended", "catalog.version.verified"}
 	if got := Names(); !slices.Equal(got, want) {
 		t.Fatalf("the facts with a schema: %v", got)
 	}

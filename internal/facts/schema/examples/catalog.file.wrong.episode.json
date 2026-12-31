@@ -1,0 +1,16 @@
+{
+  "eventId": "e7d2b9c4a1f54830b6e2d8a0c5f31b79",
+  "itemId": "8e2a4b61-7c3d-4f19-a5b0-2d6e9c1f4a83",
+  "type": "episode",
+  "source": "katalog-manager",
+  "occurredAt": "2027-01-07T14:40:00Z",
+  "externalIds": { "tmdb-episode": "100001" },
+  "seriesExternalIds": { "tmdb": "200002", "tvdb": "300003" },
+  "seasonNumber": 1,
+  "episodeNumber": 2,
+  "outcome": "other",
+  "by": "admin",
+  "kept": true,
+  "sourceId": "f1c8a5d2-3e76-4b90-8a4f-6d2b9e0c7a35",
+  "missing": { "tmdb": "200002", "tvdb": "300003", "seasonNumber": 1, "episodeNumber": 2 }
+}

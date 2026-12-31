@@ -1,0 +1,13 @@
+{
+  "eventId": "b2a5d2e9f0a14b8c9d7e6f5a4b3c2d10",
+  "itemId": "3f0c8a2d-5b14-4e97-a6c3-1d9f7b2e8a45",
+  "type": "MOVIE",
+  "source": "katalog-manager",
+  "occurredAt": "2026-12-30T10:12:04Z",
+  "externalIds": { "tmdb": "990211", "imdb": "tt9902110" },
+  "outcome": "other",
+  "by": "admin",
+  "kept": true,
+  "sourceId": "77d1e4b8-2c9a-4f35-8b60-a4d7c1e93f52",
+  "missing": { "tmdb": "990417", "imdb": "tt9904170" }
+}

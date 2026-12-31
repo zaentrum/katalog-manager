@@ -84,11 +84,13 @@ var (
 	// go of its hold, or is kept by the deletion gate; TopicVersionVerified how
 	// a full check of a version ended; TopicScanFinished how a scan did;
 	// TopicItemMatched that a movie or a series got its first match, or another
-	// one. Facts, too.
+	// one; TopicFileWrong that an admin said a title's file is another movie or
+	// episode than it was matched to, or a part of it. Facts, too.
 	TopicOriginalSettled = "stube.catalog.original.settled"
 	TopicVersionVerified = "stube.catalog.version.verified"
 	TopicScanFinished    = "stube.catalog.scan.finished"
 	TopicItemMatched     = "stube.catalog.item.matched"
+	TopicFileWrong       = "stube.catalog.file.wrong"
 )
 
 // Configure derives the topic names from a tenant prefix. Blank falls back to
@@ -116,6 +118,7 @@ func Configure(prefix string) {
 	TopicVersionVerified = p + "catalog.version.verified"
 	TopicScanFinished = p + "catalog.scan.finished"
 	TopicItemMatched = p + "catalog.item.matched"
+	TopicFileWrong = p + "catalog.file.wrong"
 }
 
 // ItemEvent is the minimal envelope carried on the catalog topics: identity +

@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://zaentrum.github.io/schemas/facts/v1/catalog.file.wrong.schema.json",
+  "title": "catalog.file.wrong",
+  "description": "An admin said that a title's file is not the movie or the episode it was taken for, or is a part of it. It holds ids alone. It starts nothing.",
+  "type": "object",
+  "allOf": [
+    { "$ref": "envelope.schema.json" },
+    { "$ref": "envelope.schema.json#/$defs/identity" }
+  ],
+  "required": ["itemId", "outcome", "missing", "kept", "by"],
+  "properties": {
+    "outcome": { "enum": ["other", "part"] },
+    "missing": {
+      "description": "The ids of what is no longer had, each source to its id. Of an episode, its series' ids, with seasonNumber and episodeNumber beside them.",
+      "type": "object",
+      "minProperties": 1,
+      "properties": {
+        "seasonNumber": { "type": "integer" },
+        "episodeNumber": { "type": "integer" }
+      },
+      "additionalProperties": { "type": "string", "minLength": 1 },
+      "dependentRequired": {
+        "seasonNumber": ["episodeNumber"],
+        "episodeNumber": ["seasonNumber"]
+      },
+      "dependentSchemas": {
+        "seasonNumber": { "minProperties": 3 }
+      }
+    },
+    "kept": { "description": "Whether the title stays in the catalog.", "type": "boolean" },
+    "sourceId": { "description": "The file's, where one is known.", "type": "string", "minLength": 1 },
+    "by": { "enum": ["admin"] }
+  }
+}

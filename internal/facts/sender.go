@@ -1,14 +1,16 @@
 // Package facts sends the facts that wait in the catalog onto the bus: how
 // each step of a title or an extra ended, what became of an original, how a
-// full check of a version ended, how a scan did and which match a movie or a
-// series got (facts/v1 of the schemas: catalog.step.ended,
-// catalog.original.settled, catalog.version.verified, catalog.scan.finished,
-// catalog.item.matched). The database writes them, in the transaction that
-// writes what they say (migrations 088, 089 and 092); this package only sends
-// them.
+// full check of a version ended, how a scan did, which match a movie or a
+// series got and whose file is not what it was matched to (facts/v1 of the
+// schemas: catalog.step.ended, catalog.original.settled,
+// catalog.version.verified, catalog.scan.finished, catalog.item.matched,
+// catalog.file.wrong). The database writes them, in the transaction that
+// writes what they say (migrations 088, 089 and 092, and store.TellFileWrong);
+// this package only sends them.
 //
 // One instance sends at a time, each topic by itself in the order its facts
-// were written, so those of one title arrive in that order. A fact is removed
+// were written, so those of one title arrive in that order. Those of two topics
+// have the order of their occurredAt alone. A fact is removed
 // once the bus has it, so one is sent at least once, each time with the same
 // eventId. One that can't be sent waits: a topic that is missing, or slow to
 // take its facts, holds up its own alone. A fact that has waited keepFor is

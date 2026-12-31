@@ -1,0 +1,11 @@
+{
+  "eventId": "9c3b7a15e2d84f60b1a9c5d7e3f20846",
+  "itemId": "d5b2e8f1-4a37-4c6d-9e10-8f2a3b7c5d96",
+  "type": "movie",
+  "source": "katalog-manager",
+  "occurredAt": "2027-01-07T14:05:00Z",
+  "outcome": "other",
+  "by": "admin",
+  "kept": false,
+  "missing": { "tmdb": "990833" }
+}

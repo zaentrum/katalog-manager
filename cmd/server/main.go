@@ -416,6 +416,11 @@ func run() error {
 	if err := st.EnsureDescribed(bgCtx); err != nil {
 		return fmt.Errorf("migration db/migrations/093_described_by_hand.sql is missing and could not be applied: %w", err)
 	}
+	// What an admin answered to a title's match (migration 094, after 093),
+	// which the matches to check leave out: the service does not start without it.
+	if err := st.EnsureMatchAnswers(bgCtx); err != nil {
+		return fmt.Errorf("migration db/migrations/094_match_answers.sql is missing and could not be applied: %w", err)
+	}
 	go func() {
 		if n, err := library.PathsOf(cfg).KnownFolders(bgCtx, st.Pool()); err != nil {
 			log.Printf("catalog: the folders the originals came from could not all be kept, the next start goes on: %v", err)

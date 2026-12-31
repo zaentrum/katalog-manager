@@ -243,6 +243,8 @@ type MatchCheck struct {
 	FileMinutes, MatchMinutes, SearchedYear, MatchYear *int32
 	// The signs: the length, the year and the name.
 	Length, Year, Name bool
+	// Answer is an admin's to this match and this file (matchanswers.go).
+	Answer *MatchAnswer
 }
 
 // matchChecksSQL is, in SQL, the entries of a WITH clause whose last, s, is each
@@ -295,7 +297,9 @@ func (c *MatchCheck) columns() []any {
 }
 
 // MatchChecksOf is the match of each of the items with what speaks against it,
-// by its id: none for a title without a match, and none without migration 090.
+// by its id: none for a title without a match, and none without migration 090. An
+// episode's is its series', of which nothing is said here but which one it is:
+// what speaks against that match is the series'. Each has its answer.
 func (s *Store) MatchChecksOf(ctx context.Context, itemIDs []string) (map[string]*MatchCheck, error) {
 	if ok, err := s.MatchChecksReady(ctx, s.pool); err != nil || !ok {
 		return nil, err
@@ -313,7 +317,37 @@ func (s *Store) MatchChecksOf(ctx context.Context, itemIDs []string) (map[string
 		}
 		out[c.ItemID] = &c
 	}
-	return out, rows.Err()
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if ok, err := s.MatchAnswersReady(ctx); err != nil || !ok {
+		return out, err
+	}
+	if rows, err = s.pool.Query(ctx, `SELECT i.id, m.revision, m.matchedby, m.matchedat FROM com_nalet_katalog_items i
+			JOIN com_nalet_katalog_items p ON p.id = i.parent_id LEFT JOIN com_nalet_katalog_items g ON g.id = p.parent_id
+			JOIN `+matchesTable+` m ON m.item_id = CASE WHEN lower(btrim(p.type)) = 'series' THEN p.id
+				WHEN lower(btrim(g.type)) = 'series' THEN g.id END
+		WHERE i.id = ANY($1::text[]) AND lower(btrim(i.type)) = 'episode' AND m.tmdbid IS NOT NULL AND EXISTS (
+			SELECT 1 FROM com_nalet_katalog_itemexternalids e
+			WHERE e.item_id = m.item_id AND e.source = 'tmdb' AND btrim(e.externalid) = m.tmdbid)`, itemIDs); err != nil {
+		return nil, err
+	}
+	var of MatchCheck
+	if _, err := pgx.ForEachRow(rows, []any{&of.ItemID, &of.Revision, &of.By, &of.At}, func() error {
+		c := of
+		out[c.ItemID] = &c
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	answers, err := MatchAnswersOf(ctx, s.pool, itemIDs)
+	for id, a := range answers {
+		if c := out[id]; c != nil {
+			c.Answer = &a
+		}
+	}
+	return out, err
 }
 
 // MatchCheckPage is a page of the matches to check: its titles, each with its
@@ -367,7 +401,8 @@ func matchCursorOf(cursor string) (matchCursor, error) {
 	return c, nil
 }
 
-// MatchChecks is a page of the titles to check, those with the most that speaks
+// MatchChecks is a page of the titles to check, without those whose match an
+// admin answered with this file, those with the most that speaks
 // against them first, then the match made last, those without a time at the
 // end, then by id: at most first (1 to 200, else 50) after the cursor after ("" for
 // the first page), and how many there are in all, counted in the same view.
@@ -394,6 +429,13 @@ func (s *Store) MatchChecks(ctx context.Context, first int32, after string) (Mat
 	if ok, err := s.MatchChecksReady(ctx, s.pool); err != nil || !ok {
 		return out, err
 	}
+	// One that was answered is listed no more, while the answer says something.
+	unanswered := ""
+	if ok, err := s.MatchAnswersReady(ctx); err != nil {
+		return out, err
+	} else if ok {
+		unanswered = ` AND NOT EXISTS (SELECT 1 FROM ` + answeredSQL + ` WHERE a.item_id = s.item_id)`
+	}
 
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -406,7 +448,7 @@ func (s *Store) MatchChecks(ctx context.Context, first int32, after string) (Mat
 	with := `WITH ` + matchChecksSQL(false) + `,
 		c AS (SELECT s.*, bylength::int + byyear::int + byname::int AS lines,
 				COALESCE(matchedat, '-infinity') AS made, count(*) OVER () AS total
-			FROM s WHERE bylength OR byyear OR byname)`
+			FROM s WHERE (bylength OR byyear OR byname)` + unanswered + `)`
 	// One more than the page, to know whether another follows.
 	rows, err := tx.Query(ctx, with+`, p AS (SELECT * FROM c`+past+fmt.Sprintf(`
 			ORDER BY lines DESC, made DESC, item_id LIMIT %d)

@@ -1,0 +1,13 @@
+{
+  "eventId": "4f8a1c6b9d204e37a5b8c2e0f7d13a94",
+  "itemId": "b8c4f1a7-9d25-4e08-a3b6-5c0e2d9f7a13",
+  "type": "movie",
+  "source": "katalog-manager",
+  "occurredAt": "2027-01-07T14:20:00Z",
+  "externalIds": { "tmdb": "990655" },
+  "outcome": "part",
+  "by": "admin",
+  "kept": true,
+  "sourceId": "2a9f6c3e-8b41-4d7a-90c5-e1f4b7a28d60",
+  "missing": { "tmdb": "990655" }
+}

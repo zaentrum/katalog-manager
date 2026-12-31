@@ -22,6 +22,7 @@ var topics = []topic{
 	{"catalog.version.verified", func() string { return events.TopicVersionVerified }, versionVerifiedOf},
 	{"catalog.scan.finished", func() string { return events.TopicScanFinished }, scanFinishedOf},
 	{"catalog.item.matched", func() string { return events.TopicItemMatched }, itemMatchedOf},
+	{"catalog.file.wrong", func() string { return events.TopicFileWrong }, fileWrongOf},
 }
 
 // waiting is a fact as it waits.
@@ -47,6 +48,9 @@ type data struct {
 	Added, Known int
 
 	Before, After map[string]string
+
+	Missing map[string]any
+	Kept    bool
 }
 
 // key is what the fact's message goes by: its title, its extra, or its scan.
@@ -153,4 +157,18 @@ type itemMatched struct {
 func itemMatchedOf(w waiting, h head) any {
 	d := w.data
 	return itemMatched{head: h, Outcome: d.Outcome, Before: d.Before, After: d.After, By: d.By}
+}
+
+type fileWrong struct {
+	head
+	Outcome  string         `json:"outcome"`
+	By       string         `json:"by"`
+	Kept     bool           `json:"kept"`
+	SourceID string         `json:"sourceId,omitempty"`
+	Missing  map[string]any `json:"missing"`
+}
+
+func fileWrongOf(w waiting, h head) any {
+	d := w.data
+	return fileWrong{head: h, Outcome: d.Outcome, By: d.By, Kept: d.Kept, SourceID: d.SourceID, Missing: d.Missing}
 }
