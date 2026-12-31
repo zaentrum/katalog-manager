@@ -238,6 +238,34 @@ func TestKC8NothingButAMatchByHandMatchesIt(t *testing.T) {
 	}
 }
 
+func TestKC8AHandOverGivesItNoIds(t *testing.T) {
+	w := newWholeWorld(t)
+	id := w.title(t)
+	w.describe(t, id, true)
+	handOver(t, w.st, id, "tmdb", fmt.Sprint(newFilm))
+	if got := columnOf(t, w.st, `SELECT source || ' ' || externalid FROM com_nalet_katalog_itemexternalids WHERE item_id = $1`, id); got != "" {
+		t.Errorf("it has the ids %s", got)
+	}
+}
+
+// A field given back on it is the file's again: the metadata service is not
+// asked, also where a server from before the setting left an id beside it.
+func TestKC8AFieldGivenBackAsksNothing(t *testing.T) {
+	w := newWholeWorld(t)
+	id := w.title(t)
+	w.describe(t, id, true)
+	storetest.Exec(t, w.st, `INSERT INTO com_nalet_katalog_itemexternalids (id, item_id, source, externalid) VALUES (gen_random_uuid(), $1, 'tmdb', $2)`,
+		id, fmt.Sprint(newFilm))
+	w.f.forget()
+	fields, err := w.s.EnrichedFields(context.Background(), id, []string{details.Title, details.Description})
+	if err != nil || fields.Title != "" || fields.Description != "" {
+		t.Errorf("the match gives %+v, %v", fields, err)
+	}
+	if asked := w.f.calls(""); len(asked) > 0 {
+		t.Errorf("the service was asked %v", asked)
+	}
+}
+
 func TestKC8AMatchByHandEndsIt(t *testing.T) {
 	w := newWholeWorld(t)
 	film := int64(newFilm)

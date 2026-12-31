@@ -239,6 +239,27 @@ func TestAScannedMovieTakesTheIdentityItIsHandedOverWith(t *testing.T) {
 	}
 }
 
+// A movie an admin describes by hand gets no ids of a hand-over, and is told so.
+func TestKC8AHandOverGivesATitleDescribedByHandNoIds(t *testing.T) {
+	f := newScanning(t, false)
+	path := f.file(t, "movies/Film (2024)/Film (2024).mkv")
+	f.scan(t)
+	id := f.titleOf(t, path)
+	storetest.Exec(t, f.st, `INSERT INTO com_nalet_katalog_matches (item_id, described) VALUES ($1, now())
+		ON CONFLICT (item_id) DO UPDATE SET described = now()`, id)
+	code, answer := f.ingest(t, map[string]any{"type": "movie", "title": "The Film", "path": path,
+		"identity": map[string]any{"tmdb": "12345", "imdb": "tt0111161"}})
+	if code != http.StatusOK || strings.Contains(list(answer["takenOver"]), "ids") || !strings.Contains(fmt.Sprint(answer["notTakenOver"]), "described by hand") {
+		t.Errorf("it is answered %d %v", code, answer)
+	}
+	if got := f.idsBy(t, id); got != "" {
+		t.Errorf("it has the ids %s", got)
+	}
+	if n := storetest.Count(t, f.st, `SELECT count(*) FROM com_nalet_katalog_matches WHERE item_id = $1 AND described IS NOT NULL`, id); n != 1 {
+		t.Error("it is described by hand no more")
+	}
+}
+
 // What a details file gives of a title stays when the title is handed over, and
 // the rest is the body's: so is the name it is called apart from the file, which
 // it is searched by and has back when the file goes. With the files not read, or
