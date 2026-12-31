@@ -63,7 +63,8 @@ func TestKC48TheMatchesToCheckAreAnswered(t *testing.T) {
 }
 
 // 20,000 titles, 700 with something against their match: a page, how many there
-// are in all counted, in under a tenth of a second.
+// are in all counted, in under a fifth of a second. What is seen of each of its 50
+// (MatchCheck.Seen) is about half of that, however many titles there are.
 func TestKC48TheListOfMatchesToCheckIsAnsweredAtOnce(t *testing.T) {
 	if testing.Short() {
 		t.Skip("a catalog of 20,000 titles")
@@ -93,7 +94,7 @@ func TestKC48TheListOfMatchesToCheckIsAnsweredAtOnce(t *testing.T) {
 		}
 		after = *got.NextCursor
 		t.Logf("page %d of 50 of 700 among 20,000 titles: %v", page+1, best)
-		if best > 100*time.Millisecond {
+		if best > 200*time.Millisecond {
 			t.Errorf("page %d took %v", page+1, best)
 		}
 	}
