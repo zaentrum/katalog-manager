@@ -325,6 +325,7 @@ account, whose token carries the addon role. Everyone else signed in is a
 | `POST /api/items/{id}/package`, `POST /api/items/{id}/takein` | admin |
 | `PUT`, `DELETE /api/segments/items/{id}/byhand/{kind}` (no mark of a kind, and the kind given back to the analyzer) | admin |
 | `GET /api/manage/scans/{id}/files.csv` (the files a scan lists) | admin |
+| `PUT /api/library/items/{id}/wrong`, `GET /api/library/wrong` (how many people say a title is the wrong one) | chino-api by its signature, no sign-in |
 
 A refused GraphQL field answers with an error whose `extensions.code` is
 `FORBIDDEN` and whose message names the role; a refused route answers 403
@@ -1183,7 +1184,8 @@ every identify by an admin that leaves it with one, also with one the title was
 handed over with while it ran; a refresh that finds the same id renews what is
 known of it and no more. `Item.matchCheck` says what
 speaks against it, and `matchChecks(first, after)` lists the titles something
-speaks against (`zae catalog checks`), the most signs first:
+speaks against or people say are the wrong one (`zae catalog checks`), those the
+most say it of first, then the most signs:
 
 - `LENGTH`, of a movie: its file and the match are more than five minutes apart
   and more than a tenth of the match's length;
@@ -1238,6 +1240,52 @@ into the library, packaged, or deleted once it is packaged is the same file. Who
 answered is not kept. An episode's `matchCheck` is its series' match, by its
 revision, with the episode's own answer and no signs; the answer is of its season
 and episode number, too.
+
+### How many say a title is the wrong one
+
+People tell chino-api that a title is another movie or series than its page says.
+chino-api keeps who said it and tells the catalog the number alone, whole each
+time: `matchCheck.viewers`, 0 where nobody does. `matchChecks` lists those the
+most people say it of first, then those with the most signs, then the match made
+last; a title without a sign and an episode are listed while somebody says it, and
+a title that was answered comes back with the first who says it since. A cursor of
+the release before goes on.
+
+    PUT /api/library/items/{id}/wrong
+    {"count": 2, "revision": 3, "at": "2026-01-02T03:04:05.123456Z", "seq": 7}
+
+`revision` and `at` are the match the number is of and its last answer
+(`katalog_match_said`), an episode's match its series'; `at` is null where nobody
+answered, and stays where the title gets another file. A title described by hand is
+answered at that time. The number counts only while both are the title's
+(`db/migrations/095_wrong_counts.sql`): an answer and a new match end it with their
+own commit, also one of a server of the release before, and nobody puts it to 0.
+The same answer again gets a new time where somebody said it since.
+
+| Answer | |
+|---|---|
+| 204 | it is the title's number |
+| 400 `BAD_REQUEST` | the body is none |
+| 401 `NOT_SIGNED` | the signature is missing, wrong, or more than five minutes off |
+| 404 `NOT_FOUND` | there is no movie, series or episode of this id |
+| 409 `MATCH_CHANGED` | the title has another match or answer: `revision` and `at` as they are now |
+| 409 `NUMBER_OLDER` | the title has a number with a higher `seq`: that one is `seq` |
+| 503 `CATALOG_BUSY` | others held the title; again later |
+| 503 `OFF` | there is no key, or migration 095 is missing |
+
+`seq` is chino-api's own order of a title's numbers, so that a request that comes
+late, or twice, changes nothing. `GET /api/library/wrong` answers 200 where the
+numbers are taken.
+
+Both routes take chino-api's signature and nothing else, no bearer, an admin's
+neither. The key is derived (HKDF) from `STREAM_SIGNING_KEY`, which chino-api has as
+well, with a label of its own, so that no stream token is a signature and no
+signature a stream token; it covers the method, the path, the body and the time
+(`internal/auth/wrongsign.go`). chino-stream has the same variable, and so could
+tell a wrong number; it could do nothing else with it. Without the variable the
+routes are off, and nobody is asked.
+
+### Who holds a match
 
 Whoever holds a match takes the title's row first (a series' before its
 episode's), then the rows of its ids, then the match's row (`store.HoldMatch`). A
