@@ -243,6 +243,9 @@ type MatchCheck struct {
 	FileMinutes, MatchMinutes, SearchedYear, MatchYear *int32
 	// The signs: the length, the year and the name.
 	Length, Year, Name bool
+	// Viewers is how many people say that the title is the wrong one, since the
+	// last answer to this match (wrongcounts.go).
+	Viewers int32
 	// Answer is an admin's to this match and this file (matchanswers.go).
 	Answer *MatchAnswer
 	// Seen is one digest of all an admin who looks at it decides by
@@ -357,13 +360,17 @@ func (s *Store) MatchChecksOf(ctx context.Context, itemIDs []string) (map[string
 		return nil, err
 	}
 	answers, err := MatchAnswersOf(ctx, s.pool, itemIDs)
+	if err != nil {
+		return nil, err
+	}
 	for id, a := range answers {
 		if c := out[id]; c != nil {
 			c.Answer = &a
 		}
 	}
+	viewers, err := s.viewersOf(ctx, s.pool, itemIDs)
 	for id, c := range out {
-		c.Seen = seen[id]
+		c.Seen, c.Viewers = seen[id], viewers[id]
 	}
 	return out, err
 }
@@ -399,14 +406,17 @@ type MatchCheckRow struct {
 	Check MatchCheck
 }
 
-// matchCursor is where a page of the matches to check ended: how much spoke
-// against the last title, when its match was made, "" for no time, and its id.
+// matchCursor is where a page of the matches to check ended: how many people said
+// it of the last title, left out for nobody, as in a cursor from before they were
+// counted, how much spoke against it, when its match was made, "" for no time, and
+// its id.
 type matchCursor struct {
-	List  string `json:"l"`
-	V     int    `json:"v"`
-	Lines int    `json:"n"`
-	At    string `json:"a,omitempty"`
-	ID    string `json:"i"`
+	List    string `json:"l"`
+	V       int    `json:"v"`
+	Viewers int32  `json:"w,omitempty"`
+	Lines   int    `json:"n"`
+	At      string `json:"a,omitempty"`
+	ID      string `json:"i"`
 }
 
 const matchCursorList = "matchChecks"
@@ -421,7 +431,7 @@ func matchCursorOf(cursor string) (matchCursor, error) {
 	var c matchCursor
 	b, err := base64.RawURLEncoding.DecodeString(cursor)
 	ok := err == nil && json.Unmarshal(b, &c) == nil && c.List == matchCursorList && c.V == 1 &&
-		c.Lines >= 1 && c.Lines <= 3 && c.ID != "" && !strings.ContainsRune(c.ID, 0)
+		c.Viewers >= 0 && c.Lines >= 0 && c.Lines <= 3 && (c.Lines > 0 || c.Viewers > 0) && c.ID != "" && !strings.ContainsRune(c.ID, 0)
 	if ok && c.At != "" {
 		// Only as it is written: the database reads other times than we do.
 		at, err := time.Parse(time.RFC3339Nano, c.At)
@@ -435,11 +445,13 @@ func matchCursorOf(cursor string) (matchCursor, error) {
 	return c, nil
 }
 
-// MatchChecks is a page of the titles to check, without those whose match an
-// admin answered with this file, those with the most that speaks
-// against them first, then the match made last, those without a time at the
-// end, then by id: at most first (1 to 200, else 50) after the cursor after ("" for
-// the first page), and how many there are in all, counted in the same view.
+// MatchChecks is a page of the titles to check: those something speaks against,
+// without those whose match an admin answered with this file, and every one people
+// say is the wrong one since its last answer, an episode too. Those the most
+// people say it of come first, then those with the most that speaks against them,
+// then the match made last, those without a time at the end, then by id: at most
+// first (1 to 200, else 50) after the cursor after ("" for the first page), and how
+// many there are in all, counted in the same view.
 func (s *Store) MatchChecks(ctx context.Context, first int32, after string) (MatchCheckPage, error) {
 	var out MatchCheckPage
 	past, args := "", []any{}
@@ -452,9 +464,9 @@ func (s *Store) MatchChecks(ctx context.Context, first int32, after string) (Mat
 		if at == "" {
 			at = "-infinity"
 		}
-		past = ` WHERE lines < $1 OR lines = $1 AND (made < $2::text::timestamptz
-			OR made = $2::text::timestamptz AND item_id > $3)`
-		args = []any{c.Lines, at, c.ID}
+		past = ` WHERE viewers < $4 OR viewers = $4 AND (lines < $1 OR lines = $1 AND (made < $2::text::timestamptz
+			OR made = $2::text::timestamptz AND item_id > $3))`
+		args = []any{c.Lines, at, c.ID, c.Viewers}
 	}
 	n := int(first)
 	if n <= 0 || n > titlePageMax {
@@ -471,6 +483,16 @@ func (s *Store) MatchChecks(ctx context.Context, first int32, after string) (Mat
 	} else if answered {
 		unanswered = ` AND NOT EXISTS (SELECT 1 FROM ` + answeredSQL + ` WHERE a.item_id = s.item_id)`
 	}
+	counted, err := s.WrongCountsReady(ctx)
+	if err != nil {
+		return out, err
+	}
+	// The titles people say it of, and of an episode the match that is its series'.
+	viewers := `v AS (SELECT NULL::text AS item_id, 0 AS viewers WHERE false)`
+	if counted {
+		viewers = viewersSQL(false)
+	}
+	const columns = `item_id, revision, matchedby, matchedat, ms, matchminutes, searchyear, matchyear, bylength, byyear, byname, viewers`
 
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -480,18 +502,27 @@ func (s *Store) MatchChecks(ctx context.Context, first int32, after string) (Mat
 	if err := noJIT(ctx, tx); err != nil {
 		return out, err
 	}
-	with := `WITH ` + matchChecksSQL(false) + `,
-		c AS (SELECT s.*, bylength::int + byyear::int + byname::int AS lines,
-				COALESCE(matchedat, '-infinity') AS made, count(*) OVER () AS total
-			FROM s WHERE (bylength OR byyear OR byname)` + unanswered + `)`
+	with := `WITH ` + matchChecksSQL(false) + `, ` + viewers + `,
+		a AS (SELECT ` + columns + ` FROM (SELECT s.*, COALESCE(v.viewers, 0) AS viewers FROM s LEFT JOIN v ON v.item_id = s.item_id) s
+			WHERE viewers > 0 OR (bylength OR byyear OR byname)` + unanswered + `
+			UNION ALL
+			SELECT i.id, m.revision, m.matchedby, m.matchedat, NULL, NULL, NULL, NULL, false, false, false, v.viewers
+			FROM v JOIN com_nalet_katalog_items i ON i.id = v.item_id AND lower(btrim(i.type)) = 'episode'
+			JOIN com_nalet_katalog_items p ON p.id = i.parent_id LEFT JOIN com_nalet_katalog_items g ON g.id = p.parent_id
+			JOIN ` + matchesTable + ` m ON m.item_id = CASE WHEN lower(btrim(p.type)) = 'series' THEN p.id
+				WHEN lower(btrim(g.type)) = 'series' THEN g.id END
+			WHERE m.tmdbid IS NOT NULL AND EXISTS (SELECT 1 FROM com_nalet_katalog_itemexternalids e
+				WHERE e.item_id = m.item_id AND e.source = 'tmdb' AND btrim(e.externalid) = m.tmdbid)),
+		c AS (SELECT a.*, bylength::int + byyear::int + byname::int AS lines,
+				COALESCE(matchedat, '-infinity') AS made, count(*) OVER () AS total FROM a)`
 	// One more than the page, to know whether another follows.
 	rows, err := tx.Query(ctx, with+`, p AS (SELECT * FROM c`+past+fmt.Sprintf(`
-			ORDER BY lines DESC, made DESC, item_id LIMIT %d)
-		SELECT `, n+1)+matchCheckColumns+`, lines, total, i.id, i.createdat, i.createdby, i.modifiedat, i.modifiedby,
+			ORDER BY viewers DESC, lines DESC, made DESC, item_id LIMIT %d)
+		SELECT `, n+1)+matchCheckColumns+`, viewers, lines, total, i.id, i.createdat, i.createdby, i.modifiedat, i.modifiedby,
 			i.type, i.title, i.sorttitle, i.year, i.description, i.rating, i.durationms, i.parent_id, i.seasonnumber,
 			i.episodenumber, i.tagline
 		FROM p JOIN com_nalet_katalog_items i ON i.id = p.item_id
-		ORDER BY lines DESC, made DESC, item_id`, args...)
+		ORDER BY viewers DESC, lines DESC, made DESC, item_id`, args...)
 	if err != nil {
 		return out, err
 	}
@@ -501,14 +532,14 @@ func (s *Store) MatchChecks(ctx context.Context, first int32, after string) (Mat
 	for rows.Next() {
 		var c MatchCheck
 		var r model.ItemRow
-		if err := rows.Scan(append(c.columns(), &lines, &total, &r.ID, &r.CreatedAt, &r.CreatedBy, &r.ModifiedAt,
+		if err := rows.Scan(append(c.columns(), &c.Viewers, &lines, &total, &r.ID, &r.CreatedAt, &r.CreatedBy, &r.ModifiedAt,
 			&r.ModifiedBy, &r.Type, &r.Title, &r.SortTitle, &r.Year, &r.Description, &r.Rating, &r.DurationMs,
 			&r.ParentID, &r.SeasonNumber, &r.EpisodeNumber, &r.Tagline)...); err != nil {
 			return out, err
 		}
 		if len(out.Rows) == n {
 			last := out.Rows[n-1].Check
-			cur := matchCursor{List: matchCursorList, V: 1, Lines: lastLines, ID: last.ItemID}
+			cur := matchCursor{List: matchCursorList, V: 1, Viewers: last.Viewers, Lines: lastLines, ID: last.ItemID}
 			if last.At != nil {
 				cur.At = last.At.UTC().Format(time.RFC3339Nano)
 			}
@@ -538,8 +569,17 @@ func (s *Store) MatchChecks(ctx context.Context, first int32, after string) (Mat
 		ids[i] = r.Check.ItemID
 	}
 	seen, err := matchesSeen(ctx, tx, ids) // in the same view
+	if err != nil {
+		return out, err
+	}
+	// Only one people say it of again was answered already.
+	answers, err := MatchAnswersOf(ctx, tx, ids)
 	for i := range out.Rows {
-		out.Rows[i].Check.Seen = seen[ids[i]]
+		c := &out.Rows[i].Check
+		c.Seen = seen[ids[i]]
+		if a, ok := answers[ids[i]]; ok {
+			c.Answer = &a
+		}
 	}
 	return out, err
 }

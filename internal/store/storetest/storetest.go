@@ -172,6 +172,9 @@ func OpenInTimeZone(t testing.TB, tz string) *store.Store {
 	if err := st.EnsureMatchAnswers(context.Background()); err != nil {
 		t.Fatalf("apply the match answers migration: %v", err)
 	}
+	if err := st.EnsureWrongCounts(context.Background()); err != nil {
+		t.Fatalf("apply the wrong counts migration: %v", err)
+	}
 	return st
 }
 

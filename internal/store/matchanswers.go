@@ -370,8 +370,10 @@ func MatchAnswersOf(ctx context.Context, q Querier, itemIDs []string) (map[strin
 // AnswerMatch keeps an admin's answer to the match of the title that they saw
 // (MatchCheck.Seen): AnswerRight, or AnswerPart, which also tells that what the
 // file is a part of is missing. The same answer to the same match and file changes
-// nothing. What is refused is a MatchRefused, and one the database gives up as a
-// deadlock three times ErrBusy, nothing changed.
+// nothing, but its time where people say since that the title is the wrong one
+// (wrongcounts.go): each answer is later than the one before. What is refused is a
+// MatchRefused, and one the database gives up as a deadlock three times ErrBusy,
+// nothing changed.
 func (s *Store) AnswerMatch(ctx context.Context, itemID, seen, answer string) error {
 	if answer != AnswerRight && answer != AnswerPart {
 		return fmt.Errorf("no answer to a match: %q", answer)
@@ -383,12 +385,12 @@ func (s *Store) AnswerMatch(ctx context.Context, itemID, seen, answer string) er
 	}
 	return Again(func() error {
 		return pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-			return answerIn(ctx, tx, itemID, seen, answer)
+			return s.answerIn(ctx, tx, itemID, seen, answer)
 		})
 	})
 }
 
-func answerIn(ctx context.Context, tx pgx.Tx, itemID, seen, answer string) error {
+func (s *Store) answerIn(ctx context.Context, tx pgx.Tx, itemID, seen, answer string) error {
 	h, ok, err := ReadMatch(ctx, tx, itemID)
 	if err != nil {
 		return err
@@ -424,7 +426,18 @@ func answerIn(ctx context.Context, tx pgx.Tx, itemID, seen, answer string) error
 		return h.noFile()
 	}
 	before, err := MatchAnswersOf(ctx, tx, []string{itemID})
-	if err != nil || before[itemID].Answer == answer {
+	if err != nil {
+		return err
+	}
+	if before[itemID].Answer == answer {
+		// Said again since: the same answer is one to those who said it, and what it
+		// tells was told.
+		viewers, err := s.viewersOf(ctx, tx, []string{itemID})
+		if err != nil || viewers[itemID] == 0 {
+			return err
+		}
+		_, err = tx.Exec(ctx, `UPDATE `+matchAnswersTable+` SET answeredat = GREATEST(statement_timestamp(), answeredat + interval '1 microsecond')
+			WHERE item_id = $1`, itemID)
 		return err
 	}
 	season, episode := h.Season, h.Episode
@@ -433,7 +446,8 @@ func answerIn(ctx context.Context, tx pgx.Tx, itemID, seen, answer string) error
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO `+matchAnswersTable+` AS a (item_id, answer, answeredat, owner, season, episode, revision, files)
 		VALUES ($1::varchar, $2, statement_timestamp(), $3, $4, $5, $6, $7::text::jsonb)
-		ON CONFLICT (item_id) DO UPDATE SET answer = excluded.answer, answeredat = excluded.answeredat, owner = excluded.owner,
+		ON CONFLICT (item_id) DO UPDATE SET answer = excluded.answer,
+			answeredat = GREATEST(excluded.answeredat, a.answeredat + interval '1 microsecond'), owner = excluded.owner,
 			season = excluded.season, episode = excluded.episode, revision = excluded.revision, files = excluded.files`,
 		itemID, answer, h.Owner, season, episode, h.Revision, string(h.files)); err != nil {
 		return err

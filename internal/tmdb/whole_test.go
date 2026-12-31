@@ -81,6 +81,7 @@ type wholeWorld struct {
 	project *library.Projector
 	paths   library.Paths
 	made    int
+	saidSeq int64 // of the last number told (wrongcounts_test.go)
 	lot     map[int64]lotFilm
 	// unmatched says that a title may have no match when an analyzer reads it.
 	unmatched bool

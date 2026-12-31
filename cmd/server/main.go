@@ -421,6 +421,12 @@ func run() error {
 	if err := st.EnsureMatchAnswers(bgCtx); err != nil {
 		return fmt.Errorf("migration db/migrations/094_match_answers.sql is missing and could not be applied: %w", err)
 	}
+	// How many people say a title is the wrong one (migration 095, after 094).
+	// Without it chino-api is told that no number is taken, and the lists count
+	// nobody.
+	if err := st.EnsureWrongCounts(bgCtx); err != nil {
+		log.Printf("catalog: migration db/migrations/095_wrong_counts.sql is missing and could not be applied: %v; nobody can say that a title is the wrong one until it is", err)
+	}
 	go func() {
 		if n, err := library.PathsOf(cfg).KnownFolders(bgCtx, st.Pool()); err != nil {
 			log.Printf("catalog: the folders the originals came from could not all be kept, the next start goes on: %v", err)

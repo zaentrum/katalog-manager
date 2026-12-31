@@ -52,6 +52,8 @@ type Store struct {
 	described atomic.Bool
 	// answers is the same for migration 094.
 	answers atomic.Bool
+	// wrongCounts is the same for migration 095.
+	wrongCounts atomic.Bool
 	// clock is the time that says which day it is for the episodes a series
 	// lacks (gapParts); nil: the system's. A test sets it.
 	clock func() time.Time
