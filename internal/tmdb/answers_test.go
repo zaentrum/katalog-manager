@@ -679,8 +679,8 @@ func TestKC50ARemovalBesideEveryOtherWriter(t *testing.T) {
 }
 
 // K.C50: what is said of an episode beside a new match of its series, which holds
-// the series and then its episodes, where a removal has its episode first: over and
-// over none is lost, and an answer and a fact are of the match that was seen.
+// the series and then its episodes, as an answer and a removal do: over and over
+// none is lost, and an answer and a fact are of the match that was seen.
 func TestKC50AnEpisodeBesideANewMatchOfItsSeries(t *testing.T) {
 	ctx := context.Background()
 	rounds := times(t, "KATALOG_TEST_ROUNDS", 8)
