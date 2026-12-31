@@ -780,7 +780,9 @@ func TestKC50AnotherLockOrderIsTriedAgain(t *testing.T) {
 			}
 			done := make(chan error, 1)
 			go func() { done <- do(id) }()
-			for storetest.Count(t, w.st, `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`) == 0 {
+			holder := tx.Conn().PgConn().PID() // others wait in this database for others
+			for storetest.Count(t, w.st, `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'
+				AND $1::int = ANY (pg_blocking_pids(pid))`, holder) == 0 {
 				select {
 				case err := <-done:
 					t.Fatalf("it waits for nobody: %v", err)
