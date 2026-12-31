@@ -113,7 +113,9 @@ func stillMarked(ctx context.Context, tx pgx.Tx, id string) error {
 type newMatch struct {
 	id, typ string // movie or series
 	hand    bool   // by an admin or an automation
-	tmdbID  int64
+	// ask is what whoever matches it by hand says of the match before.
+	ask    store.MatchAsk
+	tmdbID int64
 	// movie is what TMDB says of the title, a series too (asTitle), credits and
 	// list what its details say of a series' credits, nil for nothing, and of its
 	// episodes.
@@ -277,11 +279,13 @@ func (s *Service) searchFor(ctx context.Context, typ, title string, year *int) (
 // changes unless the match is found and all that is needed for it was answered:
 // an error that is store.ErrEnrichmentUnavailable says that it was not. It
 // answers once the match is in place; what belongs to it beside is fetched after.
-func (s *Service) identifyWhole(ctx context.Context, id, typ, title string, year *int, tmdbID *int64) (string, string, error) {
+//
+// ask is what is said of the match the title has: refused, nothing changes.
+func (s *Service) identifyWhole(ctx context.Context, id, typ, title string, year *int, tmdbID *int64, ask store.MatchAsk) (string, string, error) {
 	if !s.tmdb.enabled() {
 		return "", "", unavailable(errNoKey)
 	}
-	m := &newMatch{id: id, typ: typ, hand: true}
+	m := &newMatch{id: id, typ: typ, hand: true, ask: ask}
 	if tmdbID != nil {
 		m.tmdbID = *tmdbID
 	} else {
@@ -321,8 +325,11 @@ func (s *Service) identifyWhole(ctx context.Context, id, typ, title string, year
 	}
 	m.files = s.filesOn(ctx)
 	s.settleUnder(ctx, m)
+	var refused *store.MatchRefused
 	if err := s.putMatch(ctx, m); errors.Is(err, errNoTitle) {
 		return statusFailed, err.Error(), nil
+	} else if errors.As(err, &refused) {
+		return "", "", refused
 	} else if err != nil {
 		return "", "", fmt.Errorf("match item %s: %w", id, err)
 	}
@@ -579,8 +586,12 @@ func (s *Service) foundNothing(ctx context.Context, m *newMatch) (status, messag
 
 // putMatch puts the match in place, all of it or nothing.
 func (s *Service) putMatch(ctx context.Context, m *newMatch) error {
+	put := s.putMatchIn
+	if !m.ask.None() {
+		put = s.putAsked
+	}
 	return store.Again(func() error {
-		return s.steps.InTx(ctx, func(tx pgx.Tx) error { return s.putMatchIn(ctx, tx, m) })
+		return s.steps.InTx(ctx, func(tx pgx.Tx) error { return put(ctx, tx, m) })
 	})
 }
 

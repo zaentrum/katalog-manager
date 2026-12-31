@@ -39,6 +39,18 @@ func (r *matchCheckResolver) At() *graphql.Time {
 	return &graphql.Time{Time: r.c.At.UTC()}
 }
 
+func (r *matchCheckResolver) Answer() *matchAnswerResolver {
+	if r.c.Answer == nil {
+		return nil
+	}
+	return &matchAnswerResolver{*r.c.Answer}
+}
+
+type matchAnswerResolver struct{ a store.MatchAnswer }
+
+func (r *matchAnswerResolver) Answer() string   { return r.a.Answer }
+func (r *matchAnswerResolver) At() graphql.Time { return graphql.Time{Time: r.a.At.UTC()} }
+
 func (r *matchCheckResolver) Signs() []*matchSignResolver {
 	out := []*matchSignResolver{}
 	if r.c.Length {
@@ -102,8 +114,8 @@ func (r *Resolver) MatchChecks(ctx context.Context, args struct {
 	return out, nil
 }
 
-// MatchCheck is the title's match with what speaks against it; null for a title
-// without one. A list's are read at once.
+// MatchCheck is the title's match with what speaks against it and an admin's
+// answer to it; null for a title without one. A list's are read at once.
 func (r *itemResolver) MatchCheck(ctx context.Context) (*matchCheckResolver, error) {
 	c, err := r.page().matchCheckOf(ctx, r.s, r.m.ID)
 	if err != nil || c == nil {

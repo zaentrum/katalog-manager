@@ -236,12 +236,22 @@ func (s *Service) EnrichOne(ctx context.Context, id string) (string, string, err
 // rematch), also when the match is the one it had. One that finds no match
 // changes none of them. A movie's or a series' is put in place whole (whole.go).
 func (s *Service) IdentifyOne(ctx context.Context, id, titleOverride string, tmdbID *int64) (string, string, error) {
+	return s.IdentifyAsked(ctx, id, titleOverride, tmdbID, store.MatchAsk{})
+}
+
+// IdentifyAsked is IdentifyOne of a movie or a series with what the caller says
+// of the match it has (asked.go): refused with a store.MatchRefused, nothing
+// changes.
+func (s *Service) IdentifyAsked(ctx context.Context, id, titleOverride string, tmdbID *int64, ask store.MatchAsk) (string, string, error) {
 	typ, title, year, found, err := s.loadItem(ctx, id)
 	if err != nil {
 		return "", "", err
 	}
 	if !found {
 		return statusFailed, "item not found", nil
+	}
+	if err := s.refusesNow(ctx, id, typ, ask); err != nil {
+		return "", "", err
 	}
 	// Words an admin typed are searched as typed; a title sent back as a
 	// details file gave it is none (beside.go).
@@ -253,7 +263,7 @@ func (s *Service) IdentifyOne(ctx context.Context, id, titleOverride string, tmd
 		title = typed
 	}
 	if (typ == "movie" || typ == "series") && s.wholeReady(ctx) {
-		return s.identifyWhole(calledBy(ctx), id, typ, title, year, tmdbID)
+		return s.identifyWhole(calledBy(ctx), id, typ, title, year, tmdbID, ask)
 	}
 	s.settleSources(ctx, id)
 	if ctx, err = s.identifying(calledBy(ctx), id, tmdbID); err != nil {

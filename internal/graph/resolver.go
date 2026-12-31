@@ -112,6 +112,9 @@ type ScanRunner interface {
 type Enricher interface {
 	EnrichOne(ctx context.Context, id string) (status string, message string, err error)
 	IdentifyOne(ctx context.Context, id, title string, tmdbID *int64) (status string, message string, err error)
+	// IdentifyAsked is IdentifyOne with what the caller says of the match the
+	// title has: with another one now it is refused.
+	IdentifyAsked(ctx context.Context, id, title string, tmdbID *int64, ask store.MatchAsk) (status string, message string, err error)
 	EnrichPending(ctx context.Context, limit int32, typ string) (queued int32, err error)
 	BackfillEpisodeBackdrops(ctx context.Context) (artworkData, artwork int32, err error)
 	RetryNotFound(ctx context.Context, typ string) (reset int32, err error)
@@ -129,6 +132,9 @@ type Remover interface {
 	// RemoveExpecting is RemoveItem of an item with that many episodes, as
 	// the caller was told before: with another number now it is refused.
 	RemoveExpecting(ctx context.Context, id string, deleteFiles, deletePackages bool, reason string, episodes int32) (RemoveResult, error)
+	// RemoveAsked is either of the two, the second with episodes, with what the
+	// caller says of the item's match: with another one now it is refused.
+	RemoveAsked(ctx context.Context, id string, deleteFiles, deletePackages bool, reason string, episodes *int32, ask store.MatchAsk) (RemoveResult, error)
 	// PreviewRemoval says what RemoveItem would take now, and changes nothing.
 	PreviewRemoval(ctx context.Context, id string) (RemovalPreview, error)
 }
@@ -581,10 +587,16 @@ func (r *Resolver) EnrichOne(ctx context.Context, args struct{ ID graphql.ID }) 
 // Identify re-matches an item from an operator-chosen title and/or TMDB id
 // (for cases the automatic search can't resolve, e.g. a filename-derived title).
 func (r *Resolver) Identify(ctx context.Context, args struct {
-	ID     graphql.ID
-	Title  *string
-	TmdbID *int32
+	ID        graphql.ID
+	Title     *string
+	TmdbID    *int32
+	Revision  *int32
+	FileWrong *bool
 }) (*enrichResultResolver, error) {
+	ask := store.MatchAsk{Revision: args.Revision, FileWrong: derefBool(args.FileWrong)}
+	if err := adminAnswers(ctx, "identify with fileWrong", ask.FileWrong); err != nil {
+		return nil, err
+	}
 	if err := r.allow(ctx, "Mutation.identify"); err != nil {
 		return nil, err
 	}
@@ -596,13 +608,19 @@ func (r *Resolver) Identify(ctx context.Context, args struct {
 		v := int64(*args.TmdbID)
 		tmdbID = &v
 	}
-	status, msg, err := r.svc.Enricher.IdentifyOne(ctx, string(args.ID), strDeref(args.Title), tmdbID)
+	var status, msg string
+	var err error
+	if ask.None() {
+		status, msg, err = r.svc.Enricher.IdentifyOne(ctx, string(args.ID), strDeref(args.Title), tmdbID)
+	} else {
+		status, msg, err = r.svc.Enricher.IdentifyAsked(ctx, string(args.ID), strDeref(args.Title), tmdbID, ask)
+	}
 	if errors.Is(err, store.ErrEnrichmentUnavailable) {
 		log.Printf("graph: %s could not be matched: %v", args.ID, err)
 		return nil, enrichmentUnavailable()
 	}
 	if err != nil {
-		return nil, err
+		return nil, busyError(err)
 	}
 	res := EnrichResult{ItemID: string(args.ID), Status: status}
 	if msg != "" {
@@ -891,7 +909,13 @@ func (r *Resolver) DeleteItem(ctx context.Context, args struct {
 	DeletePackages   *bool
 	Reason           *string
 	ExpectedEpisodes *int32
+	Revision         *int32
+	FileWrong        *bool
 }) (*deleteItemResultResolver, error) {
+	ask := store.MatchAsk{Revision: args.Revision, FileWrong: derefBool(args.FileWrong)}
+	if err := adminAnswers(ctx, "deleteItem with fileWrong", ask.FileWrong); err != nil {
+		return nil, err
+	}
 	if err := r.allow(ctx, "Mutation.deleteItem"); err != nil {
 		return nil, err
 	}
@@ -903,9 +927,12 @@ func (r *Resolver) DeleteItem(ctx context.Context, args struct {
 	id, files, packages, reason := string(args.ID), derefBool(args.DeleteFiles), derefBool(args.DeletePackages), strDeref(args.Reason)
 	var res RemoveResult
 	var err error
-	if n := args.ExpectedEpisodes; n != nil {
+	switch n := args.ExpectedEpisodes; {
+	case !ask.None():
+		res, err = r.svc.Remover.RemoveAsked(ctx, id, files, packages, reason, n, ask)
+	case n != nil:
 		res, err = r.svc.Remover.RemoveExpecting(ctx, id, files, packages, reason, *n)
-	} else {
+	default:
 		res, err = r.svc.Remover.RemoveItem(ctx, id, files, packages, reason)
 	}
 	if err != nil {

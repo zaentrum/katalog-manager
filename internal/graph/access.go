@@ -88,6 +88,7 @@ var fieldAccess = map[string]auth.Access{
 	"Mutation.enrichOne":                auth.Admin,
 	"Mutation.identify":                 auth.Admin,
 	"Mutation.describeByHand":           auth.Admin,
+	"Mutation.answerMatch":              auth.Admin,
 	"Mutation.enrichPending":            auth.Admin,
 	"Mutation.refreshPeople":            auth.Admin,
 	"Mutation.backfillRatings":          auth.Admin,

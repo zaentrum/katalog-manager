@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/zaentrum/katalog-manager/internal/store"
 	"github.com/zaentrum/katalog-manager/internal/store/storetest"
 )
 
@@ -40,6 +41,11 @@ type fakeRemover struct {
 
 func (f *fakeRemover) RemoveExpecting(ctx context.Context, id string, deleteFiles, deletePackages bool, reason string, episodes int32) (RemoveResult, error) {
 	f.expected = &episodes
+	return f.RemoveItem(ctx, id, deleteFiles, deletePackages, reason)
+}
+
+func (f *fakeRemover) RemoveAsked(ctx context.Context, id string, deleteFiles, deletePackages bool, reason string, episodes *int32, _ store.MatchAsk) (RemoveResult, error) {
+	f.expected = episodes
 	return f.RemoveItem(ctx, id, deleteFiles, deletePackages, reason)
 }
 

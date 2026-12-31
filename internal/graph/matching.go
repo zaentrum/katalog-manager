@@ -3,15 +3,18 @@ package graph
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
+	"net/http"
 
 	graphql "github.com/graph-gophers/graphql-go"
 
+	"github.com/zaentrum/katalog-manager/internal/auth"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
-// What an admin does about a title's match beside identify (change K.C8): the
-// titles it may be matched to, and describing it by hand.
+// What an admin does about a title's match beside identify: the titles it may be
+// matched to, describing it by hand (change K.C8), and answering it (K.C50).
 
 // Matcher finds the titles one may be matched to, and has one described by hand
 // (implemented by tmdb).
@@ -112,6 +115,43 @@ func (r *Resolver) MatchCandidates(ctx context.Context, args struct {
 		out = append(out, n)
 	}
 	return out, nil
+}
+
+// adminAnswers refuses what says something of a title's file or its match, where
+// says is true, to a run of an automation: an automation answers for nobody,
+// whatever its commands ask for. Asked before allow, which knows no more than
+// whether a command asks for the field.
+func adminAnswers(ctx context.Context, what string, says bool) error {
+	if p, _ := auth.PrincipalFrom(ctx); says && p != nil && p.Automation != nil {
+		return Refused(http.StatusForbidden, "ADMIN_ONLY", "%s is an admin's: an automation answers for nobody. Nothing was changed.", what)
+	}
+	return nil
+}
+
+// AnswerMatch is Mutation.answerMatch.
+func (r *Resolver) AnswerMatch(ctx context.Context, args struct {
+	ID       graphql.ID
+	Revision int32
+	Answer   string
+}) (*matchCheckResolver, error) {
+	if err := adminAnswers(ctx, "answerMatch", true); err != nil {
+		return nil, err
+	}
+	if err := r.allow(ctx, "Mutation.answerMatch"); err != nil {
+		return nil, err
+	}
+	id := string(args.ID)
+	if err := r.store.AnswerMatch(ctx, id, args.Revision, args.Answer); err != nil {
+		return nil, busyError(err)
+	}
+	checks, err := r.store.MatchChecksOf(ctx, []string{id})
+	if err != nil {
+		return nil, err
+	}
+	if checks[id] == nil {
+		return nil, fmt.Errorf("the match of %s is answered, and went since", id)
+	}
+	return &matchCheckResolver{*checks[id]}, nil
 }
 
 // DescribeByHand is Mutation.describeByHand.

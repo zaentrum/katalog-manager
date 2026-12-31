@@ -20,6 +20,10 @@ func (r rowsRemover) RemoveExpecting(ctx context.Context, id string, files, pack
 	return r.RemoveItem(ctx, id, files, packages, reason)
 }
 
+func (r rowsRemover) RemoveAsked(ctx context.Context, id string, files, packages bool, reason string, _ *int32, _ store.MatchAsk) (RemoveResult, error) {
+	return r.RemoveItem(ctx, id, files, packages, reason)
+}
+
 func (rowsRemover) PreviewRemoval(context.Context, string) (RemovalPreview, error) {
 	return RemovalPreview{}, nil
 }

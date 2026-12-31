@@ -93,6 +93,19 @@ func (f *fakes) IdentifyOne(_ context.Context, id, _ string, _ *int64) (string, 
 	f.called("identify " + id)
 	return "done", "", nil
 }
+func (f *fakes) IdentifyAsked(_ context.Context, id, _ string, _ *int64, ask store.MatchAsk) (string, string, error) {
+	f.called("identify " + id + ", " + askedWords(ask))
+	return "done", "", nil
+}
+
+// askedWords are what is said of a match, in words.
+func askedWords(ask store.MatchAsk) string {
+	revision := "none"
+	if ask.Revision != nil {
+		revision = fmt.Sprint(*ask.Revision)
+	}
+	return fmt.Sprintf("revision %s, file wrong %v", revision, ask.FileWrong)
+}
 func (f *fakes) MatchCandidates(_ context.Context, id, _ string, _ *int) ([]graph.MatchCandidate, error) {
 	f.called("match candidates " + id)
 	return []graph.MatchCandidate{{TmdbID: 1, Title: "A Film"}}, nil
@@ -135,6 +148,14 @@ func (f *fakes) RemoveItem(_ context.Context, id string, files, packages bool, _
 }
 func (f *fakes) RemoveExpecting(_ context.Context, id string, files, packages bool, _ string, episodes int32) (graph.RemoveResult, error) {
 	f.called(fmt.Sprintf("remove %s with %d episodes, files %v, packages %v", id, episodes, files, packages))
+	return graph.RemoveResult{Deleted: true, ItemsRemoved: 1}, nil
+}
+func (f *fakes) RemoveAsked(_ context.Context, id string, files, packages bool, _ string, episodes *int32, ask store.MatchAsk) (graph.RemoveResult, error) {
+	n := "any"
+	if episodes != nil {
+		n = fmt.Sprint(*episodes)
+	}
+	f.called(fmt.Sprintf("remove %s with %s episodes, files %v, packages %v, %s", id, n, files, packages, askedWords(ask)))
 	return graph.RemoveResult{Deleted: true, ItemsRemoved: 1}, nil
 }
 func (f *fakes) PreviewRemoval(_ context.Context, id string) (graph.RemovalPreview, error) {
@@ -623,6 +644,10 @@ var operations = []struct{ doc, calls string }{
 	{`mutation { updateItem(id: "m1", input: {tagline: "Edited"}) { id tagline } }`, ""},
 	{`mutation { updateItemFields(id: "m1", set: {tagline: "Edited"}) { id tagline } }`, ""},
 	{`mutation { deleteItem(id: "m1", deleteFiles: true, deletePackages: true) { deleted } }`, "remove m1, files true, packages true"},
+	{`mutation { deleteItem(id: "m1", revision: 3, fileWrong: true) { deleted } }`,
+		"remove m1 with any episodes, files false, packages false, revision 3, file wrong true"},
+	{`mutation { identify(id: "m1", tmdbId: 7, revision: 3, fileWrong: true) { status } }`, "identify m1, revision 3, file wrong true"},
+	{`mutation { answerMatch(id: "m1", revision: 0, answer: RIGHT) { revision answer { answer at } } }`, ""},
 	{`mutation { setItemGenres(id: "m1", genres: ["Drama"]) { id } }`, ""},
 	{`mutation { setItemTags(id: "m1", tags: ["cc"]) { id } }`, ""},
 	{`mutation { createSetting(key: "scanner.depth", valueText: "3") { id } }`, ""},
@@ -690,6 +715,7 @@ var answered = map[string]string{
 	"movePlan":      storage.RefusedNotFound,
 	"moveTitle":     storage.RefusedNotFound,
 	"endMove":       storage.RefusedNotFound,
+	"answerMatch":   "NOT_MATCHED",
 }
 
 // handsOver reports whether an operation is an addon's too, which hands files

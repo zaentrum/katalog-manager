@@ -62,6 +62,8 @@ type removal struct {
 	v2, deleteFiles, deletePackages bool
 	alone                           bool // it holds the removal's lock (aloneIn)
 	deletion                        store.Deletion
+	// ask is what the caller says of the match of the item asked.
+	ask store.MatchAsk
 	// caller is done when whoever asked for the removal waits no more (left).
 	caller context.Context
 	// items are what it takes, in the order they go: a series' or a season's
@@ -281,7 +283,7 @@ type note struct {
 // covered besides it, unlinked, with no file now, and the result says which
 // (Unlinked).
 func (s *Service) RemoveItem(ctx context.Context, id string, deleteFiles, deletePackages bool, reason string) (graph.RemoveResult, error) {
-	return s.remove(ctx, id, deleteFiles, deletePackages, reason, nil)
+	return s.remove(ctx, id, deleteFiles, deletePackages, reason, nil, store.MatchAsk{})
 }
 
 // RemoveExpecting implements graph.Remover: RemoveItem, refused
@@ -289,11 +291,19 @@ func (s *Service) RemoveItem(ctx context.Context, id string, deleteFiles, delete
 // caller was told before: nothing goes that they were not told of.
 func (s *Service) RemoveExpecting(ctx context.Context, id string, deleteFiles, deletePackages bool, reason string,
 	episodes int32) (graph.RemoveResult, error) {
-	return s.remove(ctx, id, deleteFiles, deletePackages, reason, &episodes)
+	return s.remove(ctx, id, deleteFiles, deletePackages, reason, &episodes, store.MatchAsk{})
+}
+
+// RemoveAsked implements graph.Remover: RemoveExpecting, or with nil episodes
+// RemoveItem, with what the caller says of the item's match (removal_match.go):
+// refused with a store.MatchRefused, nothing goes.
+func (s *Service) RemoveAsked(ctx context.Context, id string, deleteFiles, deletePackages bool, reason string,
+	episodes *int32, ask store.MatchAsk) (graph.RemoveResult, error) {
+	return s.remove(ctx, id, deleteFiles, deletePackages, reason, episodes, ask)
 }
 
 func (s *Service) remove(ctx context.Context, id string, deleteFiles, deletePackages bool, reason string,
-	expected *int32) (graph.RemoveResult, error) {
+	expected *int32, ask store.MatchAsk) (graph.RemoveResult, error) {
 	// What the removal's event names of the item's identities is read while
 	// its rows are there.
 	var identity events.Identity
@@ -312,7 +322,10 @@ func (s *Service) remove(ctx context.Context, id string, deleteFiles, deletePack
 		return graph.RemoveResult{}, err
 	}
 	defer release()
-	r.caller = ctx
+	r.caller, r.ask = ctx, ask
+	if err := r.refusesNow(ctx, id); err != nil {
+		return graph.RemoveResult{}, err
+	}
 	defer func() {
 		for _, m := range r.folders {
 			s.removed.folder(m)
@@ -347,6 +360,10 @@ func (s *Service) remove(ctx context.Context, id string, deleteFiles, deletePack
 			continue
 		}
 		var busy *heldUp
+		var matched *store.MatchRefused
+		if errors.As(err, &matched) { // before the first item went (askedMatch)
+			return graph.RemoveResult{}, matched
+		}
 		if i == 0 && !begun {
 			if errors.As(err, &busy) && busy.code == storage.RefusedAway {
 				return graph.RemoveResult{}, graph.Refused(http.StatusServiceUnavailable, busy.code, "%s", busy.why)
@@ -1085,6 +1102,9 @@ func (r *removal) takeOnce(ctx context.Context, it removedItem) (begun bool, err
 	// What is asked and deleted from here on ends as it does, whoever waits for
 	// it: begin and left say whether it still may.
 	ctx = context.WithoutCancel(ctx)
+	if err := r.askedMatch(ctx, tx, it); err != nil {
+		return false, err
+	}
 	n, unlinked, err := store.DeleteItemsIn(ctx, tx, []string{it.id}, r.deletion)
 	if err != nil {
 		return false, err

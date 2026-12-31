@@ -31,7 +31,8 @@ type Item {
   # null on a catalog older than migration 076
   fieldSources: ItemFieldSources
   # what its match was made by and what speaks against it; null for a title
-  # without a match, and on a catalog older than migration 090
+  # without a match, and on a catalog older than migration 090. An episode's is
+  # its series' match, by revision, by and at alone, with the episode's answer
   matchCheck: MatchCheck
   # true after a manual metadata edit: the enricher then leaves title / year /
   # description / tagline untouched (unlock to let enrichment refresh them).
@@ -1525,7 +1526,8 @@ type Query {
     match: TitleMatch, view: TitleView, gaps: GapsFilter, check: TitleCheck, sort: TitleSort, descending: Boolean,
     first: Int, after: String): TitlePage!
   # The matches to check: the movies and series whose match something speaks
-  # against (Item.matchCheck.signs), those with the most signs first, then the
+  # against (Item.matchCheck.signs) and no admin answered with the file they have
+  # (answerMatch), those with the most signs first, then the
   # match made last, those without a time at the end. first: 1 to 200 rows,
   # else 50. after: the nextCursor of a page; any other is refused.
   matchChecks(first: Int, after: String): MatchCheckPage!
@@ -1705,7 +1707,30 @@ type Mutation {
   enrichOne(id: ID!): EnrichResult!
   # Manual match for items the automatic search can't resolve: re-search with a
   # corrected title and/or pin an exact TMDB id.
-  identify(id: ID!, title: String, tmdbId: Int): EnrichResult!
+  # revision, of a movie or a series: the one of the match the caller saw
+  # (Item.matchCheck.revision); left out, it is not looked at. fileWrong, false
+  # when left out, of a movie: its file is another movie than the one it was
+  # matched to, which is missing then: the fact catalog.file.wrong says so, after
+  # catalog.item.matched, once the match is there. Refused, nothing changed:
+  # MATCH_CHANGED, for another revision than the match has; ADMIN_ONLY, for an
+  # automation's fileWrong; REVISION_NEEDED, for fileWrong without revision;
+  # NOT_FOR_SERIES, for a series' or a season's; NOT_MATCHED, where it has no
+  # match; SAME_MATCH, where the match found is the one it has; and with either
+  # MOVIE_OR_SERIES_ONLY, for any other item.
+  identify(id: ID!, title: String, tmdbId: Int, revision: Int, fileWrong: Boolean): EnrichResult!
+  # Answer the match of a movie, a series or an episode, whose match is its
+  # series', and nothing else of the title: RIGHT, the match is right; PART, the
+  # file is a part of the movie or the episode, which is missing then (the fact
+  # catalog.file.wrong). revision: the one of the match that was seen. The answer
+  # is of this match and this file: with another of either it says nothing any
+  # more. The same answer again changes nothing; another takes its place, and
+  # takes no fact back. Who answered is not kept. Refused, nothing changed:
+  # ADMIN_ONLY, for an automation; NOT_FOUND; MATCH_CHANGED, for another
+  # revision; NOT_MATCHED, for a title without a match, an episode without its
+  # numbers and an item that is matched with another; NOT_FOR_SERIES, for PART of
+  # a series or a season; NO_FILE, for PART of a title without a file;
+  # CATALOG_BUSY.
+  answerMatch(id: ID!, revision: Int!, answer: MatchAnswerKind!): MatchCheck!
   # Describe the movie or series by hand, or no more, for a title the metadata
   # service does not have. on: true takes the match it has away with all that
   # match gave it; what a person wrote, what a file beside it gives and what the
@@ -1947,7 +1972,17 @@ type Mutation {
   # files all the while, saying what is gone and what is left; what is left is
   # whole, and removing the item again finishes it.
   # removalPreview says before what would go.
-  deleteItem(id: ID!, deleteFiles: Boolean, deletePackages: Boolean, reason: String, expectedEpisodes: Int): DeleteItemResult!
+  # revision: the one of the match the caller saw, an episode's and a season's its
+  # series' (Item.matchCheck.revision); left out, it is not looked at. fileWrong,
+  # false when left out, of a movie or an episode: its file is not what it was
+  # matched to, which is missing then. The fact catalog.file.wrong goes with the
+  # title, one for each episode the file is of; those that stay say so. Refused,
+  # neither a title nor a file gone: MATCH_CHANGED, for another revision than the
+  # match has; ADMIN_ONLY, for an automation's fileWrong; REVISION_NEEDED, for
+  # fileWrong without revision; NOT_FOR_SERIES, for a series' or a season's;
+  # NOT_MATCHED, for a title without a match and an episode without its numbers.
+  deleteItem(id: ID!, deleteFiles: Boolean, deletePackages: Boolean, reason: String, expectedEpisodes: Int,
+    revision: Int, fileWrong: Boolean): DeleteItemResult!
   # Delete the REMOVABLE leftovers (leftovers) of the id titleId, a title or an
   # extra the catalog removed, and answer those kept. Each goes as a removal's
   # package folder goes, asked once more whether something of the catalog
@@ -2927,7 +2962,8 @@ type MatchSign {
 # among them; the name searched itself is in no answer. An admin's match has no
 # NAME sign unless another speaks too. fileMinutes and matchMinutes: of a movie,
 # its file's length and the match's own. searchedYear: the year the title was
-# searched by. A value that is not known is null.
+# searched by. A value that is not known is null. answer: an admin's to this match
+# and this file (answerMatch), null without one.
 type MatchCheck {
   revision: Int!
   by: MatchedBy
@@ -2937,6 +2973,19 @@ type MatchCheck {
   fileMinutes: Int
   matchMinutes: Int
   searchedYear: Int
+  answer: MatchAnswer
+}
+
+# RIGHT: the match is right. PART: the title's file is a part of it.
+enum MatchAnswerKind {
+  RIGHT
+  PART
+}
+
+# An admin's answer to a match, and when.
+type MatchAnswer {
+  answer: MatchAnswerKind!
+  at: Time!
 }
 
 # A title of the metadata service another may be matched to (matchCandidates).
