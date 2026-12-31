@@ -69,7 +69,15 @@ func analysed(t *testing.T) (*replacing, *sentBus) {
 		('m-hand', $1, 'recap', 0, 900, 'manual')`, bunny)
 	storetest.Exec(t, f.st, `INSERT INTO com_nalet_katalog_itemchapters (id, item_id, startms, endms, title, ordinal) VALUES
 		('c-1', $1, 0, 1000, 'Opening', 1), ('c-2', $1, 1000, 596000, 'The meadow', 2)`, bunny)
+	storetest.Exec(t, f.st, `INSERT INTO com_nalet_katalog_itemframes (item_id, kind, contenttype, bytes)
+		VALUES ($1, 'poster', 'image/jpeg', 'of the old file')`, bunny)
 	return f, b
+}
+
+// framesOf is how many frames of its file the item has.
+func framesOf(t *testing.T, st *store.Store, item string) int {
+	t.Helper()
+	return storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_itemframes WHERE item_id = $1`, item)
 }
 
 // marksOf are the item's marks, "kind start source", by start.
@@ -136,6 +144,9 @@ func TestAReplacedFileThatIsNotEncodedIsStillAnalysed(t *testing.T) {
 	if n := storetest.Count(t, f.st, `SELECT count(*) FROM com_nalet_katalog_removedmarks WHERE item_id = $1`, bunny); n != 1 {
 		t.Errorf("%d records of a removed mark after the replace, want the one", n)
 	}
+	if n := framesOf(t, f.st, bunny); n != 0 {
+		t.Errorf("%d frames of the old file are left", n)
+	}
 	want := []string{"blackframe pending", "chapter pending", "package done", "scan pending", "silence pending",
 		"subtitle pending", "tidb pending", "transcode done"}
 	if got := stepsOfItem(t, f.st, bunny); !slices.Equal(got, want) {
@@ -166,6 +177,9 @@ func TestAFileThatOnlyMovedIsNotAnalysedAgain(t *testing.T) {
 	}
 	if n := chaptersOf(t, f.st, bunny); n != 3 {
 		t.Errorf("%d chapters, want 3", n)
+	}
+	if n := framesOf(t, f.st, bunny); n != 1 {
+		t.Errorf("%d frames, want the one", n)
 	}
 	if got := stepsOfItem(t, f.st, bunny); !slices.Equal(got, steps) {
 		t.Errorf("the steps: %v, want %v", got, steps)
