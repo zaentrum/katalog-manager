@@ -181,11 +181,11 @@ the admin's sign-in, each one a GraphQL operation or a route of this service:
 | `zae catalog match <id>`, `enrich <id>` | `identify`, `enrichOne` |
 | `zae catalog describe <id>` (`--on=false`) | `describeByHand`; its plan `item` |
 | `zae catalog edit <id>`, `unlock <id>` | `updateItem` |
-| `zae catalog remove <id>` (`--files`) | `deleteItem`, with the plan's number of episodes as `expectedEpisodes`; its plan `removalPreview` and `item` |
+| `zae catalog remove <id>` (`--files`, `--file-wrong`) | `deleteItem`, with the plan's number of episodes as `expectedEpisodes` and the `revision` of its match; its plan `removalPreview` and `item` |
 | `zae catalog track-language <id> <kind> <ordinal> <language>` | `setTrackLanguage` |
 | `zae catalog check <id>`, `package <id>` | `validateItem`, `packageItem` |
 | `zae catalog reencode <id>` | `reencodeItem`; its plan `item` |
-| `zae catalog checks` | `matchChecks` |
+| `zae catalog checks`, `check-match <id>` | `matchChecks`, `item` with its `matchCheck` |
 | `zae catalog rules`, `rules check` | `libraryCompliance`, `refreshCompliance` |
 | `zae catalog rules csv` | `GET /api/manage/compliance.csv` |
 | `zae catalog rework <id>…`, `rework matching` | `queueRework`, `queueReworkMatching` |
@@ -1204,6 +1204,40 @@ one, counts only where another word of a release stands beside it. A title
 matched before the table has revision 1 and no name; its row is made as the
 service starts, at every start for any title that has an id and none. A title
 given another file keeps its match and forgets the name and year searched.
+
+### Answers to a match
+
+An admin says one of four things of the match they see, each with the
+`revision` it had (`matchCheck.revision`):
+
+| What | Call |
+|---|---|
+| it is another movie or series | `identify(id, tmdbId, revision)` |
+| the file is another movie than the one it was matched to | `identify(id, tmdbId, revision, fileWrong: true)`, or `deleteItem(id, revision, fileWrong: true)` |
+| the file is a part of it | `answerMatch(id, revision, answer: PART)` |
+| it is right | `answerMatch(id, revision, answer: RIGHT)` |
+
+The revision is looked at in the transaction that writes, with the match's row
+held. With another one nothing changes, neither a row nor a file, and the call is
+refused with `MATCH_CHANGED`. A call that names none goes on as before.
+Whatever says that a file is wrong, and every `answerMatch`, is refused to an
+automation (`ADMIN_ONLY`).
+
+An answer is kept with the match and the files it was given to
+(`db/migrations/094_match_answers.sql`) and says something for as long as both are
+the same: `matchCheck.answer` has it, and `matchChecks` leaves the title out. With
+another match, the same one made again included, or another file it says nothing;
+its row stays until the next answer or the title's end. A file that moves, is taken
+into the library, packaged, or deleted once it is packaged is the same file. Who
+answered is not kept. An episode's `matchCheck` is its series' match, by its
+revision, with the episode's own answer and no signs; the answer is of its season
+and episode number, too.
+
+Whoever holds a match takes the title's row first (a series' before its
+episode's), then the rows of its ids, then the match's row (`store.HoldMatch`). A
+server of the release before takes the last two the other way round in some of its
+writes; what the database gives up for that is done again, three times in all, and
+then refused with `CATALOG_BUSY`.
 
 ## Replacing a title's file
 
@@ -3684,9 +3718,21 @@ facts are sent. The same id again tells nothing, nor does a match by an IMDb id
 alone. Where it can't be written the match is made all the same, and the log
 says so; it waits 2 seconds at most for a lock on the facts' table.
 
+`<KAFKA_TOPIC_PREFIX>catalog.file.wrong`, keyed by the title, says that an admin
+called a title's file another movie or episode than it was matched to (`outcome`:
+`other`) or a part of it (`part`): the ids of what is missing then (`missing`, an
+episode's its series' with `seasonNumber` and `episodeNumber`), whether the title
+stays in the catalog (`kept`), and the file's `sourceId` where the title has one
+file and it is known. It is written in the transaction of the match, of the answer
+or of the removal, and is an error of it where it can't be. `identify` writes it
+after its `catalog.item.matched`; the bus keeps no order between two topics, so a
+reader goes by `occurredAt`. A removal tells one of each episode that loses its file
+by it. No later answer takes one back. A server of the release before does not send
+this topic: while one still runs and has the sender's lock these facts wait.
+
 ## Facts declared
 
-The capability descriptor names these five topics under `facts[]`, each with its
+The capability descriptor names these six topics under `facts[]`, each with its
 `label`, the kinds of data it holds and the path of its schema. The schema,
 `/.well-known/zaentrum-facts/<name>.json`, is the fact's JSON Schema in one
 piece: what the envelope's schema says stands where it was referred to, and
