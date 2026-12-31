@@ -590,10 +590,10 @@ func (r *Resolver) Identify(ctx context.Context, args struct {
 	ID        graphql.ID
 	Title     *string
 	TmdbID    *int32
-	Revision  *int32
+	Seen      *string
 	FileWrong *bool
 }) (*enrichResultResolver, error) {
-	ask := store.MatchAsk{Revision: args.Revision, FileWrong: derefBool(args.FileWrong)}
+	ask := store.MatchAsk{Seen: args.Seen, FileWrong: derefBool(args.FileWrong)}
 	if err := adminAnswers(ctx, "identify with fileWrong", ask.FileWrong); err != nil {
 		return nil, err
 	}
@@ -909,10 +909,10 @@ func (r *Resolver) DeleteItem(ctx context.Context, args struct {
 	DeletePackages   *bool
 	Reason           *string
 	ExpectedEpisodes *int32
-	Revision         *int32
+	Seen             *string
 	FileWrong        *bool
 }) (*deleteItemResultResolver, error) {
-	ask := store.MatchAsk{Revision: args.Revision, FileWrong: derefBool(args.FileWrong)}
+	ask := store.MatchAsk{Seen: args.Seen, FileWrong: derefBool(args.FileWrong)}
 	if err := adminAnswers(ctx, "deleteItem with fileWrong", ask.FileWrong); err != nil {
 		return nil, err
 	}

@@ -1643,10 +1643,11 @@
       "path": "/query",
       "role": "admin",
       "body": {
-        "query": "mutation Describe($id: ID!, $on: Boolean!) { describeByHand(id: $id, on: $on) { id title match } }",
+        "query": "mutation Describe($id: ID!, $on: Boolean!, $seen: String) { describeByHand(id: $id, on: $on, seen: $seen) { id title match } }",
         "variables": {
           "id": "{id}",
-          "on": "{on}"
+          "on": "{on}",
+          "seen": "{plan.matchCheck.seen}"
         },
         "result": "describeByHand"
       },
@@ -1670,7 +1671,7 @@
       "confirm": {
         "plan": {
           "body": {
-            "query": "query Describe($id: ID!, $on: Boolean!) { item(id: $id) { id type title year match on: id @include(if: $on) off: id @skip(if: $on) } }",
+            "query": "query Describe($id: ID!, $on: Boolean!) { item(id: $id) { id type title year match matchCheck { seen } on: id @include(if: $on) off: id @skip(if: $on) } }",
             "variables": {
               "id": "{id}",
               "on": "{on}"
@@ -1890,13 +1891,13 @@
       "path": "/query",
       "role": "admin",
       "body": {
-        "query": "mutation Delete($id: ID!, $files: Boolean!, $packages: Boolean!, $episodes: Int, $revision: Int, $fileWrong: Boolean) { deleteItem(id: $id, deleteFiles: $files, deletePackages: $packages, expectedEpisodes: $episodes, revision: $revision, fileWrong: $fileWrong) { deleted left: deleted @skip(if: $files) itemsRemoved filesRemoved packagesRemoved onlyCopies unlinked errors } }",
+        "query": "mutation Delete($id: ID!, $files: Boolean!, $packages: Boolean!, $episodes: Int, $seen: String, $fileWrong: Boolean) { deleteItem(id: $id, deleteFiles: $files, deletePackages: $packages, expectedEpisodes: $episodes, seen: $seen, fileWrong: $fileWrong) { deleted left: deleted @skip(if: $files) itemsRemoved filesRemoved packagesRemoved onlyCopies unlinked errors } }",
         "variables": {
           "id": "{id}",
           "files": "{files}",
           "packages": "{files}",
           "episodes": "{plan.preview.episodes}",
-          "revision": "{plan.item.matchCheck.revision}",
+          "seen": "{plan.item.matchCheck.seen}",
           "fileWrong": "{fileWrong}"
         },
         "result": "deleteItem"
@@ -1928,7 +1929,7 @@
       "confirm": {
         "plan": {
           "body": {
-            "query": "query Removal($id: ID!, $fileWrong: Boolean = false) { preview: removalPreview(id: $id) { seasons episodes files packages onlyCopies unlinked kept refused } item(id: $id) { id type title year seasonNumber episodeNumber matchCheck { revision } wrong: id @include(if: $fileWrong) assets { kind storage storagePath } } }",
+            "query": "query Removal($id: ID!, $fileWrong: Boolean = false) { preview: removalPreview(id: $id) { seasons episodes files packages onlyCopies unlinked kept refused } item(id: $id) { id type title year seasonNumber episodeNumber matchCheck { seen } wrong: id @include(if: $fileWrong) assets { kind storage storagePath } } }",
             "variables": {
               "id": "{id}",
               "fileWrong": "{fileWrong}"

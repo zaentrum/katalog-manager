@@ -28,6 +28,19 @@ CREATE TABLE IF NOT EXISTS com_nalet_katalog_matchanswers (
   revision   INTEGER NOT NULL,
   files      JSONB NOT NULL);
 
+-- What a role may do to the items it may do to this table, as in 090.
+DO $$
+DECLARE r record;
+BEGIN
+  FOR r IN SELECT DISTINCT a.privilege_type AS may,
+      CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END AS who
+    FROM pg_class c, LATERAL aclexplode(COALESCE(c.relacl, acldefault('r', c.relowner))) a
+    WHERE c.oid = 'com_nalet_katalog_items'::regclass AND a.privilege_type IN ('SELECT', 'INSERT', 'UPDATE', 'DELETE')
+      AND a.grantee <> (SELECT t.relowner FROM pg_class t WHERE t.oid = 'com_nalet_katalog_matchanswers'::regclass) LOOP
+    EXECUTE format('GRANT %s ON com_nalet_katalog_matchanswers TO %s', r.may, r.who);
+  END LOOP;
+END $$;
+
 -- The originals a title has now, its own or, of an episode another one's file
 -- covers, that one's: those that are there, else those its complete package was
 -- made of. Of each what tells it from another: its row, a digest of its path,
@@ -56,7 +69,8 @@ $$;
 -- Whether the originals were and are the same files. One that was moved, taken
 -- into the library, packaged or deleted after its packaging is the same one: its
 -- source tells, or its row where it had no source yet. One that was replaced, or
--- written over, is another.
+-- written over, is another: in its place its size and its time tell, whatever its
+-- quick hash says, which reads its two ends alone.
 CREATE OR REPLACE FUNCTION katalog_same_files(was JSONB, now JSONB) RETURNS boolean
 LANGUAGE sql IMMUTABLE AS $$
   SELECT jsonb_array_length(was) = jsonb_array_length(now) AND NOT EXISTS (
@@ -66,7 +80,33 @@ LANGUAGE sql IMMUTABLE AS $$
           WHEN n ? 'source' THEN w->>'asset' = n->>'asset' AND (n->>'first')::boolean
           ELSE w->>'asset' = n->>'asset' AND w->>'path' = n->>'path' END
         AND CASE WHEN w ? 'hash' AND n ? 'hash' THEN w->>'hash' = n->>'hash'
-          ELSE COALESCE(w->>'size' = n->>'size', true)
-            AND (w->>'path' <> n->>'path' OR COALESCE(w->>'modified' = n->>'modified', true)) END
-        AND (w->>'path' <> n->>'path' OR COALESCE(w->>'seen' = n->>'seen', true))))
+          ELSE COALESCE(w->>'size' = n->>'size', true) END
+        AND (w->>'path' <> n->>'path' OR COALESCE(w->>'seen' = n->>'seen', true)
+          AND COALESCE(w->>'modified' = n->>'modified', true))))
+$$;
+
+-- What an admin who looks at a title's match decides by, as one digest that says
+-- nothing itself: whose match it is and which one, whether the title is described
+-- by hand, the last answer and when it was given, an episode's numbers, and of
+-- each file the title has now its row, its source, its size and its time; of one
+-- without an original its package's. No path is in it: a file that moves is the
+-- same.
+CREATE OR REPLACE FUNCTION katalog_match_seen(tid TEXT) RETURNS TEXT
+LANGUAGE sql STABLE SET search_path FROM CURRENT AS $$
+  SELECT encode(sha256(convert_to(jsonb_build_array(i.id, m.item_id, COALESCE(m.revision, 0), m.tmdbid,
+      extract(epoch FROM m.described)::text, i.seasonnumber, i.episodenumber,
+      a.answer, extract(epoch FROM a.answeredat)::text,
+      CASE WHEN f.now <> '[]' THEN (SELECT jsonb_agg(jsonb_build_array(e->'asset', e->'source', e->'size', e->'seen', e->'modified')
+          ORDER BY e->>'asset') FROM jsonb_array_elements(f.now) e)
+        ELSE (SELECT jsonb_agg(jsonb_build_array(p.id, p.sizebytes, to_jsonb(p)->>'filemodifiedat') ORDER BY p.id)
+          FROM com_nalet_katalog_playbackassets p
+          WHERE p.item_id = COALESCE(to_jsonb(i)->>'coveredby', i.id) AND p.kind = 'packaged') END)::text, 'UTF8')), 'hex')
+  FROM com_nalet_katalog_items i
+  LEFT JOIN com_nalet_katalog_items p ON p.id = i.parent_id
+  LEFT JOIN com_nalet_katalog_items g ON g.id = p.parent_id
+  LEFT JOIN com_nalet_katalog_matches m ON m.item_id = CASE WHEN lower(btrim(i.type)) NOT IN ('episode', 'season') THEN i.id
+    WHEN lower(btrim(p.type)) = 'series' THEN p.id WHEN lower(btrim(g.type)) = 'series' THEN g.id END
+  LEFT JOIN com_nalet_katalog_matchanswers a ON a.item_id = i.id
+  CROSS JOIN LATERAL (SELECT katalog_item_files(i.id) AS now) f
+  WHERE i.id = tid
 $$;

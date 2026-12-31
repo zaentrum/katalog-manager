@@ -100,18 +100,18 @@ func (f *fakes) IdentifyAsked(_ context.Context, id, _ string, _ *int64, ask sto
 
 // askedWords are what is said of a match, in words.
 func askedWords(ask store.MatchAsk) string {
-	revision := "none"
-	if ask.Revision != nil {
-		revision = fmt.Sprint(*ask.Revision)
+	seen := "nothing"
+	if ask.Seen != nil {
+		seen = *ask.Seen
 	}
-	return fmt.Sprintf("revision %s, file wrong %v", revision, ask.FileWrong)
+	return fmt.Sprintf("seen %s, file wrong %v", seen, ask.FileWrong)
 }
 func (f *fakes) MatchCandidates(_ context.Context, id, _ string, _ *int) ([]graph.MatchCandidate, error) {
 	f.called("match candidates " + id)
 	return []graph.MatchCandidate{{TmdbID: 1, Title: "A Film"}}, nil
 }
-func (f *fakes) DescribeByHand(_ context.Context, id string, on bool) error {
-	f.called(fmt.Sprintf("describe %s by hand %v", id, on))
+func (f *fakes) DescribeByHand(_ context.Context, id string, on bool, seen *string) error {
+	f.called(fmt.Sprintf("describe %s by hand %v, ", id, on) + askedWords(store.MatchAsk{Seen: seen}))
 	return nil
 }
 func (f *fakes) EnrichPending(context.Context, int32, string) (int32, error) {
@@ -592,7 +592,8 @@ var operations = []struct{ doc, calls string }{
 	{`mutation { identify(id: "m1", title: "A Film", tmdbId: 1) { status } }`, "identify m1"},
 	{`{ matchCandidates(id: "m1", title: "A Film", year: 2020) { tmdbId title originalTitle year minutes description posterUrl
 		inLibrary { id } } }`, "match candidates m1"},
-	{`mutation { describeByHand(id: "m1", on: true) { id match } }`, "describe m1 by hand true"},
+	{`mutation { describeByHand(id: "m1", on: true) { id match } }`, "describe m1 by hand true, seen nothing, file wrong false"},
+	{`mutation { describeByHand(id: "m1", on: true, seen: "s") { id match } }`, "describe m1 by hand true, seen s, file wrong false"},
 	{`mutation { enrichPending(limit: 1) { queued } }`, "enrich pending"},
 	{`mutation { refreshPeople(all: false) { titlesRead } }`, "refresh people"},
 	{`mutation { backfillRatings(all: false) { titlesRead countries } }`, "backfill ratings"},
@@ -644,10 +645,10 @@ var operations = []struct{ doc, calls string }{
 	{`mutation { updateItem(id: "m1", input: {tagline: "Edited"}) { id tagline } }`, ""},
 	{`mutation { updateItemFields(id: "m1", set: {tagline: "Edited"}) { id tagline } }`, ""},
 	{`mutation { deleteItem(id: "m1", deleteFiles: true, deletePackages: true) { deleted } }`, "remove m1, files true, packages true"},
-	{`mutation { deleteItem(id: "m1", revision: 3, fileWrong: true) { deleted } }`,
-		"remove m1 with any episodes, files false, packages false, revision 3, file wrong true"},
-	{`mutation { identify(id: "m1", tmdbId: 7, revision: 3, fileWrong: true) { status } }`, "identify m1, revision 3, file wrong true"},
-	{`mutation { answerMatch(id: "m1", revision: 0, answer: RIGHT) { revision answer { answer at } } }`, ""},
+	{`mutation { deleteItem(id: "m1", seen: "s", fileWrong: true) { deleted } }`,
+		"remove m1 with any episodes, files false, packages false, seen s, file wrong true"},
+	{`mutation { identify(id: "m1", tmdbId: 7, seen: "s", fileWrong: true) { status } }`, "identify m1, seen s, file wrong true"},
+	{`mutation { answerMatch(id: "m1", seen: "s", answer: RIGHT) { revision answer { answer at } } }`, ""},
 	{`mutation { setItemGenres(id: "m1", genres: ["Drama"]) { id } }`, ""},
 	{`mutation { setItemTags(id: "m1", tags: ["cc"]) { id } }`, ""},
 	{`mutation { createSetting(key: "scanner.depth", valueText: "3") { id } }`, ""},
@@ -715,7 +716,7 @@ var answered = map[string]string{
 	"movePlan":      storage.RefusedNotFound,
 	"moveTitle":     storage.RefusedNotFound,
 	"endMove":       storage.RefusedNotFound,
-	"answerMatch":   "NOT_MATCHED",
+	"answerMatch":   "MATCH_CHANGED",
 }
 
 // handsOver reports whether an operation is an addon's too, which hands files

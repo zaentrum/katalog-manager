@@ -47,7 +47,7 @@ func (w *wholeWorld) wantState(t testing.TB, id, when, want string) {
 
 func (w *wholeWorld) describe(t testing.TB, id string, on bool) {
 	t.Helper()
-	if err := w.s.DescribeByHand(context.Background(), id, on); err != nil {
+	if err := w.s.DescribeByHand(context.Background(), id, on, nil); err != nil {
 		t.Fatalf("DescribeByHand(%v): %v", on, err)
 	}
 }
@@ -365,7 +365,7 @@ func TestKC8ASeriesIsDescribedWithItsEpisodes(t *testing.T) {
 	w := newShows(t)
 	ids := w.series(t)
 	storetest.Exec(t, w.st, `UPDATE com_nalet_katalog_items SET scantitle = 'A Folder' WHERE id = $1`, ids[0])
-	if err := w.s.DescribeByHand(context.Background(), ids[0], true); err != nil {
+	if err := w.s.DescribeByHand(context.Background(), ids[0], true, nil); err != nil {
 		t.Fatal(err)
 	}
 	w.projected(t)
@@ -425,7 +425,7 @@ func TestKC8WhatIsRefused(t *testing.T) {
 	ids := w.series(t)
 	for id, code := range map[string]string{"nobody": "NOT_FOUND", ids[1]: "MOVIE_OR_SERIES_ONLY", ids[2]: "MOVIE_OR_SERIES_ONLY"} {
 		for what, do := range map[string]func() error{
-			"describeByHand": func() error { return w.s.DescribeByHand(context.Background(), id, true) },
+			"describeByHand": func() error { return w.s.DescribeByHand(context.Background(), id, true, nil) },
 			"matchCandidates": func() error {
 				_, err := w.s.MatchCandidates(context.Background(), id, "", nil)
 				return err
@@ -446,13 +446,13 @@ func TestKC8KilledAtAnyStatementItIsTheOneOrTheOther(t *testing.T) {
 	c := &cut{}
 	s := w.service(t, w.beside(t, c))
 	warm := w.title(t)
-	if err := s.DescribeByHand(context.Background(), warm, true); err != nil {
+	if err := s.DescribeByHand(context.Background(), warm, true, nil); err != nil {
 		t.Fatal(err)
 	}
 	again := w.title(t)
 	was := w.whole(t, again, oldFilm)
 	c.set(0)
-	if err := s.DescribeByHand(context.Background(), again, true); err != nil {
+	if err := s.DescribeByHand(context.Background(), again, true, nil); err != nil {
 		t.Fatal(err)
 	}
 	statements := c.set(0)
@@ -460,7 +460,7 @@ func TestKC8KilledAtAnyStatementItIsTheOneOrTheOther(t *testing.T) {
 	for at := 1; at <= statements+1; at++ {
 		id := w.title(t)
 		c.set(at)
-		err := s.DescribeByHand(context.Background(), id, true)
+		err := s.DescribeByHand(context.Background(), id, true, nil)
 		c.set(0)
 		when := fmt.Sprintf("killed at statement %d of %d", at, statements)
 		described := strings.HasPrefix(w.state(t, id), "BY_HAND")
@@ -502,11 +502,18 @@ func TestKC8DescribedBesideEveryOtherWriter(t *testing.T) {
 			for n := range rounds {
 				ahead := time.Duration(rand.IntN(4000)-2000) * time.Microsecond
 				both := make(chan error, 2)
+				// In every second round with what was seen before both.
+				var seen *string
+				if n%2 == 1 {
+					s := base.seen(t, id)
+					seen = &s
+				}
+				changed := false
 				go func() {
 					time.Sleep(max(0, -ahead))
-					err := w.s.DescribeByHand(ctx, id, true)
-					var refused *graph.ExtraRefused
-					if name == "a delete" && errors.As(err, &refused) && refused.Code == "NOT_FOUND" {
+					err := w.s.DescribeByHand(ctx, id, true, seen)
+					code := codeOf(err)
+					if changed = seen != nil && code == "MATCH_CHANGED"; changed || name == "a delete" && code == "NOT_FOUND" {
 						err = nil
 					}
 					both <- err
@@ -530,7 +537,12 @@ func TestKC8DescribedBesideEveryOtherWriter(t *testing.T) {
 					id = base.title(t)
 					continue
 				}
-				if columnOf(t, base.st, `SELECT (described IS NOT NULL)::text FROM com_nalet_katalog_matches WHERE item_id = $1`, id) == "true" {
+				described := columnOf(t, base.st, `SELECT (described IS NOT NULL)::text FROM com_nalet_katalog_matches WHERE item_id = $1`, id) == "true"
+				if changed {
+					if ends["changed since"]++; described {
+						t.Fatalf("round %d: refused it is described by hand all the same", n)
+					}
+				} else if described {
 					ends["described"]++
 					if of := films9(columnOf(t, base.st, `SELECT source || ' "' || externalid || '"' FROM com_nalet_katalog_itemexternalids WHERE item_id = $1`, id)); len(of) > 0 {
 						t.Fatalf("round %d: described by hand it has the ids of %v", n, of)

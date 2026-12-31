@@ -1,8 +1,9 @@
 package tmdb
 
 // What a caller says of the match a title has as they match it by hand (change
-// K.C50): which one they saw, and that the title's file is another movie than
+// K.C50): what they saw of it, and that the title's file is another movie than
 // that. Both are looked at in the transaction that writes, with the match held.
+// Who describes the title by hand says what they saw, too (describe.go).
 
 import (
 	"context"
@@ -58,7 +59,7 @@ func askedIn(ctx context.Context, tx pgx.Tx, m *newMatch) (was store.HeldMatch, 
 	if was.Is(m.tmdbExt(), m.imdbID()) {
 		return was, "", store.SameMatch(m.id)
 	}
-	source, err = store.SourceOfFile(ctx, tx, m.id)
+	source, err = was.Source()
 	return was, source, err
 }
 

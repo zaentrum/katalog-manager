@@ -33,6 +33,7 @@ type Item {
   # what its match was made by and what speaks against it; null for a title
   # without a match, and on a catalog older than migration 090. An episode's is
   # its series' match, by revision, by and at alone, with the episode's answer
+  # and what is seen of the episode
   matchCheck: MatchCheck
   # true after a manual metadata edit: the enricher then leaves title / year /
   # description / tagline untouched (unlock to let enrichment refresh them).
@@ -1707,30 +1708,33 @@ type Mutation {
   enrichOne(id: ID!): EnrichResult!
   # Manual match for items the automatic search can't resolve: re-search with a
   # corrected title and/or pin an exact TMDB id.
-  # revision, of a movie or a series: the one of the match the caller saw
-  # (Item.matchCheck.revision); left out, it is not looked at. fileWrong, false
-  # when left out, of a movie: its file is another movie than the one it was
-  # matched to, which is missing then: the fact catalog.file.wrong says so, after
+  # seen, of a movie or a series: what the caller saw of its match
+  # (Item.matchCheck.seen); left out, it is not looked at. fileWrong, false when
+  # left out, of a movie: its file is another movie than the one it was matched
+  # to, which is missing then: the fact catalog.file.wrong says so, after
   # catalog.item.matched, once the match is there. Refused, nothing changed:
-  # MATCH_CHANGED, for another revision than the match has; ADMIN_ONLY, for an
-  # automation's fileWrong; REVISION_NEEDED, for fileWrong without revision;
-  # NOT_FOR_SERIES, for a series' or a season's; NOT_MATCHED, where it has no
-  # match; SAME_MATCH, where the match found is the one it has; and with either
-  # MOVIE_OR_SERIES_ONLY, for any other item.
-  identify(id: ID!, title: String, tmdbId: Int, revision: Int, fileWrong: Boolean): EnrichResult!
+  # MATCH_CHANGED, where its match, the answer to it, whether it is described by
+  # hand or its file is no longer what was seen; ADMIN_ONLY, for an automation's
+  # fileWrong; SEEN_NEEDED, for fileWrong without seen; NOT_FOR_SERIES, for a
+  # series' or a season's; NOT_MATCHED, where it has no match; NO_FILE, for
+  # fileWrong where it has no file; SAME_MATCH, for fileWrong where the match
+  # found is the one it has; and with either MOVIE_OR_SERIES_ONLY, for any other
+  # item.
+  identify(id: ID!, title: String, tmdbId: Int, seen: String, fileWrong: Boolean): EnrichResult!
   # Answer the match of a movie, a series or an episode, whose match is its
   # series', and nothing else of the title: RIGHT, the match is right; PART, the
   # file is a part of the movie or the episode, which is missing then (the fact
-  # catalog.file.wrong). revision: the one of the match that was seen. The answer
-  # is of this match and this file: with another of either it says nothing any
-  # more. The same answer again changes nothing; another takes its place, and
-  # takes no fact back. Who answered is not kept. Refused, nothing changed:
-  # ADMIN_ONLY, for an automation; NOT_FOUND; MATCH_CHANGED, for another
-  # revision; NOT_MATCHED, for a title without a match, an episode without its
-  # numbers and an item that is matched with another; NOT_FOR_SERIES, for PART of
-  # a series or a season; NO_FILE, for PART of a title without a file;
-  # CATALOG_BUSY.
-  answerMatch(id: ID!, revision: Int!, answer: MatchAnswerKind!): MatchCheck!
+  # catalog.file.wrong). seen: what the caller saw of the match (matchCheck.seen);
+  # the check answered has the next. The answer is of this match and this file:
+  # with another of either it says nothing any more. The same answer again changes
+  # nothing; another takes its place, and takes no fact back. Who answered is not
+  # kept. Refused, nothing changed: ADMIN_ONLY, for an automation; NOT_FOUND;
+  # MATCH_CHANGED, where the match, the answer to it, whether the title is
+  # described by hand or its file is no longer what was seen; NOT_MATCHED, for a
+  # title without a match, an episode without its numbers and an item that is
+  # matched with another; NOT_FOR_SERIES, for PART of a series or a season;
+  # NO_FILE, for PART of a title without a file; CATALOG_BUSY.
+  answerMatch(id: ID!, seen: String!, answer: MatchAnswerKind!): MatchCheck!
   # Describe the movie or series by hand, or no more, for a title the metadata
   # service does not have. on: true takes the match it has away with all that
   # match gave it; what a person wrote, what a file beside it gives and what the
@@ -1738,9 +1742,12 @@ type Mutation {
   # file's name. While it is on, no search, retryNotFound, change list, hand-over
   # or id of a file matches it, and Item.match is BY_HAND; identify still does,
   # and a match it makes ends it. on: false leaves it not matched, for
-  # enrichPending. What is so already changes nothing. Refused: NOT_FOUND;
-  # MOVIE_OR_SERIES_ONLY, for any other item; CATALOG_BUSY.
-  describeByHand(id: ID!, on: Boolean!): Item!
+  # enrichPending. What is so already changes nothing. seen: what the caller saw of
+  # the match (Item.matchCheck.seen); left out, it is not looked at. Refused,
+  # nothing changed: NOT_FOUND; MOVIE_OR_SERIES_ONLY, for any other item;
+  # MATCH_CHANGED, where the title is no longer what was seen, as of identify;
+  # CATALOG_BUSY.
+  describeByHand(id: ID!, on: Boolean!, seen: String): Item!
   enrichPending(limit: Int, type: String): EnrichPendingResult!
   # Backfill people from TMDB: read the TMDB credits of titles again, so each
   # title credits exactly whom TMDB lists, in the roles KATALOG_CREDIT_ROLES
@@ -1972,17 +1979,18 @@ type Mutation {
   # files all the while, saying what is gone and what is left; what is left is
   # whole, and removing the item again finishes it.
   # removalPreview says before what would go.
-  # revision: the one of the match the caller saw, an episode's and a season's its
-  # series' (Item.matchCheck.revision); left out, it is not looked at. fileWrong,
-  # false when left out, of a movie or an episode: its file is not what it was
-  # matched to, which is missing then. The fact catalog.file.wrong goes with the
-  # title, one for each episode the file is of; those that stay say so. Refused,
-  # neither a title nor a file gone: MATCH_CHANGED, for another revision than the
-  # match has; ADMIN_ONLY, for an automation's fileWrong; REVISION_NEEDED, for
-  # fileWrong without revision; NOT_FOR_SERIES, for a series' or a season's;
-  # NOT_MATCHED, for a title without a match and an episode without its numbers.
+  # seen: what the caller saw of its match (Item.matchCheck.seen); left out, it is
+  # not looked at. fileWrong, false when left out, of a movie or an episode: its
+  # file is not what it was matched to, which is missing then. The fact
+  # catalog.file.wrong goes with the title, one for each episode the file is of;
+  # those that stay say so. Refused, neither a title nor a file gone:
+  # MATCH_CHANGED, where its match, the answer to it, whether it is described by
+  # hand or its file is no longer what was seen; ADMIN_ONLY, for an automation's
+  # fileWrong; SEEN_NEEDED, for fileWrong without seen; NOT_FOR_SERIES, for a
+  # series' or a season's; NOT_MATCHED, for a title without a match and an episode
+  # without its numbers; NO_FILE, for fileWrong of one without a file.
   deleteItem(id: ID!, deleteFiles: Boolean, deletePackages: Boolean, reason: String, expectedEpisodes: Int,
-    revision: Int, fileWrong: Boolean): DeleteItemResult!
+    seen: String, fileWrong: Boolean): DeleteItemResult!
   # Delete the REMOVABLE leftovers (leftovers) of the id titleId, a title or an
   # extra the catalog removed, and answer those kept. Each goes as a removal's
   # package folder goes, asked once more whether something of the catalog
@@ -2963,8 +2971,13 @@ type MatchSign {
 # NAME sign unless another speaks too. fileMinutes and matchMinutes: of a movie,
 # its file's length and the match's own. searchedYear: the year the title was
 # searched by. A value that is not known is null. answer: an admin's to this match
-# and this file (answerMatch), null without one.
+# and this file (answerMatch), null without one. seen: a digest of all of it that
+# an admin decides by, for identify, deleteItem, answerMatch and describeByHand to
+# compare: which match it is, the answer and when it was given, whether the title is
+# described by hand, and the title's files, an episode's its own. It is to be sent
+# back as it is, says nothing itself, and is another one once any of these is.
 type MatchCheck {
+  seen: String!
   revision: Int!
   by: MatchedBy
   at: Time

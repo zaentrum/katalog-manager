@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -76,8 +78,23 @@ func (r *removing) wrongs(t *testing.T) []factstest.Fact {
 	return factstest.Of(factstest.FileWrong, factstest.Send(t, r.st))
 }
 
-func asked(revision int32, wrong bool) store.MatchAsk {
-	return store.MatchAsk{Revision: &revision, FileWrong: wrong}
+// asked is what one says who saw seen of the match.
+func asked(seen string, wrong bool) store.MatchAsk {
+	return store.MatchAsk{Seen: &seen, FileWrong: wrong}
+}
+
+// asks is what one says who sees the item now.
+func (r *removing) asks(t *testing.T, id string, wrong bool) store.MatchAsk {
+	t.Helper()
+	return asked(seenNow(t, r.st, id), wrong)
+}
+
+func seenNow(t *testing.T, st *store.Store, id string) (seen string) {
+	t.Helper()
+	if err := st.Pool().QueryRow(context.Background(), `SELECT COALESCE(katalog_match_seen($1), '')`, id).Scan(&seen); err != nil {
+		t.Fatal(err)
+	}
+	return seen
 }
 
 func matchCode(err error) string {
@@ -89,13 +106,13 @@ func matchCode(err error) string {
 }
 
 // K.C50: with fileWrong one fact goes with the title, and says that it stays not;
-// without it the revision alone is looked at.
+// without it only what was seen is looked at.
 func TestKC50ARemovalSaysThatTheFileIsAnother(t *testing.T) {
 	ctx := context.Background()
 	both(t, func(t *testing.T, layout string) {
 		for _, files := range []bool{false, true} {
 			r := newMatched(t, layout)
-			res, err := r.svc.RemoveAsked(ctx, wrongFilm, files, files, "", nil, asked(1, true))
+			res, err := r.svc.RemoveAsked(ctx, wrongFilm, files, files, "", nil, r.asks(t, wrongFilm, true))
 			if err != nil || !res.Deleted || r.has(t, wrongFilm) {
 				t.Fatalf("RemoveAsked: %+v, %v", res, err)
 			}
@@ -105,14 +122,14 @@ func TestKC50ARemovalSaysThatTheFileIsAnother(t *testing.T) {
 				t.Errorf("told %+v", got)
 			}
 			one := int32(1)
-			if res, err := r.svc.RemoveAsked(ctx, rmDirect, files, files, "", &one, asked(1, true)); err != nil || !res.Deleted {
+			if res, err := r.svc.RemoveAsked(ctx, rmDirect, files, files, "", &one, r.asks(t, rmDirect, true)); err != nil || !res.Deleted {
 				t.Fatalf("an episode: %+v, %v", res, err)
 			}
 			got = r.wrongs(t)
 			if len(got) != 1 || got[0].ItemID != rmDirect || fmt.Sprint(got[0].Missing) != "map[episodeNumber:1 seasonNumber:1 tmdb:700]" {
 				t.Errorf("of an episode told %+v", got)
 			}
-			if res, err := r.svc.RemoveAsked(ctx, series, files, files, "", nil, asked(1, false)); err != nil || !res.Deleted {
+			if res, err := r.svc.RemoveAsked(ctx, series, files, files, "", nil, r.asks(t, series, false)); err != nil || !res.Deleted {
 				t.Fatalf("a series: %+v, %v", res, err)
 			}
 			if got := r.wrongs(t); len(got) != 0 {
@@ -131,7 +148,7 @@ func TestKC50EachEpisodeThatLosesItsFileIsTold(t *testing.T) {
 	if _, err := library.Link(ctx, r.st.Pool(), rmDirect, rmRetired); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.svc.RemoveAsked(ctx, rmDirect, true, true, "", nil, asked(1, true)); err != nil {
+	if _, err := r.svc.RemoveAsked(ctx, rmDirect, true, true, "", nil, r.asks(t, rmDirect, true)); err != nil {
 		t.Fatal(err)
 	}
 	said := map[string]string{}
@@ -153,28 +170,32 @@ func TestKC50WhatARemovalRefuses(t *testing.T) {
 		storetest.Exec(t, r.st, `UPDATE com_nalet_katalog_items SET episodenumber = NULL WHERE id = $1`, rmElsewhere)
 		bare := "f1f1f1f1-0000-4000-8000-000000000022"
 		storetest.AddItem(t, r.st, bare, "movie", "Never Matched", "")
+		fileless := "f1f1f1f1-0000-4000-8000-000000000023"
+		storetest.AddItem(t, r.st, fileless, "movie", "Without A File", "")
+		r.match(t, fileless, "902")
 		factstest.Send(t, r.st)
 		for _, c := range []struct {
 			what, id string
 			ask      store.MatchAsk
 			code     string
 		}{
-			{"another revision", wrongFilm, asked(2, false), "MATCH_CHANGED"},
-			{"another revision, the file wrong", wrongFilm, asked(2, true), "MATCH_CHANGED"},
-			{"another revision of its series", rmDirect, asked(3, true), "MATCH_CHANGED"},
-			{"another revision of a series", series, asked(3, false), "MATCH_CHANGED"},
-			{"another revision of a season's series", rmSeason, asked(3, false), "MATCH_CHANGED"},
-			{"no revision", wrongFilm, store.MatchAsk{FileWrong: true}, "REVISION_NEEDED"},
-			{"a series' file", series, asked(1, true), "NOT_FOR_SERIES"},
-			{"a season's file", rmSeason, asked(1, true), "NOT_FOR_SERIES"},
+			{"another was seen", wrongFilm, asked("", false), "MATCH_CHANGED"},
+			{"another was seen, the file wrong", wrongFilm, r.asks(t, bare, true), "MATCH_CHANGED"},
+			{"its series was seen", rmDirect, r.asks(t, series, true), "MATCH_CHANGED"},
+			{"an episode of the series was seen", series, r.asks(t, rmDirect, false), "MATCH_CHANGED"},
+			{"the season's series was seen", rmSeason, r.asks(t, series, false), "MATCH_CHANGED"},
+			{"what was seen is not said", wrongFilm, store.MatchAsk{FileWrong: true}, "SEEN_NEEDED"},
+			{"a series' file", series, r.asks(t, series, true), "NOT_FOR_SERIES"},
+			{"a season's file", rmSeason, r.asks(t, rmSeason, true), "NOT_FOR_SERIES"},
 			{"a title without a match", bare, store.MatchAsk{FileWrong: true}, "NOT_MATCHED"},
-			{"an episode without its numbers", rmElsewhere, asked(1, true), "NOT_MATCHED"},
+			{"an episode without its numbers", rmElsewhere, r.asks(t, rmElsewhere, true), "NOT_MATCHED"},
+			{"a title without a file", fileless, r.asks(t, fileless, true), "NO_FILE"},
 		} {
 			_, err := r.svc.RemoveAsked(ctx, c.id, true, true, "", nil, c.ask)
 			if got := matchCode(err); got != c.code {
 				t.Errorf("%s: %s, want %s", c.what, got, c.code)
 			}
-			r.untouched(t, c.what, append(rmAll(), wrongFilm, bare, rmElsewhere)...)
+			r.untouched(t, c.what, append(rmAll(), wrongFilm, bare, fileless, rmElsewhere)...)
 			if got := r.wrongs(t); len(got) != 0 {
 				t.Errorf("%s: told %+v", c.what, got)
 			}
@@ -195,14 +216,14 @@ func TestKC50AMatchMadeAsTheTitleGoesRefusesTheRemoval(t *testing.T) {
 			wrong              bool
 		}{{wrongFilm, wrongFilm, wrongFilm, true}, {rmDirect, rmDirect, series, true}, {series, "", series, false}} {
 			r := newMatched(t, layout)
-			changed := false
+			ask, changed := r.asks(t, c.id, c.wrong), false
 			r.re.before = func(of string) {
 				if !changed {
 					changed = true
 					r.matchAgain(t, c.matched)
 				}
 			}
-			_, err := r.svc.RemoveAsked(ctx, c.id, true, true, "", nil, asked(1, c.wrong))
+			_, err := r.svc.RemoveAsked(ctx, c.id, true, true, "", nil, ask)
 			if got := matchCode(err); !changed || got != "MATCH_CHANGED" {
 				t.Errorf("%s: %s, changed %v", c.id, got, changed)
 			}
@@ -256,7 +277,7 @@ func TestKC50ARemovalKilledAnywhereIsToldOnce(t *testing.T) {
 		svc := New(st, r.cfg, processing.New(st.Pool()), nil).WithReencoder(r.re)
 		svc.events = r.bus
 		remove := func() error {
-			_, err := svc.RemoveAsked(ctx, wrongFilm, true, true, "", nil, asked(1, true))
+			_, err := svc.RemoveAsked(ctx, wrongFilm, true, true, "", nil, r.asks(t, wrongFilm, true))
 			return err
 		}
 		if err := remove(); err != nil {
@@ -282,7 +303,7 @@ func TestKC50ARemovalKilledAnywhereIsToldOnce(t *testing.T) {
 				if stayed++; told != 0 {
 					t.Fatalf("%s: the title is there, and it is told", when)
 				}
-				if _, err := r.svc.RemoveAsked(ctx, wrongFilm, true, true, "", nil, asked(1, true)); err != nil {
+				if _, err := r.svc.RemoveAsked(ctx, wrongFilm, true, true, "", nil, r.asks(t, wrongFilm, true)); err != nil {
 					t.Fatalf("%s, asked again: %v", when, err)
 				}
 				told = len(r.wrongs(t))
@@ -328,7 +349,7 @@ func TestKC50NoRemovalWithoutItsFact(t *testing.T) {
 	storetest.Exec(t, r.st, `CREATE FUNCTION no_wrong() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
 		IF NEW.topic = 'catalog.file.wrong' THEN RAISE EXCEPTION 'no fact today'; END IF; RETURN NEW; END $$`)
 	storetest.Exec(t, r.st, `CREATE TRIGGER no_wrong BEFORE INSERT ON com_nalet_katalog_facts FOR EACH ROW EXECUTE FUNCTION no_wrong()`)
-	if _, err := r.svc.RemoveAsked(context.Background(), wrongFilm, true, true, "", nil, asked(1, true)); err == nil {
+	if _, err := r.svc.RemoveAsked(context.Background(), wrongFilm, true, true, "", nil, r.asks(t, wrongFilm, true)); err == nil {
 		t.Error("it says that it is done")
 	}
 	r.untouched(t, "no fact", wrongFilm)
@@ -339,12 +360,103 @@ func TestKC50ARemovalGivenUpIsToldOnce(t *testing.T) {
 	for _, late := range []bool{false, true} {
 		r := newMatched(t, "legacy")
 		r.deadlocksAt(t, wrongFilm, 2, late)
-		if _, err := r.svc.RemoveAsked(context.Background(), wrongFilm, false, false, "", nil, asked(1, true)); err != nil {
+		if _, err := r.svc.RemoveAsked(context.Background(), wrongFilm, false, false, "", nil, r.asks(t, wrongFilm, true)); err != nil {
 			t.Fatal(err)
 		}
 		if got := r.wrongs(t); len(got) != 1 {
 			t.Errorf("late %v: told %+v", late, got)
 		}
+	}
+}
+
+// K.C50: the holder of a file and an episode it covers go at once, each as a wrong
+// file or the covered one without a word: the holder is told once, and the covered
+// one never twice.
+func TestKC50AHolderAndTheEpisodeItCoversAreEachToldOnce(t *testing.T) {
+	ctx := context.Background()
+	r := newMatched(t, "legacy")
+	ends := map[string]int{}
+	for n := range 20 {
+		holder, covered := fmt.Sprintf("a1%06d-0000-4000-8000-000000000001", n), fmt.Sprintf("a2%06d-0000-4000-8000-000000000002", n)
+		if n%2 == 1 {
+			holder, covered = covered, holder
+		}
+		r.episode(t, holder, series, false)
+		storetest.AddItem(t, r.st, covered, "episode", "Covered", series)
+		for i, id := range []string{holder, covered} {
+			storetest.Exec(t, r.st, `UPDATE com_nalet_katalog_items SET seasonnumber = 7, episodenumber = $2 WHERE id = $1`, id, 2*n+i+1)
+		}
+		if _, err := library.Link(ctx, r.st.Pool(), holder, covered); err != nil {
+			t.Fatal(err)
+		}
+		r.wrongs(t)
+		ofHolder, ofCovered := r.asks(t, holder, true), r.asks(t, covered, true)
+		if n%4 >= 2 {
+			ofCovered = store.MatchAsk{}
+		}
+		errs := make(chan string, 2)
+		ahead := time.Duration(rand.IntN(6000)-3000) * time.Microsecond
+		go func() {
+			time.Sleep(max(0, ahead))
+			_, err := r.svc.RemoveAsked(ctx, holder, true, true, "", nil, ofHolder)
+			errs <- "holder " + matchCode(err)
+		}()
+		go func() {
+			time.Sleep(max(0, -ahead))
+			_, err := r.svc.RemoveAsked(ctx, covered, false, false, "", nil, ofCovered)
+			errs <- "covered " + matchCode(err)
+		}()
+		for range 2 {
+			select {
+			case e := <-errs:
+				ends[e]++
+				if e != "holder <nil>" && e != "covered <nil>" && e != "covered MATCH_CHANGED" {
+					t.Fatalf("round %d: %s", n, e)
+				}
+			case <-time.After(60 * time.Second):
+				t.Fatalf("round %d: one waits for the other for good", n)
+			}
+		}
+		said := map[string]int{}
+		for _, f := range r.wrongs(t) {
+			said[f.ItemID]++
+		}
+		if r.has(t, holder) || said[holder] != 1 || said[covered] > 1 {
+			t.Errorf("round %d: the holder is there: %v, and they are told %v", n, r.has(t, holder), said)
+		}
+		// Refused, the covered one has no file any more that could be wrong.
+		if r.has(t, covered) {
+			if _, err := r.svc.RemoveAsked(ctx, covered, false, false, "", nil, r.asks(t, covered, true)); matchCode(err) != "NO_FILE" {
+				t.Errorf("round %d: without its file it is refused with %v", n, err)
+			}
+			storetest.Exec(t, r.st, `DELETE FROM com_nalet_katalog_items WHERE id = $1`, covered)
+		}
+	}
+	t.Logf("%v", ends)
+}
+
+// K.C50: what was seen before replaceSource gave the title another file neither
+// answers for the new one nor deletes it.
+func TestKC50AReplacedFileIsNotTheOneSeen(t *testing.T) {
+	ctx := context.Background()
+	f := newReplacing(t)
+	f.write(t, "packages/movies/"+bunny[:2]+"/"+bunny+"/manifest.json", 10)
+	storetest.Exec(t, f.st, `DELETE FROM com_nalet_katalog_itemexternalids WHERE item_id = $1`, bunny)
+	storetest.Exec(t, f.st, `INSERT INTO com_nalet_katalog_itemexternalids (id, item_id, source, externalid) VALUES ('bunny-tmdb', $1, 'tmdb', '900')`, bunny)
+	seen := seenNow(t, f.st, bunny)
+	if res, err := f.svc.ReplaceSource(asOperator, graph.ReplaceSourceRequest{ItemID: bunny, Path: f.cur}); err != nil || !res.Replaced {
+		t.Fatalf("ReplaceSource: %+v, %v", res, err)
+	}
+	if err := f.st.AnswerMatch(ctx, bunny, seen, store.AnswerPart); matchCode(err) != "MATCH_CHANGED" {
+		t.Errorf("an answer: %v", err)
+	}
+	for _, wrong := range []bool{true, false} {
+		if _, err := f.svc.RemoveAsked(ctx, bunny, true, true, "", nil, asked(seen, wrong)); matchCode(err) != "MATCH_CHANGED" || !there(f.cur) {
+			t.Errorf("a removal, fileWrong %v: %v, the new file is there: %v", wrong, err, there(f.cur))
+		}
+	}
+	if _, err := f.svc.RemoveAsked(ctx, bunny, true, true, "", nil, asked(seenNow(t, f.st, bunny), true)); err != nil || there(f.cur) {
+		t.Errorf("of the file seen: %v, it is there: %v", err, there(f.cur))
 	}
 }
 
@@ -367,7 +479,7 @@ func TestKC50AReplacedFileEndsTheAnswer(t *testing.T) {
 		return of[bunny], of[bunny].Answer.Answer
 	}
 	match, _ := read()
-	if err := f.st.AnswerMatch(ctx, bunny, match.Revision, store.AnswerPart); err != nil {
+	if err := f.st.AnswerMatch(ctx, bunny, match.Seen, store.AnswerPart); err != nil {
 		t.Fatal(err)
 	}
 	if _, answer := read(); answer != "PART" {
@@ -384,7 +496,7 @@ func TestKC50AReplacedFileEndsTheAnswer(t *testing.T) {
 // No sentence a removal is refused with names a title, a file or a path.
 func TestKC50ARefusalNamesNoTitle(t *testing.T) {
 	r := newMatched(t, "v2")
-	for _, ask := range []store.MatchAsk{asked(2, true), {FileWrong: true}} {
+	for _, ask := range []store.MatchAsk{asked("", true), {FileWrong: true}} {
 		_, err := r.svc.RemoveAsked(context.Background(), wrongFilm, true, true, "", nil, ask)
 		if err == nil || strings.Contains(err.Error(), "/") ||
 			slices.ContainsFunc(titlesOf(t, r.st), func(title string) bool { return strings.Contains(err.Error(), title) }) {

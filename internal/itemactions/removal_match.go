@@ -8,8 +8,8 @@ import (
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
 
-// What the caller of a removal says of the item's match (change K.C50): which one
-// they saw, and that the item's file is not what it was matched to.
+// What the caller of a removal says of the item's match (change K.C50): what they
+// saw of it, and that the item's file is not what it was matched to.
 
 // refusesNow is why the removal is refused for that as the item id stands, before
 // anything is looked at on disk.
@@ -36,7 +36,8 @@ func (r *removal) holdSeries(ctx context.Context, tx pgx.Tx, it removedItem) err
 // askedMatch looks at the match once more in tx, which removes the first item of
 // the removal and holds that one's row: the match stays what it is until the item
 // is gone. Right before its rows go, and so before its first file does. Of a
-// series the first is an episode of it, whose match is the series'.
+// series the first is an episode of it, whose match is the series': what was seen is
+// the series' then.
 //
 // Where the file is not what it was matched to, tx says that this is missing, of
 // each episode the file is of: those the file covers besides stay in the catalog,
@@ -48,13 +49,16 @@ func (r *removal) askedMatch(ctx context.Context, tx pgx.Tx, it removedItem) err
 		return nil
 	}
 	h, err := store.HoldMatch(ctx, tx, it.id)
+	if err == nil && it.id != r.asked.id {
+		h, _, err = store.ReadMatch(ctx, tx, r.asked.id)
+	}
 	if err != nil {
 		return err
 	}
 	if err := h.Refuses(r.ask); err != nil || !r.ask.FileWrong {
 		return err
 	}
-	source, err := store.SourceOfFile(ctx, tx, it.id)
+	source, err := h.Source()
 	if err != nil {
 		return err
 	}

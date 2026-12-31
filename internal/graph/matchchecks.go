@@ -25,6 +25,7 @@ const (
 
 type matchCheckResolver struct{ c store.MatchCheck }
 
+func (r *matchCheckResolver) Seen() string         { return r.c.Seen }
 func (r *matchCheckResolver) Revision() int32      { return r.c.Revision }
 func (r *matchCheckResolver) By() *string          { return r.c.By }
 func (r *matchCheckResolver) NameDiffers() bool    { return r.c.Name }

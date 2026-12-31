@@ -19,10 +19,12 @@ import (
 // one. An answer is of one match and one file: whoever reads it compares both,
 // and nobody takes one away that says nothing any more.
 //
-// Whoever looks at a title's revision and then writes holds, in this order: the
-// title's row (the series' before its episode's, but for a removal, which has the
-// episode's long before), the match's id rows, the match's row (HoldMatch). The
-// revision is raised under the last of them alone, whoever raises it.
+// Who acts on a match says what they saw (MatchCheck.Seen): the match, its answer,
+// whether the title is described by hand, and its files. It is compared right
+// before the first write, by who holds, in this order: the title's row (the
+// series' before its episode's, but for a removal, which has the episode's long
+// before), the match's id rows, the match's row (HoldMatch). The revision is raised
+// under the last of them alone, whoever raises it.
 
 const matchAnswersTable = "com_nalet_katalog_matchanswers"
 
@@ -41,7 +43,8 @@ const (
 
 func matchAnswersReady(ctx context.Context, q querier) (ok bool, err error) {
 	err = q.QueryRow(ctx, `SELECT to_regclass($1::text) IS NOT NULL AND to_regprocedure('katalog_item_files(text)') IS NOT NULL
-		AND to_regprocedure('katalog_same_files(jsonb, jsonb)') IS NOT NULL`, matchAnswersTable).Scan(&ok)
+		AND to_regprocedure('katalog_same_files(jsonb, jsonb)') IS NOT NULL
+		AND to_regprocedure('katalog_match_seen(text)') IS NOT NULL`, matchAnswersTable).Scan(&ok)
 	return ok, err
 }
 
@@ -107,14 +110,14 @@ func NotForSeries(itemID string) error {
 // MatchAsk is what a caller says of a title's match as they change or remove the
 // title.
 type MatchAsk struct {
-	// Revision is the match's the caller saw; nil: it is not looked at.
-	Revision *int32
+	// Seen is what the caller saw (MatchCheck.Seen); nil: it is not looked at.
+	Seen *string
 	// FileWrong says that the title's file is another one than the match.
 	FileWrong bool
 }
 
 // None reports whether nothing is said.
-func (a MatchAsk) None() bool { return a.Revision == nil && !a.FileWrong }
+func (a MatchAsk) None() bool { return a.Seen == nil && !a.FileWrong }
 
 // ---- a title's match ----
 
@@ -127,7 +130,13 @@ type HeldMatch struct {
 	Revision        int32
 	Matched         bool
 	Season, Episode *int32
-	ids             map[string]string
+	// Seen is the title's as MatchCheck has it.
+	Seen string
+	ids  map[string]string
+	// files are the originals Seen is of (katalog_item_files); hasFile is whether
+	// there is an original or a package.
+	files   []byte
+	hasFile bool
 }
 
 const heldTitleSQL = `SELECT lower(btrim(i.type)), i.seasonnumber, i.episodenumber, COALESCE(CASE lower(btrim(i.type))
@@ -145,6 +154,13 @@ func ReadMatch(ctx context.Context, q Querier, itemID string) (h HeldMatch, ok b
 	if errors.Is(err, pgx.ErrNoRows) {
 		return h, false, nil
 	}
+	if err != nil {
+		return h, false, err
+	}
+	// In one statement: an answer is kept with the files that Seen is of.
+	err = q.QueryRow(ctx, `SELECT COALESCE(katalog_match_seen($1::text), ''), katalog_item_files($1::text), EXISTS (
+			SELECT 1 FROM com_nalet_katalog_items i JOIN com_nalet_katalog_playbackassets a ON a.item_id = COALESCE(to_jsonb(i)->>'coveredby', i.id)
+			WHERE i.id = $1::text AND COALESCE(a.kind, 'primary') IN ('primary', 'packaged'))`, itemID).Scan(&h.Seen, &h.files, &h.hasFile)
 	if err != nil || h.Owner == "" {
 		return h, err == nil, err
 	}
@@ -202,26 +218,33 @@ func HoldMatch(ctx context.Context, tx pgx.Tx, itemID string) (HeldMatch, error)
 	return h, err
 }
 
-// Refuses is why what is said of the match is refused, nil where it is not: it is
-// said of another match, or of a title with no file of its own or no match that
-// could be missing.
+// Refuses is why what is said of the match is refused, nil where it is not: the
+// title is no longer what was seen, or it has no file of its own, no match that
+// could be missing or no file that could be wrong.
 func (h HeldMatch) Refuses(a MatchAsk) error {
 	if a.FileWrong && (h.Type == "series" || h.Type == "season") {
 		return NotForSeries(h.ItemID)
 	}
-	if a.FileWrong && a.Revision == nil && h.missing() != nil {
-		return matchRefused(http.StatusBadRequest, "REVISION_NEEDED",
-			"fileWrong needs revision, the one of the match you saw (matchCheck.revision). Nothing was changed.")
+	if a.FileWrong && a.Seen == nil && h.missing() != nil {
+		return matchRefused(http.StatusBadRequest, "SEEN_NEEDED",
+			"fileWrong needs seen, the one of the match you saw (matchCheck.seen). Nothing was changed.")
 	}
-	if a.Revision != nil && *a.Revision != h.Revision {
+	if a.Seen != nil && *a.Seen != h.Seen {
 		return matchRefused(http.StatusConflict, "MATCH_CHANGED",
-			"%s was matched again since you looked: its match is of the revision %d now, not %d. Nothing was changed.",
-			h.ItemID, h.Revision, *a.Revision)
+			"%s changed since you looked: its match, the answer to it or its file is another one now. Nothing was changed.", h.ItemID)
 	}
 	if a.FileWrong && h.missing() == nil {
 		return h.notMatched()
 	}
+	if a.FileWrong && !h.hasFile {
+		return h.noFile()
+	}
 	return nil
+}
+
+func (h HeldMatch) noFile() error {
+	return matchRefused(http.StatusConflict, "NO_FILE",
+		"%s has no file that could be another one or a part. Nothing was changed.", h.ItemID)
 }
 
 func (h HeldMatch) notMatched() error {
@@ -289,12 +312,14 @@ func TellFileWrong(ctx context.Context, tx pgx.Tx, h HeldMatch, outcome, sourceI
 	return nil
 }
 
-// SourceOfFile is, through q, the id of the title's file: "" where the catalog
-// knows none, and where the title has several.
-func SourceOfFile(ctx context.Context, q Querier, itemID string) (id string, err error) {
-	err = q.QueryRow(ctx, `SELECT COALESCE(CASE WHEN jsonb_array_length(f) = 1 THEN f->0->>'source' END, '')
-		FROM katalog_item_files($1) f`, itemID).Scan(&id)
-	return id, err
+// Source is the id of the title's file: "" where the catalog knows none, and where
+// the title has several.
+func (h HeldMatch) Source() (string, error) {
+	var files []struct{ Source string }
+	if err := json.Unmarshal(h.files, &files); err != nil || len(files) != 1 {
+		return "", err
+	}
+	return files[0].Source, nil
 }
 
 // CoveredBy are, through q, the other episodes the title's file is of too, by
@@ -342,12 +367,12 @@ func MatchAnswersOf(ctx context.Context, q Querier, itemIDs []string) (map[strin
 	return out, err
 }
 
-// AnswerMatch keeps an admin's answer to the match of the title that has the
-// revision: AnswerRight, or AnswerPart, which also tells that what the file is a
-// part of is missing. The same answer to the same match and file changes nothing.
-// What is refused is a MatchRefused, and one the database gives up as a deadlock
-// three times ErrBusy, nothing changed.
-func (s *Store) AnswerMatch(ctx context.Context, itemID string, revision int32, answer string) error {
+// AnswerMatch keeps an admin's answer to the match of the title that they saw
+// (MatchCheck.Seen): AnswerRight, or AnswerPart, which also tells that what the
+// file is a part of is missing. The same answer to the same match and file changes
+// nothing. What is refused is a MatchRefused, and one the database gives up as a
+// deadlock three times ErrBusy, nothing changed.
+func (s *Store) AnswerMatch(ctx context.Context, itemID, seen, answer string) error {
 	if answer != AnswerRight && answer != AnswerPart {
 		return fmt.Errorf("no answer to a match: %q", answer)
 	}
@@ -358,12 +383,12 @@ func (s *Store) AnswerMatch(ctx context.Context, itemID string, revision int32, 
 	}
 	return Again(func() error {
 		return pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-			return answerIn(ctx, tx, itemID, revision, answer)
+			return answerIn(ctx, tx, itemID, seen, answer)
 		})
 	})
 }
 
-func answerIn(ctx context.Context, tx pgx.Tx, itemID string, revision int32, answer string) error {
+func answerIn(ctx context.Context, tx pgx.Tx, itemID, seen, answer string) error {
 	h, ok, err := ReadMatch(ctx, tx, itemID)
 	if err != nil {
 		return err
@@ -389,22 +414,14 @@ func answerIn(ctx context.Context, tx pgx.Tx, itemID string, revision int32, ans
 	if h, err = HoldMatch(ctx, tx, itemID); err != nil {
 		return err
 	}
-	if err := h.Refuses(MatchAsk{Revision: &revision}); err != nil {
+	if err := h.Refuses(MatchAsk{Seen: &seen}); err != nil {
 		return err
 	}
 	if h.missing() == nil && !(h.Type == "series" && h.Matched) {
 		return h.notMatched()
 	}
-	if answer == AnswerPart {
-		var has bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM com_nalet_katalog_items i JOIN com_nalet_katalog_playbackassets a
-			ON a.item_id = COALESCE(to_jsonb(i)->>'coveredby', i.id) WHERE i.id = $1
-				AND COALESCE(a.kind, 'primary') IN ('primary', 'packaged'))`, itemID).Scan(&has); err != nil {
-			return err
-		}
-		if !has {
-			return matchRefused(http.StatusConflict, "NO_FILE", "%s has no file that could be a part. Nothing was changed.", itemID)
-		}
+	if answer == AnswerPart && !h.hasFile {
+		return h.noFile()
 	}
 	before, err := MatchAnswersOf(ctx, tx, []string{itemID})
 	if err != nil || before[itemID].Answer == answer {
@@ -415,16 +432,16 @@ func answerIn(ctx context.Context, tx pgx.Tx, itemID string, revision int32, ans
 		season, episode = nil, nil
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO `+matchAnswersTable+` AS a (item_id, answer, answeredat, owner, season, episode, revision, files)
-		VALUES ($1::varchar, $2, statement_timestamp(), $3, $4, $5, $6, katalog_item_files($1::text))
+		VALUES ($1::varchar, $2, statement_timestamp(), $3, $4, $5, $6, $7::text::jsonb)
 		ON CONFLICT (item_id) DO UPDATE SET answer = excluded.answer, answeredat = excluded.answeredat, owner = excluded.owner,
 			season = excluded.season, episode = excluded.episode, revision = excluded.revision, files = excluded.files`,
-		itemID, answer, h.Owner, season, episode, revision); err != nil {
+		itemID, answer, h.Owner, season, episode, h.Revision, string(h.files)); err != nil {
 		return err
 	}
 	if answer != AnswerPart {
 		return nil
 	}
-	source, err := SourceOfFile(ctx, tx, itemID)
+	source, err := h.Source()
 	if err != nil {
 		return err
 	}

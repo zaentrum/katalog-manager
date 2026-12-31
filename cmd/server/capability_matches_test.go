@@ -68,6 +68,13 @@ func TestKC8DescribeFromATerminal(t *testing.T) {
 	c, _ := newMatchesCLI(t)
 	st := c.in.st
 	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_itemexternalids (id, item_id, source, externalid) VALUES ('x', 'm1', 'tmdb', '7')`)
+	// Matched again once its plan was read, it keeps that match.
+	c.between = func() {
+		storetest.Exec(t, st, `UPDATE com_nalet_katalog_itemexternalids SET externalid = '8' WHERE item_id = 'm1'`)
+	}
+	if r := c.run(t, "describe", given{"id": "m1", "on": true}); r.refused != "m1 changed since you looked: its match, the answer to it or its file is another one now. Nothing was changed." {
+		t.Errorf("matched again meanwhile: %q %q", r.refused, r.out)
+	}
 	r := c.does(t, "describe", given{"id": "m1", "on": true})
 	has(t, "the plan", r.plan, "title: A Film", "match: matched", "its match goes, with all the match gave it", "enrichment leaves it from now on")
 	if !slices.Equal(r.out, []string{"described by hand"}) {

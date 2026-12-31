@@ -179,9 +179,9 @@ the admin's sign-in, each one a GraphQL operation or a route of this service:
 | `zae catalog title <id>`, `person <id>` | `item`, `person` |
 | `zae catalog matches <id>` | `matchCandidates` |
 | `zae catalog match <id>`, `enrich <id>` | `identify`, `enrichOne` |
-| `zae catalog describe <id>` (`--on=false`) | `describeByHand`; its plan `item` |
+| `zae catalog describe <id>` (`--on=false`) | `describeByHand`, with what its plan saw of the match as `seen`; its plan `item` |
 | `zae catalog edit <id>`, `unlock <id>` | `updateItem` |
-| `zae catalog remove <id>` (`--files`, `--file-wrong`) | `deleteItem`, with the plan's number of episodes as `expectedEpisodes` and the `revision` of its match; its plan `removalPreview` and `item` |
+| `zae catalog remove <id>` (`--files`, `--file-wrong`) | `deleteItem`, with the plan's number of episodes as `expectedEpisodes` and what it saw of the match as `seen`; its plan `removalPreview` and `item` |
 | `zae catalog track-language <id> <kind> <ordinal> <language>` | `setTrackLanguage` |
 | `zae catalog check <id>`, `package <id>` | `validateItem`, `packageItem` |
 | `zae catalog reencode <id>` | `reencodeItem`; its plan `item` |
@@ -1207,21 +1207,27 @@ given another file keeps its match and forgets the name and year searched.
 
 ### Answers to a match
 
-An admin says one of four things of the match they see, each with the
-`revision` it had (`matchCheck.revision`):
+An admin says one of four things of the match they see, each with what they saw
+(`matchCheck.seen`):
 
 | What | Call |
 |---|---|
-| it is another movie or series | `identify(id, tmdbId, revision)` |
-| the file is another movie than the one it was matched to | `identify(id, tmdbId, revision, fileWrong: true)`, or `deleteItem(id, revision, fileWrong: true)` |
-| the file is a part of it | `answerMatch(id, revision, answer: PART)` |
-| it is right | `answerMatch(id, revision, answer: RIGHT)` |
+| it is another movie or series | `identify(id, tmdbId, seen)` |
+| the file is another movie than the one it was matched to | `identify(id, tmdbId, seen, fileWrong: true)`, or `deleteItem(id, seen, fileWrong: true)` |
+| the file is a part of it | `answerMatch(id, seen, answer: PART)` |
+| it is right | `answerMatch(id, seen, answer: RIGHT)` |
 
-The revision is looked at in the transaction that writes, with the match's row
-held. With another one nothing changes, neither a row nor a file, and the call is
-refused with `MATCH_CHANGED`. A call that names none goes on as before.
-Whatever says that a file is wrong, and every `answerMatch`, is refused to an
-automation (`ADMIN_ONLY`).
+`describeByHand(id, on, seen)` takes it, too. `seen` is a digest of all that the
+admin decides by (`katalog_match_seen`): which match it is, the last answer and
+when it was given, whether the title is described by hand, and the row, the size
+and the time of each file the title has, of an episode its own files with its
+series' match. It is compared in the transaction that writes, with the match's row
+held, right before the first write. Where any of it is another by now nothing
+changes, neither a row nor a file, and the call is refused with `MATCH_CHANGED`; a
+file that only moved is the same. A call that names none goes on as before, but for
+`fileWrong`, which needs it (`SEEN_NEEDED`), and a file (`NO_FILE`). A title without
+a match has no `matchCheck`, and so nothing to name. Whatever says that a file is
+wrong, and every `answerMatch`, is refused to an automation (`ADMIN_ONLY`).
 
 An answer is kept with the match and the files it was given to
 (`db/migrations/094_match_answers.sql`) and says something for as long as both are

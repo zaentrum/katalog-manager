@@ -22,7 +22,9 @@ type Matcher interface {
 	// MatchCandidates are at most ten, the best first. words is a title or an
 	// id, "" for the title's own names.
 	MatchCandidates(ctx context.Context, id, words string, year *int) ([]MatchCandidate, error)
-	DescribeByHand(ctx context.Context, id string, on bool) error
+	// DescribeByHand: seen is what the caller saw of the match, nil for one who
+	// says nothing of it.
+	DescribeByHand(ctx context.Context, id string, on bool, seen *string) error
 }
 
 // MatchCandidate is a title of the reference database another may be matched to.
@@ -130,9 +132,9 @@ func adminAnswers(ctx context.Context, what string, says bool) error {
 
 // AnswerMatch is Mutation.answerMatch.
 func (r *Resolver) AnswerMatch(ctx context.Context, args struct {
-	ID       graphql.ID
-	Revision int32
-	Answer   string
+	ID     graphql.ID
+	Seen   string
+	Answer string
 }) (*matchCheckResolver, error) {
 	if err := adminAnswers(ctx, "answerMatch", true); err != nil {
 		return nil, err
@@ -141,7 +143,7 @@ func (r *Resolver) AnswerMatch(ctx context.Context, args struct {
 		return nil, err
 	}
 	id := string(args.ID)
-	if err := r.store.AnswerMatch(ctx, id, args.Revision, args.Answer); err != nil {
+	if err := r.store.AnswerMatch(ctx, id, args.Seen, args.Answer); err != nil {
 		return nil, busyError(err)
 	}
 	checks, err := r.store.MatchChecksOf(ctx, []string{id})
@@ -156,8 +158,9 @@ func (r *Resolver) AnswerMatch(ctx context.Context, args struct {
 
 // DescribeByHand is Mutation.describeByHand.
 func (r *Resolver) DescribeByHand(ctx context.Context, args struct {
-	ID graphql.ID
-	On bool
+	ID   graphql.ID
+	On   bool
+	Seen *string
 }) (*itemResolver, error) {
 	if err := r.allow(ctx, "Mutation.describeByHand"); err != nil {
 		return nil, err
@@ -165,7 +168,7 @@ func (r *Resolver) DescribeByHand(ctx context.Context, args struct {
 	if r.svc.Matches == nil {
 		return nil, errNotConfigured
 	}
-	if err := r.svc.Matches.DescribeByHand(ctx, string(args.ID), args.On); err != nil {
+	if err := r.svc.Matches.DescribeByHand(ctx, string(args.ID), args.On, args.Seen); err != nil {
 		return nil, busyError(err)
 	}
 	it, err := r.store.GetItemBase(ctx, string(args.ID))

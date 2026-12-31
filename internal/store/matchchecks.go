@@ -245,6 +245,10 @@ type MatchCheck struct {
 	Length, Year, Name bool
 	// Answer is an admin's to this match and this file (matchanswers.go).
 	Answer *MatchAnswer
+	// Seen is one digest of all an admin who looks at it decides by
+	// (katalog_match_seen): another one once any of it is another. "" without
+	// migration 094.
+	Seen string
 }
 
 // matchChecksSQL is, in SQL, the entries of a WITH clause whose last, s, is each
@@ -304,6 +308,17 @@ func (s *Store) MatchChecksOf(ctx context.Context, itemIDs []string) (map[string
 	if ok, err := s.MatchChecksReady(ctx, s.pool); err != nil || !ok {
 		return nil, err
 	}
+	answered, err := s.MatchAnswersReady(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// First: what is shown is what was seen, or newer, and then refused as changed.
+	seen := map[string]string{}
+	if answered {
+		if seen, err = matchesSeen(ctx, s.pool, itemIDs); err != nil {
+			return nil, err
+		}
+	}
 	rows, err := s.pool.Query(ctx, `WITH `+matchChecksSQL(true)+` SELECT `+matchCheckColumns+` FROM s`, itemIDs)
 	if err != nil {
 		return nil, err
@@ -321,8 +336,8 @@ func (s *Store) MatchChecksOf(ctx context.Context, itemIDs []string) (map[string
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if ok, err := s.MatchAnswersReady(ctx); err != nil || !ok {
-		return out, err
+	if !answered {
+		return out, nil
 	}
 	if rows, err = s.pool.Query(ctx, `SELECT i.id, m.revision, m.matchedby, m.matchedat FROM com_nalet_katalog_items i
 			JOIN com_nalet_katalog_items p ON p.id = i.parent_id LEFT JOIN com_nalet_katalog_items g ON g.id = p.parent_id
@@ -347,6 +362,25 @@ func (s *Store) MatchChecksOf(ctx context.Context, itemIDs []string) (map[string
 			c.Answer = &a
 		}
 	}
+	for id, c := range out {
+		c.Seen = seen[id]
+	}
+	return out, err
+}
+
+// matchesSeen are, through q, the MatchCheck.Seen of the titles, by the title. It
+// needs migration 094.
+func matchesSeen(ctx context.Context, q Querier, itemIDs []string) (map[string]string, error) {
+	rows, err := q.Query(ctx, `SELECT i.id, katalog_match_seen(i.id) FROM com_nalet_katalog_items i WHERE i.id = ANY($1::text[])`, itemIDs)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	var id, seen string
+	_, err = pgx.ForEachRow(rows, []any{&id, &seen}, func() error {
+		out[id] = seen
+		return nil
+	})
 	return out, err
 }
 
@@ -431,9 +465,10 @@ func (s *Store) MatchChecks(ctx context.Context, first int32, after string) (Mat
 	}
 	// One that was answered is listed no more, while the answer says something.
 	unanswered := ""
-	if ok, err := s.MatchAnswersReady(ctx); err != nil {
+	answered, err := s.MatchAnswersReady(ctx)
+	if err != nil {
 		return out, err
-	} else if ok {
+	} else if answered {
 		unanswered = ` AND NOT EXISTS (SELECT 1 FROM ` + answeredSQL + ` WHERE a.item_id = s.item_id)`
 	}
 
@@ -495,5 +530,16 @@ func (s *Store) MatchChecks(ctx context.Context, first int32, after string) (Mat
 		}
 	}
 	out.Total = int32(total)
-	return out, nil
+	if !answered {
+		return out, nil
+	}
+	ids := make([]string, len(out.Rows))
+	for i, r := range out.Rows {
+		ids[i] = r.Check.ItemID
+	}
+	seen, err := matchesSeen(ctx, tx, ids) // in the same view
+	for i := range out.Rows {
+		out.Rows[i].Check.Seen = seen[ids[i]]
+	}
+	return out, err
 }

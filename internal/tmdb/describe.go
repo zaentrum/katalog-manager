@@ -71,8 +71,9 @@ func (s *Service) stepDescribed(ctx context.Context, tx pgx.Tx, id string) error
 // more. On, its match goes with all it gave: what a person wrote, what a details
 // file gives and what the video holds stay, and the title is called as its file
 // says. Off, it is without a match, and the sweep looks it up. What is so already
-// changes nothing.
-func (s *Service) DescribeByHand(ctx context.Context, id string, on bool) error {
+// changes nothing. seen is what they saw of the match (store.MatchCheck.Seen), nil
+// for one who says nothing of it: of a title that changed since nothing is written.
+func (s *Service) DescribeByHand(ctx context.Context, id string, on bool, seen *string) error {
 	typ, _, _, found, err := s.loadItem(ctx, id)
 	if err != nil {
 		return err
@@ -86,7 +87,10 @@ func (s *Service) DescribeByHand(ctx context.Context, id string, on bool) error 
 	if !s.wholeReady(ctx) {
 		return errors.New("the migrations of the matches (090, 092, 093) are not all applied")
 	}
-	m := &newMatch{id: id, typ: typ, hand: true, movie: &tmdbMovie{}, files: s.filesOn(ctx)}
+	m := &newMatch{id: id, typ: typ, hand: true, movie: &tmdbMovie{}, files: s.filesOn(ctx), ask: store.MatchAsk{Seen: seen}}
+	if err := s.refusesNow(ctx, id, typ, m.ask); err != nil {
+		return err
+	}
 	if on {
 		s.settleUnder(ctx, m)
 	}
@@ -104,6 +108,11 @@ func (s *Service) DescribeByHand(ctx context.Context, id string, on bool) error 
 
 func (s *Service) describeIn(ctx context.Context, tx pgx.Tx, m *newMatch, on bool) error {
 	m.left = ""
+	if !m.ask.None() {
+		if _, _, err := askedIn(ctx, tx, m); err != nil {
+			return err
+		}
+	}
 	keep, gone, err := s.heldAs(ctx, tx, m)
 	if err != nil {
 		return err

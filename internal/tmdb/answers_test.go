@@ -45,10 +45,21 @@ func codeOf(err error) string {
 	return err.Error()
 }
 
-// ask is what is said of the match of the revision.
-func ask(revision int, wrong bool) store.MatchAsk {
-	r := int32(revision)
-	return store.MatchAsk{Revision: &r, FileWrong: wrong}
+// ask is what one says who saw seen of the match.
+func ask(seen string, wrong bool) store.MatchAsk {
+	return store.MatchAsk{Seen: &seen, FileWrong: wrong}
+}
+
+// seen is what one sees of the title's match now.
+func (w *wholeWorld) seen(t testing.TB, id string) string {
+	t.Helper()
+	return columnOf(t, w.st, `SELECT katalog_match_seen(id) FROM com_nalet_katalog_items WHERE id = $1`, id)
+}
+
+// asks is what one says who sees the title now.
+func (w *wholeWorld) asks(t testing.TB, id string, wrong bool) store.MatchAsk {
+	t.Helper()
+	return ask(w.seen(t, id), wrong)
 }
 
 func (w *wholeWorld) revision(t testing.TB, id string) int {
@@ -114,7 +125,7 @@ func TestKC50AMatchByHandSaysThatTheFileIsAnotherMovie(t *testing.T) {
 	id := w.title(t)
 	source := w.source(t, id)
 	factstest.Send(t, w.st)
-	if err := w.saying(id, newFilm, ask(1, true)); err != nil {
+	if err := w.saying(id, newFilm, w.asks(t, id, true)); err != nil {
 		t.Fatal(err)
 	}
 	if got := w.revision(t, id); got != 2 {
@@ -141,8 +152,8 @@ func TestKC50AMatchByHandSaysThatTheFileIsAnotherMovie(t *testing.T) {
 	if text := strings.ToLower(string(said)); strings.Contains(text, "harbour") || strings.Contains(text, "mkv") || strings.Contains(text, "a file") {
 		t.Errorf("the fact names more than ids: %s", said)
 	}
-	// Without fileWrong the revision alone is looked at, and nothing is missing.
-	if err := w.saying(id, oldFilm, ask(2, false)); err != nil {
+	// Without fileWrong only what was seen is looked at, and nothing is missing.
+	if err := w.saying(id, oldFilm, w.asks(t, id, false)); err != nil {
 		t.Fatal(err)
 	}
 	if got := w.told(t, id); !strings.HasPrefix(got, "matched changed ") || strings.Contains(got, "wrong") {
@@ -164,6 +175,8 @@ func TestKC50WhatIdentifyRefuses(t *testing.T) {
 	w.describe(t, bare, true)
 	fresh := "f0000000-0000-4000-8000-000000000001"
 	storetest.AddItem(t, w.st, fresh, "movie", "A File", "")
+	fileless := w.title(t)
+	storetest.Exec(t, w.st, `DELETE FROM com_nalet_katalog_playbackassets WHERE item_id = $1`, fileless)
 	storetest.Exec(t, w.st, `DELETE FROM com_nalet_katalog_facts`)
 	for _, c := range []struct {
 		what, id string
@@ -171,17 +184,18 @@ func TestKC50WhatIdentifyRefuses(t *testing.T) {
 		ask      store.MatchAsk
 		code     string
 	}{
-		{"another revision", film, newFilm, ask(2, false), "MATCH_CHANGED"},
-		{"another revision, the file wrong", film, newFilm, ask(0, true), "MATCH_CHANGED"},
-		{"no revision", film, newFilm, store.MatchAsk{FileWrong: true}, "REVISION_NEEDED"},
-		{"the match it has", film, oldFilm, ask(1, true), "SAME_MATCH"},
-		{"a title described by hand", bare, newFilm, ask(w.revision(t, bare), true), "NOT_MATCHED"},
+		{"another was seen", film, newFilm, w.asks(t, bare, false), "MATCH_CHANGED"},
+		{"nothing was seen, the file wrong", film, newFilm, ask("", true), "MATCH_CHANGED"},
+		{"what was seen is not said", film, newFilm, store.MatchAsk{FileWrong: true}, "SEEN_NEEDED"},
+		{"the match it has", film, oldFilm, w.asks(t, film, true), "SAME_MATCH"},
+		{"a title described by hand", bare, newFilm, w.asks(t, bare, true), "NOT_MATCHED"},
 		{"a title never matched", fresh, newFilm, store.MatchAsk{FileWrong: true}, "NOT_MATCHED"},
-		{"a series' file", show[0], newFilm, ask(1, true), "NOT_FOR_SERIES"},
-		{"a series, another revision", show[0], newFilm, ask(9, false), "MATCH_CHANGED"},
-		{"a season's file", show[1], newFilm, ask(1, true), "NOT_FOR_SERIES"},
-		{"an episode's file", show[2], newFilm, ask(1, true), "MOVIE_OR_SERIES_ONLY"},
-		{"an episode, a revision", show[2], newFilm, ask(1, false), "MOVIE_OR_SERIES_ONLY"},
+		{"a title without a file", fileless, newFilm, w.asks(t, fileless, true), "NO_FILE"},
+		{"a series' file", show[0], newFilm, w.asks(t, show[0], true), "NOT_FOR_SERIES"},
+		{"a series, another was seen", show[0], newFilm, w.asks(t, film, false), "MATCH_CHANGED"},
+		{"a season's file", show[1], newFilm, w.asks(t, show[1], true), "NOT_FOR_SERIES"},
+		{"an episode's file", show[2], newFilm, w.asks(t, show[2], true), "MOVIE_OR_SERIES_ONLY"},
+		{"an episode, seen", show[2], newFilm, w.asks(t, show[2], false), "MOVIE_OR_SERIES_ONLY"},
 	} {
 		was := w.now(t, c.id)
 		if got := codeOf(w.saying(c.id, c.to, c.ask)); got != c.code {
@@ -194,13 +208,17 @@ func TestKC50WhatIdentifyRefuses(t *testing.T) {
 			t.Errorf("%s: told %s", c.what, got)
 		}
 	}
-	// A series is matched by its revision, too.
-	if err := w.saying(show[0], newFilm, ask(1, false)); err != nil || w.revision(t, show[0]) != 2 {
+	// A series is matched with what was seen, too, and a title without a file with
+	// another match.
+	if err := w.saying(fileless, newFilm, w.asks(t, fileless, false)); err != nil {
+		t.Errorf("a title without a file: %v", err)
+	}
+	if err := w.saying(show[0], newFilm, w.asks(t, show[0], false)); err != nil || w.revision(t, show[0]) != 2 {
 		t.Errorf("a series: %v, revision %d", err, w.revision(t, show[0]))
 	}
 }
 
-// K.C50: the revision is looked at once more where the match is written: of two
+// K.C50: what was seen is looked at once more where the match is written: of two
 // who saw the same match one is refused, whatever each asks.
 func TestKC50OfTwoWhoSawTheSameMatchOneIsRefused(t *testing.T) {
 	w := newWholeWorld(t)
@@ -208,7 +226,7 @@ func TestKC50OfTwoWhoSawTheSameMatchOneIsRefused(t *testing.T) {
 	id := w.title(t)
 	for n := range times(t, "KATALOG_TEST_ROUNDS", 20) {
 		w.told(t, id)
-		seen := w.revision(t, id)
+		was, seen := w.revision(t, id), w.seen(t, id)
 		to := []int64{newFilm, oldFilm}[n%2]
 		errs := make(chan error, 2)
 		go func() { errs <- w.saying(id, to, ask(seen, true)) }()
@@ -217,8 +235,8 @@ func TestKC50OfTwoWhoSawTheSameMatchOneIsRefused(t *testing.T) {
 		if a+b != "MATCH_CHANGED" {
 			t.Fatalf("round %d: %q and %q", n, a, b)
 		}
-		if got := w.revision(t, id); got != seen+1 {
-			t.Fatalf("round %d: the revision is %d, was %d", n, got, seen)
+		if got := w.revision(t, id); got != was+1 {
+			t.Fatalf("round %d: the revision is %d, was %d", n, got, was)
 		}
 		if got := w.told(t, id); strings.Count(got, "wrong other") != 1 || strings.Count(got, "matched") != 1 {
 			t.Fatalf("round %d: told %s", n, got)
@@ -253,7 +271,7 @@ func TestKC50AnAnswerChangesNothingElse(t *testing.T) {
 		told   int
 	}{{"RIGHT", 0}, {"RIGHT", 0}, {"PART", 1}, {"PART", 0}, {"RIGHT", 0}, {"PART", 1}} {
 		before := at
-		if err := w.st.AnswerMatch(ctx, id, 1, c.answer); err != nil {
+		if err := w.st.AnswerMatch(ctx, id, w.seen(t, id), c.answer); err != nil {
 			t.Fatal(err)
 		}
 		at = columnOf(t, w.st, `SELECT answer || ' ' || answeredat FROM com_nalet_katalog_matchanswers WHERE item_id = $1`, id)
@@ -296,6 +314,17 @@ func TestKC50AnAnswerGoesWithItsMatchAndItsFile(t *testing.T) {
 	const newSource = `WITH s AS (INSERT INTO com_nalet_katalog_itemsources (id, item_id, filename, arrivalpath, sizebytes, state)
 			VALUES (gen_random_uuid()::varchar, $1::varchar, 'b.mkv', '/media/b-' || $1::varchar || '.mkv', 1000, 'present') RETURNING id, arrivalpath)
 		UPDATE com_nalet_katalog_playbackassets a SET sourceid = s.id, path = s.arrivalpath FROM s WHERE a.item_id = $1::varchar`
+	// A move gives the file its time again, which goes with a path (066).
+	moved := func(id string) error {
+		for _, text := range []string{`UPDATE com_nalet_katalog_itemsources SET arrivalpath = '/fast/' || item_id WHERE item_id = $1`,
+			`UPDATE com_nalet_katalog_playbackassets SET path = '/fast/' || item_id WHERE item_id = $1`,
+			`UPDATE com_nalet_katalog_playbackassets SET filemodifiedat = '2026-04-04' WHERE item_id = $1`} {
+			if err := sql(text)(id); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	for what, c := range map[string]struct {
 		sourced bool
 		do      func(id string) error
@@ -303,13 +332,15 @@ func TestKC50AnAnswerGoesWithItsMatchAndItsFile(t *testing.T) {
 	}{
 		"another match":              {true, func(id string) error { return w.saying(id, newFilm, store.MatchAsk{}) }, false},
 		"the same match again":       {true, func(id string) error { return w.saying(id, oldFilm, store.MatchAsk{}) }, false},
-		"described by hand":          {true, func(id string) error { return w.s.DescribeByHand(ctx, id, true) }, false},
+		"described by hand":          {true, func(id string) error { return w.s.DescribeByHand(ctx, id, true, nil) }, false},
 		"another file":               {true, sql(newSource), false},
 		"another file, none known":   {false, sql(`UPDATE com_nalet_katalog_playbackassets SET path = path || '.new' WHERE item_id = $1`), false},
 		"written over":               {false, sql(`UPDATE com_nalet_katalog_playbackassets SET sizebytes = 77 WHERE item_id = $1`), false},
+		"written over, as long":      {false, sql(`UPDATE com_nalet_katalog_playbackassets SET filemodifiedat = '2026-05-05' WHERE item_id = $1`), false},
+		"as long, the same hash":     {true, sql(`UPDATE com_nalet_katalog_playbackassets SET filemodifiedat = '2026-05-05' WHERE item_id = $1`), false},
 		"another file beside it":     {true, sql(`INSERT INTO com_nalet_katalog_playbackassets (id, item_id, path, isprimary) VALUES (gen_random_uuid()::varchar, $1::varchar, '/media/c-' || $1::varchar, true)`), false},
 		"its file is gone":           {true, sql(`DELETE FROM com_nalet_katalog_playbackassets WHERE item_id = $1`), false},
-		"moved to another storage":   {true, sql(`WITH s AS (UPDATE com_nalet_katalog_itemsources SET arrivalpath = '/fast/' || item_id WHERE item_id = $1) UPDATE com_nalet_katalog_playbackassets SET path = '/fast/' || item_id WHERE item_id = $1`), true},
+		"moved to another storage":   {true, moved, true},
 		"a person's edit":            {true, sql(`UPDATE com_nalet_katalog_items SET title = 'By hand', modifiedat = now() WHERE id = $1`), true},
 		"a sweep":                    {true, func(id string) error { return ended(w.s.EnrichOne(ctx, id)) }, true},
 		"its first source was found": {false, func(id string) error { w.source(t, id); return nil }, true},
@@ -319,18 +350,25 @@ func TestKC50AnAnswerGoesWithItsMatchAndItsFile(t *testing.T) {
 			if c.sourced {
 				w.source(t, id)
 			}
-			storetest.Exec(t, w.st, `UPDATE com_nalet_katalog_playbackassets SET sizebytes = 1000 WHERE item_id = $1`, id)
-			if err := w.st.AnswerMatch(ctx, id, 1, store.AnswerRight); err != nil {
+			storetest.Exec(t, w.st, `UPDATE com_nalet_katalog_playbackassets SET sizebytes = 1000, filemodifiedat = '2026-04-04' WHERE item_id = $1`, id)
+			storetest.Exec(t, w.st, `UPDATE com_nalet_katalog_itemsources SET qh1 = 'sha256:' || repeat('0', 64) WHERE item_id = $1`, id)
+			if err := w.st.AnswerMatch(ctx, id, w.seen(t, id), store.AnswerRight); err != nil {
 				t.Fatal(err)
 			}
 			if w.answer(t, id) != "RIGHT" {
 				t.Fatal("it is not answered")
 			}
+			seen := w.seen(t, id)
 			if err := c.do(id); err != nil {
 				t.Fatal(err)
 			}
 			if got := w.answer(t, id); (got == "RIGHT") != c.stays {
 				t.Errorf("the answer is %q after", got)
+			}
+			// What was seen is another then, too. That a first source is known now
+			// is seen, though the file is the same.
+			if same := w.seen(t, id) == seen; same != (c.stays && what != "its first source was found") {
+				t.Errorf("what is seen is the same after: %v", same)
 			}
 		})
 	}
@@ -350,22 +388,23 @@ func TestKC50AnswersOfASeriesAndItsEpisodes(t *testing.T) {
 	factstest.Send(t, w.st)
 	for _, c := range []struct {
 		what, id string
-		revision int32
+		seen     string
 		answer   string
 		code     string
 	}{
-		{"PART of a series", ids[0], 1, "PART", "NOT_FOR_SERIES"},
-		{"PART of a season", ids[1], 1, "PART", "NOT_FOR_SERIES"},
-		{"RIGHT of a season", ids[1], 1, "RIGHT", "NOT_MATCHED"},
-		{"no title", "nobody", 1, "RIGHT", "NOT_FOUND"},
-		{"another revision", ids[2], 2, "PART", "MATCH_CHANGED"},
-		{"an episode without its numbers", unnumbered, 1, "PART", "NOT_MATCHED"},
-		{"an episode without a file", empty, 1, "PART", "NO_FILE"},
-		{"RIGHT of a series", ids[0], 1, "RIGHT", ""},
-		{"RIGHT of an episode", ids[3], 1, "RIGHT", ""},
-		{"PART of an episode in a season", ids[2], 1, "PART", ""},
+		{"PART of a series", ids[0], ids[0], "PART", "NOT_FOR_SERIES"},
+		{"PART of a season", ids[1], ids[1], "PART", "NOT_FOR_SERIES"},
+		{"RIGHT of a season", ids[1], ids[1], "RIGHT", "NOT_MATCHED"},
+		{"no title", "nobody", ids[0], "RIGHT", "NOT_FOUND"},
+		{"what was seen of another episode", ids[2], ids[3], "PART", "MATCH_CHANGED"},
+		{"what was seen of its series", ids[2], ids[0], "PART", "MATCH_CHANGED"},
+		{"an episode without its numbers", unnumbered, unnumbered, "PART", "NOT_MATCHED"},
+		{"an episode without a file", empty, empty, "PART", "NO_FILE"},
+		{"RIGHT of a series", ids[0], ids[0], "RIGHT", ""},
+		{"RIGHT of an episode", ids[3], ids[3], "RIGHT", ""},
+		{"PART of an episode in a season", ids[2], ids[2], "PART", ""},
 	} {
-		if got := codeOf(w.st.AnswerMatch(ctx, c.id, c.revision, c.answer)); got != c.code {
+		if got := codeOf(w.st.AnswerMatch(ctx, c.id, w.seen(t, c.seen), c.answer)); got != c.code {
 			t.Errorf("%s: %q, want %q", c.what, got, c.code)
 		}
 		want := c.answer
@@ -405,10 +444,10 @@ func TestKC50NoChangeWithoutItsFact(t *testing.T) {
 	storetest.Exec(t, w.st, `CREATE FUNCTION no_wrong() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
 		IF NEW.topic = 'catalog.file.wrong' THEN RAISE EXCEPTION 'no fact today'; END IF; RETURN NEW; END $$`)
 	storetest.Exec(t, w.st, `CREATE TRIGGER no_wrong BEFORE INSERT ON com_nalet_katalog_facts FOR EACH ROW EXECUTE FUNCTION no_wrong()`)
-	if err := w.saying(id, newFilm, ask(1, true)); err == nil {
+	if err := w.saying(id, newFilm, w.asks(t, id, true)); err == nil {
 		t.Error("identify says that it is done")
 	}
-	if err := w.st.AnswerMatch(context.Background(), id, 1, store.AnswerPart); err == nil {
+	if err := w.st.AnswerMatch(context.Background(), id, w.seen(t, id), store.AnswerPart); err == nil {
 		t.Error("answerMatch says that it is done")
 	}
 	if now := w.now(t, id); now != was || w.answer(t, id) != "" || w.told(t, id) != "" {
@@ -424,12 +463,13 @@ func TestKC50AnIdentifyKilledAtAnyStatementTellsWhatItDid(t *testing.T) {
 	s := w.service(t, w.beside(t, c))
 	film := int64(newFilm)
 	warm := w.title(t)
-	if err := ended(s.IdentifyAsked(context.Background(), warm, "", &film, ask(1, true))); err != nil {
+	if err := ended(s.IdentifyAsked(context.Background(), warm, "", &film, w.asks(t, warm, true))); err != nil {
 		t.Fatal(err)
 	}
 	again := w.title(t)
+	said := w.asks(t, again, true)
 	c.set(0)
-	if err := ended(s.IdentifyAsked(context.Background(), again, "", &film, ask(1, true))); err != nil {
+	if err := ended(s.IdentifyAsked(context.Background(), again, "", &film, said)); err != nil {
 		t.Fatal(err)
 	}
 	statements := c.set(0)
@@ -441,8 +481,9 @@ func TestKC50AnIdentifyKilledAtAnyStatementTellsWhatItDid(t *testing.T) {
 	for at := 1; at <= statements+1; at += step {
 		id := w.title(t)
 		w.told(t, id)
+		said := w.asks(t, id, true)
 		c.set(at)
-		_, _, _ = s.IdentifyAsked(context.Background(), id, "", &film, ask(1, true))
+		_, _, _ = s.IdentifyAsked(context.Background(), id, "", &film, said)
 		c.set(0)
 		got := fmt.Sprint(w.revision(t, id), " ", w.told(t, id))
 		left[got]++
@@ -520,7 +561,7 @@ func TestKC50BesideEveryOtherWriter(t *testing.T) {
 			id := fresh()
 			ends := map[string]int{}
 			for n := range rounds {
-				seen := base.revision(t, id)
+				revision, seen := base.revision(t, id), base.seen(t, id)
 				was := columnOf(t, base.st, `SELECT tmdbid FROM com_nalet_katalog_matches WHERE item_id = $1`, id)
 				answers := n%2 == 0
 				ahead := time.Duration(rand.IntN(4000)-2000) * time.Microsecond
@@ -528,7 +569,7 @@ func TestKC50BesideEveryOtherWriter(t *testing.T) {
 				go func() {
 					time.Sleep(max(0, -ahead))
 					if answers {
-						said <- w.st.AnswerMatch(ctx, id, int32(seen), store.AnswerPart)
+						said <- w.st.AnswerMatch(ctx, id, seen, store.AnswerPart)
 						return
 					}
 					to := int64(oldFilm)
@@ -574,10 +615,10 @@ func TestKC50BesideEveryOtherWriter(t *testing.T) {
 				}
 				if got := base.answer(t, id); got != "" {
 					if columnOf(t, base.st, `SELECT (m.revision = a.revision AND a.revision = $2)::text FROM com_nalet_katalog_matches m
-							JOIN com_nalet_katalog_matchanswers a USING (item_id) WHERE item_id = $1`, id, seen) != "true" {
+							JOIN com_nalet_katalog_matchanswers a USING (item_id) WHERE item_id = $1`, id, revision) != "true" {
 						t.Fatalf("round %d: the answer outlives its match", n)
 					}
-				} else if answers && code == "" && base.revision(t, id) == seen && name != "a replaced file" {
+				} else if answers && code == "" && base.revision(t, id) == revision && name != "a replaced file" {
 					t.Fatalf("round %d: the answer is lost", n)
 				}
 				if answers && code == "" && name == "a replaced file" {
@@ -630,10 +671,11 @@ func TestKC50ARemovalBesideEveryOtherWriter(t *testing.T) {
 				base.source(t, id)
 				base.told(t, id)
 				ahead := time.Duration(rand.IntN(12000)-3000) * time.Microsecond
+				ask := base.asks(t, id, true)
 				said, theirs := make(chan error, 1), make(chan error, 1)
 				go func() {
 					time.Sleep(max(0, -ahead))
-					res, err := actions.RemoveAsked(ctx, id, false, false, "", nil, ask(1, true))
+					res, err := actions.RemoveAsked(ctx, id, false, false, "", nil, ask)
 					if err == nil && !res.Deleted {
 						err = errNoTitle // another removed it first
 					}
@@ -694,10 +736,10 @@ func TestKC50AnEpisodeBesideANewMatchOfItsSeries(t *testing.T) {
 	dead := &gaveUp{}
 	w, other := base.on(t, base.beside(t, dead)), base.on(t, base.beside(t, dead))
 	actions := itemactions.New(w.st, w.cfg, processing.New(w.st.Pool()), nil)
-	for name, do := range map[string]func(id string) error{
-		"an answer": func(id string) error { return w.st.AnswerMatch(ctx, id, 1, store.AnswerPart) },
-		"a removal": func(id string) error {
-			_, err := actions.RemoveAsked(ctx, id, false, false, "", nil, ask(1, true))
+	for name, do := range map[string]func(id, seen string) error{
+		"an answer": func(id, seen string) error { return w.st.AnswerMatch(ctx, id, seen, store.AnswerPart) },
+		"a removal": func(id, seen string) error {
+			_, err := actions.RemoveAsked(ctx, id, false, false, "", nil, ask(seen, true))
 			return err
 		},
 	} {
@@ -708,6 +750,7 @@ func TestKC50AnEpisodeBesideANewMatchOfItsSeries(t *testing.T) {
 				ids := base.series(t)
 				id := ids[2+n%2] // in a season, and directly under the series
 				base.told(t, id)
+				seen := base.seen(t, id)
 				ahead := time.Duration(rand.IntN(16000)-4000) * time.Microsecond
 				said, matched := make(chan error, 1), make(chan error, 1)
 				go func() {
@@ -717,7 +760,7 @@ func TestKC50AnEpisodeBesideANewMatchOfItsSeries(t *testing.T) {
 				}()
 				go func() {
 					time.Sleep(max(0, ahead))
-					said <- do(id)
+					said <- do(id, seen)
 				}()
 				var err error
 				for range 2 {
@@ -757,12 +800,13 @@ func TestKC50AnotherLockOrderIsTriedAgain(t *testing.T) {
 	w := newWholeWorld(t)
 	dead := &gaveUp{}
 	mine := w.on(t, w.beside(t, dead))
-	for what, do := range map[string]func(id string) error{
-		"identify":    func(id string) error { return mine.saying(id, newFilm, ask(1, true)) },
-		"answerMatch": func(id string) error { return mine.st.AnswerMatch(ctx, id, 1, store.AnswerPart) },
+	for what, do := range map[string]func(id, seen string) error{
+		"identify":    func(id, seen string) error { return mine.saying(id, newFilm, ask(seen, true)) },
+		"answerMatch": func(id, seen string) error { return mine.st.AnswerMatch(ctx, id, seen, store.AnswerPart) },
 	} {
 		t.Run(what, func(t *testing.T) {
 			id := w.title(t)
+			seen := w.seen(t, id)
 			w.told(t, id)
 			dead.take()
 			tx, err := w.st.Pool().Begin(ctx)
@@ -779,7 +823,7 @@ func TestKC50AnotherLockOrderIsTriedAgain(t *testing.T) {
 				}
 			}
 			done := make(chan error, 1)
-			go func() { done <- do(id) }()
+			go func() { done <- do(id, seen) }()
 			holder := tx.Conn().PgConn().PID() // others wait in this database for others
 			for storetest.Count(t, w.st, `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'
 				AND $1::int = ANY (pg_blocking_pids(pid))`, holder) == 0 {

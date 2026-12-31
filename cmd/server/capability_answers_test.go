@@ -39,7 +39,12 @@ func TestKC53CheckMatchFromATerminal(t *testing.T) {
 	has(t, "check-match", got, "title: A Film", "year: 1999", "matched by: enrichment", "matched at: 2026-01-02T03:04:05Z", "movie length: 100",
 		"year searched: 1990", "answer: —")
 	hasNot(t, "check-match", got, "name: differs", "match: not matched")
-	if err := c.in.st.AnswerMatch(t.Context(), "m1", 1, store.AnswerPart); err != nil {
+	storetest.Exec(t, c.in.st, `UPDATE com_nalet_katalog_playbackassets SET sizebytes = 1000 WHERE item_id = 'm1'`)
+	of, err := c.in.st.MatchChecksOf(t.Context(), []string{"m1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.in.st.AnswerMatch(t.Context(), "m1", of["m1"].Seen, store.AnswerPart); err != nil {
 		t.Fatal(err)
 	}
 	got = c.does(t, "check-match", given{"id": "m1"}).out
@@ -58,28 +63,40 @@ func TestKC53CheckMatchFromATerminal(t *testing.T) {
 }
 
 // K.C53: zae catalog remove --file-wrong names what will be missing before it
-// asks, and sends the revision its plan read: with another match by then nothing
-// goes. Without the option it says nothing of it.
+// asks, and sends what its plan saw: with another match or another file by then
+// nothing goes. Without the option it says nothing of it.
 func TestKC53RemoveFileWrongFromATerminal(t *testing.T) {
 	c := newAnswersCLI(t)
 	wrongs := func() int { return len(factstest.Of(factstest.FileWrong, factstest.Send(t, c.in.st))) }
 	there := func() bool {
 		return storetest.Count(t, c.in.st, `SELECT count(*) FROM com_nalet_katalog_items WHERE id = 'm1'`) == 1
 	}
-	c.between = func() {
-		storetest.Exec(t, c.in.st, `UPDATE com_nalet_katalog_itemexternalids SET externalid = '8' WHERE item_id = 'm1'`)
+	var plan []string
+	for what, sql := range map[string]string{
+		"matched again":  `UPDATE com_nalet_katalog_itemexternalids SET externalid = '8' WHERE item_id = 'm1'`,
+		"another file":   `UPDATE com_nalet_katalog_playbackassets SET sizebytes = COALESCE(sizebytes, 0) + 1 WHERE item_id = 'm1'`,
+		"another answer": `INSERT INTO com_nalet_katalog_matchanswers (item_id, answer, owner, revision, files) VALUES ('m1', 'RIGHT', 'm1', 1, '[]')`,
+	} {
+		for _, wrong := range []bool{true, false} {
+			c.between = func() { storetest.Exec(t, c.in.st, sql) }
+			r := c.run(t, "remove", given{"id": "m1", "files": false, "fileWrong": wrong})
+			if wrong {
+				plan = r.plan
+			}
+			if !strings.Contains(r.refused, "m1 changed since you looked") || !there() || wrongs() != 0 {
+				t.Errorf("%s meanwhile, --file-wrong %v: refused %q, there %v", what, wrong, r.refused, there())
+			}
+			storetest.Exec(t, c.in.st, `DELETE FROM com_nalet_katalog_matchanswers`)
+			storetest.Exec(t, c.in.st, `UPDATE com_nalet_katalog_itemexternalids SET externalid = '7' WHERE item_id = 'm1'`)
+		}
 	}
-	r := c.run(t, "remove", given{"id": "m1", "files": false, "fileWrong": true})
-	if !strings.Contains(r.refused, "m1 was matched again since you looked") || !there() || wrongs() != 0 {
-		t.Errorf("matched again meanwhile: refused %q, there %v", r.refused, there())
-	}
-	has(t, "the plan", r.plan, "title: A Film", "year: 1999")
+	has(t, "the plan", plan, "title: A Film", "year: 1999")
 
 	storetest.AddItem(t, c.in.st, "m2", "movie", "Another", "")
 	if r := c.run(t, "remove", given{"id": "m2", "files": false, "fileWrong": true}); !strings.HasPrefix(r.refused, "m2 has no match") {
 		t.Errorf("one without a match: %q", r.refused)
 	}
-	r = c.does(t, "remove", given{"id": "m2", "files": false, "fileWrong": false})
+	r := c.does(t, "remove", given{"id": "m2", "files": false, "fileWrong": false})
 	hasNot(t, "the plan without --file-wrong", r.plan, "title: Another")
 
 	r = c.does(t, "remove", given{"id": "m1", "files": false, "fileWrong": true})
@@ -93,6 +110,10 @@ func TestKC53RemoveFileWrongFromATerminal(t *testing.T) {
 	storetest.AddItem(t, c.in.st, "e1", "episode", "One", "s1")
 	storetest.Exec(t, c.in.st, `UPDATE com_nalet_katalog_items SET seasonnumber = 1, episodenumber = 2 WHERE id = 'e1'`)
 	storetest.Exec(t, c.in.st, `INSERT INTO com_nalet_katalog_itemexternalids (id, item_id, source, externalid) VALUES ('xs', 's1', 'tmdb', '9')`)
+	if r := c.run(t, "remove", given{"id": "e1", "files": false, "fileWrong": true}); !strings.HasPrefix(r.refused, "e1 has no file") {
+		t.Errorf("an episode without a file: %q", r.refused)
+	}
+	storetest.Exec(t, c.in.st, `INSERT INTO com_nalet_katalog_playbackassets (id, item_id, path, isprimary) VALUES ('ae', 'e1', '/media/e', true)`)
 	r = c.does(t, "remove", given{"id": "e1", "files": false, "fileWrong": true})
 	has(t, "the plan of an episode", r.plan, "title: One", "season: 1", "episode: 2")
 	if wrongs() != 1 {
@@ -105,10 +126,10 @@ func TestKC53RemoveFileWrongFromATerminal(t *testing.T) {
 func TestKC50NoPassAnswersAMatch(t *testing.T) {
 	in := wireAutomated(t)
 	for command, body := range map[string]string{
-		"check-match": `{"query":"mutation { answerMatch(id: \"m1\", revision: 0, answer: RIGHT) { revision } }"}`,
-		"checks":      `{"query":"mutation { answerMatch(id: \"m1\", revision: 0, answer: RIGHT) { revision } }"}`,
-		"match":       `{"query":"mutation { identify(id: \"m1\", tmdbId: 7, revision: 0, fileWrong: true) { status } }"}`,
-		"remove":      `{"query":"mutation { deleteItem(id: \"m1\", revision: 0, fileWrong: true) { deleted } }"}`,
+		"check-match": `{"query":"mutation { answerMatch(id: \"m1\", seen: \"s\", answer: RIGHT) { revision } }"}`,
+		"checks":      `{"query":"mutation { answerMatch(id: \"m1\", seen: \"s\", answer: RIGHT) { revision } }"}`,
+		"match":       `{"query":"mutation { identify(id: \"m1\", tmdbId: 7, seen: \"s\", fileWrong: true) { status } }"}`,
+		"remove":      `{"query":"mutation { deleteItem(id: \"m1\", seen: \"s\", fileWrong: true) { deleted } }"}`,
 	} {
 		if code, answer := in.automation(t, command, "POST", "/api/manage/query", body); code < 400 {
 			t.Errorf("a pass for %s: %d %s", command, code, answer)
