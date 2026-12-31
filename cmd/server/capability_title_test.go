@@ -196,8 +196,9 @@ func printed(t *testing.T, name string, o *shownPart, v any) []string {
 	}
 	for i := range o.Sections {
 		sec := &o.Sections[i]
-		// left is selected only without --files, on and off by --on
-		if sec.When != nil && v != nil && !slices.Contains([]string{"left", "on", "off"}, sec.When.Path) {
+		// left is selected only without --files, on and off by --on, item.wrong
+		// with --file-wrong
+		if sec.When != nil && v != nil && !slices.Contains([]string{"left", "on", "off", "item.wrong"}, sec.When.Path) {
 			at(v, sec.When.Path)
 		}
 		if holds(sec.When, v) {
@@ -322,7 +323,7 @@ func TestTheCatalogsCommandsForATitle_K_C28(t *testing.T) {
 		"titles":     "search type genre year hasOriginal missing library match check view sort descending first after",
 		"titles csv": "search type genre year hasOriginal missing library match check view sort descending", "title": "<id>", "person": "<id>",
 		"match": "<id> title tmdbId", "edit": "<id> title year tagline description", "unlock": "<id>",
-		"remove": "<id> files", "track-language": "<id> <kind> <ordinal> <language>", "enrich": "<id>",
+		"remove": "<id> files fileWrong", "check-match": "<id>", "track-language": "<id> <kind> <ordinal> <language>", "enrich": "<id>",
 		"check": "<id>", "package": "<id>", "reencode": "<id>",
 	} {
 		if inputs[n] != want {

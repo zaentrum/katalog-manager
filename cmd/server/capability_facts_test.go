@@ -47,6 +47,7 @@ func TestTheCatalogDeclaresItsFacts_R_C47(t *testing.T) {
 		{"catalog.version.verified", "version checked"},
 		{"catalog.scan.finished", "scan ended"},
 		{"catalog.item.matched", "title matched"},
+		{"catalog.file.wrong", "file is not its match"},
 	}
 	var names []string
 	var said [][2]string

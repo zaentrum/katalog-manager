@@ -33,6 +33,12 @@
       "label": "title matched",
       "data": ["title", "file"],
       "schema": "/.well-known/zaentrum-facts/catalog.item.matched.json"
+    },
+    {
+      "name": "catalog.file.wrong",
+      "label": "file is not its match",
+      "data": ["title", "file"],
+      "schema": "/.well-known/zaentrum-facts/catalog.file.wrong.json"
     }
   ],
   "commands": [
@@ -1884,12 +1890,14 @@
       "path": "/query",
       "role": "admin",
       "body": {
-        "query": "mutation Delete($id: ID!, $files: Boolean!, $packages: Boolean!, $episodes: Int) { deleteItem(id: $id, deleteFiles: $files, deletePackages: $packages, expectedEpisodes: $episodes) { deleted left: deleted @skip(if: $files) itemsRemoved filesRemoved packagesRemoved onlyCopies unlinked errors } }",
+        "query": "mutation Delete($id: ID!, $files: Boolean!, $packages: Boolean!, $episodes: Int, $revision: Int, $fileWrong: Boolean) { deleteItem(id: $id, deleteFiles: $files, deletePackages: $packages, expectedEpisodes: $episodes, revision: $revision, fileWrong: $fileWrong) { deleted left: deleted @skip(if: $files) itemsRemoved filesRemoved packagesRemoved onlyCopies unlinked errors } }",
         "variables": {
           "id": "{id}",
           "files": "{files}",
           "packages": "{files}",
-          "episodes": "{plan.preview.episodes}"
+          "episodes": "{plan.preview.episodes}",
+          "revision": "{plan.item.matchCheck.revision}",
+          "fileWrong": "{fileWrong}"
         },
         "result": "deleteItem"
       },
@@ -1908,18 +1916,63 @@
           "type": "bool",
           "summary": "delete its media files and packages from disk too, which is irreversible",
           "default": false
+        },
+        {
+          "name": "fileWrong",
+          "in": "body",
+          "type": "bool",
+          "summary": "its file is another movie or episode than it was matched to, which is missing then",
+          "default": false
         }
       ],
       "confirm": {
         "plan": {
           "body": {
-            "query": "query Removal($id: ID!) { preview: removalPreview(id: $id) { seasons episodes files packages onlyCopies unlinked kept refused } item(id: $id) { id type title assets { kind storage storagePath } } }",
+            "query": "query Removal($id: ID!, $fileWrong: Boolean = false) { preview: removalPreview(id: $id) { seasons episodes files packages onlyCopies unlinked kept refused } item(id: $id) { id type title year seasonNumber episodeNumber matchCheck { revision } wrong: id @include(if: $fileWrong) assets { kind storage storagePath } } }",
             "variables": {
-              "id": "{id}"
+              "id": "{id}",
+              "fileWrong": "{fileWrong}"
             }
           },
           "output": {
             "sections": [
+              {
+                "when": {
+                  "path": "item.wrong",
+                  "set": true
+                },
+                "title": "missing then",
+                "fields": [
+                  {
+                    "label": "title",
+                    "path": "item.title"
+                  },
+                  {
+                    "label": "year",
+                    "path": "item.year",
+                    "when": {
+                      "path": "item.year",
+                      "set": true
+                    }
+                  },
+                  {
+                    "label": "season",
+                    "path": "item.seasonNumber",
+                    "when": {
+                      "path": "item.episodeNumber",
+                      "set": true
+                    }
+                  },
+                  {
+                    "label": "episode",
+                    "path": "item.episodeNumber",
+                    "when": {
+                      "path": "item.episodeNumber",
+                      "set": true
+                    }
+                  }
+                ]
+              },
               {
                 "lines": [
                   {
@@ -2808,6 +2861,152 @@
                 "values": {
                   "true": "differs",
                   "false": ""
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "check-match",
+      "summary": "a title's match: who made it, what speaks against it, and an admin's last answer to it",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "query CheckMatch($id: ID!) { item(id: $id) { id title year seasonNumber episodeNumber matchCheck { by at fileMinutes matchMinutes searchedYear nameDiffers answer { answer at } } } }",
+        "variables": {
+          "id": "{id}"
+        },
+        "result": "item"
+      },
+      "params": [
+        {
+          "name": "id",
+          "in": "body",
+          "type": "string",
+          "summary": "the title's id",
+          "required": true,
+          "positional": true
+        }
+      ],
+      "output": {
+        "sections": [
+          {
+            "when": {
+              "path": "id",
+              "set": false
+            },
+            "lines": [
+              {
+                "text": "not in catalog"
+              }
+            ]
+          },
+          {
+            "when": {
+              "path": "id",
+              "set": true
+            },
+            "fields": [
+              {
+                "label": "title",
+                "path": "title"
+              },
+              {
+                "label": "year",
+                "path": "year",
+                "when": {
+                  "path": "year",
+                  "set": true
+                }
+              },
+              {
+                "label": "season",
+                "path": "seasonNumber",
+                "when": {
+                  "path": "episodeNumber",
+                  "set": true
+                }
+              },
+              {
+                "label": "episode",
+                "path": "episodeNumber",
+                "when": {
+                  "path": "episodeNumber",
+                  "set": true
+                }
+              },
+              {
+                "label": "match",
+                "path": "matchCheck",
+                "values": {
+                  "null": "not matched"
+                },
+                "when": {
+                  "path": "matchCheck",
+                  "set": false
+                }
+              }
+            ]
+          },
+          {
+            "when": {
+              "path": "matchCheck",
+              "set": true
+            },
+            "fields": [
+              {
+                "label": "matched by",
+                "path": "matchCheck.by",
+                "values": {
+                  "ADMIN": "admin",
+                  "AUTOMATION": "automation",
+                  "ENRICHMENT": "enrichment"
+                }
+              },
+              {
+                "label": "matched at",
+                "path": "matchCheck.at"
+              },
+              {
+                "label": "length",
+                "path": "matchCheck.fileMinutes"
+              },
+              {
+                "label": "movie length",
+                "path": "matchCheck.matchMinutes"
+              },
+              {
+                "label": "year searched",
+                "path": "matchCheck.searchedYear"
+              },
+              {
+                "label": "name",
+                "path": "matchCheck.nameDiffers",
+                "values": {
+                  "true": "differs"
+                },
+                "when": {
+                  "path": "matchCheck.nameDiffers",
+                  "set": true
+                }
+              },
+              {
+                "label": "answer",
+                "path": "matchCheck.answer.answer",
+                "values": {
+                  "RIGHT": "right",
+                  "PART": "file is a part"
+                }
+              },
+              {
+                "label": "answered at",
+                "path": "matchCheck.answer.at",
+                "when": {
+                  "path": "matchCheck.answer",
+                  "set": true
                 }
               }
             ]
