@@ -147,7 +147,8 @@ type Item {
   # the collections it is in (see Collection), by name; none on a catalog older
   # than migration 070.
   collections: [Collection!]!
-  # whether it is matched: MATCHED when it has the metadata service's id, else
+  # whether it is matched: BY_HAND while an admin describes it by hand (see
+  # describeByHand), else MATCHED when it has the metadata service's id, else
   # NOT_MATCHED; an episode's is its series'. null for an item that is no
   # movie, series or episode, and for an episode of no series.
   match: TitleMatch
@@ -1503,8 +1504,8 @@ type Query {
   # read after a cursor, with how many the filters match in all. search is held
   # by the title, the sort title or the original title, whatever its case, every
   # character taken as it is; type, genre, year, hasOriginal and missing as items takes them;
-  # library, a library's id; match as Item.match (none is BY_HAND yet). A
-  # filter left out, or empty, picks all. view: one of the console's views
+  # library, a library's id; match as Item.match. A filter left out, or empty,
+  # picks all. view: one of the console's views
   # (see TitleView), left out every item; it narrows together with type. With
   # view SERIES, search also picks a series one of whose episodes holds the
   # text, and missing: true the series with an episode whose file is gone,
@@ -1528,6 +1529,18 @@ type Query {
   # match made last, those without a time at the end. first: 1 to 200 rows,
   # else 50. after: the nextCursor of a page; any other is refused.
   matchChecks(first: Int, after: String): MatchCheckPage!
+  # The titles the movie or series id may be matched to with identify, at most
+  # ten: movies for a movie, series for a series. title: the words to search by,
+  # a title or an id of the metadata service; a number finds the title of that
+  # id and those that are called so. year: the year to search with. Without
+  # title it searches by what the catalog keeps of the title's own file name and
+  # by its title, each with its year, and puts the two together; that name is in
+  # no answer. First those a match could be made of, in the order identify picks
+  # by, then the one of a number, then the others found. None where nothing is
+  # found. Nothing is changed. Refused: NO_KEY, without a key for the metadata
+  # service; ENRICHMENT_UNAVAILABLE, when it gives no answer to a search;
+  # NOT_FOUND; MOVIE_OR_SERIES_ONLY, for any other item.
+  matchCandidates(id: ID!, title: String, year: Int): [MatchCandidate!]!
   # Every missing episode of the library: the listed episodes of season 1 or
   # more of the series whose number is known, their day past, that are not
   # there (Item.gapCount). search is held by the series' title, sort title or
@@ -1692,6 +1705,16 @@ type Mutation {
   # Manual match for items the automatic search can't resolve: re-search with a
   # corrected title and/or pin an exact TMDB id.
   identify(id: ID!, title: String, tmdbId: Int): EnrichResult!
+  # Describe the movie or series by hand, or no more, for a title the metadata
+  # service does not have. on: true takes the match it has away with all that
+  # match gave it; what a person wrote, what a file beside it gives and what the
+  # video holds stay, and a title and year the match gave become those of its
+  # file's name. While it is on, no search, retryNotFound, change list, hand-over
+  # or id of a file matches it, and Item.match is BY_HAND; identify still does,
+  # and a match it makes ends it. on: false leaves it not matched, for
+  # enrichPending. What is so already changes nothing. Refused: NOT_FOUND;
+  # MOVIE_OR_SERIES_ONLY, for any other item; CATALOG_BUSY.
+  describeByHand(id: ID!, on: Boolean!): Item!
   enrichPending(limit: Int, type: String): EnrichPendingResult!
   # Backfill people from TMDB: read the TMDB credits of titles again, so each
   # title credits exactly whom TMDB lists, in the roles KATALOG_CREDIT_ROLES
@@ -2913,6 +2936,21 @@ type MatchCheck {
   fileMinutes: Int
   matchMinutes: Int
   searchedYear: Int
+}
+
+# A title of the metadata service another may be matched to (matchCandidates).
+# minutes: a movie's length; null of a series, and where it is not known or did
+# not come in time. description: its first 200 letters. posterUrl: the picture at
+# the metadata service. inLibrary: the other titles of the catalog matched to it.
+type MatchCandidate {
+  tmdbId: Int!
+  title: String!
+  originalTitle: String
+  year: Int
+  minutes: Int
+  description: String
+  posterUrl: String
+  inLibrary: [Item!]!
 }
 
 # A title to check, with its match.

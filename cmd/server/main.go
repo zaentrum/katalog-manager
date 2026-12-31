@@ -411,6 +411,11 @@ func run() error {
 	if err := st.EnsureMatchWhole(bgCtx); err != nil {
 		return fmt.Errorf("migration db/migrations/092_match_whole.sql is missing and could not be applied: %w", err)
 	}
+	// The titles an admin describes by hand (migration 093, after 092), which the
+	// lists and enrichment ask for: the service does not start without it.
+	if err := st.EnsureDescribed(bgCtx); err != nil {
+		return fmt.Errorf("migration db/migrations/093_described_by_hand.sql is missing and could not be applied: %w", err)
+	}
 	go func() {
 		if n, err := library.PathsOf(cfg).KnownFolders(bgCtx, st.Pool()); err != nil {
 			log.Printf("catalog: the folders the originals came from could not all be kept, the next start goes on: %v", err)
@@ -610,6 +615,7 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store) (*service, er
 	resolver := graph.NewResolver(st, cfg, graph.Services{
 		Scanner:   scan,
 		Enricher:  enricher,
+		Matches:   enricher,
 		Fields:    enricher,
 		Names:     scan,
 		People:    enricher,

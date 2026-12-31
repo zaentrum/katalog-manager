@@ -135,7 +135,7 @@ func TestKC48TheNameSearchedIsNowhereElse(t *testing.T) {
 		Claims: map[string]any{"realm_access": map[string]any{"roles": []any{"zaentrum-admin"}}}})
 	// The service's schema without its limits on a document's size: the
 	// questions below ask for everything.
-	schema := graphql.MustParseSchema(graph.SDL(), graph.NewResolver(st, cfg, graph.Services{Enricher: s}),
+	schema := graphql.MustParseSchema(graph.SDL(), graph.NewResolver(st, cfg, graph.Services{Enricher: s, Matches: s}),
 		graphql.UseStringDescriptions())
 
 	aFilm(t, st, kcWord, 0)

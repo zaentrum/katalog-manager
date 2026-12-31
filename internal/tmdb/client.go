@@ -1,6 +1,7 @@
 package tmdb
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -137,12 +139,35 @@ type searchCandidate struct {
 // searchMovie finds the film of the title and year; answered false: TMDB did not
 // answer in full, so that finding none says nothing.
 func (c *client) searchMovie(ctx context.Context, title string, year *int) (id int64, ok, answered bool) {
+	cands, _, answered := c.candidates(ctx, true, title, year)
+	id, ok = pickBest(cands, title, year)
+	return id, ok, answered
+}
+
+// searchTv is searchMovie of a series.
+func (c *client) searchTv(ctx context.Context, title string, year *int) (id int64, ok, answered bool) {
+	cands, _, answered := c.candidates(ctx, false, title, year)
+	id, ok = pickBest(cands, title, year)
+	return id, ok, answered
+}
+
+// foundText is what a search says of a title it found beside its name and year.
+type foundText struct{ original, overview, poster string }
+
+// candidates are what a search for the title and year finds, films or series, in
+// the server's order, and what it says of each by its id; answered false: TMDB
+// did not answer in full.
+func (c *client) candidates(ctx context.Context, movie bool, title string, year *int) (cands []searchCandidate, said map[int64]foundText, answered bool) {
 	if !c.enabled() || strings.TrimSpace(title) == "" {
-		return 0, false, false
+		return nil, nil, false
 	}
-	base := c.apiBase + "/search/movie?language=" + url.QueryEscape(c.language) +
-		"&query=" + url.QueryEscape(title)
-	cands := c.searchCandidates(ctx, base, true)
+	path, ofYear := "/search/tv", "&first_air_date_year="
+	if movie {
+		path, ofYear = "/search/movie", "&year="
+	}
+	base := c.apiBase + path + "?language=" + url.QueryEscape(c.language) + "&query=" + url.QueryEscape(title)
+	said = map[int64]foundText{}
+	cands = c.searchCandidates(ctx, base, movie, said)
 	answered = cands != nil
 	if year != nil {
 		// Also pull the year-filtered page: a correct-year match that is
@@ -150,28 +175,10 @@ func (c *client) searchMovie(ctx context.Context, title string, year *int) (id i
 		// here. We rank the merged set ourselves, so the filter is a candidate
 		// SOURCE — never the decider — which avoids the old "filter drops the
 		// real match -> blind popularity" failure.
-		of := c.searchCandidates(ctx, base+"&year="+strconv.Itoa(*year), true)
+		of := c.searchCandidates(ctx, base+ofYear+strconv.Itoa(*year), movie, said)
 		cands, answered = mergeCandidates(cands, of), answered && of != nil
 	}
-	id, ok = pickBest(cands, title, year)
-	return id, ok, answered
-}
-
-// searchTv is searchMovie of a series.
-func (c *client) searchTv(ctx context.Context, title string, year *int) (id int64, ok, answered bool) {
-	if !c.enabled() || strings.TrimSpace(title) == "" {
-		return 0, false, false
-	}
-	base := c.apiBase + "/search/tv?language=" + url.QueryEscape(c.language) +
-		"&query=" + url.QueryEscape(title)
-	cands := c.searchCandidates(ctx, base, false)
-	answered = cands != nil
-	if year != nil {
-		of := c.searchCandidates(ctx, base+"&first_air_date_year="+strconv.Itoa(*year), false)
-		cands, answered = mergeCandidates(cands, of), answered && of != nil
-	}
-	id, ok = pickBest(cands, title, year)
-	return id, ok, answered
+	return cands, said, answered
 }
 
 // mergeCandidates appends b's candidates that a doesn't already contain (by id),
@@ -196,19 +203,23 @@ func mergeCandidates(a, b []searchCandidate) []searchCandidate {
 
 // searchCandidates fetches a TMDB search page and extracts id/title/year in the
 // server's (popularity) order. movie selects the title/release_date fields; TV
-// uses name/first_air_date.
-func (c *client) searchCandidates(ctx context.Context, u string, movie bool) []searchCandidate {
+// uses name/first_air_date. What else it says of each goes into said, by its id.
+func (c *client) searchCandidates(ctx context.Context, u string, movie bool, said map[int64]foundText) []searchCandidate {
 	body, ok := c.getJSON(ctx, u)
 	if !ok {
 		return nil
 	}
 	var resp struct {
 		Results []struct {
-			ID           int64  `json:"id"`
-			Title        string `json:"title"`
-			Name         string `json:"name"`
-			ReleaseDate  string `json:"release_date"`
-			FirstAirDate string `json:"first_air_date"`
+			ID            int64   `json:"id"`
+			Title         string  `json:"title"`
+			Name          string  `json:"name"`
+			OriginalTitle string  `json:"original_title"`
+			OriginalName  string  `json:"original_name"`
+			ReleaseDate   string  `json:"release_date"`
+			FirstAirDate  string  `json:"first_air_date"`
+			Overview      *string `json:"overview"`
+			PosterPath    *string `json:"poster_path"`
 		} `json:"results"`
 	}
 	if err := json.Unmarshal(body, &resp); err != nil {
@@ -222,10 +233,11 @@ func (c *client) searchCandidates(ctx context.Context, u string, movie bool) []s
 		if r.ID <= 0 {
 			continue
 		}
-		title, date := r.Title, r.ReleaseDate
+		title, original, date := r.Title, r.OriginalTitle, r.ReleaseDate
 		if !movie {
-			title, date = r.Name, r.FirstAirDate
+			title, original, date = r.Name, r.OriginalName, r.FirstAirDate
 		}
+		said[r.ID] = foundText{original: original, overview: deref(r.Overview), poster: deref(r.PosterPath)}
 		out = append(out, searchCandidate{ID: r.ID, Title: title, Year: yearOf(date)})
 	}
 	return out
@@ -245,12 +257,24 @@ func (c *client) searchCandidates(ctx context.Context, u string, movie bool) []s
 // popularity order as a sub-tiebreak. No qualifier ⇒ not-found (a wrong match is
 // worse than none; unmatched items stay playable and can be pinned via identify).
 func pickBest(cands []searchCandidate, wantTitle string, wantYear *int) (int64, bool) {
-	nw := normTitle(wantTitle)
-	if nw == "" || len(cands) == 0 {
-		return 0, false
+	if best := rankTitles(cands, wantTitle, wantYear); len(best) > 0 {
+		return best[0].ID, true
 	}
-	var bestID int64
-	bestScore := -1.0
+	return 0, false
+}
+
+// rankTitles are the candidates that qualify, the highest score first: pickBest
+// takes the first, and an admin who chooses is shown them in this order.
+func rankTitles(cands []searchCandidate, wantTitle string, wantYear *int) []searchCandidate {
+	nw := normTitle(wantTitle)
+	if nw == "" {
+		return nil
+	}
+	type scored struct {
+		searchCandidate
+		score float64
+	}
+	var out []scored
 	for i, c := range cands {
 		nt := normTitle(c.Title)
 		if nt == "" {
@@ -281,15 +305,14 @@ func pickBest(cands []searchCandidate, wantTitle string, wantYear *int) (int64, 
 		}
 		// Popularity sub-tiebreak: earlier results rank higher, but only enough to
 		// break exact score ties (never to override a better title/year match).
-		score := float64(title+year) + float64(len(cands)-i)*0.001
-		if score > bestScore {
-			bestScore, bestID = score, c.ID
-		}
+		out = append(out, scored{c, float64(title+year) + float64(len(cands)-i)*0.001})
 	}
-	if bestID > 0 {
-		return bestID, true
+	slices.SortStableFunc(out, func(a, b scored) int { return cmp.Compare(b.score, a.score) })
+	best := make([]searchCandidate, len(out))
+	for i, o := range out {
+		best[i] = o.searchCandidate
 	}
-	return 0, false
+	return best
 }
 
 func minLen(a, b string) int {

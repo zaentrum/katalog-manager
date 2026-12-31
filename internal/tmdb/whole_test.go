@@ -82,6 +82,8 @@ type wholeWorld struct {
 	paths   library.Paths
 	made    int
 	lot     map[int64]lotFilm
+	// unmatched says that a title may have no match when an analyzer reads it.
+	unmatched bool
 }
 
 // lotFilm is what the reference database says of a film.

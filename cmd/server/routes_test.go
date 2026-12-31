@@ -93,6 +93,14 @@ func (f *fakes) IdentifyOne(_ context.Context, id, _ string, _ *int64) (string, 
 	f.called("identify " + id)
 	return "done", "", nil
 }
+func (f *fakes) MatchCandidates(_ context.Context, id, _ string, _ *int) ([]graph.MatchCandidate, error) {
+	f.called("match candidates " + id)
+	return []graph.MatchCandidate{{TmdbID: 1, Title: "A Film"}}, nil
+}
+func (f *fakes) DescribeByHand(_ context.Context, id string, on bool) error {
+	f.called(fmt.Sprintf("describe %s by hand %v", id, on))
+	return nil
+}
 func (f *fakes) EnrichPending(context.Context, int32, string) (int32, error) {
 	f.called("enrich pending")
 	return 0, nil
@@ -332,6 +340,9 @@ type wiring struct {
 	events     *events.Producer
 	sources    func(*store.Store, config.Config, graph.Pipeline) graph.SourceReplacer
 	compliance bool
+	// matches finds the titles one may be matched to, and has one described by
+	// hand, in place of the fakes.
+	matches func(*store.Store, config.Config) graph.Matcher
 	// actions packages, validates and removes titles in place of the fakes.
 	actions func(*store.Store, config.Config) titleActions
 	// gate puts the gate that keeps a call's key behind the sign-in, as main
@@ -397,11 +408,14 @@ func newInstanceWired(t *testing.T, w wiring) *instance {
 	if q, ok := pipe.(rest.Reencoder); ok {
 		reencode = q
 	}
-	services := graph.Services{Scanner: f, Enricher: f, People: f, Ratings: f, Packager: f, Validator: f, Remover: f,
+	services := graph.Services{Scanner: f, Enricher: f, Matches: f, People: f, Ratings: f, Packager: f, Validator: f, Remover: f,
 		Leftovers: f, Pipeline: pipe, Secrets: f, Extras: x, Sources: sources, Compliance: f, Rework: f, Retirement: f}
 	deps := rest.Deps{Store: st, Cfg: cfg, Steps: processing.New(st.Pool()), Events: w.events, Extras: taker, Reencode: reencode}
 	if r, ok := pipe.(*retry.Service); ok {
 		deps.Analyses = r
+	}
+	if w.matches != nil {
+		services.Matches = w.matches(st, cfg)
 	}
 	if w.actions != nil {
 		a := w.actions(st, cfg)
@@ -555,6 +569,9 @@ var operations = []struct{ doc, calls string }{
 	{`mutation { triggerScan(source: "nfs") { id status } }`, "scan nfs"},
 	{`mutation { enrichOne(id: "m1") { status } }`, "enrich m1"},
 	{`mutation { identify(id: "m1", title: "A Film", tmdbId: 1) { status } }`, "identify m1"},
+	{`{ matchCandidates(id: "m1", title: "A Film", year: 2020) { tmdbId title originalTitle year minutes description posterUrl
+		inLibrary { id } } }`, "match candidates m1"},
+	{`mutation { describeByHand(id: "m1", on: true) { id match } }`, "describe m1 by hand true"},
 	{`mutation { enrichPending(limit: 1) { queued } }`, "enrich pending"},
 	{`mutation { refreshPeople(all: false) { titlesRead } }`, "refresh people"},
 	{`mutation { backfillRatings(all: false) { titlesRead countries } }`, "backfill ratings"},

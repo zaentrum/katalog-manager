@@ -306,6 +306,7 @@ type heldTitle struct {
 	season, episode          *int32
 	namedBy, createdBy       string
 	handed, locked, recorded bool
+	described                bool // an admin describes it by hand
 	kept                     bool // a person rated it, or set or locked some of its fields
 	step                     string
 	ids                      map[string]store.SetBy
@@ -313,7 +314,7 @@ type heldTitle struct {
 
 // byName reports whether everything the title says of itself came from its
 // file's name.
-func (it heldTitle) byName() bool { return it.namedBy == store.ByFile && !it.locked }
+func (it heldTitle) byName() bool { return it.namedBy == store.ByFile && !it.locked && !it.described }
 
 // readTitle reads the title id in q; nil when there is none.
 func readTitle(ctx context.Context, q store.Querier, id string) (*heldTitle, error) {
@@ -339,6 +340,9 @@ func readTitle(ctx context.Context, q store.Querier, id string) (*heldTitle, err
 		return nil, err
 	}
 	it.kept = it.kept || hand
+	if it.described, err = store.DescribedByHand(ctx, q, id); err != nil {
+		return nil, err
+	}
 	it.ids, err = store.ExternalIDsSetBy(ctx, q, id)
 	return &it, err
 }
@@ -432,10 +436,15 @@ func shares(ids map[string]store.SetBy, given map[string]string) (one, other boo
 // keeps them. A title without ids gets them all. Ids that came from the file's
 // name give way to them: all of them when none is confirmed, or its TMDB id is
 // another, as they are another match's then. Ids of which one is not from the
-// file's name stay as they are, but for those that are.
+// file's name stay as they are, but for those that are. A title described by
+// hand gets none.
 func takeIDs(ctx context.Context, tx pgx.Tx, it *heldTitle, given map[string]string, t *takenOver) (idsTaken, error) {
 	var got idsTaken
 	if len(given) == 0 {
+		return got, nil
+	}
+	if it.described {
+		t.why = append(t.why, fmt.Sprintf("%s %s is described by hand, and gets no ids", it.typ, it.id))
 		return got, nil
 	}
 	given = copied(given)

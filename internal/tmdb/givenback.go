@@ -93,8 +93,12 @@ func (s *Service) fieldsOf(ctx context.Context, id string, fields []string) (m s
 	return m, nil
 }
 
-// titleFields is fieldsOf a movie or a series (kind).
+// titleFields is fieldsOf a movie or a series (kind). One an admin describes by
+// hand has none, whatever ids stand beside it.
 func (s *Service) titleFields(ctx context.Context, id, kind string, fields []string) (m store.MatchFields, err error) {
+	if described, err := store.DescribedByHand(ctx, s.pool, id); err != nil || described {
+		return m, err
+	}
 	var tmdbID int64
 	ext, err := s.idOf(ctx, id, "tmdb")
 	if err != nil {

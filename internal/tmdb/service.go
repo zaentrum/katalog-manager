@@ -75,6 +75,9 @@ type Service struct {
 	// runBehind runs what comes after an answer; nil: beside it. A test runs it
 	// at once.
 	runBehind func(func())
+	// lengthsWait is how long the lengths of the titles to choose among are waited
+	// for; 0: lengthsWait (candidates.go). A test shortens it.
+	lengthsWait time.Duration
 	// filmsAgain is when a pass looks for films to ask about again, as Unix
 	// nanoseconds (FilmSeriesPass).
 	filmsAgain atomic.Int64

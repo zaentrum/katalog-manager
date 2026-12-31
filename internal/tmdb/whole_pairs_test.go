@@ -63,16 +63,19 @@ func (sent) Publish(_ context.Context, msgs []events.Message) []error {
 	return make([]error, len(msgs))
 }
 
-// K.C49: an identify beside each other writer of the title, over and over: none
-// waits for the other for good, the title is one film after every round, and
-// wholly the last one identified at the end.
-func TestKC49AnIdentifyBesideEveryOtherWriter(t *testing.T) {
+// ended is a look-up's or an identify's end as an error, nil for a match, and for
+// a title that is left as it is described by hand.
+func ended(status, msg string, err error) error {
+	if err == nil && status != statusDone && msg != describedByHand {
+		err = errors.New(status + " " + msg)
+	}
+	return err
+}
+
+// writers are the other writers of a movie, each writing on the world other.
+func writers(t *testing.T, other *wholeWorld) map[string]func(id string, n int) error {
+	t.Helper()
 	ctx := context.Background()
-	rounds := times(t, "KATALOG_TEST_ROUNDS", 12)
-	base := newWholeWorld(t)
-	dead := &gaveUp{}
-	w := base.on(t, base.beside(t, dead))
-	other := base.on(t, base.beside(t, dead))
 	worker := func(method, path, body, typ string) error {
 		as := auth.WithPrincipal(ctx, &auth.Principal{Subject: "worker", Client: "a-worker"})
 		req := httptest.NewRequest(method, path, strings.NewReader(body)).WithContext(as)
@@ -84,20 +87,14 @@ func TestKC49AnIdentifyBesideEveryOtherWriter(t *testing.T) {
 		}
 		return nil
 	}
-	w.film(9105, "Oldmark Second", 1993, 90, 4.1, "fr", 910, "6")
+	other.film(9105, "Oldmark Second", 1993, 90, 4.1, "fr", 910, "6")
 	steps := processing.New(other.st.Pool())
 	sweeps := retry.New(other.st, steps.Policy(), sent{}, time.Hour)
 	mine, err := other.st.CreateCollection(ctx, "By hand", nil, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
-	ended := func(status, msg string, err error) error {
-		if err == nil && status != statusDone {
-			err = errors.New(status + " " + msg)
-		}
-		return err
-	}
-	for name, do := range map[string]func(id string, n int) error{
+	return map[string]func(id string, n int) error{
 		"a sweep": func(id string, _ int) error { return ended(other.s.EnrichOne(ctx, id)) },
 		"another identify": func(id string, n int) error {
 			film := int64(9105)
@@ -175,7 +172,20 @@ func TestKC49AnIdentifyBesideEveryOtherWriter(t *testing.T) {
 			_, err := other.st.DeleteItem(ctx, id, store.Deletion{By: "test"})
 			return err
 		},
-	} {
+	}
+}
+
+// K.C49: an identify beside each other writer of the title, over and over: none
+// waits for the other for good, the title is one film after every round, and
+// wholly the last one identified at the end.
+func TestKC49AnIdentifyBesideEveryOtherWriter(t *testing.T) {
+	ctx := context.Background()
+	rounds := times(t, "KATALOG_TEST_ROUNDS", 12)
+	base := newWholeWorld(t)
+	dead := &gaveUp{}
+	w := base.on(t, base.beside(t, dead))
+	other := base.on(t, base.beside(t, dead))
+	for name, do := range writers(t, other) {
 		t.Run(name, func(t *testing.T) {
 			id := base.title(t)
 			dead.take()

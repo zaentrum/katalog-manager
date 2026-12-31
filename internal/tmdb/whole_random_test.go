@@ -421,7 +421,11 @@ func (w *wholeWorld) analyzed(t testing.TB, id string, takes time.Duration) stri
 		MatchRevision *int64  `json:"matchRevision"`
 		MovieTmdbID   *string `json:"movieTmdbId"`
 	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &item); err != nil || rec.Code != http.StatusOK || item.MovieTmdbID == nil {
+	err := json.Unmarshal(rec.Body.Bytes(), &item)
+	if w.unmatched && err == nil && rec.Code == http.StatusOK && item.MovieTmdbID == nil {
+		return "no match"
+	}
+	if err != nil || rec.Code != http.StatusOK || item.MovieTmdbID == nil {
 		t.Errorf("the analyzer's record: %d %s %v", rec.Code, rec.Body, err)
 		return ""
 	}

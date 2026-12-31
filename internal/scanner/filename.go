@@ -18,9 +18,14 @@ import (
 // its episodes, the one the scanner made it under first. An item without a file
 // that names it has none.
 func (s *Scanner) NameFields(ctx context.Context, id string) (store.NameFields, error) {
+	return NameFieldsOf(ctx, s.st.Pool(), id, s.cfg.NFSRoot)
+}
+
+// NameFieldsOf is NameFields read through q; root is the default folder.
+func NameFieldsOf(ctx context.Context, q store.Querier, id, root string) (store.NameFields, error) {
 	var none store.NameFields
 	var typ, made string
-	err := s.st.Pool().QueryRow(ctx, `SELECT type, COALESCE(to_jsonb(i)->>'scantitle', '') FROM com_nalet_katalog_items i WHERE i.id = $1`,
+	err := q.QueryRow(ctx, `SELECT type, COALESCE(to_jsonb(i)->>'scantitle', '') FROM com_nalet_katalog_items i WHERE i.id = $1`,
 		id).Scan(&typ, &made)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return none, nil
@@ -34,7 +39,7 @@ func (s *Scanner) NameFields(ctx context.Context, id string) (store.NameFields, 
 	}
 	// An original in the library is named original.<ext> there: what it was
 	// called as it came is its source's name.
-	rows, err := s.st.Pool().Query(ctx, `SELECT path FROM (
+	rows, err := q.Query(ctx, `SELECT path FROM (
 			SELECT a.path, 0 AS nth, NOT COALESCE(a.isprimary, false) AS other, a.id FROM com_nalet_katalog_playbackassets a
 				WHERE a.item_id IN (`+of+`) AND COALESCE(a.kind, '') NOT IN ('packaged', 'trailer')
 			UNION ALL SELECT s.arrivalpath, 1, false, s.id FROM com_nalet_katalog_itemsources s
@@ -49,7 +54,7 @@ func (s *Scanner) NameFields(ctx context.Context, id string) (store.NameFields, 
 		return none, err
 	}
 	if typ == "series" {
-		return seriesNamed(paths, made, s.cfg.NFSRoot), nil
+		return seriesNamed(paths, made, root), nil
 	}
 	for _, p := range paths {
 		if name := path.Base(p); !library.IsOriginalName(name) {

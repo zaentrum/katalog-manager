@@ -37,7 +37,8 @@ func (s *Service) HasKey(ctx context.Context) (bool, error) {
 // read days after it was sent: a title whose tmdb step is done by then was
 // looked up since (by hand, with its series, or by this event read before),
 // and is left as it is, answered done so that its pipeline goes on. Any other
-// event, a retry's, looks up whatever the step says. An error says the title
+// event, a retry's, looks up whatever the step says. A title described by hand
+// is answered not found, so that its pipeline goes on. An error says the title
 // could not be looked up now: the database could not be read, or there is no
 // key.
 func (s *Service) EnrichDiscovered(ctx context.Context, id, source string) (string, string, error) {
@@ -54,6 +55,10 @@ func (s *Service) EnrichDiscovered(ctx context.Context, id, source string) (stri
 	status, msg, err := s.EnrichOne(ctx, id)
 	if err == nil && status == statusSkipped && msg == noKey {
 		return "", "", errNoKey
+	}
+	if err == nil && status == statusSkipped && msg == describedByHand {
+		// Nothing is looked up for it, and its pipeline goes on.
+		return statusNotFound, msg, nil
 	}
 	return status, msg, err
 }

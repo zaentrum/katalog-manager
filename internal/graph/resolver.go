@@ -28,6 +28,7 @@ var errNotConfigured = NothingDone(errors.New("feature not configured"))
 type Services struct {
 	Scanner  ScanRunner
 	Enricher Enricher
+	Matches  Matcher
 	// Fields and Names say what a title's field given back is: what enrichment
 	// gives of it, and its file's name.
 	Fields    FieldEnricher

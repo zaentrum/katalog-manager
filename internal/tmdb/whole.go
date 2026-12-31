@@ -358,7 +358,26 @@ func yearIn(title string, year *int) *int {
 
 // lookUpWhole looks the title id, of the type typ, up and puts what it finds in
 // place, again where the title was given another identity or match meanwhile.
+//
+// One an admin describes by hand is left (describe.go), also where that began
+// while it was looked up: its step says so, whatever the look-up said last.
 func (s *Service) lookUpWhole(ctx context.Context, id, typ, title string, year *int) (status, message string) {
+	if left, err := s.leftDescribed(ctx, id); err != nil {
+		return statusFailed, "whether it is described by hand could not be read"
+	} else if left {
+		return statusSkipped, describedByHand
+	}
+	status, message = s.lookUpAsItStands(ctx, id, typ, title, year)
+	if left, err := s.leftDescribed(ctx, id); err != nil {
+		log.Printf("tmdb: whether %s is described by hand could not be read: %v", id, err)
+	} else if left {
+		return statusSkipped, describedByHand
+	}
+	return status, message
+}
+
+// lookUpAsItStands is lookUpWhole of a title nobody describes by hand.
+func (s *Service) lookUpAsItStands(ctx context.Context, id, typ, title string, year *int) (status, message string) {
 	for attempt := 0; ; attempt++ {
 		if attempt > 0 {
 			now, name, dated, found, err := s.loadItem(ctx, id)
@@ -450,6 +469,8 @@ func (s *Service) lookOnce(ctx context.Context, id, typ, title string, year *int
 		return statusAgain, ""
 	case errors.Is(err, errNoTitle):
 		return statusFailed, err.Error()
+	case errors.Is(err, errDescribed):
+		return statusSkipped, describedByHand
 	case err != nil:
 		log.Printf("tmdb: the match of %s could not be kept: %v", id, err)
 		return fail("its match could not be written: " + err.Error())
@@ -533,6 +554,9 @@ func (s *Service) foundNothing(ctx context.Context, m *newMatch) (status, messag
 		if errors.Is(err, errAnotherMatch) {
 			return statusAgain, ""
 		}
+		if errors.Is(err, errDescribed) {
+			return statusSkipped, describedByHand
+		}
 		if err != nil && !errors.Is(err, errNoTitle) {
 			msg := "its old match could not be taken away: " + err.Error()
 			s.markStatus(ctx, m.id, "failed", &msg)
@@ -592,6 +616,11 @@ func (s *Service) heldAs(ctx context.Context, tx pgx.Tx, m *newMatch) (keep keep
 	}
 	if m.hand {
 		return keep, gone, nil
+	}
+	if described, err := store.DescribedByHand(ctx, tx, m.id); err != nil {
+		return keep, false, err
+	} else if described {
+		return keep, false, errDescribed
 	}
 	mark, err := store.MatchMarkOf(ctx, tx, m.id)
 	if err != nil {
@@ -676,6 +705,10 @@ func (s *Service) putMatchIn(ctx context.Context, tx pgx.Tx, m *newMatch) error 
 	due := []string{store.DuePictures}
 	if m.omdb != nil {
 		if err := store.LoseMatch(ctx, tx, m.id); err != nil {
+			return err
+		}
+		// The database counts no such match, and so ends no description by hand.
+		if err := store.SetDescribed(ctx, tx, m.id, false); err != nil {
 			return err
 		}
 	} else {
@@ -935,20 +968,8 @@ func (s *Service) dropMatch(ctx context.Context, tx pgx.Tx, m *newMatch) error {
 		AND COALESCE(setby, '') NOT IN ('handover', 'person', 'details', 'details-unknown')`, m.id, store.FilmSeriesSource); err != nil {
 		return err
 	}
-	if err := emptyFields(ctx, tx, m.id, keep); err != nil {
-		return err
-	}
-	replaced, err := putGenres(ctx, tx, m.id, keep, nil, true)
-	if err != nil {
-		return err
-	}
-	if replaced && gone {
-		if err := s.sidecars.ForgetGenresGone(ctx, tx, m.id); err != nil {
-			return err
-		}
-	}
 	// Its series of films it stays in until TMDB says what it belongs to.
-	if err := s.dropFetched(ctx, tx, m); err != nil {
+	if err := s.takeAwayIn(ctx, tx, m, keep, gone); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_items SET rematch = false, modifiedat = clock_timestamp() WHERE id = $1`,
@@ -963,6 +984,24 @@ func (s *Service) dropMatch(ctx context.Context, tx pgx.Tx, m *newMatch) error {
 	}
 	_, err = store.NoteMatchDue(ctx, tx, m.id, nil, false)
 	return err
+}
+
+// takeAwayIn takes from the title in tx, which holds it (heldAs), what its match
+// gave it, but for its age rating, its ids and its series of films.
+func (s *Service) takeAwayIn(ctx context.Context, tx pgx.Tx, m *newMatch, keep keeps, gone bool) error {
+	if err := emptyFields(ctx, tx, m.id, keep); err != nil {
+		return err
+	}
+	replaced, err := putGenres(ctx, tx, m.id, keep, nil, true)
+	if err != nil {
+		return err
+	}
+	if replaced && gone {
+		if err := s.sidecars.ForgetGenresGone(ctx, tx, m.id); err != nil {
+			return err
+		}
+	}
+	return s.dropFetched(ctx, tx, m)
 }
 
 // dropFetched takes in tx what was fetched for the match before of the title, and
