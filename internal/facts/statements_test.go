@@ -52,6 +52,7 @@ var statements = map[string]string{
 	"internal/library/marks.go LookMarksUp":   "no end: marks to look up by a new match, or none that can be; nothing ran",
 	"internal/rest/segments.go lookedUpAgain": "no end: what a pass found by the match before, looked up again",
 	"internal/library/retire.go hold":         "no end: an original the deletion gate keeps, which is no failure",
+	"internal/tmdb/describe.go stepDescribed": "no end: the look-up of a title an admin describes by hand, which does not apply",
 	"internal/retry/manual.go RetryStep":      "no end: a claim for a retry; the scan step it sets done has not run",
 	"internal/retry/manual.go RetryFailed":    "no end: a claim for a retry",
 	"internal/retry/retry.go claimDue":        "no end: a claim for a retry; the scan step it sets done has not run",

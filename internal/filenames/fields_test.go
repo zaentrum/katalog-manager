@@ -181,6 +181,7 @@ var graphOther = map[string]string{
 	"Item.backdropUrl":          "an address of the API",
 	"ItemArtwork.url":           "an address of the API",
 	"ItemTrailerLink.url":       "an address on the web",
+	"MatchCandidate.posterUrl":  "an address on the web",
 	"Collection.posterUrl":      "an address of the API",
 	"Collection.backdropUrl":    "an address of the API",
 	"ExportLink.url":            "an address of the API",

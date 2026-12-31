@@ -141,6 +141,9 @@ func TestKC48TheNameSearchedIsNowhereElse(t *testing.T) {
 	aFilm(t, st, kcWord, 0)
 	enrichOne(t, s, context.Background(), kcFilm)
 	wantRow(t, st, kcFilm, "10 1 ENRICHMENT at 100 2020 "+kcWord+"/- settled differs")
+	// From here on the reference database calls the film by its own name, as it
+	// does: the candidates below are asked for by the name kept.
+	f.wrong("/3/search/movie", `{"results": [{"id": 10, "title": "A Film"}]}`)
 
 	var answers []string
 	ask := func(query string) string {
