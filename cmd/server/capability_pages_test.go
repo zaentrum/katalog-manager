@@ -20,9 +20,14 @@ import (
 // the real ones.
 func newPagesCLI(t *testing.T) *libraryCLI {
 	t.Helper()
-	in := newInstanceWired(t, wiring{extras: func(st *store.Store, cfg config.Config) *extras.Service {
+	return cliOf(t, newInstanceWired(t, wiring{extras: func(st *store.Store, cfg config.Config) *extras.Service {
 		return extras.New(st, cfg, processing.DefaultPolicy(), nil)
-	}})
+	}}))
+}
+
+// cliOf runs the commands the instance declares against it.
+func cliOf(t *testing.T, in *instance) *libraryCLI {
+	t.Helper()
 	code, raw := in.get(t, "/.well-known/zaentrum-capability-v2.json", "")
 	var d struct {
 		Base     string
@@ -39,12 +44,12 @@ func newPagesCLI(t *testing.T) *libraryCLI {
 }
 
 // K.C31: of a title's pages the commands are declared whose operations are
-// built, the files, the hold and the extras, and none of those that wait:
-// matches and describe for K.C8, artwork for K.C10, subtitles for K.C15,
-// extras sources for K.C17. Those that let go or remove ask first.
+// built, the matches (K.C8), the files, the hold and the extras, and none of
+// those that wait: artwork for K.C10, subtitles for K.C15, extras sources for
+// K.C17. Those that let go or remove ask first.
 func TestTheCatalogDeclaresTheCommandsOfATitlesPages_K_C31(t *testing.T) {
 	c := newPagesCLI(t)
-	for name, asks := range map[string]bool{"files": false, "hold": false, "unhold": true, "extras": false,
+	for name, asks := range map[string]bool{"matches": false, "describe": true, "files": false, "hold": false, "unhold": true, "extras": false,
 		"extras add": false, "extras remove": true, "extras package": false, "extras package-all": false} {
 		one, ok := c.commands[name]
 		if !ok {
@@ -55,7 +60,7 @@ func TestTheCatalogDeclaresTheCommandsOfATitlesPages_K_C31(t *testing.T) {
 			t.Errorf("%s asks before it runs: %v, want %v", name, one.Confirm != nil, asks)
 		}
 	}
-	for _, name := range []string{"matches", "describe", "artwork", "artwork use", "artwork upload", "artwork reset",
+	for _, name := range []string{"artwork", "artwork use", "artwork upload", "artwork reset",
 		"subtitles", "subtitles add", "subtitles remove", "extras sources"} {
 		if _, ok := c.commands[name]; ok {
 			t.Errorf("zae catalog %s is declared, and its operation is not built", name)

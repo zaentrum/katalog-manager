@@ -186,7 +186,11 @@ func printed(t *testing.T, name string, o *shownPart, v any) []string {
 				out = append(out, cell(row, nil))
 			}
 			for _, c := range o.Columns {
-				out = append(out, c.Heading+" "+cell(at(row, c.Path), c.Values))
+				value := at(row, c.Path)
+				if list, ok := value.([]any); ok && c.Format == "count" {
+					value = len(list)
+				}
+				out = append(out, c.Heading+" "+cell(value, c.Values))
 			}
 		}
 	}

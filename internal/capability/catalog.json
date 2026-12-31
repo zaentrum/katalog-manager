@@ -1540,6 +1540,245 @@
       }
     },
     {
+      "name": "matches",
+      "summary": "the titles a movie or a series may be matched to, at most ten, the best first",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "query Matches($id: ID!, $title: String, $year: Int) { matchCandidates(id: $id, title: $title, year: $year) { tmdbId title originalTitle year minutes inLibrary { id title } description } }",
+        "variables": {
+          "id": "{id}",
+          "title": "{title}",
+          "year": "{year}"
+        }
+      },
+      "params": [
+        {
+          "name": "id",
+          "in": "body",
+          "type": "string",
+          "summary": "the title's id",
+          "required": true,
+          "positional": true
+        },
+        {
+          "name": "title",
+          "in": "body",
+          "type": "string",
+          "summary": "search by this title or TMDB id; without it by the title and its file's name"
+        },
+        {
+          "name": "year",
+          "in": "body",
+          "type": "int",
+          "summary": "search with this year"
+        }
+      ],
+      "output": {
+        "refusal": "full",
+        "sections": [
+          {
+            "when": {
+              "path": "matchCandidates",
+              "set": false
+            },
+            "lines": [
+              {
+                "text": "nothing found"
+              }
+            ]
+          },
+          {
+            "when": {
+              "path": "matchCandidates",
+              "set": true
+            },
+            "items": "matchCandidates",
+            "columns": [
+              {
+                "heading": "tmdb id",
+                "path": "tmdbId"
+              },
+              {
+                "heading": "title",
+                "path": "title"
+              },
+              {
+                "heading": "original title",
+                "path": "originalTitle"
+              },
+              {
+                "heading": "year",
+                "path": "year"
+              },
+              {
+                "heading": "minutes",
+                "path": "minutes"
+              },
+              {
+                "heading": "in library",
+                "path": "inLibrary",
+                "format": "count"
+              },
+              {
+                "heading": "description",
+                "path": "description"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "describe",
+      "summary": "describe a movie or a series by hand: its match goes, and enrichment leaves it until it is matched by hand",
+      "method": "POST",
+      "path": "/query",
+      "role": "admin",
+      "body": {
+        "query": "mutation Describe($id: ID!, $on: Boolean!) { describeByHand(id: $id, on: $on) { id title match } }",
+        "variables": {
+          "id": "{id}",
+          "on": "{on}"
+        },
+        "result": "describeByHand"
+      },
+      "params": [
+        {
+          "name": "id",
+          "in": "body",
+          "type": "string",
+          "summary": "the title's id",
+          "required": true,
+          "positional": true
+        },
+        {
+          "name": "on",
+          "in": "body",
+          "type": "bool",
+          "summary": "by hand, as without; --on=false gives it back to enrichment",
+          "default": true
+        }
+      ],
+      "confirm": {
+        "plan": {
+          "body": {
+            "query": "query Describe($id: ID!, $on: Boolean!) { item(id: $id) { id type title year match on: id @include(if: $on) off: id @skip(if: $on) } }",
+            "variables": {
+              "id": "{id}",
+              "on": "{on}"
+            },
+            "result": "item"
+          },
+          "output": {
+            "sections": [
+              {
+                "when": {
+                  "path": "id",
+                  "set": false
+                },
+                "lines": [
+                  {
+                    "text": "not in catalog"
+                  }
+                ]
+              },
+              {
+                "when": {
+                  "path": "id",
+                  "set": true
+                },
+                "fields": [
+                  {
+                    "label": "title",
+                    "path": "title"
+                  },
+                  {
+                    "label": "year",
+                    "path": "year"
+                  },
+                  {
+                    "label": "match",
+                    "path": "match",
+                    "values": {
+                      "MATCHED": "matched",
+                      "NOT_MATCHED": "not matched",
+                      "BY_HAND": "described by hand"
+                    }
+                  }
+                ]
+              },
+              {
+                "when": {
+                  "path": "on",
+                  "set": true
+                },
+                "lines": [
+                  {
+                    "text": "its match goes, with all the match gave it",
+                    "when": {
+                      "path": "match",
+                      "is": [
+                        "MATCHED"
+                      ]
+                    }
+                  },
+                  {
+                    "text": "enrichment leaves it from now on"
+                  }
+                ]
+              },
+              {
+                "when": {
+                  "path": "off",
+                  "set": true
+                },
+                "lines": [
+                  {
+                    "text": "enrichment looks for its match again"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "stop": {
+          "path": "type",
+          "is": [
+            null,
+            "season",
+            "episode",
+            "album",
+            "track"
+          ]
+        }
+      },
+      "output": {
+        "refusal": "full",
+        "lines": [
+          {
+            "text": "described by hand",
+            "when": {
+              "path": "match",
+              "is": [
+                "BY_HAND"
+              ]
+            }
+          },
+          {
+            "text": "not described by hand",
+            "when": {
+              "path": "match",
+              "not": [
+                "BY_HAND"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
       "name": "edit",
       "summary": "change a title's title, year, tagline or description and lock it: enrichment then leaves these four as they are; unlock undoes it",
       "method": "POST",

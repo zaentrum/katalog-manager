@@ -28,6 +28,7 @@ func TestACommandThatNeedsAnOptionSaysSo_K_C32(t *testing.T) {
 	}
 	bare := []string{
 		"remove",               // the title; --files takes its files too
+		"describe",             // by hand; --on=false no more
 		"rules check",          // every title
 		"rework matching",      // every title of the rules
 		"retry all",            // every failed step
