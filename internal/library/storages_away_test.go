@@ -57,7 +57,12 @@ func eachAway(t *testing.T, do func(t *testing.T, s *stored, take func(root stri
 			s := newStored(t)
 			do(t, s, func(root string) func() {
 				back := way.Take(t, s.two, root)
-				return func() { back(); s.two.Ask(t) }
+				return func() {
+					back()
+					// Asked once, one may still say that a change from before is open.
+					storagetest.Answers(s.two.Set, s.two.Media)
+					storagetest.Answers(s.two.Set, s.two.Fast)
+				}
 			})
 		})
 	}
