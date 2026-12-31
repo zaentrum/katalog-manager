@@ -88,6 +88,12 @@ func TestKC49NoStepWaitsForAFileThatIsNotThere(t *testing.T) {
 				if got != "pending "+processing.NewMatchNote || n != 1 {
 					t.Errorf("the step is %q, and a sweep sends %d", got, n)
 				}
+				// It waits yet when its file is gone and it gets another match.
+				storetest.Exec(t, w.st, `UPDATE com_nalet_katalog_playbackassets SET isprimary = false WHERE item_id = $1`, id)
+				w.identify(t, id, bareFilm)
+				if got := columnOf(t, w.st, tidbStep, id); got != "skipped "+processing.NoFileNote {
+					t.Errorf("matched again without its file the step is %q", got)
+				}
 				return
 			}
 			if got != "skipped "+processing.NoFileNote || n != 0 {

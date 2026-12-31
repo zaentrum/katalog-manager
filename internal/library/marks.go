@@ -27,8 +27,9 @@ func Analysable(item string, sources bool) string {
 // looked up again, by the one they have now, in tx, which holds their rows: the
 // step waits, saying so (processing.NewMatchNote), and the retries send it. Of a
 // title nothing can be analysed of any more (Analysable) it is skipped, saying
-// why. A step that waits already, or does not apply, is left. legacy says that
-// the steps' table lacks migration 033 (processing.Steps.Legacy).
+// why. A step that waits already is left where it can be run, and one that does
+// not apply always. legacy says that the steps' table lacks migration 033
+// (processing.Steps.Legacy).
 func LookMarksUp(ctx context.Context, tx pgx.Tx, legacy bool, ids ...string) error {
 	var sources bool
 	if err := tx.QueryRow(ctx, `SELECT to_regclass('com_nalet_katalog_itemsources') IS NOT NULL AND EXISTS (
@@ -51,6 +52,7 @@ func LookMarksUp(ctx context.Context, tx pgx.Tx, legacy bool, ids ...string) err
 	}
 	_, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_itemprocessingsteps s SET status = 'skipped', finishedat = now(),
 			error = NULL, details = $2, modifiedat = now()`+retries+quiet+`
-		WHERE s.item_id = ANY($1) AND s.step = 'tidb' AND s.status = ANY($3::text[]) AND NOT `+can, ids, processing.NoFileNote, ended)
+		WHERE s.item_id = ANY($1) AND s.step = 'tidb' AND (s.status = ANY($3::text[]) OR s.status = 'pending' AND s.details = $4)
+			AND NOT `+can, ids, processing.NoFileNote, ended, processing.NewMatchNote)
 	return err
 }
