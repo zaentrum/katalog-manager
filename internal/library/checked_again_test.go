@@ -452,6 +452,13 @@ func TestL_C33_TheReadingRestsOutsideTheHours(t *testing.T) {
 // and go on once it rested, however quick or slow the machine is.
 func restAt(t *testing.T, f *retireFixture, v *Verifier, rest, goOn func()) (*pacedReads, *sync.WaitGroup) {
 	t.Helper()
+	return restWithin(t, v, 64<<10, func(path string) bool { return path == f.original }, rest, goOn)
+}
+
+// restWithin is restAt at the first part of a file that is says, read chunk bytes
+// at a time.
+func restWithin(t *testing.T, v *Verifier, chunk int, is func(path string) bool, rest, goOn func()) (*pacedReads, *sync.WaitGroup) {
+	t.Helper()
 	done, back := false, &sync.WaitGroup{}
 	// a reading that rests asks for the time at each look, and nothing else asks
 	// for it so often
@@ -464,8 +471,8 @@ func restAt(t *testing.T, f *retireFixture, v *Verifier, rest, goOn func()) (*pa
 		}
 		return now()
 	}
-	read := countedReads(t, 64<<10, func(path string, n int) {
-		if path != f.original || done {
+	read := countedReads(t, chunk, func(path string, n int) {
+		if !is(path) || done {
 			return
 		}
 		done = true
@@ -633,45 +640,53 @@ func TestL_C33_TwoInstancesReadOnce(t *testing.T) {
 	}
 }
 
+// dueVersionOnly is a fixture of which the version alone is due to be read again.
+func dueVersionOnly(t *testing.T) (*retireFixture, *Verifier) {
+	t.Helper()
+	f := newRetireFixture(t)
+	f.set(t, SettingVerifyAgain, "1")
+	now := time.Now()
+	v := rereader(f, &now)
+	verifyPass(t, v)
+	now = now.AddDate(0, 0, 2)
+	f.execSQL(t, `UPDATE com_nalet_katalog_itemsources SET wholeat = $1`, now)
+	return f, v
+}
+
+// moveVersion has the fixture's version lie in another folder, on disk and in
+// the catalog. With ends, the move under way (moving) ends in the same
+// statement: a move writes a title's new folders and that it is done at once.
+func (f *retireFixture) moveVersion(t *testing.T, ends bool) {
+	t.Helper()
+	to := f.versionDir + "-moved"
+	if err := os.Rename(f.versionDir, to); err != nil {
+		t.Error(err)
+	}
+	f.execSQL(t, `WITH ended AS (UPDATE com_nalet_katalog_storagemoves SET state = 'waiting' WHERE id = 'm' AND $3::boolean)
+		UPDATE com_nalet_katalog_itemversions SET dir = $2 WHERE id = $1`, rtVersion, to, ends)
+}
+
 // A version that moved while its reading rested, or while a file of it was
 // read, keeps no failure of what was read.
 func TestL_C33_AVersionThatMovedWhileItWasReadKeepsNothing(t *testing.T) {
 	for _, when := range []string{"while it rested", "while a file was read"} {
 		t.Run(when, func(t *testing.T) {
-			f := newRetireFixture(t)
-			f.set(t, SettingVerifyAgain, "1")
-			now := time.Now()
-			v := rereader(f, &now)
-			verifyPass(t, v)
-			now = now.AddDate(0, 0, 2)
-			f.execSQL(t, `UPDATE com_nalet_katalog_itemsources SET wholeat = $1`, now)
-			move := func() {
-				to := f.versionDir + "-moved"
-				if err := os.Rename(f.versionDir, to); err != nil {
-					t.Error(err)
-				}
-				f.execSQL(t, `UPDATE com_nalet_katalog_itemversions SET dir = $2 WHERE id = $1`, rtVersion, to)
-			}
+			f, v := dueVersionOnly(t)
 			moved := false
-			var back sync.WaitGroup
-			countedReads(t, 4, func(string, int) {
-				if moved {
-					return
-				}
-				moved = true
-				if when == "while a file was read" {
-					move()
-					return
-				}
-				over := f.moving(t)
-				back.Add(1)
-				go func() {
-					defer back.Done()
-					time.Sleep(300 * time.Millisecond)
-					move()
-					over()
-				}()
-			})
+			back := &sync.WaitGroup{}
+			if when == "while it rested" {
+				_, back = restWithin(t, v, 4, func(string) bool { return true }, func() { f.moving(t) }, func() {
+					moved = true
+					f.moveVersion(t, true)
+				})
+			} else {
+				countedReads(t, 4, func(string, int) {
+					if !moved {
+						moved = true
+						f.moveVersion(t, false)
+					}
+				})
+			}
 			rep := verifyPass(t, v)
 			back.Wait()
 			// the reading stops, and the version is read where it lies now
@@ -682,6 +697,29 @@ func TestL_C33_AVersionThatMovedWhileItWasReadKeepsNothing(t *testing.T) {
 				t.Errorf("%+v", k)
 			}
 		})
+	}
+}
+
+// A version found moved while a title still moves ends the pass, as a move goes
+// first: it is read where it lies now once none does.
+func TestL_C33_AVersionFoundMovedIsReadOnceNoTitleMoves(t *testing.T) {
+	f, v := dueVersionOnly(t)
+	var over func()
+	countedReads(t, 4, func(string, int) {
+		if over == nil {
+			over = f.moving(t)
+			f.moveVersion(t, false)
+		}
+	})
+	if rep := verifyPass(t, v); over == nil || rep.Changed != 1 || rep.Verified+rep.Left != 0 {
+		t.Fatalf("while it moves: %+v", rep)
+	}
+	over()
+	if rep := verifyPass(t, v); rep.Verified != 1 || rep.Changed+rep.Left != 0 {
+		t.Errorf("after it: %+v", rep)
+	}
+	if k := checkOf(t, f, rtVersion); k.failed != nil || k.tries != 0 {
+		t.Errorf("%+v", k)
 	}
 }
 
