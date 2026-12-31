@@ -2,6 +2,7 @@ package graph_test
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -54,6 +55,12 @@ func TestKC48TheMatchesToCheckAreAnswered(t *testing.T) {
 			t.Errorf("%s is answered: %s %v", name, resp.Data, resp.Errors)
 		}
 	}
+	// A cursor of a release before counts nobody, and goes on (K.C52).
+	of := base64.RawURLEncoding.EncodeToString([]byte(`{"l":"matchChecks","v":1,"n":3,"a":"2026-02-02T03:04:05Z","i":"m0"}`))
+	resp = schema.Exec(graph.As(admin), `{ matchChecks(after: "`+of+`") { rows { item { id } matchCheck { viewers } } } }`, "", nil)
+	if want := `{"matchChecks":{"rows":[{"item":{"id":"m1"},"matchCheck":{"viewers":0}}]}}`; len(resp.Errors) > 0 || string(resp.Data) != want {
+		t.Errorf("a cursor of before: %s %v", resp.Data, resp.Errors)
+	}
 	// A cursor that is none is refused with its code.
 	resp = schema.Exec(graph.As(admin), `{ matchChecks(after: "x") { total } }`, "", nil)
 	if len(resp.Errors) != 1 || resp.Errors[0].Extensions["code"] != "BAD_CURSOR" {
@@ -62,19 +69,22 @@ func TestKC48TheMatchesToCheckAreAnswered(t *testing.T) {
 	}
 }
 
-// 20,000 titles, 700 with something against their match: a page, how many there
-// are in all counted, in under a fifth of a second. What is seen of each of its 50
-// (MatchCheck.Seen) is about half of that, however many titles there are.
+// 60,000 titles, 700 with something against their match, 300 of which people say
+// that they are the wrong one, as of 300 more: a page, how many there are in all
+// counted, in under a fifth of a second. What is seen of each of its 50
+// (MatchCheck.Seen) costs the same however many titles there are.
 func TestKC48TheListOfMatchesToCheckIsAnsweredAtOnce(t *testing.T) {
 	if testing.Short() {
-		t.Skip("a catalog of 20,000 titles")
+		t.Skip("a catalog of 60,000 titles")
 	}
 	st := storetest.Open(t)
-	kcManyTitles(t, st, 20000)
+	kcManyTitles(t, st, 60000)
 	storetest.Exec(t, st, `UPDATE com_nalet_katalog_matches SET matchminutes = 100, matchyear = 2000,
 		searched = true, searchyear = 2000`)
 	storetest.Exec(t, st, `UPDATE com_nalet_katalog_matches SET searchyear = 2005
 		WHERE item_id IN (SELECT 't' || g FROM generate_series(1, 700) g)`)
+	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_wrongcounts (item_id, count, seq, revision)
+		SELECT 't' || g, 1 + g % 5, 1, 1 FROM generate_series(401, 1000) g`)
 	storetest.Exec(t, st, `ANALYZE`)
 	ctx := context.Background()
 	after := ""
@@ -89,11 +99,11 @@ func TestKC48TheListOfMatchesToCheckIsAnsweredAtOnce(t *testing.T) {
 			}
 			best, got = min(best, time.Since(began)), p
 		}
-		if got.Total != 700 || len(got.Rows) != 50 || got.NextCursor == nil {
+		if got.Total != 1000 || len(got.Rows) != 50 || got.NextCursor == nil || got.Rows[0].Check.Viewers != 5 {
 			t.Fatalf("page %d: %d rows of %d", page, len(got.Rows), got.Total)
 		}
 		after = *got.NextCursor
-		t.Logf("page %d of 50 of 700 among 20,000 titles: %v", page+1, best)
+		t.Logf("page %d of 50 of 1,000 among 60,000 titles: %v", page+1, best)
 		if best > 200*time.Millisecond {
 			t.Errorf("page %d took %v", page+1, best)
 		}

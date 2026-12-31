@@ -1528,9 +1528,11 @@ type Query {
     first: Int, after: String): TitlePage!
   # The matches to check: the movies and series whose match something speaks
   # against (Item.matchCheck.signs) and no admin answered with the file they have
-  # (answerMatch), those with the most signs first, then the
-  # match made last, those without a time at the end. first: 1 to 200 rows,
-  # else 50. after: the nextCursor of a page; any other is refused.
+  # (answerMatch), and the movies, series and episodes people say are the wrong
+  # ones since the last answer (Item.matchCheck.viewers); those the most people say
+  # it of first, then those with the most signs, then the match made last, those
+  # without a time at the end. first: 1 to 200 rows, else 50. after: the nextCursor
+  # of a page; any other is refused.
   matchChecks(first: Int, after: String): MatchCheckPage!
   # The titles the movie or series id may be matched to with identify, at most
   # ten: movies for a movie, series for a series. title: the words to search by,
@@ -1727,7 +1729,8 @@ type Mutation {
   # catalog.file.wrong). seen: what the caller saw of the match (matchCheck.seen);
   # the check answered has the next. The answer is of this match and this file:
   # with another of either it says nothing any more. The same answer again changes
-  # nothing; another takes its place, and takes no fact back. Who answered is not
+  # nothing, but its time where people say since that the title is the wrong one
+  # (matchCheck.viewers, 0 after any answer); another takes its place, and takes no fact back. Who answered is not
   # kept. Refused, nothing changed: ADMIN_ONLY, for an automation; NOT_FOUND;
   # MATCH_CHANGED, where the match, the answer to it, whether the title is
   # described by hand or its file is no longer what was seen; NOT_MATCHED, for a
@@ -2970,7 +2973,9 @@ type MatchSign {
 # among them; the name searched itself is in no answer. An admin's match has no
 # NAME sign unless another speaks too. fileMinutes and matchMinutes: of a movie,
 # its file's length and the match's own. searchedYear: the year the title was
-# searched by. A value that is not known is null. answer: an admin's to this match
+# searched by. A value that is not known is null. viewers: how many people say that
+# the title is the wrong one, of this match and since the last answer to it; who is
+# not known here, and seen does not change with it. answer: an admin's to this match
 # and this file (answerMatch), null without one. seen: a digest of all of it that
 # an admin decides by, for identify, deleteItem, answerMatch and describeByHand to
 # compare: which match it is, the answer and when it was given, whether the title is
@@ -2986,6 +2991,7 @@ type MatchCheck {
   fileMinutes: Int
   matchMinutes: Int
   searchedYear: Int
+  viewers: Int!
   answer: MatchAnswer
 }
 

@@ -29,6 +29,7 @@ func (r *matchCheckResolver) Seen() string         { return r.c.Seen }
 func (r *matchCheckResolver) Revision() int32      { return r.c.Revision }
 func (r *matchCheckResolver) By() *string          { return r.c.By }
 func (r *matchCheckResolver) NameDiffers() bool    { return r.c.Name }
+func (r *matchCheckResolver) Viewers() int32       { return r.c.Viewers }
 func (r *matchCheckResolver) FileMinutes() *int32  { return r.c.FileMinutes }
 func (r *matchCheckResolver) MatchMinutes() *int32 { return r.c.MatchMinutes }
 func (r *matchCheckResolver) SearchedYear() *int32 { return r.c.SearchedYear }

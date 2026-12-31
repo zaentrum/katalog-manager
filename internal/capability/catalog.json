@@ -2788,7 +2788,7 @@
       "path": "/query",
       "role": "admin",
       "body": {
-        "query": "query MatchChecks($first: Int, $after: String) { matchChecks(first: $first, after: $after) { rows { item { id title year } matchCheck { fileMinutes matchMinutes searchedYear nameDiffers } } total nextCursor } }",
+        "query": "query MatchChecks($first: Int, $after: String) { matchChecks(first: $first, after: $after) { rows { item { id title year } matchCheck { fileMinutes matchMinutes searchedYear nameDiffers viewers } } total nextCursor } }",
         "variables": {
           "first": "{first}",
           "after": "{after}"
@@ -2863,6 +2863,10 @@
                   "true": "differs",
                   "false": ""
                 }
+              },
+              {
+                "heading": "viewers",
+                "path": "matchCheck.viewers"
               }
             ]
           }
