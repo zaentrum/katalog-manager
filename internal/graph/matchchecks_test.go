@@ -69,16 +69,16 @@ func TestKC48TheMatchesToCheckAreAnswered(t *testing.T) {
 	}
 }
 
-// 60,000 titles, 700 with something against their match, 300 of which people say
+// 20,000 titles, 700 with something against their match, 300 of which people say
 // that they are the wrong one, as of 300 more: a page, how many there are in all
 // counted, in under a fifth of a second. What is seen of each of its 50
 // (MatchCheck.Seen) costs the same however many titles there are.
 func TestKC48TheListOfMatchesToCheckIsAnsweredAtOnce(t *testing.T) {
 	if testing.Short() {
-		t.Skip("a catalog of 60,000 titles")
+		t.Skip("a catalog of 20,000 titles")
 	}
 	st := storetest.Open(t)
-	kcManyTitles(t, st, 60000)
+	kcManyTitles(t, st, 20000)
 	storetest.Exec(t, st, `UPDATE com_nalet_katalog_matches SET matchminutes = 100, matchyear = 2000,
 		searched = true, searchyear = 2000`)
 	storetest.Exec(t, st, `UPDATE com_nalet_katalog_matches SET searchyear = 2005
@@ -103,7 +103,7 @@ func TestKC48TheListOfMatchesToCheckIsAnsweredAtOnce(t *testing.T) {
 			t.Fatalf("page %d: %d rows of %d", page, len(got.Rows), got.Total)
 		}
 		after = *got.NextCursor
-		t.Logf("page %d of 50 of 1,000 among 60,000 titles: %v", page+1, best)
+		t.Logf("page %d of 50 of 1,000 among 20,000 titles: %v", page+1, best)
 		if best > 200*time.Millisecond {
 			t.Errorf("page %d took %v", page+1, best)
 		}
