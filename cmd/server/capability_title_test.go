@@ -196,8 +196,8 @@ func printed(t *testing.T, name string, o *shownPart, v any) []string {
 	}
 	for i := range o.Sections {
 		sec := &o.Sections[i]
-		// left is selected only without --files
-		if sec.When != nil && v != nil && sec.When.Path != "left" {
+		// left is selected only without --files, on and off by --on
+		if sec.When != nil && v != nil && !slices.Contains([]string{"left", "on", "off"}, sec.When.Path) {
 			at(v, sec.When.Path)
 		}
 		if holds(sec.When, v) {
