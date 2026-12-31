@@ -396,7 +396,7 @@ func newInstanceWired(t *testing.T, w wiring) *instance {
 	cfg := config.Config{AdminRole: "zaentrum-admin", AddonRole: "zaentrum-addon", RolesClaim: auth.DefaultRolesClaim,
 		ServiceClients: []string{"zaentrum-manager"}, NFSRoot: dir + "/media", PackagesRoot: dir + "/packages",
 		LibraryRoot: dir + "/library", ExtrasRoot: dir + "/extras", LibraryVolumes: map[string]string{"archive": dir + "/archive"},
-		Storages: &storage.Set{}}
+		Storages: &storage.Set{}, StreamSigningKey: base64.StdEncoding.EncodeToString(streamKey)}
 	if err := os.MkdirAll(dir+"/archive/films", 0o755); err != nil {
 		t.Fatal(err)
 	}

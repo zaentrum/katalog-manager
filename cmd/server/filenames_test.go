@@ -152,10 +152,14 @@ func at(lines []string, i int) string {
 	return "nothing"
 }
 
-// notJSON are the routes whose answers name no file and are none of JSON.
+// notJSON are the routes whose answers name no file and are none of JSON, or go to
+// a service that knows no names.
 var notJSON = map[string]string{
 	"GET " + capability.Path:     "what the service declares, for the CLI, which asks for no names",
 	"GET " + capability.FactPath: "a fact's schema, which names no file",
+
+	"PUT /api/library/items/{itemId}/wrong": "chino-api's number of a title, which names no file",
+	"GET /api/library/wrong":                "whether such a number is taken",
 
 	"GET /api/artwork/{itemId}/{kind}":                         "a picture",
 	"GET /api/manage/artwork/{itemId}/{kind}":                  "a picture",

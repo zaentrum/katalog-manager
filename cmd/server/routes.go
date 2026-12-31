@@ -29,6 +29,9 @@ func routes(r chi.Router, authn func(http.Handler) http.Handler, pol auth.Policy
 	r.Get(export.Path+"{itemId}", api.Export(func(next http.Handler) http.Handler {
 		return authn(pol.Require(auth.Admin)(next))
 	}))
+	// How many people say a title is the wrong one: chino-api's signature alone
+	// opens it, no sign-in.
+	api.RegisterWrongCounts(r)
 	r.Group(func(pr chi.Router) {
 		pr.Use(authn)
 		// Who asks for file names gets them (L.C38).
