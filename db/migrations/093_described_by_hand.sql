@@ -48,8 +48,8 @@ BEGIN
     -- Read once the row is held: what was committed meanwhile is seen.
     has := NULL;
     person := NULL;
-    SELECT btrim(e.externalid), COALESCE(e.setby, '') = 'person' INTO has, person FROM com_nalet_katalog_itemexternalids e
-      WHERE e.item_id = tid AND e.source = 'tmdb' ORDER BY e.id LIMIT 1;
+    SELECT btrim(e.externalid), COALESCE(to_jsonb(e)->>'setby', '') = 'person' INTO has, person
+      FROM com_nalet_katalog_itemexternalids e WHERE e.item_id = tid AND e.source = 'tmdb' ORDER BY e.id LIMIT 1;
     IF has IS NULL THEN
       IF call = '' THEN
         UPDATE com_nalet_katalog_matches SET tmdbid = NULL, matchminutes = NULL, matchyear = NULL, namediffers = false
