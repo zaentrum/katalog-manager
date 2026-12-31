@@ -101,7 +101,11 @@ The surface is split deliberately:
     of a title without one. A worker sends it back with the segments, and those
     of source `tidb` are left out where the title has another match by now
     (the answer counts them, `ofAnotherMatch`); of a worker that names none,
-    where its `tidb` step began before the match was made.
+    where its `tidb` step began before the match was made. It sends it with the
+    end of the `tidb` step too: of a match the title has no more, neither the
+    marks nor that end, also one that found nothing, ends the step. It waits to
+    be run once more, by the match the title has (the answer's `status` is
+    `pending`); of a worker that names none the end is taken as it is.
   - `PUT /api/segments/items/{id}/byhand/{kind}` and `DELETE` of the same, for
     admins alone: what is set by hand of one kind of a title's marks, `kind`
     being `intro`, `recap`, `credits` or `preview`. `PUT` says the title has
@@ -1077,7 +1081,9 @@ reads it and whenever the service stops:
   after a minute, then twice as long each time, once an hour after the tenth;
   it is never given up, no restart loses it, and the title's `tmdb` step says
   what is due and how often it was tried. The marks are the analyzer's to look
-  up: the next sweep of the retries sends the title's `tidb` step.
+  up: the next sweep of the retries sends the title's `tidb` step. It sends none
+  of a title without its original, of a disc image, or without a file: there the
+  step ends `skipped`, and says why, and the title is as finished as before.
 - **What stays**, whatever the match: what an admin set (fields, an age, marks,
   trailers, tags, a collection), what a file beside the title gives, the
   title's own file with its tracks, packages, subtitles, frames, and the
@@ -1085,7 +1091,8 @@ reads it and whenever the service stops:
   the catalog noted where chapters come from (migration 092) stays too: nobody
   can tell. People stay in the catalog when their last title loses them, until
   a refresh finds nobody credits them. Of a locked title only what a match
-  alone gives changes: its fields stay.
+  alone gives changes, whoever makes the match: its cast is the new match's, and
+  its fields stay, its credits too where they are locked by themselves.
 - **The same match again** by an admin reads all of it anew: what it has none
   of is emptied, its pictures, cast and trailers are replaced once the new
   ones are there, and the chapters and marks looked up stay. So it mends a

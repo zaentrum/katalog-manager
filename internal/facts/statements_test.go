@@ -45,15 +45,17 @@ var statements = map[string]string{
 	"internal/processing/steps.go ReportUnrun":   told,
 
 	// what looks like an end and is none
-	"internal/rest/analyzer.go skipSteps":    "no end: the passes that do not apply to what a broken run left",
-	"internal/rest/analyzer.go failItem":     "no end: the passes a broken run leaves, set skipped",
-	"internal/rest/analyzer.go failAnalysis": "no end: the passes a broken run leaves, set failed",
-	"internal/library/covers.go coverSteps":  "no end: a covered episode's steps, which have no file of their own",
-	"internal/library/retire.go hold":        "no end: an original the deletion gate keeps, which is no failure",
-	"internal/retry/manual.go RetryStep":     "no end: a claim for a retry; the scan step it sets done has not run",
-	"internal/retry/manual.go RetryFailed":   "no end: a claim for a retry",
-	"internal/retry/retry.go claimDue":       "no end: a claim for a retry; the scan step it sets done has not run",
-	"internal/retry/retry.go putBack":        "no end: of a step that had ended before its claim, told then; the others are told where nothing retries them",
+	"internal/rest/analyzer.go skipSteps":     "no end: the passes that do not apply to what a broken run left",
+	"internal/rest/analyzer.go failItem":      "no end: the passes a broken run leaves, set skipped",
+	"internal/rest/analyzer.go failAnalysis":  "no end: the passes a broken run leaves, set failed",
+	"internal/library/covers.go coverSteps":   "no end: a covered episode's steps, which have no file of their own",
+	"internal/library/marks.go LookMarksUp":   "no end: marks to look up by a new match, or none that can be; nothing ran",
+	"internal/rest/segments.go lookedUpAgain": "no end: what a pass found by the match before, looked up again",
+	"internal/library/retire.go hold":         "no end: an original the deletion gate keeps, which is no failure",
+	"internal/retry/manual.go RetryStep":      "no end: a claim for a retry; the scan step it sets done has not run",
+	"internal/retry/manual.go RetryFailed":    "no end: a claim for a retry",
+	"internal/retry/retry.go claimDue":        "no end: a claim for a retry; the scan step it sets done has not run",
+	"internal/retry/retry.go putBack":         "no end: of a step that had ended before its claim, told then; the others are told where nothing retries them",
 
 	// what sets steps waiting or running
 	"internal/itemactions/analysis.go forgetTheAnalysis": waits,
@@ -69,7 +71,6 @@ var statements = map[string]string{
 	"internal/retry/takein.go takeInDue":                 waits,
 	"internal/store/fileids.go lookUpByIDs":              waits,
 	"internal/tmdb/service.go RetryNotFound":             waits,
-	"internal/tmdb/whole.go lookMarksUp":                 waits,
 }
 
 // The reader of the statements sees them also where a statement is made by

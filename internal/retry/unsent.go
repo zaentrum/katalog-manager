@@ -45,8 +45,8 @@ func (s *Service) sendMatched(ctx context.Context) (int, error) {
 }
 
 // sendUnsent sends the trigger of the analyzer's waiting, never sent steps
-// that which picks (its argument $2), of a title that can run them: with a
-// file of its own, which is no disc image, and its original. The steps are
+// that which picks (its argument $2), of a title that can run them
+// (library.Analysable). The steps are
 // locked while their events go, so no other send takes them; the events that
 // went are noted, and the steps of those that did not are put back failed, as
 // a retry's are.
@@ -54,21 +54,15 @@ func (s *Service) sendUnsent(ctx context.Context, which string, arg any) (int, e
 	// A caller that stops waiting leaves no event sent and not noted.
 	ctx = context.WithoutCancel(ctx)
 	which = ` AND ` + s.paths.TitleThere(ctx, "s.item_id") + which
-	gone := ""
-	if s.withOriginal(ctx) != "" {
-		gone = ` AND NOT ` + library.OriginalGone("s.item_id")
-	}
+	can := library.Analysable("s.item_id", s.withOriginal(ctx) != "")
 	tx, err := s.st.Pool().Begin(ctx)
 	if err != nil {
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	rows, err := tx.Query(ctx, `SELECT s.id, s.item_id, s.step, s.status, i.type FROM `+tbl+` s
-		JOIN com_nalet_katalog_items i ON i.id = s.item_id AND i.type IN ('movie', 'episode')
-		WHERE s.status = 'pending' AND s.dispatchedat IS NULL AND s.step = ANY($1::text[])
-		  AND to_jsonb(i)->>'coveredby' IS NULL
-		  AND EXISTS (SELECT 1 FROM com_nalet_katalog_playbackassets p WHERE p.item_id = s.item_id AND p.isprimary = true)
-		  AND NOT `+processing.DiscImageOf("s.item_id")+gone+which+`
+		JOIN com_nalet_katalog_items i ON i.id = s.item_id
+		WHERE s.status = 'pending' AND s.dispatchedat IS NULL AND s.step = ANY($1::text[]) AND `+can+which+`
 		FOR UPDATE OF s SKIP LOCKED`, processing.AnalyzerSteps, arg)
 	if err != nil {
 		return 0, fmt.Errorf("find the steps never sent: %w", err)

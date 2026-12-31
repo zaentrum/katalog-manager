@@ -95,6 +95,32 @@ func TestKC49MarksLookedUpByAnotherMatchAreLeftOut(t *testing.T) {
 			step("in_progress", "1 minute")
 			put("none named, begun after it", worker, nil, 0, tidb, black)
 
+			// The end of a look-up by the match it had is none, and that of one by
+			// the match it has is.
+			ends := func(named any, want string) {
+				t.Helper()
+				js, _ := json.Marshal(map[string]any{"status": "skipped", "matchRevision": named})
+				if w := do(h, http.MethodPut, "/api/analyze/items/t1/steps/tidb", string(js), worker); w.Code != http.StatusOK {
+					t.Fatalf("%d %s", w.Code, w.Body)
+				}
+				var got string
+				if err := st.Pool().QueryRow(t.Context(), `SELECT status FROM com_nalet_katalog_itemprocessingsteps
+					WHERE item_id = 't1' AND step = 'tidb'`).Scan(&got); err != nil || got != want {
+					t.Errorf("ended by the match %v the step is %q, want %q: %v", named, got, want, err)
+				}
+			}
+			ends(read, "pending")
+			step("in_progress", "0")
+			ends(revision(), "skipped")
+			step("in_progress", "0")
+			ends(nil, "skipped")
+			step("in_progress", "0")
+			put("of the match it had, while the step runs", worker, read, 1, black)
+			if n := storetest.Count(t, st, `SELECT count(*) FROM com_nalet_katalog_itemprocessingsteps
+				WHERE item_id = 't1' AND step = 'tidb' AND status = 'pending' AND details = 'new match'`); n != 1 {
+				t.Error("marks left out end the look-up")
+			}
+
 			storetest.Exec(t, st, `DELETE FROM com_nalet_katalog_itemexternalids WHERE item_id = $1`, of)
 			put("its match went", worker, 2, 1, black)
 		})

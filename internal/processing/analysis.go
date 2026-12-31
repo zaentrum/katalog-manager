@@ -14,3 +14,7 @@ const NewFileNote = "new file"
 // wait to be looked up again, by the match it got in place of another. The
 // retries send such a step at their next sweep (retry.Sweep).
 const NewMatchNote = "new match"
+
+// NoFileNote is what the details of the tidb step say of a title that got
+// another match and whose marks nothing can look up by it.
+const NoFileNote = "new match, and no original to analyse: its marks are not looked up again"

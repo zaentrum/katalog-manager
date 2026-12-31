@@ -833,6 +833,9 @@ func (h *Handlers) putStep(w http.ResponseWriter, r *http.Request) {
 		// ReasonCode says in a word how the run ended, for the fact of the
 		// step's end (processing.ReportedReason).
 		ReasonCode string `json:"reasonCode"`
+		// MatchRevision is, of the step tidb, the match it was looked up by, as
+		// the item's record named it.
+		MatchRevision any `json:"matchRevision"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "status is required")
@@ -857,6 +860,21 @@ func (h *Handlers) putStep(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"itemId": id, "step": step, "status": processing.StatusPending, "reason": waits})
 		return
+	}
+
+	// The end of a look-up by a match the title has no more is none.
+	if read, named := asLong(body.MatchRevision); named && step == "tidb" && ended(status) {
+		again, err := h.lookedUpAgain(ctx, id, status, read)
+		if err != nil {
+			log.Printf("putStep: the match of item=%s step=%s: %v", id, step, err)
+			writeError(w, http.StatusInternalServerError, "step upsert failed: "+err.Error())
+			return
+		}
+		if again {
+			writeJSON(w, http.StatusOK, map[string]any{"itemId": id, "step": step, "status": processing.StatusPending,
+				"reason": processing.NewMatchNote})
+			return
+		}
 	}
 
 	details := h.namingLeftOut(ctx, id, step, status, body.Details)

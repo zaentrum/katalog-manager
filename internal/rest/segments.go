@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/zaentrum/katalog-manager/internal/auth"
+	"github.com/zaentrum/katalog-manager/internal/library"
 	"github.com/zaentrum/katalog-manager/internal/processing"
 	"github.com/zaentrum/katalog-manager/internal/store"
 )
@@ -58,8 +59,9 @@ func handSetKinds(ctx context.Context, tx pgx.Tx, itemID string) (map[string]boo
 // workers' service account sends a set that holds none, and writing none of a
 // kind removed by hand (putRemovedMark), and none looked up by another match
 // than the title has ("matchRevision", ofItsMatch): the answer counts those as
-// "ofAnotherMatch". Validates
-// 0 <= start < end; does NOT touch processing steps. 404 unknown item, 400 on
+// "ofAnotherMatch", and where the worker named the revision its step tidb waits
+// to be run again. Validates
+// 0 <= start < end; touches no other processing step. 404 unknown item, 400 on
 // validation failure.
 func (h *Handlers) putSegments(w http.ResponseWriter, r *http.Request) {
 	itemID := chi.URLParam(r, "itemId")
@@ -178,6 +180,13 @@ func (h *Handlers) putSegments(w http.ResponseWriter, r *http.Request) {
 			all := len(rows)
 			rows = slices.DeleteFunc(rows, ofLookup)
 			refused = all - len(rows)
+			if read != nil {
+				// The match it has now is looked up yet.
+				if err := library.LookMarksUp(ctx, tx, h.d.Steps.Legacy(), itemID); err != nil {
+					http.Error(w, "segments step failed", http.StatusInternalServerError)
+					return
+				}
+			}
 		}
 	}
 	if service &&
@@ -249,6 +258,34 @@ func (h *Handlers) ofItsMatch(ctx context.Context, tx pgx.Tx, itemID string, rea
 		WHERE item_id = $1 AND step = 'tidb' AND (startedat::timestamptz < $2 OR status = 'pending' AND details = $3))`,
 		itemID, *at, processing.NewMatchNote).Scan(&before)
 	return !before, err
+}
+
+// lookedUpAgain takes the end of the step tidb that a worker reports with the
+// revision read of the match it looked up, where the title has another by now:
+// what it found, or that it found nothing, is not the title's, and the step waits
+// to be run again. One that waits already is left. again false: the report is of
+// the match the title has, and nothing is written.
+func (h *Handlers) lookedUpAgain(ctx context.Context, itemID, status string, read int64) (again bool, err error) {
+	err = h.d.Steps.InTx(ctx, func(tx pgx.Tx) error {
+		again = false
+		if found, err := store.LockMarks(ctx, tx, itemID); err != nil || !found {
+			return err // of no title: the report says so
+		}
+		if ok, err := h.ofItsMatch(ctx, tx, itemID, &read); err != nil || ok {
+			return err
+		}
+		again = true
+		var waits bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM com_nalet_katalog_itemprocessingsteps
+			WHERE item_id = $1 AND step = 'tidb' AND status = 'pending')`, itemID).Scan(&waits); err != nil || waits {
+			return err
+		}
+		if err := h.d.Steps.ReportIn(ctx, tx, itemID, "tidb", processing.Report{Status: status, NoEnd: true}); err != nil {
+			return err
+		}
+		return library.LookMarksUp(ctx, tx, h.d.Steps.Legacy(), itemID)
+	})
+	return again, err
 }
 
 // putRemovedMark serves PUT /api/segments/items/{itemId}/byhand/{kind}: an

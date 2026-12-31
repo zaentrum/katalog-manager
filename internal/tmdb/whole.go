@@ -612,7 +612,7 @@ func (s *Service) putMatchIn(ctx context.Context, tx pgx.Tx, m *newMatch) error 
 		if err := dropParts(ctx, tx, m.id); err != nil {
 			return err
 		}
-		if err := s.lookMarksUp(ctx, tx, m.id); err != nil {
+		if err := library.LookMarksUp(ctx, tx, s.steps.Legacy(), m.id); err != nil {
 			return err
 		}
 	}
@@ -948,20 +948,6 @@ func dropParts(ctx context.Context, tx pgx.Tx, id string) error {
 		return err
 	}
 	return store.ChaptersOfNoRead(ctx, tx, id)
-}
-
-// lookMarksUp has the title's marks looked up again by its new match, in tx,
-// where they were looked up before: the retries send the step (retry.Sweep).
-func (s *Service) lookMarksUp(ctx context.Context, tx pgx.Tx, id string) error {
-	sets := ""
-	if !s.steps.Legacy() {
-		sets = `, failures = 0, nextretryat = NULL, dispatchedat = NULL, runid = NULL`
-	}
-	_, err := tx.Exec(ctx, `UPDATE com_nalet_katalog_itemprocessingsteps SET status = 'pending', startedat = NULL,
-			finishedat = NULL, error = NULL, details = $2, modifiedat = now()`+sets+`
-		WHERE item_id = $1 AND step = 'tidb' AND status = ANY($3::text[])`, id, processing.NewMatchNote,
-		[]string{processing.StatusDone, processing.StatusSkipped, processing.StatusFailed, processing.StatusInProgress})
-	return err
 }
 
 // ---- what is still to be fetched ----
