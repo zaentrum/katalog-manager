@@ -712,8 +712,8 @@ func TestKC50ARemovalBesideEveryOtherWriter(t *testing.T) {
 				}
 				storetest.Exec(t, base.st, `DELETE FROM com_nalet_katalog_items WHERE id = $1`, id)
 			}
-			// In a few rounds another identify may be first each time.
-			if ends[""] == 0 && (rounds >= 100 || name != "another identify") {
+			// In a few rounds one that changes what was seen may be first each time.
+			if ends[""] == 0 && (rounds >= 100 || name != "another identify" && name != "a replaced file") {
 				t.Errorf("none was removed: %v", ends)
 			}
 			t.Logf("%d rounds: %v, %d deadlocks tried again", rounds, ends, len(dead.take()))
