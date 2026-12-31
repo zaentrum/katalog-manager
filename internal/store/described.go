@@ -62,13 +62,23 @@ func DescribedByHand(ctx context.Context, q Querier, itemID string) (is bool, er
 }
 
 // SetDescribed notes in tx, which holds the title's row, that an admin describes
-// it by hand, or no more. It takes the row of the title's match.
+// it by hand, or no more. It takes the row of the title's match. The time is later
+// than each answer's to that match, an episode's too, whatever the clock says: it
+// is an answer to those who say that the title is the wrong one (wrongcounts.go).
 func SetDescribed(ctx context.Context, tx pgx.Tx, itemID string, on bool) error {
 	if !on {
 		_, err := tx.Exec(ctx, `UPDATE `+matchesTable+` SET described = NULL WHERE item_id = $1 AND described IS NOT NULL`, itemID)
 		return err
 	}
-	_, err := tx.Exec(ctx, `INSERT INTO `+matchesTable+` AS m (item_id, described) VALUES ($1, now())
+	at := `now()`
+	if ok, err := matchAnswersReady(ctx, tx); err != nil {
+		return err
+	} else if ok {
+		at = `GREATEST(now(), (SELECT max(a.answeredat) + interval '1 microsecond' FROM ` + matchAnswersTable + ` a WHERE a.item_id IN (
+			SELECT $1::varchar UNION ALL SELECT i.id FROM com_nalet_katalog_items i WHERE i.parent_id = $1::varchar
+			UNION ALL SELECT i.id FROM com_nalet_katalog_items p JOIN com_nalet_katalog_items i ON i.parent_id = p.id WHERE p.parent_id = $1::varchar)))`
+	}
+	_, err := tx.Exec(ctx, `INSERT INTO `+matchesTable+` AS m (item_id, described) VALUES ($1::varchar, `+at+`)
 		ON CONFLICT (item_id) DO UPDATE SET described = COALESCE(m.described, excluded.described)`, itemID)
 	return err
 }

@@ -399,6 +399,7 @@ func TestKC50AnswersOfASeriesAndItsEpisodes(t *testing.T) {
 		{"what was seen of another episode", ids[2], ids[3], "PART", "MATCH_CHANGED"},
 		{"what was seen of its series", ids[2], ids[0], "PART", "MATCH_CHANGED"},
 		{"an episode without its numbers", unnumbered, unnumbered, "PART", "NOT_MATCHED"},
+		{"RIGHT of an episode without its numbers", unnumbered, unnumbered, "RIGHT", ""},
 		{"an episode without a file", empty, empty, "PART", "NO_FILE"},
 		{"RIGHT of a series", ids[0], ids[0], "RIGHT", ""},
 		{"RIGHT of an episode", ids[3], ids[3], "RIGHT", ""},

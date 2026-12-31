@@ -419,7 +419,9 @@ func (s *Store) answerIn(ctx context.Context, tx pgx.Tx, itemID, seen, answer st
 	if err := h.Refuses(MatchAsk{Seen: &seen}); err != nil {
 		return err
 	}
-	if h.missing() == nil && !(h.Type == "series" && h.Matched) {
+	// RIGHT names nothing that is missing: a series and an episode without its
+	// numbers take it too.
+	if h.missing() == nil && !(answer == AnswerRight && h.Matched && (h.Type == "series" || h.Type == "episode")) {
 		return h.notMatched()
 	}
 	if answer == AnswerPart && !h.hasFile {
