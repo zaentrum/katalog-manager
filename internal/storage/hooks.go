@@ -10,6 +10,9 @@ import (
 type Hooks struct {
 	// Limit is how long an answer and an access may take, Answer without.
 	Limit time.Duration
+	// LimitOf, where set, says it instead for the storage whose top is root, each
+	// time an answer or an access of it is waited for.
+	LimitOf func(root string) time.Duration
 	// Before is called on the thread of each access to a storage before it, with
 	// what it is and the path: an access of a share whose server is off never
 	// comes back from it.
@@ -42,6 +45,9 @@ func hooked(d *Disk) *Disk {
 	}
 	if d.before, d.refuse = h.Before, h.Refuse; h.Limit > 0 {
 		d.limit = h.Limit
+	}
+	if h.LimitOf != nil {
+		d.limitOf = func() time.Duration { return h.LimitOf(d.Root) }
 	}
 	if h.Room != nil {
 		d.measured = func() (int64, int64, error) { return h.Room(d.Root) }

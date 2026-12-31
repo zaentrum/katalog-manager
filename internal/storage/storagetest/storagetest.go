@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -45,9 +46,10 @@ type Two struct {
 	Media, Fast string
 
 	Stalls
-	mu    sync.Mutex
-	room  map[string][2]int64
-	limit map[string]int64 // what may lie on a storage, whatever room it says it has
+	patient atomic.Bool // PatientElsewhere was called
+	mu      sync.Mutex
+	room    map[string][2]int64
+	limit   map[string]int64 // what may lie on a storage, whatever room it says it has
 	// all are the storages, and first the folders on the first one, as Set was
 	// given them.
 	all   []storage.Storage
@@ -61,6 +63,7 @@ type Stalls struct {
 	over  map[string]chan struct{}
 	held  func(op, path string) bool // which accesses Hold keeps, until owed is closed
 	owed  chan struct{}
+	slow  func(op, path string) time.Duration // how much longer Slow has an access take
 	ended bool
 }
 
@@ -69,6 +72,10 @@ type Stalls struct {
 func (s *Stalls) Before(op, path string) {
 	s.mu.Lock()
 	var over chan struct{}
+	var longer time.Duration
+	if s.slow != nil {
+		longer = s.slow(op, path)
+	}
 	if s.held != nil && s.held(op, path) {
 		over = s.owed
 	}
@@ -78,6 +85,7 @@ func (s *Stalls) Before(op, path string) {
 		}
 	}
 	s.mu.Unlock()
+	time.Sleep(longer)
 	if over == nil {
 		return
 	}
@@ -131,6 +139,23 @@ func (s *Stalls) Hold(is func(op, path string) bool) (back func()) {
 			close(over)
 		}
 	}
+}
+
+// Slow has each access take as much longer as by answers for it, as on a disk
+// that is busy: it comes back.
+func (s *Stalls) Slow(by func(op, path string) time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.slow = by
+}
+
+// keeps reports whether accesses to the storage whose top is root are kept from
+// coming back: it does not answer, or a Hold keeps some.
+func (s *Stalls) keeps(root string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, stalled := s.over[root]
+	return stalled || s.held != nil
 }
 
 // Answers waits until the storage of set at root answers again: right after it is
@@ -287,12 +312,24 @@ func NewWithin(t testing.TB, st *store.Store, cfg *config.Config, fast string, l
 
 // hook has the storages that are made from now on take limit to answer.
 func (s *Two) hook(t testing.TB, limit time.Duration) {
-	storage.Hook(t, storage.Hooks{Limit: limit, OneCase: true, Before: s.Before, Refuse: s.refuse, Room: func(root string) (int64, int64, error) {
+	storage.Hook(t, storage.Hooks{LimitOf: func(root string) time.Duration {
+		if s.patient.Load() && !s.keeps(root) {
+			return Patience
+		}
+		return limit
+	}, OneCase: true, Before: s.Before, Refuse: s.refuse, Room: func(root string) (int64, int64, error) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		return s.room[root][0], s.room[root][1], nil
 	}})
 }
+
+// PatientElsewhere has a storage take up to its limit only while Stall or Hold
+// keeps accesses to it from coming back, and up to Patience otherwise, from now
+// on: for a test that takes a storage away and has work done on another, or on
+// that one once it is back. The disk of a busy machine once in a while takes
+// longer than Limit, and a slow disk is not one that is away.
+func (s *Two) PatientElsewhere() { s.patient.Store(true) }
 
 // Patient has both storages take up to Patience from now on, for what a test does
 // once their limit is not what it looks at: the disk of a busy machine once in a

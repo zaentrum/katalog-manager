@@ -55,6 +55,7 @@ func eachAway(t *testing.T, do func(t *testing.T, s *stored, take func(root stri
 	for _, way := range storagetest.Ways {
 		t.Run(way.Name, func(t *testing.T) {
 			s := newStored(t)
+			s.two.PatientElsewhere()
 			do(t, s, func(root string) func() {
 				back := way.Take(t, s.two, root)
 				return func() {
@@ -88,6 +89,7 @@ func (s *stored) facts(t *testing.T, id string) string {
 // stays too.
 func TestL_C23_NoOriginalOnAFurtherStorageIsRetired(t *testing.T) {
 	s := newStored(t)
+	s.two.PatientElsewhere()
 	was, facts := storagetest.Files(t, s.two.Fast), s.facts(t, ltFilm)
 	if rep := s.pass(t); rep.Originals != 1 || rep.Failed != 0 || exists(s.original) {
 		t.Fatalf("the original on the first storage: %+v", rep)
@@ -111,6 +113,7 @@ func TestL_C23_NoReplacedOriginalOnAFurtherStorageIsRetired(t *testing.T) {
 		f := newRetireFixture(t)
 		cur := f.supersede(t, true, withFiveOne)
 		s := storedOf(t, f)
+		s.two.PatientElsewhere()
 		at := f.original
 		if further {
 			s.two.KeepOnFast(t, f.st, rtFilm, f.itemDir, f.folder, cur)
@@ -203,7 +206,6 @@ func TestL_C23_ARetirementWaitsForItsStorage(t *testing.T) {
 			t.Errorf("the original: %s, there %v", o.State, exists(s.original))
 		}
 		s.r = NewRetirer(s.st.Pool(), s.cfg, s.r.steps) // none of its rests
-		s.two.Patient(t)                                // a slow disk is not one that is away
 		if rep := s.pass(t); rep.Originals != 1 || rep.Failed != 0 {
 			t.Errorf("the storage is back: %+v, %s", rep, s.step(t, rtFilm))
 		}
@@ -286,6 +288,30 @@ func TestL_C23_AReplacedVersionWaitsForItsStorage(t *testing.T) {
 		if rep := s.pass(t); rep.Versions != 1 || exists(first) {
 			t.Errorf("both are back: %+v, there %v", rep, exists(first))
 		}
+	})
+}
+
+// A disk that is slow is not one that is away: a change that takes longer than
+// a storage that does not answer is waited for is carried out, while the other
+// storage is away.
+func TestL_C23_ASlowDiskIsNotOneThatIsAway(t *testing.T) {
+	eachAway(t, func(t *testing.T, s *stored, take func(string) func()) {
+		s.set(t, SettingOriginals, OriginalsKeep)
+		s.set(t, SettingSupersededGrace, "0")
+		_, first := s.aSuperseded(t, 1)
+		back := take(s.two.Fast)
+		slowed := false
+		s.two.Slow(func(op, path string) time.Duration {
+			if slowed || op != "mkdir" || !strings.HasPrefix(path, s.two.Media+"/") {
+				return 0
+			}
+			slowed = true
+			return 2 * storagetest.Limit
+		})
+		if rep := s.pass(t); !slowed || rep.Versions != 1 || rep.Failed != 0 || exists(first) {
+			t.Errorf("a slow change %t: %+v, the version there %v", slowed, rep, exists(first))
+		}
+		back()
 	})
 }
 

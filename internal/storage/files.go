@@ -60,7 +60,7 @@ func run[T any](d *Disk, is access, do func() (T, error)) (T, error) {
 	if err := d.Connected(); err != nil {
 		return none, err
 	}
-	over := time.NewTimer(d.limit)
+	over := time.NewTimer(d.most())
 	defer over.Stop()
 	select {
 	case d.blocked <- struct{}{}:
@@ -73,7 +73,7 @@ func run[T any](d *Disk, is access, do func() (T, error)) (T, error) {
 			<-d.blocked
 			return none, err
 		}
-		over.Reset(d.limit)
+		over.Reset(d.most())
 	}
 	if err := d.Connected(); err != nil {
 		<-d.blocked

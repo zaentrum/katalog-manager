@@ -91,6 +91,8 @@ type live struct {
 
 	// limit is how long an answer and an access may take: Answer, but in tests.
 	limit time.Duration
+	// limitOf says it instead, in tests where that changes while they run.
+	limitOf func() time.Duration
 	// before is called on the thread of each access to the storage before it,
 	// with what it is and the path: in tests, to have it not come back.
 	before func(op, path string)
@@ -119,6 +121,14 @@ func (d *Disk) as(is Storage) *Disk { return &Disk{Storage: is, platform: d.plat
 // unknown stands for the storages this process does not know.
 var unknown = &Disk{Storage: Storage{Name: "not known here", Root: nowhere}, live: &live{blocked: make(chan struct{}, mostBlocked),
 	limit: Answer, before: func(string, string) {}, state: State{Word: IsAway, Why: "this instance does not know it yet"}}}
+
+// most is how long an answer of the storage, or an access to it, may take now.
+func (d *Disk) most() time.Duration {
+	if d.limitOf != nil {
+		return d.limitOf()
+	}
+	return d.limit
+}
 
 // State is how the storage was when it was asked last.
 func (d *Disk) State() State {
@@ -170,7 +180,7 @@ func (d *Disk) Ask(ctx context.Context) error {
 		return d.away(d.state.Why)
 	}
 	called := time.Now()
-	over := time.NewTimer(d.limit)
+	over := time.NewTimer(d.most())
 	defer over.Stop()
 	for {
 		d.mu.Lock()
