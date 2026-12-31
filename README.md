@@ -1239,7 +1239,8 @@ its row stays until the next answer or the title's end. A file that moves, is ta
 into the library, packaged, or deleted once it is packaged is the same file. Who
 answered is not kept. An episode's `matchCheck` is its series' match, by its
 revision, with the episode's own answer and no signs; the answer is of its season
-and episode number, too.
+and episode number, too. An episode without them takes `RIGHT` alone: what else is
+said of a file names what is missing by them.
 
 ### How many say a title is the wrong one
 
@@ -1252,23 +1253,30 @@ a title that was answered comes back with the first who says it since. A cursor 
 the release before goes on.
 
     PUT /api/library/items/{id}/wrong
-    {"count": 2, "revision": 3, "at": "2026-01-02T03:04:05.123456Z", "seq": 7}
+    {"count": 2, "of": "<id>", "revision": 3, "at": "2026-01-02T03:04:05.123456Z", "seq": 7}
 
-`revision` and `at` are the match the number is of and its last answer
-(`katalog_match_said`), an episode's match its series'; `at` is null where nobody
+`of`, `revision` and `at` are the match the number is of and its last answer
+(`katalog_match_said`). `of` is whose match it is: the title's own id, an episode's
+its series', empty for an episode of no series. `at` is null where nobody
 answered, and stays where the title gets another file. A title described by hand is
-answered at that time. The number counts only while both are the title's
-(`db/migrations/095_wrong_counts.sql`): an answer and a new match end it with their
-own commit, also one of a server of the release before, and nobody puts it to 0.
-The same answer again gets a new time where somebody said it since.
+answered at that time. The number counts only while all three are the title's
+(`db/migrations/095_wrong_counts.sql`): an answer, a new match and another series
+end it with their own commit, also one of a server of the release before, and
+nobody puts it to 0. The same answer again gets a new time where somebody said it
+since.
+
+It also counts only for a day after it was told. chino-api tells each number once
+an hour, and the same one again only renews its time. So a number that chino-api
+knows nothing of, after either database was put back to an earlier state, ends
+within a day, and any other then takes its place, whatever its `seq`.
 
 | Answer | |
 |---|---|
 | 204 | it is the title's number |
-| 400 `BAD_REQUEST` | the body is none |
+| 400 `BAD_REQUEST` | the body is none, `count` is over 1,000,000, or `seq` over 2^53 |
 | 401 `NOT_SIGNED` | the signature is missing, wrong, or more than five minutes off |
 | 404 `NOT_FOUND` | there is no movie, series or episode of this id |
-| 409 `MATCH_CHANGED` | the title has another match or answer: `revision` and `at` as they are now |
+| 409 `MATCH_CHANGED` | the title has another match or answer: `of`, `revision` and `at` as they are now |
 | 409 `NUMBER_OLDER` | the title has a number with a higher `seq`: that one is `seq` |
 | 503 `CATALOG_BUSY` | others held the title; again later |
 | 503 `OFF` | there is no key, or migration 095 is missing |

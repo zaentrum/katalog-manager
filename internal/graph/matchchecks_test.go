@@ -83,8 +83,8 @@ func TestKC48TheListOfMatchesToCheckIsAnsweredAtOnce(t *testing.T) {
 		searched = true, searchyear = 2000`)
 	storetest.Exec(t, st, `UPDATE com_nalet_katalog_matches SET searchyear = 2005
 		WHERE item_id IN (SELECT 't' || g FROM generate_series(1, 700) g)`)
-	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_wrongcounts (item_id, count, seq, revision)
-		SELECT 't' || g, 1 + g % 5, 1, 1 FROM generate_series(401, 1000) g`)
+	storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_wrongcounts (item_id, count, seq, owner, revision)
+		SELECT 't' || g, 1 + g % 5, 1, 't' || g, 1 FROM generate_series(401, 1000) g`)
 	storetest.Exec(t, st, `ANALYZE`)
 	ctx := context.Background()
 	after := ""

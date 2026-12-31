@@ -1730,12 +1730,12 @@ type Mutation {
   # the check answered has the next. The answer is of this match and this file:
   # with another of either it says nothing any more. The same answer again changes
   # nothing, but its time where people say since that the title is the wrong one
-  # (matchCheck.viewers, 0 after any answer); another takes its place, and takes no fact back. Who answered is not
-  # kept. Refused, nothing changed: ADMIN_ONLY, for an automation; NOT_FOUND;
-  # MATCH_CHANGED, where the match, the answer to it, whether the title is
+  # (matchCheck.viewers, 0 after any answer); another takes its place, and takes no
+  # fact back. Who answered is not kept. Refused, nothing changed: ADMIN_ONLY, for
+  # an automation; NOT_FOUND; MATCH_CHANGED, where the match, the answer to it, whether the title is
   # described by hand or its file is no longer what was seen; NOT_MATCHED, for a
-  # title without a match, an episode without its numbers and an item that is
-  # matched with another; NOT_FOR_SERIES, for PART of a series or a season;
+  # title without a match, for PART of an episode without its numbers and for an
+  # item that is matched with another; NOT_FOR_SERIES, for PART of a series or a season;
   # NO_FILE, for PART of a title without a file; CATALOG_BUSY.
   answerMatch(id: ID!, seen: String!, answer: MatchAnswerKind!): MatchCheck!
   # Describe the movie or series by hand, or no more, for a title the metadata
@@ -2974,9 +2974,9 @@ type MatchSign {
 # NAME sign unless another speaks too. fileMinutes and matchMinutes: of a movie,
 # its file's length and the match's own. searchedYear: the year the title was
 # searched by. A value that is not known is null. viewers: how many people say that
-# the title is the wrong one, of this match and since the last answer to it; who is
-# not known here, and seen does not change with it. answer: an admin's to this match
-# and this file (answerMatch), null without one. seen: a digest of all of it that
+# the title is the wrong one, of this match and since the last answer to it, as
+# chino-api told it within the last day; who is not known here, and seen does not
+# change with it. answer: an admin's to this match and this file (answerMatch), null without one. seen: a digest of all of it that
 # an admin decides by, for identify, deleteItem, answerMatch and describeByHand to
 # compare: which match it is, the answer and when it was given, whether the title is
 # described by hand, and the title's files, an episode's its own. It is to be sent

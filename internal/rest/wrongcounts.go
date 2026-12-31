@@ -22,8 +22,10 @@ import (
 
 const maxWrongBody = 4 << 10
 
-// wrongSaid is a match as the two services tell it each other.
+// wrongSaid is a match as the two services tell it each other: whose it is, which
+// one and when it was last answered.
 type wrongSaid struct {
+	Of       string     `json:"of"`
 	Revision int32      `json:"revision"`
 	At       *time.Time `json:"at"`
 }
@@ -71,18 +73,19 @@ func (h *Handlers) RegisterWrongCounts(r chi.Router) {
 func (h *Handlers) putWrongCount(w http.ResponseWriter, r *http.Request, body []byte) {
 	var in struct {
 		Count    *int32     `json:"count"`
+		Of       *string    `json:"of"`
 		Revision *int32     `json:"revision"`
 		At       *time.Time `json:"at"`
 		Seq      *int64     `json:"seq"`
 	}
 	d := json.NewDecoder(bytes.NewReader(body))
-	if err := d.Decode(&in); err != nil || in.Count == nil || in.Revision == nil || in.Seq == nil ||
-		*in.Count < 0 || *in.Count > store.WrongCountMost || *in.Revision < 0 || *in.Seq < 1 {
+	if err := d.Decode(&in); err != nil || in.Count == nil || in.Of == nil || in.Revision == nil || in.Seq == nil ||
+		*in.Count < 0 || *in.Count > store.WrongCountMost || *in.Revision < 0 || *in.Seq < 1 || *in.Seq > store.WrongSeqMost {
 		writeJSON(w, http.StatusBadRequest, wrongRefusal{Code: "BAD_REQUEST"})
 		return
 	}
 	err := h.d.Store.SetWrongCount(r.Context(), chi.URLParam(r, "itemId"),
-		store.WrongCount{Count: *in.Count, Seq: *in.Seq, Said: store.MatchSaid{Revision: *in.Revision, At: in.At}})
+		store.WrongCount{Count: *in.Count, Seq: *in.Seq, Said: store.MatchSaid{Owner: *in.Of, Revision: *in.Revision, At: in.At}})
 	var other *store.WrongSaidOfAnother
 	var older *store.WrongCountOlder
 	var refused *store.MatchRefused
@@ -90,7 +93,7 @@ func (h *Handlers) putWrongCount(w http.ResponseWriter, r *http.Request, body []
 	case err == nil:
 		w.WriteHeader(http.StatusNoContent)
 	case errors.As(err, &other):
-		now := wrongSaid{Revision: other.Now.Revision, At: other.Now.At}
+		now := wrongSaid{Of: other.Now.Owner, Revision: other.Now.Revision, At: other.Now.At}
 		if now.At != nil {
 			at := now.At.UTC()
 			now.At = &at

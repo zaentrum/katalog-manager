@@ -15,12 +15,20 @@ import (
 // How many people say that a title is another one than its match (migration 095,
 // change K.C52). chino-api keeps who said it and tells the number alone, whole
 // each time. A number is of one match and its last answer (MatchSaid): it says
-// nothing once either is another, and nobody puts it to 0.
+// nothing once either is another, and nobody puts it to 0. chino-api tells each
+// once an hour; one not told for a day says nothing either (wrongCountKept).
 
 const wrongCountsTable = "com_nalet_katalog_wrongcounts"
 
-// WrongCountMost is the highest number that is taken.
-const WrongCountMost = 1_000_000
+const (
+	// WrongCountMost is the highest number that is taken, WrongSeqMost the highest
+	// order of one.
+	WrongCountMost = 1_000_000
+	WrongSeqMost   = 1 << 53
+
+	// wrongCountKept is, in SQL, how long a number counts after it was told.
+	wrongCountKept = `interval '1 day'`
+)
 
 func wrongCountsReady(ctx context.Context, q querier) (ok bool, err error) {
 	err = q.QueryRow(ctx, `SELECT to_regclass($1::text) IS NOT NULL AND to_regprocedure('katalog_match_said(text)') IS NOT NULL`,
@@ -57,14 +65,16 @@ func (s *Store) EnsureWrongCounts(ctx context.Context) error {
 }
 
 // MatchSaid is which match a title has, and when an admin last said something of
-// it, nil for never (katalog_match_said).
+// it, nil for never (katalog_match_said). Owner is whose match it is: the title,
+// an episode's series, "" for an episode of none.
 type MatchSaid struct {
+	Owner    string
 	Revision int32
 	At       *time.Time
 }
 
 func (m MatchSaid) same(o MatchSaid) bool {
-	return m.Revision == o.Revision && (m.At == nil) == (o.At == nil) && (m.At == nil || m.At.Equal(*o.At))
+	return m.Owner == o.Owner && m.Revision == o.Revision && (m.At == nil) == (o.At == nil) && (m.At == nil || m.At.Equal(*o.At))
 }
 
 // WrongCount is the number of people who say that a title is the wrong one, of
@@ -90,9 +100,10 @@ type WrongCountOlder struct{ Seq int64 }
 func (e *WrongCountOlder) Error() string { return "the title has a later number" }
 
 // SetWrongCount keeps n for the title, a movie, a series or an episode: whole, so
-// that one told twice counts once. Refused with nothing changed: a MatchRefused
-// NOT_FOUND for any other id, WrongSaidOfAnother and WrongCountOlder; ErrBusy
-// where others held the title.
+// that one told twice counts once, and for a day from the last time. Once the one
+// the title has was not told for a day, any other takes its place. Refused with
+// nothing changed: a MatchRefused NOT_FOUND for any other id, WrongSaidOfAnother
+// and WrongCountOlder; ErrBusy where others held the title.
 func (s *Store) SetWrongCount(ctx context.Context, itemID string, n WrongCount) error {
 	if ok, err := s.WrongCountsReady(ctx); err != nil {
 		return err
@@ -132,18 +143,19 @@ func setWrongCount(ctx context.Context, tx pgx.Tx, itemID string, n WrongCount) 
 		return err
 	}
 	var now MatchSaid
-	if err := tx.QueryRow(ctx, `SELECT revision, at FROM katalog_match_said($1)`, itemID).Scan(&now.Revision, &now.At); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT owner, revision, at FROM katalog_match_said($1)`, itemID).Scan(&now.Owner, &now.Revision, &now.At); err != nil {
 		return err
 	}
 	if !now.same(n.Said) {
 		return &WrongSaidOfAnother{Now: now}
 	}
 	// The row's own lock lets one teller after the other compare.
-	tag, err := tx.Exec(ctx, `INSERT INTO `+wrongCountsTable+` AS w (item_id, count, seq, revision, answeredat) VALUES ($1, $2, $3, $4, $5)
-		ON CONFLICT (item_id) DO UPDATE SET count = excluded.count, seq = excluded.seq, revision = excluded.revision,
-			answeredat = excluded.answeredat
-		WHERE w.seq < excluded.seq OR (w.seq, w.count, w.revision) = (excluded.seq, excluded.count, excluded.revision)
-			AND w.answeredat IS NOT DISTINCT FROM excluded.answeredat`, itemID, n.Count, n.Seq, n.Said.Revision, n.Said.At)
+	tag, err := tx.Exec(ctx, `INSERT INTO `+wrongCountsTable+` AS w (item_id, count, seq, owner, revision, answeredat) VALUES ($1, $2, $3, $4, $5, $6)
+		ON CONFLICT (item_id) DO UPDATE SET count = excluded.count, seq = excluded.seq, owner = excluded.owner,
+			revision = excluded.revision, answeredat = excluded.answeredat, toldat = excluded.toldat
+		WHERE w.seq < excluded.seq OR w.toldat <= now() - `+wrongCountKept+`
+			OR (w.seq, w.count, w.owner, w.revision) = (excluded.seq, excluded.count, excluded.owner, excluded.revision)
+			AND w.answeredat IS NOT DISTINCT FROM excluded.answeredat`, itemID, n.Count, n.Seq, n.Said.Owner, n.Said.Revision, n.Said.At)
 	if err != nil || tag.RowsAffected() > 0 {
 		return err
 	}
@@ -155,15 +167,15 @@ func setWrongCount(ctx context.Context, tx pgx.Tx, itemID string, n WrongCount) 
 }
 
 // viewersSQL is, in SQL, the entry v of a WITH clause: the titles people say are
-// the wrong ones, each with how many, of the match it has now. Of the titles $1
-// alone when asked for some.
+// the wrong ones, each with how many, of the match it has now and told within the
+// day. Of the titles $1 alone when asked for some.
 func viewersSQL(some bool) string {
 	of := ""
 	if some {
 		of = ` AND w.item_id = ANY($1::text[])`
 	}
 	return `v AS (SELECT w.item_id, w.count AS viewers FROM ` + wrongCountsTable + ` w CROSS JOIN LATERAL katalog_match_said(w.item_id) n
-		WHERE w.count > 0` + of + ` AND n.revision = w.revision AND n.at IS NOT DISTINCT FROM w.answeredat)`
+		WHERE w.count > 0 AND w.toldat > now() - ` + wrongCountKept + of + ` AND n.owner = w.owner AND n.revision = w.revision AND n.at IS NOT DISTINCT FROM w.answeredat)`
 }
 
 // viewersOf is how many people say of each of the titles, through q, that it is

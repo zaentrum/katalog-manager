@@ -5,12 +5,16 @@
 -- gone with the title:
 --   count       how many people say it. Who is not told, and so not kept
 --   seq         the teller's own order: a lower one is an older number
---   revision, answeredat
+--   owner, revision, answeredat
 --               the match the number was told of (katalog_match_said)
+--   toldat      when it was last told, the same one again included
 --
 -- A number says something only while the match and its last answer are the ones it
 -- was told of. Nobody puts it to 0: an answer and a new match end it with their
--- own commit, those of a server of an older release too. Whoever reads it compares.
+-- own commit, those of a server of an older release too. And only for a day after
+-- it was told: chino-api tells each once an hour, but for one it knows nothing of,
+-- after its database or this one was put back to an earlier state. Whoever reads it
+-- compares.
 --
 -- The new table refers to the titles', which is waited for less long than the
 -- database takes to look for a deadlock.
@@ -21,8 +25,10 @@ CREATE TABLE IF NOT EXISTS com_nalet_katalog_wrongcounts (
     CONSTRAINT fk_wrongcounts_item REFERENCES com_nalet_katalog_items (id) ON DELETE CASCADE,
   count      INTEGER NOT NULL,
   seq        BIGINT NOT NULL,
+  owner      VARCHAR(36) NOT NULL,
   revision   INTEGER NOT NULL,
-  answeredat TIMESTAMPTZ);
+  answeredat TIMESTAMPTZ,
+  toldat     TIMESTAMPTZ NOT NULL DEFAULT now());
 
 -- What a role may do to the items it may do to this table, as in 090.
 DO $$
@@ -37,19 +43,21 @@ BEGIN
   END LOOP;
 END $$;
 
--- Which match a title has now and when an admin last said something of it: the
--- revision, an episode's its series', 0 for a title that never had a match; and
--- the later of the title's last answer, whatever became of its file since, and of
--- when it was described by hand, an episode's series was. No row for no title.
--- katalog-api answers the same as a title's match.
-CREATE OR REPLACE FUNCTION katalog_match_said(tid TEXT, OUT revision INTEGER, OUT at TIMESTAMPTZ) RETURNS SETOF record
+-- Which match a title has now and when an admin last said something of it: whose
+-- match it is, the title's own id, an episode's series', '' for an episode of no
+-- series; its revision, 0 for one that never had a match; and the later of the
+-- title's last answer, whatever became of its file since, and of when it was
+-- described by hand, an episode's series was. No row for no title. katalog-api
+-- answers the same as a title's match.
+CREATE OR REPLACE FUNCTION katalog_match_said(tid TEXT, OUT owner TEXT, OUT revision INTEGER, OUT at TIMESTAMPTZ) RETURNS SETOF record
 LANGUAGE sql STABLE SET search_path FROM CURRENT AS $$
-  SELECT COALESCE(m.revision, 0), GREATEST(a.answeredat, m.described)
+  SELECT COALESCE(o.id, ''), COALESCE(m.revision, 0), GREATEST(a.answeredat, m.described)
   FROM com_nalet_katalog_items i
   LEFT JOIN com_nalet_katalog_items p ON p.id = i.parent_id
   LEFT JOIN com_nalet_katalog_items g ON g.id = p.parent_id
-  LEFT JOIN com_nalet_katalog_matches m ON m.item_id = CASE WHEN lower(btrim(i.type)) NOT IN ('episode', 'season') THEN i.id
-    WHEN lower(btrim(p.type)) = 'series' THEN p.id WHEN lower(btrim(g.type)) = 'series' THEN g.id END
+  CROSS JOIN LATERAL (SELECT CASE WHEN lower(btrim(i.type)) NOT IN ('episode', 'season') THEN i.id
+    WHEN lower(btrim(p.type)) = 'series' THEN p.id WHEN lower(btrim(g.type)) = 'series' THEN g.id END AS id) o
+  LEFT JOIN com_nalet_katalog_matches m ON m.item_id = o.id
   LEFT JOIN com_nalet_katalog_matchanswers a ON a.item_id = i.id
   WHERE i.id = tid
 $$;

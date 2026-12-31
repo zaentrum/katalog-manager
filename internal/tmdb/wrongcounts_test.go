@@ -20,7 +20,7 @@ import (
 func (w *wholeWorld) matchSaid(t testing.TB, id string) store.MatchSaid {
 	t.Helper()
 	var m store.MatchSaid
-	if err := w.st.Pool().QueryRow(context.Background(), `SELECT revision, at FROM katalog_match_said($1)`, id).Scan(&m.Revision, &m.At); err != nil {
+	if err := w.st.Pool().QueryRow(context.Background(), `SELECT owner, revision, at FROM katalog_match_said($1)`, id).Scan(&m.Owner, &m.Revision, &m.At); err != nil {
 		t.Fatal(err)
 	}
 	return m
@@ -243,6 +243,183 @@ func TestKC52AnEpisodesNumberIsOfItsSeriesMatch(t *testing.T) {
 	for _, id := range []string{ids[0], inSeason, under} {
 		if got := w.viewers(t, id); got != 0 {
 			t.Errorf("%s: %d say it", id, got)
+		}
+	}
+}
+
+// K.C52: an episode that comes to another series has another match, though it has
+// the same revision and time: its number ends, one of before is refused, and back
+// under its series it is that one's again.
+func TestKC52AnEpisodeUnderAnotherSeriesHasAnotherMatch(t *testing.T) {
+	ctx := context.Background()
+	w := newShows(t)
+	a, b := w.series(t), w.series(t)
+	w.identify(t, b[0], newFilm)
+	storetest.Exec(t, w.st, `UPDATE com_nalet_katalog_matches SET revision = 1 WHERE item_id IN ($1, $2)`, a[0], b[0])
+	ep := a[3]
+	w.people(t, ep, 3)
+	was := w.matchSaid(t, ep)
+	under := func(parent string) {
+		t.Helper()
+		storetest.Exec(t, w.st, `UPDATE com_nalet_katalog_items SET parent_id = $2, episodenumber = 9 WHERE id = $1`, ep, parent)
+	}
+	under(b[0])
+	if now := w.matchSaid(t, ep); was.Owner != a[0] || now.Owner != b[0] || now.Revision != was.Revision || now.At != nil {
+		t.Fatalf("its match is %+v, was %+v", now, was)
+	}
+	if got := w.viewers(t, ep); got != 0 {
+		t.Errorf("under another series %d say it", got)
+	}
+	if got := w.toCheck(t); strings.Contains(got, ep) {
+		t.Errorf("under another series it is listed: %s", got)
+	}
+	w.saidSeq++
+	err := w.st.SetWrongCount(ctx, ep, store.WrongCount{Count: 3, Seq: w.saidSeq, Said: was})
+	var other *store.WrongSaidOfAnother
+	if !errors.As(err, &other) || other.Now.Owner != b[0] {
+		t.Errorf("a number of before: %v", err)
+	}
+	under(a[1]) // the season of its series
+	if got := w.viewers(t, ep); got != 3 {
+		t.Errorf("back under its series %d say it", got)
+	}
+}
+
+// K.C52: the episodes of a series without a match are not listed, whatever is said
+// of them: there is no match to answer.
+func TestKC52TheEpisodesOfASeriesWithoutAMatchAreNotListed(t *testing.T) {
+	w := newShows(t)
+	ids := w.series(t)
+	must(t, w.s.DescribeByHand(context.Background(), ids[0], true, nil))
+	for _, id := range ids[2:4] {
+		w.people(t, id, 2)
+	}
+	if got := w.toCheck(t); got != "" {
+		t.Errorf("listed %s", got)
+	}
+}
+
+// K.C52: an episode without its numbers is listed, and RIGHT answers it and tells
+// nothing; what names the missing by them is refused.
+func TestKC52AnEpisodeWithoutItsNumbersIsRight(t *testing.T) {
+	ctx := context.Background()
+	w := newShows(t)
+	ep := w.series(t)[3]
+	for _, none := range []string{"seasonnumber", "episodenumber"} {
+		storetest.Exec(t, w.st, `UPDATE com_nalet_katalog_items SET `+none+` = NULL WHERE id = $1`, ep)
+		w.people(t, ep, 2)
+		if got := w.toCheck(t); got != ep+" 2 0" {
+			t.Fatalf("without %s: listed %q", none, got)
+		}
+		factstest.Send(t, w.st)
+		if got := codeOf(w.st.AnswerMatch(ctx, ep, w.seen(t, ep), "PART")); got != "NOT_MATCHED" {
+			t.Errorf("without %s: PART: %q", none, got)
+		}
+		h, _, err := store.ReadMatch(ctx, w.st.Pool(), ep)
+		must(t, err)
+		if got := codeOf(h.Refuses(w.asks(t, ep, true))); got != "NOT_MATCHED" {
+			t.Errorf("without %s: fileWrong: %q", none, got)
+		}
+		must(t, w.st.AnswerMatch(ctx, ep, w.seen(t, ep), "RIGHT"))
+		if got := w.toCheck(t); got != "" || w.viewers(t, ep) != 0 || w.answer(t, ep) != "RIGHT" {
+			t.Errorf("without %s: answered it is listed as %q, %d say it, the answer is %q", none, got, w.viewers(t, ep), w.answer(t, ep))
+		}
+		if told := factstest.Of(factstest.FileWrong, factstest.Send(t, w.st)); len(told) != 0 {
+			t.Errorf("without %s: told %+v", none, told)
+		}
+	}
+}
+
+// K.C52: a number counts for a day after it was told, in the check, the list and
+// its order. Told again it is good for another day and is no other number, and one
+// that has had its day gives way to any, one of a lower order too, as after a
+// database was put back.
+func TestKC52ANumberNotToldForADayCountsNoMore(t *testing.T) {
+	ctx := context.Background()
+	w := newWholeWorld(t)
+	old, other := w.title(t), w.title(t)
+	for _, id := range []string{old, other} {
+		storetest.Exec(t, w.st, `UPDATE com_nalet_katalog_matches SET searched = true, searchyear = 1950, matchedat = '2026-01-01' WHERE item_id = $1`, id)
+	}
+	tell := func(id string, count int32, seq int64) error {
+		return w.st.SetWrongCount(ctx, id, store.WrongCount{Count: count, Seq: seq, Said: w.matchSaid(t, id)})
+	}
+	ago := func(id, when string) {
+		t.Helper()
+		storetest.Exec(t, w.st, `UPDATE com_nalet_katalog_wrongcounts SET toldat = now() - $2::text::interval WHERE item_id = $1`, id, when)
+	}
+	must(t, tell(old, 5, 40))
+	must(t, tell(other, 1, 1))
+	ago(old, "23 hours 59 minutes")
+	if got, want := w.toCheck(t), fmt.Sprintf("%s 5 2 | %s 1 2", old, other); got != want {
+		t.Errorf("within the day: %s\nwant %s", got, want)
+	}
+	ago(old, "24 hours 1 second")
+	if got := w.viewers(t, old); got != 0 {
+		t.Errorf("a day on %d say it", got)
+	}
+	if got, want := w.toCheck(t), fmt.Sprintf("%s 1 2 | %s 0 2", other, old); got != want {
+		t.Errorf("a day on: %s\nwant %s", got, want)
+	}
+	must(t, tell(old, 5, 40))
+	if got := w.viewers(t, old); got != 5 {
+		t.Errorf("told again %d say it", got)
+	}
+	// Told again within its day, it has a whole one again.
+	ago(old, "23 hours")
+	must(t, tell(old, 5, 40))
+	if n := storetest.Count(t, w.st, `SELECT count(*) FROM com_nalet_katalog_wrongcounts WHERE item_id = $1 AND toldat > now() - interval '1 minute' AND seq = 40`, old); n != 1 {
+		t.Error("the same number told again does not renew its time")
+	}
+	ago(old, "23 hours")
+	var older *store.WrongCountOlder
+	if err := tell(old, 2, 3); !errors.As(err, &older) || older.Seq != 40 {
+		t.Errorf("a lower order within the day: %v", err)
+	}
+	if n := storetest.Count(t, w.st, `SELECT count(*) FROM com_nalet_katalog_wrongcounts WHERE item_id = $1 AND toldat > now() - interval '1 hour'`, old); n != 0 {
+		t.Error("a refused number renewed the time")
+	}
+	ago(old, "25 hours")
+	must(t, tell(old, 2, 3))
+	if got := w.viewers(t, old); got != 2 {
+		t.Errorf("a lower order after the day: %d say it", got)
+	}
+}
+
+// K.C52: whatever ends a number is later than what was said last, also where that
+// is dated ahead of the clock, a series' description than its episodes' answers.
+func TestKC52AnAnswerIsLaterThanTheOneBefore(t *testing.T) {
+	ctx := context.Background()
+	w := newShows(t)
+	byHand := func(id string) error { return w.s.DescribeByHand(ctx, id, true, nil) }
+	answer := func(a string) func(string) error {
+		return func(id string) error { return w.st.AnswerMatch(ctx, id, w.seen(t, id), a) }
+	}
+	film := func() (string, string) { id := w.title(t); return id, id }
+	for what, c := range map[string]struct {
+		title func() (said, done string)
+		do    func(string) error
+	}{
+		"RIGHT again":       {film, answer("RIGHT")},
+		"PART after RIGHT":  {film, answer("PART")},
+		"described by hand": {film, byHand},
+		"the series of an episode described": {func() (string, string) {
+			ids := w.series(t)
+			return ids[3], ids[0]
+		}, byHand},
+		"the series of an episode in a season described": {func() (string, string) {
+			ids := w.series(t)
+			return ids[2], ids[0]
+		}, byHand},
+	} {
+		said, done := c.title()
+		must(t, w.st.AnswerMatch(ctx, said, w.seen(t, said), "RIGHT"))
+		storetest.Exec(t, w.st, `UPDATE com_nalet_katalog_matchanswers SET answeredat = now() + interval '1 hour' WHERE item_id = $1`, said)
+		w.people(t, said, 2)
+		was := w.matchSaid(t, said)
+		must(t, c.do(done))
+		if now := w.matchSaid(t, said); now.At == nil || !now.At.After(*was.At) {
+			t.Errorf("%s: said at %v, after %v", what, now.At, was.At)
 		}
 	}
 }

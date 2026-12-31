@@ -61,7 +61,7 @@ func numbers(t *testing.T, in *instance) int {
 // signature does, with or without one.
 func TestKC52NoSignInTellsANumber(t *testing.T) {
 	in := newInstance(t)
-	const body = `{"count":1,"revision":0,"at":null,"seq":1}`
+	const body = `{"count":1,"of":"m1","revision":0,"at":null,"seq":1}`
 	now := time.Now()
 	who := map[string]string{
 		"nobody":              "",
@@ -120,8 +120,9 @@ func TestKC52WhatIsAnsweredToANumber(t *testing.T) {
 		return strings.TrimSpace(fmt.Sprint(code, " ", answer))
 	}
 	number := func(count, seq int) string {
-		return fmt.Sprintf(`{"count":%d,"revision":1,"at":%s,"seq":%d}`, count, at, seq)
+		return fmt.Sprintf(`{"count":%d,"of":"m1","revision":1,"at":%s,"seq":%d}`, count, at, seq)
 	}
+	const changed = `409 {"code":"MATCH_CHANGED","of":"m1","revision":1,"at":` + at + `}`
 	for i, c := range []struct {
 		path, body, want string
 		viewers          int
@@ -133,16 +134,21 @@ func TestKC52WhatIsAnsweredToANumber(t *testing.T) {
 		{wrongPath, number(0, 9), "204", 0},
 		{wrongPath, number(3, 8), `409 {"code":"NUMBER_OLDER","seq":9}`, 0},
 		{wrongPath, number(4, 10), "204", 4},
-		{wrongPath, `{"count":1,"revision":2,"at":` + at + `,"seq":11}`, `409 {"code":"MATCH_CHANGED","revision":1,"at":` + at + `}`, 4},
-		{wrongPath, `{"count":1,"revision":1,"at":null,"seq":11}`, `409 {"code":"MATCH_CHANGED","revision":1,"at":` + at + `}`, 4},
-		{wrongPath, `{"count":1,"revision":1,"seq":11}`, `409 {"code":"MATCH_CHANGED","revision":1,"at":` + at + `}`, 4},
+		{wrongPath, `{"count":1,"of":"m1","revision":2,"at":` + at + `,"seq":11}`, changed, 4},
+		{wrongPath, `{"count":1,"of":"m1","revision":1,"at":null,"seq":11}`, changed, 4},
+		{wrongPath, `{"count":1,"of":"m1","revision":1,"seq":11}`, changed, 4},
+		{wrongPath, `{"count":1,"of":"m9","revision":1,"at":` + at + `,"seq":11}`, changed, 4},
 		{"/api/library/items/nobody/wrong", number(1, 1), `404 {"code":"NOT_FOUND"}`, 4},
 		{"/api/library/items/al/wrong", number(1, 1), `404 {"code":"NOT_FOUND"}`, 4},
 		{wrongPath, number(-1, 12), `400 {"code":"BAD_REQUEST"}`, 4},
 		{wrongPath, number(1_000_001, 12), `400 {"code":"BAD_REQUEST"}`, 4},
 		{wrongPath, number(1, 0), `400 {"code":"BAD_REQUEST"}`, 4},
-		{wrongPath, `{"count":1,"revision":1}`, `400 {"code":"BAD_REQUEST"}`, 4},
+		{wrongPath, `{"count":1,"of":"m1","revision":1}`, `400 {"code":"BAD_REQUEST"}`, 4},
+		{wrongPath, `{"count":1,"revision":1,"at":` + at + `,"seq":12}`, `400 {"code":"BAD_REQUEST"}`, 4},
 		{wrongPath, ``, `400 {"code":"BAD_REQUEST"}`, 4},
+		{wrongPath, number(5, 1<<53+1), `400 {"code":"BAD_REQUEST"}`, 4},
+		{wrongPath, number(5, 1<<63-1), `400 {"code":"BAD_REQUEST"}`, 4},
+		{wrongPath, number(5, 1<<53), "204", 5},
 	} {
 		if got := put(c.path, c.body); got != c.want {
 			t.Errorf("%d: %s, want %s", i, got, c.want)
@@ -157,7 +163,7 @@ func TestKC52WhatIsAnsweredToANumber(t *testing.T) {
 	}
 	// A title without a match is answered with revision 0 and no time.
 	storetest.AddItem(t, in.st, "m2", "movie", "Another", "")
-	if got := put("/api/library/items/m2/wrong", number(1, 1)); got != `409 {"code":"MATCH_CHANGED","revision":0,"at":null}` {
+	if got := put("/api/library/items/m2/wrong", number(1, 1)); got != `409 {"code":"MATCH_CHANGED","of":"m2","revision":0,"at":null}` {
 		t.Errorf("a title without a match: %s", got)
 	}
 	// While another holds the match it is busy, and nothing is taken.
