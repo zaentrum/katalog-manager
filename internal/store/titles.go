@@ -195,16 +195,16 @@ const (
 
 // matchValue is the match of i, null where it has none. A title described by
 // hand has no id of the metadata service, but for one a server of an older
-// release gave it: it is described all the same.
-var (
-	ownerDescribed = describedSQL(matchOwner)
-	matchValue     = `CASE WHEN ` + matchOwner + ` IS NULL THEN NULL WHEN ` + ownerDescribed + ` THEN '` + MatchByHand +
+// release gave it: it is described all the same. described is whether the
+// catalog can say so (describedKnown).
+func matchValue(described bool) string {
+	return `CASE WHEN ` + matchOwner + ` IS NULL THEN NULL WHEN ` + describedSQL(matchOwner, described) + ` THEN '` + MatchByHand +
 		`' WHEN ` + hasMetadataID + ` THEN '` + MatchMatched + `' ELSE '` + MatchNotMatched + `' END`
-)
+}
 
 // titleQuery is a filter and an order of the list as SQL over the item i.
 type titleQuery struct {
-	sources, covers, libraries bool
+	sources, covers, libraries, described bool
 	// parts is what a view's titles are read from (titleParts).
 	parts titleParts
 	// gaps is what the series' missing episodes are worked out from, picked
@@ -297,6 +297,9 @@ func (s *Store) titleQueryOf(ctx context.Context, f TitleFilter, o TitleOrder) (
 		return nil, err
 	}
 	if q.libraries, err = librariesReady(ctx, s.pool); err != nil {
+		return nil, err
+	}
+	if q.described, err = s.describedKnown(ctx); err != nil {
 		return nil, err
 	}
 	if f.View != "" {
@@ -400,6 +403,7 @@ func (s *Store) titleQueryOf(ctx context.Context, f TitleFilter, o TitleOrder) (
 		}
 		q.where = append(q.where, "i.library_id = "+q.arg(f.Library))
 	}
+	ownerDescribed := describedSQL(matchOwner, q.described)
 	switch f.Match {
 	case "":
 	case MatchMatched:
@@ -723,7 +727,7 @@ func (q *titleQuery) recordsSQL() string {
 	}
 	from += q.once
 	file := func(of string) string { return `CASE WHEN ` + mayHaveFile("i") + ` THEN ` + of + ` END` }
-	return withSQL(q.with, sn, gp) + `SELECT i.id, i.type, i.title, i.year, ` + library + `, ` + matchValue + `, ` +
+	return withSQL(q.with, sn, gp) + `SELECT i.id, i.type, i.title, i.year, ` + library + `, ` + matchValue(q.described) + `, ` +
 		file(hasOriginalOf("i", q.sources, q.covers)) + `, ` + file(originalBytesOf("i.id", q.sources)) + `, ` +
 		file(packageBytesOf("i.id")) + `, ` + packagedSQL("i.type", "i.id") + `, ` + status + `, i.createdat, ` +
 		numbers + `, ` + missing + from + q.whereSQL() + q.orderSQL(q.key, q.tie, "i.id")
@@ -787,7 +791,11 @@ func (s *Store) EachTitle(ctx context.Context, f TitleFilter, o TitleOrder, star
 // MatchesOf is the match of each of the items ids, read for a page of items
 // at once. An item that has none is not in the map.
 func (s *Store) MatchesOf(ctx context.Context, ids []string) (map[string]string, error) {
-	rows, err := s.pool.Query(ctx, `SELECT i.id, `+matchValue+` FROM com_nalet_katalog_items i`+titleMatchJoins+`
+	described, err := s.describedKnown(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.pool.Query(ctx, `SELECT i.id, `+matchValue(described)+` FROM com_nalet_katalog_items i`+titleMatchJoins+`
 		WHERE i.id = ANY($1)`, ids)
 	if err != nil {
 		return nil, err

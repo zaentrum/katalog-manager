@@ -36,6 +36,18 @@ func (s *Store) EnsureDescribed(ctx context.Context) error {
 	return s.applyLockedInTurns(ctx, describedReady, migrations.DescribedByHand)
 }
 
+// describedKnown reports whether migration 093 is in place.
+func (s *Store) describedKnown(ctx context.Context) (bool, error) {
+	if s.described.Load() {
+		return true, nil
+	}
+	ok, err := describedReady(ctx, s.pool)
+	if ok {
+		s.described.Store(true)
+	}
+	return ok, err
+}
+
 // DescribedByHand reports, through q, whether an admin describes the title by
 // hand; without migration 093 nobody does.
 func DescribedByHand(ctx context.Context, q Querier, itemID string) (is bool, err error) {
@@ -82,7 +94,10 @@ func TitlesWithTmdbIDs(ctx context.Context, q Querier, typ, except string, tmdbI
 }
 
 // describedSQL is, in SQL, whether the title of the expression id is described by
-// hand. It needs migration 093.
-func describedSQL(id string) string {
+// hand; without migration 093 (known) none is.
+func describedSQL(id string, known bool) string {
+	if !known {
+		return "false"
+	}
 	return `EXISTS (SELECT 1 FROM ` + matchesTable + ` hm WHERE hm.item_id = ` + id + ` AND hm.described IS NOT NULL)`
 }

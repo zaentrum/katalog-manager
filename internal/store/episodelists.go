@@ -21,12 +21,14 @@ const (
 // matchedSeriesSQL is a row (id, tmdbid) for each series that is matched: it
 // has the metadata service's id, and not one of its details file the service
 // knows no title of (hasMetadataID). A series an admin describes by hand is
-// none (MatchByHand).
-var matchedSeriesSQL = `SELECT i.id, min(btrim(x.externalid)) AS tmdbid FROM com_nalet_katalog_items i
+// none (MatchByHand), once the catalog can say so (describedKnown).
+func matchedSeriesSQL(described bool) string {
+	return `SELECT i.id, min(btrim(x.externalid)) AS tmdbid FROM com_nalet_katalog_items i
 	JOIN com_nalet_katalog_itemexternalids x ON x.item_id = i.id AND x.source = 'tmdb'
 	WHERE i.type = 'series' AND btrim(x.externalid) <> ''
-	  AND COALESCE(to_jsonb(x)->>'setby', '') <> '` + ByDetailsUnknown + `' AND NOT ` + describedSQL("i.id") + `
+	  AND COALESCE(to_jsonb(x)->>'setby', '') <> '` + ByDetailsUnknown + `' AND NOT ` + describedSQL("i.id", described) + `
 	GROUP BY i.id`
+}
 
 // EnsureEpisodeLists applies migration 084 when its tables are missing.
 func (s *Store) EnsureEpisodeLists(ctx context.Context) error {
@@ -81,7 +83,11 @@ const (
 //     that a new episode is not taken for one that doesn't fit for long. After
 //     a read that failed this asks nothing: that one waits its day.
 func (s *Store) DueEpisodeLists(ctx context.Context, now time.Time) ([]DueEpisodeList, error) {
-	rows, err := s.pool.Query(ctx, `WITH m AS (`+matchedSeriesSQL+`)
+	described, err := s.describedKnown(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.pool.Query(ctx, `WITH m AS (`+matchedSeriesSQL(described)+`)
 		SELECT m.id, m.tmdbid FROM m LEFT JOIN `+episodeListsTable+` l ON l.series_id = m.id
 		WHERE l.series_id IS NULL OR l.tmdbid <> m.tmdbid
 		   OR l.triedat <= CASE WHEN l.ended AND l.readat >= l.triedat THEN $2::timestamptz ELSE $1::timestamptz END

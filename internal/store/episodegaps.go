@@ -26,11 +26,11 @@ const (
 	ListNumbersDiffer = "NUMBERS_DIFFER" // the series has one the list doesn't have, or one without a season or a number
 )
 
-// gapParts is what the gaps are worked out from: whether migration 084 is in
-// place, and the day it is, the server's in UTC, as 2026-12-28.
+// gapParts is what the gaps are worked out from: whether migrations 084
+// and 093 are in place, and the day it is, the server's in UTC, as 2026-12-28.
 type gapParts struct {
-	lists bool
-	today string
+	lists, described bool
+	today            string
 }
 
 func (s *Store) gapParts(ctx context.Context) (gapParts, error) {
@@ -39,7 +39,11 @@ func (s *Store) gapParts(ctx context.Context) (gapParts, error) {
 		now = s.clock
 	}
 	lists, err := s.EpisodeListsReady(ctx)
-	return gapParts{lists: lists, today: now().UTC().Format(time.DateOnly)}, err
+	if err != nil {
+		return gapParts{}, err
+	}
+	described, err := s.describedKnown(ctx)
+	return gapParts{lists: lists, described: described, today: now().UTC().Format(time.DateOnly)}, err
 }
 
 // day is the SQL of the day it is: an episode is missing from 00:00 UTC after
@@ -79,7 +83,7 @@ func (g gapParts) ctes(where string) string {
 		listed = ` UNION ALL SELECT x.series_id, x.season, x.episode, false, true, x.airdate, x.title
 			FROM gap_list l JOIN ` + listedEpisodesTable + ` x ON x.series_id = l.series_id WHERE x.season >= 1`
 	}
-	return `gap_matched AS (` + matchedSeriesSQL + `),
+	return `gap_matched AS (` + matchedSeriesSQL(g.described) + `),
 	gap_twice AS (SELECT tmdbid FROM gap_matched GROUP BY tmdbid HAVING count(*) > 1),
 	gap_series AS (SELECT i.id AS series_id, m.tmdbid FROM com_nalet_katalog_items i
 		LEFT JOIN gap_matched m ON m.id = i.id WHERE i.type = 'series'` + where + `),
