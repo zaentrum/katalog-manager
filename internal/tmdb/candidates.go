@@ -30,6 +30,9 @@ const (
 	// and for so long in all. One that has not come by then is not known.
 	lengthsAtOnce = 5
 	lengthsWait   = 5 * time.Second
+	// All that is asked of the metadata service for one list, the searches and the
+	// lengths: an admin waits for the answer.
+	candidatesWait = 20 * time.Second
 )
 
 // wanted is a name and a year searched for.
@@ -42,7 +45,8 @@ type wanted struct {
 // most ten, the best first in the order a match is picked in (rankTitles), then
 // the others found: by the words, a title or an id, or, without words, by the
 // name kept of the title's file and by the title it has. year takes the place of
-// the years of either.
+// the years of either. Searches that take longer than candidatesWait in all are
+// an enrichment that could not be asked.
 func (s *Service) MatchCandidates(ctx context.Context, id, words string, year *int) ([]graph.MatchCandidate, error) {
 	var typ, title string
 	var its *int
@@ -88,11 +92,17 @@ func (s *Service) MatchCandidates(ctx context.Context, id, words string, year *i
 			searches = searches[:1]
 		}
 	}
-	found, err := s.findCandidates(ctx, typ == "movie", searches, typed)
+	wait := candidatesWait
+	if s.candidatesWait > 0 {
+		wait = s.candidatesWait
+	}
+	asking, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	found, err := s.findCandidates(asking, typ == "movie", searches, typed)
 	if err != nil {
 		return nil, err
 	}
-	s.askLengths(ctx, typ, found)
+	s.askLengths(asking, typ, found)
 	return found, s.markInLibrary(ctx, id, typ, found)
 }
 

@@ -308,6 +308,67 @@ func TestKC8ALengthThatDoesNotComeInTimeIsNull(t *testing.T) {
 	}
 }
 
+// One limit holds for all that is asked: past it a search is one that got no
+// answer, and a length is not known.
+func TestKC8AllThatIsAskedHasOneLimit(t *testing.T) {
+	if candidatesWait != 20*time.Second {
+		t.Errorf("the limit is %s", candidatesWait)
+	}
+	st, f, s := films(t)
+	aFilm(t, st, "A Film", 2020)
+	manyFilms(f)
+	s.candidatesWait = time.Second
+	for _, c := range []struct{ held, words string }{{"/3/search/movie", "Many Films"}, {"/3/movie/11", "11"}} {
+		_, release := f.hold(c.held)
+		began := time.Now()
+		_, err := s.MatchCandidates(context.Background(), kcFilm, c.words, nil)
+		if took := time.Since(began); !errors.Is(err, store.ErrEnrichmentUnavailable) || took > 5*time.Second {
+			t.Errorf("%s held: %v after %s, want that the service is not to be asked", c.held, err, took)
+		}
+		release()
+	}
+	_, release := f.hold("/3/movie/51")
+	defer release()
+	began := time.Now()
+	found := candidatesOf(t, s, kcFilm, "Many Films", 0)
+	if took := time.Since(began); took > 4*time.Second || len(found) != 10 || found[1].TmdbID != 51 || found[1].Minutes != nil {
+		t.Errorf("a length held: %s after %s", asJSON(t, found), took)
+	}
+}
+
+// Of an answer 8 MiB are read: a longer one is no answer.
+func TestKC8AnAnswerWithoutEndIsNone(t *testing.T) {
+	st, f, s := films(t)
+	aFilm(t, st, "A Film", 2020)
+	page := func(length int) string {
+		text := `{"results": [{"id": 10, "title": "A Film"}]}`
+		return text + strings.Repeat(" ", length-len(text))
+	}
+	f.wrong("/3/search/movie", page(8<<20))
+	if got := idsOf(candidatesOf(t, s, kcFilm, "A Film", 0)); !slices.Equal(got, []int64{10}) {
+		t.Errorf("of 8 MiB: %v", got)
+	}
+	f.wrong("/3/search/movie", page(8<<20+1))
+	if _, err := s.MatchCandidates(context.Background(), kcFilm, "A Film", nil); !errors.Is(err, store.ErrEnrichmentUnavailable) {
+		t.Errorf("of a byte more: %v", err)
+	}
+}
+
+// An id the service does not know is of no title: who has it is not in the
+// library with it.
+func TestKC8AnIdTheServiceDoesNotKnowIsOfNoTitle(t *testing.T) {
+	st, _, s := films(t)
+	aFilm(t, st, "A Film", 2020)
+	for _, by := range []string{store.ByDetails, store.ByDetailsUnknown} {
+		storetest.AddItem(t, st, by, "movie", "Another", "")
+		storetest.Exec(t, st, `INSERT INTO com_nalet_katalog_itemexternalids (id, item_id, source, externalid, setby)
+			VALUES (gen_random_uuid(), $1, 'tmdb', '10', $1)`, by)
+	}
+	if got := candidatesOf(t, s, kcFilm, "A Film", 0)[0].InLibrary; !slices.Equal(got, []string{store.ByDetails}) {
+		t.Errorf("in the library with it are %v", got)
+	}
+}
+
 // Nothing is changed, and a title someone holds is asked for all the same.
 func TestKC8LookingForCandidatesChangesAndHoldsNothing(t *testing.T) {
 	w := newWholeWorld(t)

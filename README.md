@@ -1150,7 +1150,7 @@ its id, five at a time and five seconds for all; one that has not come by then i
 null. `posterUrl` is TMDB's own address of the picture, 342 wide. `inLibrary` are
 the other titles of the catalog with that TMDB id. Without a key it is refused
 with `NO_KEY`, and with `ENRICHMENT_UNAVAILABLE` where TMDB does not answer a
-search; an item that is no movie and no series with `MOVIE_OR_SERIES_ONLY`.
+search or the searches take longer than 20 seconds in all; an item that is no movie and no series with `MOVIE_OR_SERIES_ONLY`.
 
 ### Described by hand
 

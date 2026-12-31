@@ -78,6 +78,8 @@ type Service struct {
 	// lengthsWait is how long the lengths of the titles to choose among are waited
 	// for; 0: lengthsWait (candidates.go). A test shortens it.
 	lengthsWait time.Duration
+	// candidatesWait is how long all of those titles are; 0: candidatesWait.
+	candidatesWait time.Duration
 	// filmsAgain is when a pass looks for films to ask about again, as Unix
 	// nanoseconds (FilmSeriesPass).
 	filmsAgain atomic.Int64

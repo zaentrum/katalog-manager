@@ -827,6 +827,12 @@ func (c *client) getJSON(ctx context.Context, rawURL string) ([]byte, bool) {
 	return b, err == nil
 }
 
+// answerMost is how much of an answer is read, in bytes: far more than the
+// longest there is, and no more than the memory can hold. A longer one is none.
+const answerMost = 8 << 20
+
+var errAnswerTooLong = errors.New("tmdb: the answer is too long")
+
 // get does an authenticated GET, retrying on TMDB rate-limit (429) with the
 // server's Retry-After (capped) then exponential backoff. GET is idempotent so
 // retry is safe. Returns the body of a 200, a *statusError for any other final
@@ -849,11 +855,14 @@ func (c *client) get(ctx context.Context, rawURL string) ([]byte, error) {
 			return nil, err
 		}
 		if resp.StatusCode == http.StatusOK {
-			b, rerr := io.ReadAll(resp.Body)
+			b, rerr := io.ReadAll(io.LimitReader(resp.Body, answerMost+1))
 			resp.Body.Close()
 			cancel()
 			if rerr != nil {
 				return nil, rerr
+			}
+			if len(b) > answerMost {
+				return nil, errAnswerTooLong
 			}
 			return b, nil
 		}

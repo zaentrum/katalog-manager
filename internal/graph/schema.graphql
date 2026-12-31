@@ -1538,8 +1538,9 @@ type Query {
   # no answer. First those a match could be made of, in the order identify picks
   # by, then the one of a number, then the others found. None where nothing is
   # found. Nothing is changed. Refused: NO_KEY, without a key for the metadata
-  # service; ENRICHMENT_UNAVAILABLE, when it gives no answer to a search;
-  # NOT_FOUND; MOVIE_OR_SERIES_ONLY, for any other item.
+  # service; ENRICHMENT_UNAVAILABLE, when it gives no answer to a search, or
+  # none within 20 seconds in all; NOT_FOUND; MOVIE_OR_SERIES_ONLY, for any
+  # other item.
   matchCandidates(id: ID!, title: String, year: Int): [MatchCandidate!]!
   # Every missing episode of the library: the listed episodes of season 1 or
   # more of the series whose number is known, their day past, that are not
